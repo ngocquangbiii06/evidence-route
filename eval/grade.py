@@ -1635,7 +1635,7 @@ def grade_case(
     expected_status = BEHAVIOR_TO_STATUS[case.expected_behavior]
     behavior_match = response.status == expected_status
 
-    expected_agents = sorted(set(case.required_agents))
+    expected_agents = [str(agent) for agent in sorted(set(case.required_agents))]
     actual_agents = _extract_actual_agents(trace)
     routing_exact_match = actual_agents == expected_agents
 

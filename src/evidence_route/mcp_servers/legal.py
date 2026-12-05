@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from evidence_route.contracts import ContractModel, EvidenceItem, NonEmptyStr, ToolResult
+from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
 
 LEGAL_SOURCE_VERSION = "c1d162c675dc02faad87147549777a11f3e5dc70"
 LOCKED_CORPUS: Literal["legal"] = "legal"
@@ -169,17 +169,6 @@ _SEARCH_LIST_KEYS = ("hits", "results", "passages", "chunks", "citations", "sour
 _ASK_LIST_KEYS = ("citations", "passages", "hits", "results", "chunks", "sources")
 
 
-class LegalPassage(ContractModel):
-    """Single statutory clause passage returned by a legal backend."""
-
-    doc_id: NonEmptyStr
-    ref: NonEmptyStr
-    dieu: NonEmptyStr
-    khoan: str = ""
-    so_hieu: str = ""
-    quote: NonEmptyStr
-
-
 @runtime_checkable
 class LegalBackend(Protocol):
     """Async backend interface for retrieving grounded legal passages."""
@@ -274,7 +263,8 @@ def _pick_str(item: dict[str, Any], meta: dict[str, Any], *keys: str) -> str:
 def _parse_passage_item(item: Any) -> LegalPassage | None:
     if not isinstance(item, dict):
         return None
-    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    raw_meta = item.get("metadata")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
 
     item_corpus = item.get("corpus") or meta.get("corpus")
     if isinstance(item_corpus, str) and item_corpus.strip():

@@ -28,6 +28,9 @@ jobs:
       - name: Lint
         run: uv run --python 3.12 ruff check .
 
+      - name: Type check (pyright basic)
+        run: uv run --python 3.12 pyright
+
       - name: Test
         run: uv run --python 3.12 pytest -q
 

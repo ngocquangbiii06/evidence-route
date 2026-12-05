@@ -80,7 +80,7 @@ def _resolve_run_id(run_id: str | None, default_run_id: str) -> str:
 
 def verify_and_build_receipt_result(
     receipt_id: str,
-    receipt_payload: dict[str, Any],
+    receipt_payload: Any,
     *,
     ocr_text: str | None = None,
     run_id: str,

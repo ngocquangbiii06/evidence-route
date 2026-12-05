@@ -469,32 +469,21 @@ def _extract_bi_coverage_end(bi_result: ToolResult) -> tuple[str | None, str | N
 
 
 def _extract_bi_revenue(bi_result: ToolResult) -> tuple[Decimal | None, list[EvidenceItem]]:
-    aggregate_items = [
-        ev
-        for ev in bi_result.evidence
-        if ev.tool == "aggregate_metric" and isinstance(ev.value, Decimal)
-    ]
-    if aggregate_items:
-        return aggregate_items[0].value, [aggregate_items[0]]
+    for ev in bi_result.evidence:
+        if ev.tool == "aggregate_metric" and isinstance(ev.value, Decimal):
+            return ev.value, [ev]
 
-    vnd_items = [
-        ev
-        for ev in bi_result.evidence
-        if isinstance(ev.value, Decimal) and (ev.unit or "").upper() == "VND"
-    ]
-    if vnd_items:
-        return vnd_items[0].value, [vnd_items[0]]
+    for ev in bi_result.evidence:
+        if isinstance(ev.value, Decimal) and (ev.unit or "").upper() == "VND":
+            return ev.value, [ev]
 
-    decimal_items = [
-        ev
-        for ev in bi_result.evidence
-        if isinstance(ev.value, Decimal) and ev.tool != "describe_dataset"
-    ]
-    if decimal_items:
-        return decimal_items[0].value, [decimal_items[0]]
+    for ev in bi_result.evidence:
+        if isinstance(ev.value, Decimal) and ev.tool != "describe_dataset":
+            return ev.value, [ev]
 
     data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    inner = data.get("data") if isinstance(data.get("data"), dict) else data
+    raw_inner = data.get("data")
+    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else data
     val, invalid = _parse_optional_decimal(inner.get("amount_minor"))
     if not invalid and val is not None:
         return val, list(bi_result.evidence)
@@ -1434,15 +1423,18 @@ def _build_bi_fact_claims(bi_result: ToolResult) -> list[Claim]:
 
     tool = bi_result.evidence[0].tool
     data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    scope = data.get("scope") if isinstance(data.get("scope"), dict) else {}
-    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+    raw_scope = data.get("scope")
+    scope: dict[str, Any] = raw_scope if isinstance(raw_scope, dict) else {}
+    raw_inner = data.get("data")
+    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
     metric_id = str(scope.get("metric_id") or "Revenue")
 
     if tool == "describe_dataset":
         ev = bi_result.evidence[0]
         contract_id = str(data.get("contract_id") or ev.source_ref)
         row_count = data.get("row_count", ev.value)
-        cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+        raw_cov = data.get("coverage")
+        cov: dict[str, Any] = raw_cov if isinstance(raw_cov, dict) else {}
         cov_start = cov.get("start")
         cov_end = cov.get("end")
         if cov_start and cov_end:

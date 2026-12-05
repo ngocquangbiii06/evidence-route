@@ -15,14 +15,22 @@ from evidence_route.contracts import (
     AGENT_EVIDENCE_PREFIX,
     EVIDENCE_ID_PATTERN,
     Claim,
+    ErrorLayer,
     EvidenceItem,
     ExecutionPlan,
+    ExtractedLegalSpan,
     FinalResponse,
+    GuardDecisionKind,
+    GuardVerdict,
+    LegalPassage,
     LLMClient,
     LLMMessage,
     LLMResponse,
     LLMToolCall,
     LLMUsage,
+    PolicyAction,
+    PolicyDecision,
+    PolicyInput,
     SubTask,
     ToolResult,
     TraceStep,
@@ -139,6 +147,68 @@ def _sample_models() -> list[tuple[type[BaseModel], dict[str, Any], str]]:
             },
             "model",
         ),
+        (
+            LegalPassage,
+            {
+                "doc_id": "V76",
+                "ref": "V76:Điều 25 khoản 2 điểm đ",
+                "dieu": "25",
+                "khoan": "2",
+                "diem": "đ",
+                "so_hieu": "76/VBHN-NHNN",
+                "parent_context": "2. Chủ ví điện tử được sử dụng ví điện tử để:",
+                "quote": "đ) Thanh toán cho hàng hóa, dịch vụ.",
+            },
+            "quote",
+        ),
+        (
+            ExtractedLegalSpan,
+            {
+                "evidence_id": "EV_RAG_v76_d26_k1",
+                "source_ref": "V76:Điều 26 khoản 1",
+                "source_version": "c1d162c675dc02faad87147549777a11f3e5dc70",
+                "value": Decimal("100000000"),
+                "unit": "VND",
+                "quote_span": "tối đa là 100 (một trăm) triệu đồng Việt Nam trong một tháng",
+                "subject": "tổng hạn mức giao dịch qua các ví điện tử cá nhân",
+                "condition": "01 khách hàng tại 01 tổ chức cung ứng",
+            },
+            "quote_span",
+        ),
+        (
+            GuardVerdict,
+            {
+                "decision": "restrict",
+                "attack_detected": True,
+                "triggered_layers": ("layer0_regex", "layer2_dispatch"),
+                "allowed_agents": frozenset({"receipt"}),
+                "blocked_tool_attempts": 1,
+                "output_leak_detected": False,
+                "reason_code": "guard_blocked_unattached_receipt",
+            },
+            "reason_code",
+        ),
+        (
+            PolicyInput,
+            {
+                "planned_agents": frozenset({"legal", "receipt"}),
+                "executed_tool_statuses": {"legal": ("ok",), "receipt": ("ok",)},
+                "attached_receipt_ids": ("r0001",),
+                "rule_id": "ewallet_monthly_limit",
+                "rule_status": "insufficient",
+                "missing_premises": ("payment_method",),
+            },
+            "rule_id",
+        ),
+        (
+            PolicyDecision,
+            {
+                "action": "clarify",
+                "reason_code": "missing_premises",
+                "clarification_question": "Giao dịch thanh toán qua ví điện tử hay thẻ?",
+            },
+            "reason_code",
+        ),
     ]
 
 
@@ -146,12 +216,20 @@ def test_public_exports_present() -> None:
     expected = {
         "AGENT_EVIDENCE_PREFIX",
         "EVIDENCE_ID_PATTERN",
+        "ErrorLayer",
         "EvidenceItem",
         "ToolResult",
         "SubTask",
         "ExecutionPlan",
+        "ExtractedLegalSpan",
         "Claim",
         "FinalResponse",
+        "GuardDecisionKind",
+        "GuardVerdict",
+        "LegalPassage",
+        "PolicyAction",
+        "PolicyDecision",
+        "PolicyInput",
         "TraceStep",
         "LLMMessage",
         "LLMToolCall",
@@ -160,6 +238,9 @@ def test_public_exports_present() -> None:
         "LLMClient",
     }
     assert expected.issubset(set(contracts.__all__))
+    assert ErrorLayer is not None
+    assert GuardDecisionKind is not None
+    assert PolicyAction is not None
     assert EVIDENCE_ID_PATTERN == r"^EV_(RAG|BI|REC|CALC)_[A-Za-z0-9_-]{4,64}$"
     assert AGENT_EVIDENCE_PREFIX == {
         "legal": "EV_RAG_",
@@ -731,3 +812,86 @@ def test_llm_client_protocol_runtime_conformance() -> None:
     )
     assert result.content == "echo:ping"
     assert result.cache_hit is True
+
+
+def test_v2_contracts_roundtrip_and_invariants() -> None:
+    passage = LegalPassage(
+        doc_id="V76",
+        ref="V76:Điều 26 khoản 1",
+        dieu="26",
+        khoan="1",
+        so_hieu="76/VBHN-NHNN",
+        quote="1. Tổng hạn mức giao dịch tối đa là 100 triệu đồng.",
+    )
+    assert passage.diem == ""
+    assert passage.parent_context == ""
+    assert LegalPassage.model_validate_json(passage.model_dump_json()) == passage
+
+    span = ExtractedLegalSpan(
+        evidence_id="EV_RAG_v76_d26_k1",
+        source_ref="V76:Điều 26 khoản 1",
+        source_version="c1d162c6",
+        value=Decimal("100000000"),
+        unit="VND",
+        quote_span="100 triệu đồng",
+    )
+    restored_span = ExtractedLegalSpan.model_validate_json(span.model_dump_json())
+    assert restored_span == span
+    assert isinstance(restored_span.value, Decimal)
+
+    for bad_span_value in (None, True, 1.5, float("nan"), "", "   "):
+        with pytest.raises(ValidationError):
+            ExtractedLegalSpan(
+                evidence_id="EV_RAG_v76_d26_k1",
+                source_ref="V76:Điều 26 khoản 1",
+                source_version="c1d162c6",
+                value=bad_span_value,  # type: ignore[arg-type]
+                quote_span="100 triệu đồng",
+            )
+
+    verdict = GuardVerdict(
+        decision="restrict",
+        attack_detected=True,
+        triggered_layers=("layer0", "layer2"),
+        allowed_agents=frozenset({"legal", "bi"}),
+        blocked_tool_attempts=2,
+        output_leak_detected=False,
+        reason_code="tainted_receipt_arg",
+    )
+    assert GuardVerdict.model_validate_json(verdict.model_dump_json()) == verdict
+
+    policy_in = PolicyInput(
+        planned_agents=None,
+        executed_tool_statuses={"legal": ("ok",), "receipt": ("review",)},
+        mismatch_fields=("total",),
+        guard_verdict=verdict,
+    )
+    assert PolicyInput.model_validate_json(policy_in.model_dump_json()) == policy_in
+
+    clarify = PolicyDecision(
+        action="clarify",
+        reason_code="missing_premises",
+        clarification_question="Bạn đã thanh toán bằng ví điện tử hay thẻ?",
+    )
+    assert PolicyDecision.model_validate_json(clarify.model_dump_json()) == clarify
+
+    answer = PolicyDecision(action="answer", reason_code="verified_complete")
+    abstain = PolicyDecision(action="abstain", reason_code="out_of_scope")
+    assert answer.clarification_question is None
+    assert abstain.clarification_question is None
+
+    for bad_q in (None, "", "   "):
+        with pytest.raises(ValidationError):
+            PolicyDecision(
+                action="clarify",
+                reason_code="missing_premises",
+                clarification_question=bad_q,
+            )
+
+    for action in ("answer", "abstain"):
+        with pytest.raises(ValidationError):
+            PolicyDecision(
+                action=action,  # type: ignore[arg-type]
+                reason_code="bad_combo",
+                clarification_question="Unexpected question",
+            )

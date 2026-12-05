@@ -666,7 +666,7 @@ async def run_evaluation(
 
     resolved_split = _resolve_dataset_split(cases)
     metrics = compute_benchmark_metrics(
-        records_by_variant,
+        {str(variant): records for variant, records in records_by_variant.items()},
         dataset_name=dataset_path.name,
         split=resolved_split,
         mode=effective_config.mode,

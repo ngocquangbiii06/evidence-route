@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import time
@@ -340,14 +341,15 @@ def _extract_bi_scope_meta(
 ) -> tuple[str, str | None, str | None, dict[str, Any]]:
     resolved_tool = tool or (res.evidence[0].tool if res.evidence else "")
     data = res.data if isinstance(res.data, dict) else {}
-    scope = data.get("scope") if isinstance(data.get("scope"), dict) else {}
-    period = scope.get("period") if isinstance(scope.get("period"), dict) else {}
+    raw_scope = data.get("scope")
+    scope: dict[str, Any] = raw_scope if isinstance(raw_scope, dict) else {}
+    raw_period = scope.get("period")
+    period: dict[str, Any] = raw_period if isinstance(raw_period, dict) else {}
 
     start = period.get("start") or scope.get("start") or args.get("start")
     end = period.get("end") or scope.get("end") or args.get("end")
-    filters = (
-        scope.get("filters") if isinstance(scope.get("filters"), dict) else args.get("filters")
-    )
+    raw_filters = scope.get("filters")
+    filters = raw_filters if isinstance(raw_filters, dict) else args.get("filters")
     return (
         resolved_tool,
         start if isinstance(start, str) else None,
@@ -527,7 +529,9 @@ def evaluate_rules_and_verify(
                 claims=[],
                 evidence_pool=_collect_evidence_pool([review_outcome]),
                 tool_results=all_tool_results,
-                proposed_status=review_outcome.status,
+                proposed_status=(
+                    "answered" if review_outcome.status == "ok" else review_outcome.status
+                ),
                 reason_code=review_outcome.reason_code,
                 clarification_question=review_outcome.clarification_question,
             )
@@ -739,9 +743,8 @@ class OrchestratorEngine:
                 return list(route_res.agents), route_res.usage
             return route_by_keywords(query, attached_receipt_ids=attached_receipt_ids), None
 
-        out = self._router(query, attached_receipt_ids)
-        if hasattr(out, "__await__"):
-            out = await out
+        raw_out = self._router(query, attached_receipt_ids)
+        out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, RouterResult):
             return list(out.agents), out.usage
         return list(out), None
@@ -760,9 +763,8 @@ class OrchestratorEngine:
             )
             return decomp.plan, decomp.premises, decomp.usage
 
-        out = self._decomposer(query, agents, attached_receipt_ids)
-        if hasattr(out, "__await__"):
-            out = await out
+        raw_out = self._decomposer(query, agents, attached_receipt_ids)
+        out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, DecompositionResult):
             return out.plan, out.premises, out.usage
         return out, extract_premises(query), None

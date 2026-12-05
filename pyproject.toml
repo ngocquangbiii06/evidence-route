@@ -26,6 +26,7 @@ dev = [
   "pytest>=8.3,<10",
   "anyio>=4.6,<5",
   "ruff>=0.11,<1",
+  "pyright>=1.1.390,<2",
 ]
 
 [tool.uv.sources]
@@ -46,3 +47,10 @@ select = ["E", "F", "I", "B", "UP"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-q"
+
+[tool.pyright]
+include = ["src", "eval", "scripts"]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+reportMissingTypeStubs = "none"
+reportMissingImports = "error"

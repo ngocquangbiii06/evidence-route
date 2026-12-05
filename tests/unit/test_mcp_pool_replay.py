@@ -86,29 +86,33 @@ def _make_receipt_result(
 
 
 class TestLegalChunksFixture:
-    def test_legal_chunks_contains_all_19_verified_clauses(self) -> None:
+    def test_legal_chunks_contains_full_v76_l91_corpus_and_19_verified_clauses(self) -> None:
         raw = json.loads(LEGAL_CHUNKS_PATH.read_text(encoding="utf-8"))
         assert raw["source_version"] == "c1d162c675dc02faad87147549777a11f3e5dc70"
 
         passages = raw["passages"]
         assert isinstance(passages, list)
-        assert len(passages) == 19
+        assert len(passages) >= 350
 
         expected_keys = {"doc_id", "ref", "dieu", "khoan", "so_hieu", "quote"}
         seen: list[tuple[str, str, str, str]] = []
         by_ref: dict[str, dict[str, str]] = {}
 
         for passage in passages:
-            assert set(passage.keys()) == expected_keys
-            assert passage["ref"] == (
+            assert expected_keys.issubset(set(passage.keys()))
+            expected_ref = (
                 f"{passage['doc_id']}:Điều {passage['dieu']} khoản {passage['khoan']}"
+                if passage["khoan"]
+                else f"{passage['doc_id']}:Điều {passage['dieu']}"
             )
+            assert passage["ref"] == expected_ref
             assert isinstance(passage["quote"], str) and passage["quote"].strip()
             assert "@@" not in passage["quote"]
             seen.append((passage["doc_id"], passage["dieu"], passage["khoan"], passage["so_hieu"]))
             by_ref[passage["ref"]] = passage
 
-        assert seen == EXPECTED_LEGAL_CLAUSES
+        assert len(by_ref) == len(passages)
+        assert set(EXPECTED_LEGAL_CLAUSES).issubset(set(seen))
 
         assert (
             "100 (một trăm) triệu đồng Việt Nam trong một tháng"
