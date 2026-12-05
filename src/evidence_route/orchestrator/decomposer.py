@@ -287,8 +287,19 @@ _DECOMPOSER_SYSTEM_PROMPT = (
     "- legal: tool='legal_lookup', args={'query': <pure statutory rule query 3..300 chars, NO "
     "receipt IDs, NO personal pronouns>, 'top_k': 3}. Split multi-topic questions into up to 3 "
     "focused queries.\n"
-    "- bi: allowed tools describe_dataset, aggregate_metric, compare_periods, breakdown_change "
-    "with metric_id='Revenue' and half-open ISO [start, end) dates.\n"
+    "- bi: use exactly these args, no other keys. Dates are ISO 'YYYY-MM-DD', half-open "
+    "[start, end).\n"
+    "  describe_dataset: args={}.\n"
+    "  aggregate_metric: args={'metric_id': 'Revenue', 'start': ..., 'end': ..., "
+    "'filters': {...}}.\n"
+    "  compare_periods: args={'metric_id': 'Revenue', 'previous_start': ..., "
+    "'previous_end': ..., 'current_start': ..., 'current_end': ..., 'filters': {...}}.\n"
+    "  breakdown_change: compare_periods args plus 'dimension': 'Region'|'Channel'|'Product'.\n"
+    "  'filters' is optional and maps a dimension to a list of values: Region: North, "
+    "Central, South; Channel: EWallet, BankTransfer, Card; Product: Enterprise, "
+    "Subscription, POS. Example: {'Channel': ['EWallet']}.\n"
+    "- Plan a subtask for every fact the query asks for; a requested figure needs its own "
+    "aggregate_metric, compare_periods or breakdown_change subtask.\n"
     "- rule_id: one of 'ewallet_monthly_limit', 'dpl_cross_border_penalty_cap', "
     "'receipt_to_segment_revenue_ratio', or null."
 )
@@ -1161,6 +1172,90 @@ def _parse_plan_draft(response: LLMResponse) -> ExecutionPlan | None:
     return None
 
 
+_BI_ARG_KEYS: dict[str, frozenset[str]] = {
+    "aggregate_metric": frozenset({"metric_id", "start", "end", "filters"}),
+    "compare_periods": frozenset(
+        {"metric_id", "previous_start", "previous_end", "current_start", "current_end", "filters"}
+    ),
+    "breakdown_change": frozenset(
+        {
+            "metric_id",
+            "dimension",
+            "previous_start",
+            "previous_end",
+            "current_start",
+            "current_end",
+            "filters",
+        }
+    ),
+}
+
+
+def _canonical_bi_filter(dim_key: Any, raw_vals: Any) -> tuple[BIDimension, list[str]] | None:
+    dim = _VALID_BI_DIMENSIONS.get(str(dim_key).strip().lower())
+    if dim is None:
+        return None
+    values = raw_vals if isinstance(raw_vals, list) else [raw_vals]
+    canonical: list[str] = []
+    for value in values:
+        mapped = (
+            _VALID_BI_VALUES[dim].get(value.strip().lower()) if isinstance(value, str) else None
+        )
+        if mapped is None:
+            return None
+        if mapped not in canonical:
+            canonical.append(mapped)
+    return (dim, canonical) if canonical else None
+
+
+def _canonicalize_bi_args(tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
+    """Map LLM spellings onto the BI tool contract; None when any key cannot be mapped.
+
+    A filter written outside ``filters`` or with lowercase keys / scalar values is kept as a
+    filter, never dropped, so a plan cannot silently widen the segment it computes over.
+    """
+    if tool == "describe_dataset":
+        return {}
+    allowed = _BI_ARG_KEYS.get(tool)
+    if allowed is None:
+        return None
+    out: dict[str, Any] = {}
+    filters: dict[str, list[str]] = {}
+
+    def add_filter(dim_key: Any, raw_vals: Any) -> bool:
+        parsed = _canonical_bi_filter(dim_key, raw_vals)
+        if parsed is None:
+            return False
+        dim, values = parsed
+        merged = filters.setdefault(dim, [])
+        merged.extend(v for v in values if v not in merged)
+        return True
+
+    for key, value in args.items():
+        name = key[: -len("_date")] if key.endswith("_date") and key[:-5] in allowed else key
+        if name == "filters":
+            if value is None:
+                continue
+            if not isinstance(value, dict):
+                return None
+            if not all(add_filter(fk, fv) for fk, fv in value.items()):
+                return None
+        elif name == "metric_id" and isinstance(value, str) and value.strip().lower() == "revenue":
+            out[name] = "Revenue"
+        elif name == "dimension" and isinstance(value, str):
+            out[name] = _VALID_BI_DIMENSIONS.get(value.strip().lower(), value)
+        elif name in allowed:
+            out[name] = value
+        elif str(key).strip().lower() in _VALID_BI_DIMENSIONS:
+            if not add_filter(key, value):
+                return None
+        else:
+            return None
+    if filters:
+        out["filters"] = filters
+    return out
+
+
 def _is_valid_bi_args(tool: str, args: dict[str, Any]) -> bool:
     if tool == "describe_dataset":
         return True
@@ -1208,6 +1303,7 @@ def _sanitize_llm_plan(
     allowed_agents = set(agents)
     attached_valid = set(_valid_attached_receipt_ids(attached_receipt_ids))
     sanitized_tasks: list[SubTask] = []
+    rejected_agents: set[str] = set()
     legal_count = 0
 
     for task in draft.subtasks:
@@ -1252,24 +1348,31 @@ def _sanitize_llm_plan(
                 )
             )
         elif task.agent == "bi":
-            if task.tool not in _BI_ALLOWED_TOOLS:
-                continue
-            if not _is_valid_bi_args(task.tool, task.args):
+            canonical = (
+                _canonicalize_bi_args(task.tool, task.args)
+                if task.tool in _BI_ALLOWED_TOOLS
+                else None
+            )
+            if canonical is None or not _is_valid_bi_args(task.tool, canonical):
+                rejected_agents.add("bi")
                 continue
             sanitized_tasks.append(
                 SubTask(
                     subtask_id=task.subtask_id,
                     agent="bi",
                     tool=task.tool,
-                    args=dict(task.args),
+                    args=canonical,
                 )
             )
 
-    # Ensure every authorized agent that requires subtasks has coverage.
+    # Ensure every authorized agent has coverage; an agent whose LLM subtask was rejected
+    # also gets the deterministic subtasks it does not already have.
     present_agents = {t.agent for t in sanitized_tasks}
     seen_ids = {t.subtask_id for t in sanitized_tasks}
     for fb_task in fallback.subtasks:
-        if fb_task.agent in present_agents:
+        if fb_task.agent in present_agents and fb_task.agent not in rejected_agents:
+            continue
+        if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
             continue
         subtask_id = fb_task.subtask_id
         suffix = 1

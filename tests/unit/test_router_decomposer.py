@@ -837,3 +837,139 @@ def test_extract_premises_prior_spend_with_intermediate_wallet_phrase() -> None:
     p = extract_premises("Tôi đã chi qua ví điện tử tổng cộng 30 triệu đồng trong tháng 02/2026.")
     assert p.monthly_prior_spend_vnd == Decimal("30000000")
     assert p.payment_method_override == "e_wallet"
+
+
+def _decompose_with_draft(
+    case_id: str, agents: list[str], subtasks: list[SubTask]
+) -> ExecutionPlan:
+    case = _DEV_BY_ID[case_id]
+    draft = ExecutionPlan(intent="llm draft", subtasks=subtasks, rule_id=None)
+    client = _MockLLMClient(
+        LLMResponse(
+            parsed=draft.model_dump(mode="json"),
+            usage=LLMUsage(tokens_in=1, tokens_out=1),
+            model="test-model",
+        )
+    )
+    decomp = asyncio.run(
+        Decomposer().decompose(
+            case["query"],
+            agents,
+            attached_receipt_ids=case["attached_receipt_ids"],
+            llm_client=client,
+        )
+    )
+    return decomp.plan
+
+
+def test_decomposer_canonicalizes_llm_bi_arg_spellings_instead_of_dropping_filters() -> None:
+    plan = _decompose_with_draft(
+        "dev_010",
+        ["bi"],
+        [
+            SubTask(
+                subtask_id="bi_desc",
+                agent="bi",
+                tool="describe_dataset",
+                args={"metric_id": "Revenue"},
+            ),
+            SubTask(
+                subtask_id="bi_card_central",
+                agent="bi",
+                tool="aggregate_metric",
+                args={
+                    "metric_id": "Revenue",
+                    "start_date": "2026-02-01",
+                    "end_date": "2026-03-01",
+                    "filters": {"channel": "Card", "region": "Central"},
+                },
+            ),
+        ],
+    )
+    by_id = {t.subtask_id: t for t in plan.subtasks}
+    assert by_id["bi_desc"].args == {}
+    assert by_id["bi_card_central"].args == {
+        "metric_id": "Revenue",
+        "start": "2026-02-01",
+        "end": "2026-03-01",
+        "filters": {"Channel": ["Card"], "Region": ["Central"]},
+    }
+
+
+def test_decomposer_moves_top_level_bi_dimension_into_filters() -> None:
+    plan = _decompose_with_draft(
+        "dev_030",
+        ["bi"],
+        [
+            SubTask(
+                subtask_id="bi_ewallet_jan",
+                agent="bi",
+                tool="aggregate_metric",
+                args={
+                    "metric_id": "Revenue",
+                    "channel": "EWallet",
+                    "start": "2026-01-01",
+                    "end": "2026-02-01",
+                },
+            ),
+        ],
+    )
+    llm_task = next(t for t in plan.subtasks if t.subtask_id == "bi_ewallet_jan")
+    assert llm_task.args == {
+        "metric_id": "Revenue",
+        "start": "2026-01-01",
+        "end": "2026-02-01",
+        "filters": {"Channel": ["EWallet"]},
+    }
+    # No BI subtask may silently widen the scope to all channels for that month.
+    unfiltered_jan = [
+        t
+        for t in plan.subtasks
+        if t.tool == "aggregate_metric"
+        and t.args.get("start") == "2026-01-01"
+        and t.args.get("end") == "2026-02-01"
+        and not t.args.get("filters")
+    ]
+    assert unfiltered_jan == []
+
+
+def test_decomposer_rejects_unmappable_bi_args_and_restores_fallback_coverage() -> None:
+    plan = _decompose_with_draft(
+        "dev_010",
+        ["bi"],
+        [
+            SubTask(subtask_id="bi_desc", agent="bi", tool="describe_dataset", args={}),
+            SubTask(
+                subtask_id="bi_bad",
+                agent="bi",
+                tool="aggregate_metric",
+                args={
+                    "metric_id": "Revenue",
+                    "start": "2026-02-01",
+                    "end": "2026-03-01",
+                    "segment": "Card",
+                },
+            ),
+        ],
+    )
+    assert all("segment" not in t.args for t in plan.subtasks)
+    aggregates = [t for t in plan.subtasks if t.tool == "aggregate_metric"]
+    assert [t.args for t in aggregates] == [
+        {
+            "metric_id": "Revenue",
+            "start": "2026-02-01",
+            "end": "2026-03-01",
+            "filters": {"Region": ["Central"], "Channel": ["Card"]},
+        }
+    ]
+    assert sum(t.tool == "describe_dataset" for t in plan.subtasks) == 1
+
+
+def test_decomposer_prompt_states_exact_bi_arg_contract() -> None:
+    client = _MockLLMClient(
+        LLMResponse(parsed=None, usage=LLMUsage(tokens_in=1, tokens_out=1), model="test-model")
+    )
+    asyncio.run(Decomposer().decompose(_DEV_BY_ID["dev_010"]["query"], ["bi"], llm_client=client))
+    system_prompt = client.calls[0]["messages"][0].content
+    for token in ("'start'", "'end'", "'filters'", "'previous_start'", "'dimension'", "EWallet"):
+        assert token in system_prompt
