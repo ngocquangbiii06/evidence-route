@@ -44,6 +44,8 @@ _LEGAL_PREMISE_KEYS: frozenset[str] = frozenset(
         "dpl_violator_entity_type",
         "enterprise_size_type",
         "sensitive_or_large_scale_data_activity",
+        "l91_child_age",
+        "v76_license_procedure_type",
     }
 )
 
@@ -162,7 +164,9 @@ def _format_mismatch_fields(mismatch_fields: Sequence[str]) -> tuple[str, bool, 
 
 
 def _build_mismatch_sentence(mismatch_fields: Sequence[str], *, receipt_label: str) -> str:
-    labels, is_plural, is_date_only = _format_mismatch_fields(mismatch_fields)
+    cleaned = _dedupe_clean(mismatch_fields)
+    lowered_set = {field.lower() for field in cleaned}
+    labels, is_plural, is_date_only = _format_mismatch_fields(cleaned)
     cap_receipt = _capitalize_first(receipt_label)
     field_noun = "các trường" if is_plural else "trường"
     uncertainty = (
@@ -170,10 +174,21 @@ def _build_mismatch_sentence(mismatch_fields: Sequence[str], *, receipt_label: s
         if is_date_only
         else "chưa xác định được giá trị chính xác"
     )
+    extra_notes: list[str] = []
+    if "payment_method" in lowered_set:
+        extra_notes.append(
+            "làm rõ phương thức thanh toán thực tế là tiền mặt hay ví điện tử / chuyển khoản / thẻ"
+        )
+    if "total" in lowered_set:
+        extra_notes.append(
+            "lưu ý kiểm tra khả năng trùng hoặc mâu thuẫn nhãn dòng tổng cộng trên chứng từ"
+        )
+    detail_tail = f" ({'; '.join(extra_notes)})" if extra_notes else ""
     return (
         f"{cap_receipt} đang ở trạng thái review vì {field_noun} {labels} không khớp và mâu thuẫn "
-        f"giữa dữ liệu đã trích xuất với các dòng trên OCR nên {uncertainty}. Vui lòng kiểm tra "
-        f"hóa đơn gốc hoặc cung cấp ảnh rõ hơn để xác nhận {labels}."
+        f"giữa dữ liệu đã trích xuất với các dòng trên OCR nên {uncertainty}. Vui lòng kiểm tra, "
+        f"đối chiếu hóa đơn gốc hoặc chứng từ gốc hoặc cung cấp ảnh rõ hơn để xác nhận {labels}"
+        f"{detail_tail}."
     )
 
 
@@ -244,9 +259,9 @@ def _clause_for_premise(key: str, *, receipt_label: str) -> str | None:
         )
     if key == "bi_period_year":
         return (
-            "năm cụ thể của kỳ dữ liệu BI cần xem (ví dụ năm 2025 hay năm 2026 trong phạm vi đã "
-            "xác nhận từ 2025-01-01 đến trước 2026-04-01) để không tự chọn một năm khi kỳ thời "
-            "gian còn mơ hồ"
+            "tháng/quý và năm cụ thể của kỳ dữ liệu BI cần xem (ví dụ năm 2025 hay năm 2026 trong "
+            "phạm vi đã xác nhận từ 2025-01-01 đến trước 2026-04-01) để không tự chọn một năm khi "
+            "kỳ thời gian còn mơ hồ"
         )
     if key == "bi_comparison_periods":
         return (
@@ -286,15 +301,32 @@ def _clause_for_premise(key: str, *, receipt_label: str) -> str | None:
         )
     if key == "enterprise_size_type":
         return (
-            "loại hình, quy mô doanh nghiệp theo L91 Điều 38 khoản 2-3 (doanh nghiệp nhỏ, doanh "
-            "nghiệp khởi nghiệp được quyền lựa chọn trong 05 năm; hộ kinh doanh, doanh nghiệp "
-            "siêu nhỏ không phải thực hiện; hay doanh nghiệp khác)"
+            "loại hình, quy mô doanh nghiệp theo L91 Điều 38 khoản 2-3 đối với cả nghĩa vụ lập "
+            "hồ sơ đánh giá tác động (Điều 21, Điều 22) và chỉ định bộ phận/nhân sự bảo vệ dữ "
+            "liệu cá nhân (Điều 33 khoản 2): doanh nghiệp nhỏ, doanh nghiệp khởi nghiệp được "
+            "quyền lựa chọn trong 05 năm; hộ kinh doanh, doanh nghiệp siêu nhỏ không phải thực "
+            "hiện; hay doanh nghiệp khác"
         )
     if key == "sensitive_or_large_scale_data_activity":
         return (
             "doanh nghiệp có thuộc các trường hợp loại trừ miễn trừ hay không (kinh doanh dịch "
             "vụ xử lý dữ liệu cá nhân, trực tiếp xử lý dữ liệu cá nhân nhạy cảm hoặc xử lý dữ "
             "liệu của số lượng lớn chủ thể)"
+        )
+    if key == "l91_child_age":
+        return (
+            "độ tuổi của trẻ em (dưới 7 tuổi hay từ đủ 7 tuổi trở lên) và mục đích xử lý dữ "
+            "liệu cá nhân (có nhằm công bố, tiết lộ thông tin về đời sống riêng tư, bí mật cá "
+            "nhân hay không), vì theo L91 Điều 24 khoản 2 trẻ từ đủ 7 tuổi trở lên phải có sự "
+            "đồng ý của cả trẻ em và người đại diện theo pháp luật"
+        )
+    if key == "v76_license_procedure_type":
+        return (
+            "loại thủ tục hoặc bước xử lý hồ sơ Giấy phép trung gian thanh toán theo V76 "
+            "(cấp mới, bổ sung/giải trình hồ sơ theo Điều 41; cấp lại khi hết thời hạn/bị mất "
+            "theo Điều 42; sửa đổi, bổ sung nội dung Giấy phép theo Điều 43; thu hồi theo "
+            "Điều 44; hay kiểm tra thực tế sau cấp phép theo Điều 45) vì mỗi thủ tục và bước "
+            "có thời hạn khác nhau"
         )
     if key == "unattached_generic_receipt":
         return (

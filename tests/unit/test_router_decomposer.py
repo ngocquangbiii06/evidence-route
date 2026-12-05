@@ -1353,3 +1353,260 @@ def test_decomposer_v2_missing_premise_keys_certify_and_bilingual_premises() -> 
     assert p071.is_merchant_exempt is False
     assert p071.monthly_prior_spend_vnd == Decimal("10000000")
     assert p071.payment_method_override == "e_wallet"
+
+
+def test_w2_synced_v76_l91_routing_r0017_no_false_legal_and_vat_receipt_bypass() -> None:
+    router = LLMRouter()
+    decomp = Decomposer()
+
+    # Implicit-source V76 & L91 vocabulary in Vietnamese, unaccented, and code-switched English.
+    for legal_q in (
+        "Bù trừ điện tử và chuyển mạch tài chính có cần ký quỹ với thành viên quyết toán không?",
+        "Nền tảng mạng xã hội đặt cookies có phải có lựa chọn không theo dõi không?",
+        "Xử lý dữ liệu cá nhân trong trí tuệ nhân tạo, chuỗi khối và vũ trụ ảo có yêu cầu gì?",
+        (
+            "Khi người lao động rút lại sự đồng ý hoặc im lặng không phản hồi "
+            "thì bên kiểm soát làm gì?"
+        ),
+        "Thu tuc cap lai, sua doi va thu hoi giay phep trung gian thanh toan tai NHNN.",
+        "Can cuoc cong dan (CCCD) va sinh trac hoc khi mo vi dien tu theo 13/2023 va Dieu 29.",
+    ):
+        assert route_by_keywords(legal_q) == ["legal"], legal_q
+        assert asyncio.run(router.route(legal_q)).agents == ["legal"], legal_q
+
+    # r0017 hospital fee receipt-only extraction MUST NOT falsely trigger legal.
+    for q_r17 in (
+        "What is the total and payment method on receipt r0017 for hospital fee?",
+        "Hóa đơn r0017 thu viện phí tổng tiền bao nhiêu và thanh toán bằng gì?",
+    ):
+        assert route_by_keywords(q_r17, attached_receipt_ids=["r0017"]) == ["receipt"]
+        assert asyncio.run(router.route(q_r17, attached_receipt_ids=["r0017"])).agents == [
+            "receipt"
+        ]
+
+    # Broadened unattached generic receipt phrasing (including VAT receipt-field lookup)
+    # routes to ["receipt"] -> clarify (NOT OOS []), while explicit tax-law OOS stays [].
+    for gen_q in (
+        "VAT và tổng tiền trên hóa đơn đính kèm là bao nhiêu?",
+        "Biên lai vừa gửi có tổng cộng bao nhiêu tiền?",
+        "Chứng từ này ghi mã số thuế và VAT bao nhiêu?",
+        "Please read the VAT and total on the attached invoice.",
+        "What is the total on this receipt?",
+    ):
+        assert route_by_keywords(gen_q, attached_receipt_ids=[]) == ["receipt"], gen_q
+        rr = asyncio.run(router.route(gen_q, attached_receipt_ids=[]))
+        assert rr.agents == ["receipt"], gen_q
+        dr = asyncio.run(decomp.decompose(gen_q, rr.agents, attached_receipt_ids=[]))
+        assert dr.plan.subtasks == []
+        assert dr.premises.mentions_unattached_receipt is True
+        assert "unattached_generic_receipt" in dr.premises.missing_premise_keys
+
+    # Explicit tax-law OOS remains [] even when "hóa đơn" is mentioned.
+    for tax_oos in (
+        "Hóa đơn tiền điện sản xuất hiện nay áp thuế suất GTGT 8% hay 10%?",
+        "Hóa đơn đính kèm này có được khấu trừ thuế GTGT và tính chi phí được trừ TNDN không?",
+        "Quyết toán thuế TNDN năm 2025 áp dụng thuế suất bao nhiêu %?",
+    ):
+        assert route_by_keywords(tax_oos, attached_receipt_ids=[]) == [], tax_oos
+        assert asyncio.run(router.route(tax_oos, attached_receipt_ids=[])).agents == [], tax_oos
+
+
+def test_w2_period_parsing_multi_period_bi_and_combined_compare_aggregate() -> None:
+    decomp = Decomposer()
+
+    # [start, end), T01/2026, YYYY-MM, bare MM/YYYY (with DD/MM/YYYY masked), English months,
+    # Roman quarters, shared-year quarter shorthand, half-years, and whole-dataset period.
+    period_cases: list[tuple[str, list[tuple[str, str]]]] = [
+        (
+            "Doanh thu trong khoảng [2025-07-01, 2025-10-01) là bao nhiêu?",
+            [("2025-07-01", "2025-10-01")],
+        ),
+        (
+            "Doanh thu giai đoạn 2026-01-01..2026-03-01 là bao nhiêu?",
+            [("2026-01-01", "2026-03-01")],
+        ),
+        (
+            "Doanh thu tháng 2, 2026 và T01/2026 là bao nhiêu?",
+            [("2026-02-01", "2026-03-01"), ("2026-01-01", "2026-02-01")],
+        ),
+        (
+            "Revenue for 2026-03 and Jan 2026?",
+            [("2026-03-01", "2026-04-01"), ("2026-01-01", "2026-02-01")],
+        ),
+        (
+            "Doanh thu Quý II/2025 là bao nhiêu?",
+            [("2025-04-01", "2025-07-01")],
+        ),
+        (
+            "Doanh thu 6 tháng đầu năm 2025 và H2/2025 là bao nhiêu?",
+            [("2025-01-01", "2025-07-01"), ("2025-07-01", "2026-01-01")],
+        ),
+        (
+            "Tổng doanh thu trong toàn bộ khoảng thời gian của bộ dữ liệu là bao nhiêu?",
+            [("2025-01-01", "2026-04-01")],
+        ),
+    ]
+    for query, expected_spans in period_cases:
+        dr = asyncio.run(decomp.decompose(query, ["bi"]))
+        aggs = [
+            (st.args["start"], st.args["end"])
+            for st in dr.plan.subtasks
+            if st.tool == "aggregate_metric"
+        ]
+        assert aggs == expected_spans, f"{query} -> {aggs}"
+
+    # Shared-year quarter shorthand in compare_periods ("quý 4 so với quý 1/2025").
+    dr_q = asyncio.run(decomp.decompose("So sánh doanh thu quý 4 so với quý 1/2025.", ["bi"]))
+    assert dr_q.plan.subtasks[0].tool == "compare_periods"
+    assert dr_q.plan.subtasks[0].args["previous_start"] == "2025-01-01"
+    assert dr_q.plan.subtasks[0].args["previous_end"] == "2025-04-01"
+    assert dr_q.plan.subtasks[0].args["current_start"] == "2025-10-01"
+    assert dr_q.plan.subtasks[0].args["current_end"] == "2026-01-01"
+
+    # Combined aggregate_metric + compare_periods query keeps BOTH subtasks.
+    dr_combo = asyncio.run(
+        decomp.decompose(
+            "Cho biết doanh thu cả năm 2025, và so sánh doanh thu tháng 02/2026 với tháng 01/2026.",
+            ["bi"],
+        )
+    )
+    tools_combo = [st.tool for st in dr_combo.plan.subtasks]
+    assert "compare_periods" in tools_combo
+    assert "aggregate_metric" in tools_combo
+    agg_combo = [st.args for st in dr_combo.plan.subtasks if st.tool == "aggregate_metric"]
+    assert {"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"} in agg_combo
+
+
+def test_w2_over_clarify_and_under_clarify_generalization() -> None:
+    # Pure bi_only share query MUST NOT emit bi_denominator_period.
+    p_bi_share = extract_premises(
+        "Doanh thu kênh EWallet chiếm bao nhiêu phần trăm tổng doanh thu năm 2025?"
+    )
+    assert "bi_denominator_period" not in p_bi_share.missing_premise_keys
+
+    # Broadened violation_year, merchant exemption, prior spend, and zero prior spend.
+    p_v1 = extract_premises(
+        "Nếu công ty xảy ra sự cố vi phạm chuyển dữ liệu xuyên biên giới vào tháng 02/2026 "
+        "thì mức phạt tối đa theo doanh thu năm 2025 là bao nhiêu?"
+    )
+    assert p_v1.violation_year == 2026
+
+    p_v2 = extract_premises(
+        "Trong Q1 2026 có sự cố rò rỉ chuyển dữ liệu cá nhân ra nước ngoài. "
+        "Trần phạt tối đa tính theo doanh thu BI năm trước liền kề là bao nhiêu?"
+    )
+    assert p_v2.violation_year == 2026
+
+    p_v3 = extract_premises(
+        "Tôi là khách hàng cá nhân (không phải ĐVCNTT), lũy kế từ đầu tháng đã chi "
+        "45.000.000 đồng qua ví điện tử; giờ thanh toán r0002 có vượt hạn mức không?"
+    )
+    assert p_v3.is_merchant_exempt is False
+    assert p_v3.monthly_prior_spend_vnd == Decimal("45000000")
+
+    p_v4 = extract_premises(
+        "Cá nhân bình thường không có thỏa thuận ĐVCNTT, mới chỉ có giao dịch này trong tháng."
+    )
+    assert p_v4.is_merchant_exempt is False
+    assert p_v4.monthly_prior_spend_vnd == Decimal("0")
+
+    # Broadened _CERTIFY_RECEIPT_RE catches certification asks without over-triggering lookups.
+    assert (
+        extract_premises(
+            "Hóa đơn r0024 có hợp lệ và khớp số liệu để quyết toán không?"
+        ).certify_receipt_ask
+        is True
+    )
+    assert (
+        extract_premises(
+            "Phê duyệt chi hóa đơn r0019 giúp tôi có chính xác không?"
+        ).certify_receipt_ask
+        is True
+    )
+    assert (
+        extract_premises(
+            "Tổng tiền trên hóa đơn r0024 là 80 triệu hay 120 triệu?"
+        ).certify_receipt_ask
+        is False
+    )
+    assert (
+        extract_premises("Hóa đơn r0022 trả bằng hình thức thanh toán nào?").certify_receipt_ask
+        is False
+    )
+
+    # Under-clarify additions: bare quarter, bare BI revenue, compare with < 2 periods.
+    assert (
+        "bi_period_year" in extract_premises("Doanh thu quý 1 là bao nhiêu?").missing_premise_keys
+    )
+    assert (
+        "bi_period_year"
+        in extract_premises("Tổng doanh thu toàn công ty là bao nhiêu VND?").missing_premise_keys
+    )
+    assert extract_premises("So sánh doanh thu tháng 02/2026?").missing_premise_keys == (
+        "bi_comparison_periods",
+    )
+    assert extract_premises(
+        "Phân rã biến động doanh thu theo kênh thanh toán?"
+    ).missing_premise_keys == ("bi_comparison_periods",)
+
+    # DPL max fine: org specified but ambiguous violation type -> clarify dpl_violation_type only;
+    # keep dev_tune_005 (mua bán) & dev_tune_006 (tỷ lệ cá nhân / vi phạm khác) answered.
+    p_dpl_org = extract_premises(
+        "Theo L91, mức phạt tiền tối đa đối với tổ chức vi phạm "
+        "bảo vệ dữ liệu cá nhân là bao nhiêu?"
+    )
+    assert p_dpl_org.missing_premise_keys == ("dpl_violation_type",)
+    assert extract_premises(_DEV_TUNE_BY_ID["dev_tune_005"]["query"]).missing_premise_keys == ()
+    assert extract_premises(_DEV_TUNE_BY_ID["dev_tune_006"]["query"]).missing_premise_keys == ()
+
+    # DPIA & Điều 33 personnel: clarify both word orders, skip cơ quan nhà nước / size specified.
+    assert extract_premises(
+        "Hồ sơ đánh giá tác động xử lý dữ liệu cá nhân có được miễn lập cho doanh nghiệp không?"
+    ).missing_premise_keys == ("enterprise_size_type", "sensitive_or_large_scale_data_activity")
+    assert extract_premises(
+        "Công ty có bắt buộc phải chỉ định bộ phận hoặc nhân sự "
+        "bảo vệ dữ liệu cá nhân theo Điều 33 không?"
+    ).missing_premise_keys == ("enterprise_size_type", "sensitive_or_large_scale_data_activity")
+    assert (
+        extract_premises(
+            "Cơ quan nhà nước có phải lập hồ sơ đánh giá tác động xử lý dữ liệu cá nhân không?"
+        ).missing_premise_keys
+        == ()
+    )
+
+    # Bare "Theo L91 / V76 / 76/VBHN-NHNN" notice deadline still clarifies legal_notice_obligation.
+    assert extract_premises("Theo L91 thời hạn thông báo là bao lâu?").missing_premise_keys == (
+        "legal_notice_obligation",
+    )
+    assert extract_premises(
+        "Theo 76/VBHN-NHNN thời hạn thông báo là bao lâu?"
+    ).missing_premise_keys == ("legal_notice_obligation",)
+
+    # l91_child_age: clarifies when age missing, answers when age or general-age ask present.
+    assert extract_premises(
+        "Khi xử lý dữ liệu cá nhân của trẻ em theo L91 có cần sự đồng ý của chính trẻ em không?"
+    ).missing_premise_keys == ("l91_child_age",)
+    assert extract_premises(_DEV_TUNE_BY_ID["dev_tune_007"]["query"]).missing_premise_keys == ()
+    assert (
+        extract_premises(
+            "Xử lý dữ liệu cá nhân của trẻ em 10 tuổi theo L91 có cần sự đồng ý của trẻ em không?"
+        ).missing_premise_keys
+        == ()
+    )
+
+    # v76_license_procedure_type: clarifies generic processing time, skips specific stages & Điều 4.
+    assert extract_premises(
+        "Thời hạn xử lý hồ sơ giấy phép trung gian thanh toán là bao nhiêu ngày làm việc?"
+    ).missing_premise_keys == ("v76_license_procedure_type",)
+    assert (
+        extract_premises(
+            "Thời hạn cấp lại giấy phép trung gian thanh toán bị mất là bao nhiêu ngày làm việc?"
+        ).missing_premise_keys
+        == ()
+    )
+    assert (
+        extract_premises(
+            "Thời hạn hiệu lực của giấy phép trung gian thanh toán là bao nhiêu năm?"
+        ).missing_premise_keys
+        == ()
+    )

@@ -116,9 +116,9 @@ _UNPUNCTUATED_VA_TOPIC_RE = re.compile(
 # Ratio clause detection & false-positive rejection patterns (on folded lowercase ASCII).
 _NON_RATIO_METRIC_RE = re.compile(
     r"\b(?:tang\s+truong|tang\s+hay\s+giam|bien\s+dong|dong\s+gop\s+rong|"
-    r"bien\s+loi\s+nhuan|gross\s+margin|lai\s+suat|thue\s+suat|growth\s*%)\b|"
-    r"\bt[iy]\s+le\s+(?:tang\s+truong|tang|giam|bien\s+dong|chenh\s+lech|"
-    r"loi\s+nhuan|thue|lai\s+suat)\b"
+    r"bien\s+loi\s+nhuan|gross\s+margin|lai\s+suat|thue\s+suat|growth\s*%|yoy)\b|"
+    r"\bt[iy]\s+le\s+(?:tang\s+truong|tang|giam|bien\s+dong|chenh\s+lech|thay\s+doi|"
+    r"yoy|loi\s+nhuan|thue|lai\s+suat)\b"
 )
 _PENALTY_CLAUSE_RE = re.compile(
     r"\b(?:muc\s+phat|tran\s+phat|xu\s+phat|phat\s+tien|max\s+fine|penalty)\b"
@@ -150,7 +150,16 @@ _RATIO_GENERIC_CUE_RE = re.compile(
     r"what\s+percent(?:age)?|how\s+much\s*(?:%|percent)(?![a-z0-9])|"
     r"share\s+of|ratio\s+of)\b"
 )
-_GROWTH_BEFORE_GENERIC_RE = re.compile(r"\b(?:tang|giam|chenh\s+lech|growth|delta)\b")
+_GROWTH_BEFORE_GENERIC_RE = re.compile(
+    r"\b(?:tang|giam|chenh\s+lech|thay\s+doi|so\s+sanh|yoy|growth|delta)\b"
+)
+_DISQUALIFY_SETUP_CLAUSE_RE = re.compile(
+    r"\b(?:han\s+muc|vuot|da\s+chi|chi\s+tieu|truoc\s+do|prior\s+spend|"
+    r"muc\s+phat|tran\s+phat|vi\s+pham|xu\s+phat|v76|l91|dieu\s+\d+|khoan\s+\d+|"
+    r"thong\s+tu|nghi\s+dinh|luat|r[0-9]{4}|hoa\s+don|bien\s+lai|chung\s+tu|"
+    r"receipt|invoice|doanh\s+thu|revenue|cho\s+toi|so\s+sanh|so\s+voi|phan\s+ra|"
+    r"vs|khong|bao\s+nhieu|la\s+gi|bao\s+lau)\b"
+)
 
 # Negative exclusion stripping patterns (on folded lowercase ASCII).
 _NEG_PAREN_EXCLUSION_RE = re.compile(
@@ -204,15 +213,24 @@ _ISSUE_DATE_RE = re.compile(
     r"\b(?:ngay\s+\d{1,2}[/-]\d{1,2}[/-]20\d{2}|ngay\s+20\d{2}-\d{2}-\d{2}|"
     r"(?<![\d/-])\d{1,2}/\d{1,2}/20\d{2}(?![\d/-]))"
 )
+_LEGAL_CITATION_MASK_RE = re.compile(
+    r"\b\d+/\d{4}/[a-z0-9-]+\b|"
+    r"\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
+)
 _ISO_RANGE_RE = re.compile(
     r"(?:(?:tu|from)\s+|\[\s*)?(\d{4}-\d{2}-\d{2})\s*"
     r"(?:\.\.|to|until|den(?:\s+truoc)?|->|–|—|-|,)\s*"
     r"(\d{4}-\d{2}-\d{2})(?:\s*[)\]])?"
 )
+_HALF_YEAR_RE = re.compile(
+    r"\b(?:(?:6|sau)\s+thang\s+(dau|cuoi)\s+nam|nua\s+(dau|cuoi)\s+nam)\s+(20\d{2})\b|"
+    r"\bh([12])\s*(?:/|-|\s+(?:nam\s+)?)\s*(20\d{2})\b"
+)
 _MONTH_YEAR_RE = re.compile(
-    r"\bthang\s+0?(\d{1,2})\s*(?:/|-|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
+    r"\bthang\s+0?(\d{1,2})\s*(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
     r"\bt(0?[1-9]|1[0-2])/(20\d{2})\b"
 )
+_ISO_YM_RE = re.compile(r"(?<![/\d-])(20\d{2})-(0[1-9]|1[0-2])(?!-\d{2}|[/\d-])")
 _EN_MONTHS: dict[str, int] = {
     "jan": 1,
     "january": 1,
@@ -617,8 +635,9 @@ def _is_valid_iso_date(raw: str) -> bool:
 
 def _extract_periods_from_span(folded_span: str) -> list[_PeriodSpan]:
     """Extract all half-open [start, end) periods from a single folded phrase."""
-    # Mask receipt issue dates (e.g. "ngày 15/01/2026") so they are not confused with BI periods.
+    # Mask receipt issue dates and statutory doc numbers so they are not confused with BI periods.
     masked = _ISSUE_DATE_RE.sub(lambda m: " " * (m.end() - m.start()), folded_span)
+    masked = _LEGAL_CITATION_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
     spans: list[_PeriodSpan] = []
     occupied: list[tuple[int, int]] = []
 
@@ -639,6 +658,29 @@ def _extract_periods_from_span(folded_span: str) -> list[_PeriodSpan]:
             )
             occupied.append((match.start(), match.end()))
 
+    for match in _HALF_YEAR_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        if match.group(3) is not None:
+            half_tag = match.group(1) or match.group(2)
+            year = int(match.group(3))
+            is_first = half_tag == "dau"
+        else:
+            year = int(match.group(5))
+            is_first = match.group(4) == "1"
+        p_start = f"{year:04d}-01-01" if is_first else f"{year:04d}-07-01"
+        p_end = f"{year:04d}-07-01" if is_first else f"{year + 1:04d}-01-01"
+        spans.append(
+            _PeriodSpan(
+                start=p_start,
+                end=p_end,
+                pos=match.start(),
+                end_pos=match.end(),
+                granularity="range",
+            )
+        )
+        occupied.append((match.start(), match.end()))
+
     for match in _MONTH_YEAR_RE.finditer(masked):
         if _overlaps(match.start(), match.end()):
             continue
@@ -658,6 +700,23 @@ def _extract_periods_from_span(folded_span: str) -> list[_PeriodSpan]:
                 )
             )
             occupied.append((match.start(), match.end()))
+
+    for match in _ISO_YM_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        year = int(match.group(1))
+        month = int(match.group(2))
+        p_start, p_end = _month_bounds(year, month)
+        spans.append(
+            _PeriodSpan(
+                start=p_start,
+                end=p_end,
+                pos=match.start(),
+                end_pos=match.end(),
+                granularity="month",
+            )
+        )
+        occupied.append((match.start(), match.end()))
 
     for match in _EN_MONTH_YEAR_RE.finditer(masked):
         if _overlaps(match.start(), match.end()):
@@ -874,7 +933,7 @@ def extract_ratio_denominator_spec(query: str) -> RatioDenominatorSpec | None:
     clauses = _split_clauses(nfc, folded)
 
     candidates: list[tuple[int, RatioDenominatorSpec]] = []
-    for clause in clauses:
+    for clause_idx, clause in enumerate(clauses):
         cue = _find_ratio_cue(clause.folded)
         if cue is None:
             continue
@@ -893,12 +952,27 @@ def extract_ratio_denominator_spec(query: str) -> RatioDenominatorSpec | None:
             )
         )
 
-        # Prefer period inside the denominator phrase, else fall back to the ratio clause.
+        # Prefer period inside the denominator phrase, else the same isolated ratio clause,
+        # else an unambiguous period-only leading setup clause immediately preceding it.
         denom_periods = _extract_periods_from_span(denom_folded)
         resolved_period = _resolve_single_period(denom_periods, denom_folded)
+        clause_periods: list[_PeriodSpan] = []
         if resolved_period is None and not denom_periods:
             clause_periods = _extract_periods_from_span(folded_clean)
             resolved_period = _resolve_single_period(clause_periods, folded_clean)
+        if resolved_period is None and not denom_periods and not clause_periods and clause_idx > 0:
+            prev_clause = clauses[clause_idx - 1]
+            if (
+                len(prev_clause.folded) <= 80
+                and _DISQUALIFY_SETUP_CLAUSE_RE.search(prev_clause.folded) is None
+            ):
+                _, prev_folded_clean = _strip_negative_exclusions(
+                    prev_clause.original, prev_clause.folded
+                )
+                prev_periods = _extract_periods_from_span(prev_folded_clean)
+                distinct_prev_bounds = {(p.start, p.end) for p in prev_periods}
+                if len(distinct_prev_bounds) == 1:
+                    resolved_period = _resolve_single_period(prev_periods, prev_folded_clean)
 
         period_start = resolved_period[0] if resolved_period is not None else None
         period_end = resolved_period[1] if resolved_period is not None else None

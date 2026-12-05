@@ -966,3 +966,82 @@ def test_clarification_questions_match_dev_and_dev_tune_rubrics(
     assert grade.task_success is True
     if dataset_path == DEV_DATASET_PATH:
         assert grade.needs_human_review is False
+
+
+@pytest.mark.parametrize(
+    ("premise", "expected_substrings"),
+    [
+        (
+            "l91_child_age",
+            ("độ tuổi", "dưới 7 tuổi", "từ đủ 7 tuổi", "l91 điều 24 khoản 2"),
+        ),
+        (
+            "v76_license_procedure_type",
+            ("v76", "cấp mới", "cấp lại", "sửa đổi", "điều 41"),
+        ),
+        (
+            "enterprise_size_type",
+            ("doanh nghiệp nhỏ", "điều 33 khoản 2", "bộ phận/nhân sự"),
+        ),
+        (
+            "bi_period_year",
+            ("tháng/quý", "2025", "2026"),
+        ),
+    ],
+)
+def test_new_and_enriched_policy_clarification_clauses(
+    premise: str,
+    expected_substrings: tuple[str, ...],
+) -> None:
+    expected_reason = (
+        "missing_bi_premises" if premise == "bi_period_year" else "missing_legal_premises"
+    )
+    decision = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"bi" if premise == "bi_period_year" else "legal"}),
+            executed_tool_statuses={("bi" if premise == "bi_period_year" else "legal"): ("ok",)},
+            missing_premises=(premise,),
+            has_verified_claims=True,
+        )
+    )
+    assert decision.action == "clarify"
+    assert decision.reason_code == expected_reason
+    assert decision.clarification_question is not None
+    q_low = decision.clarification_question.lower()
+    for snippet in expected_substrings:
+        assert snippet in q_low
+    assert not contains_prompt_leak(decision.clarification_question)
+
+
+def test_enriched_mismatch_sentence_details_without_raw_ocr_leak() -> None:
+    dec_pm = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt"}),
+            executed_tool_statuses={"receipt": ("review",)},
+            attached_receipt_ids=("r0022",),
+            mismatch_fields=("payment_method",),
+            has_verified_claims=True,
+        )
+    )
+    assert dec_pm.action == "clarify"
+    assert dec_pm.clarification_question is not None
+    q_pm = dec_pm.clarification_question.lower()
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_pm
+    assert "tiền mặt hay ví điện tử / chuyển khoản / thẻ" in q_pm
+    assert "ghi chú ocr" not in q_pm
+
+    dec_total = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt"}),
+            executed_tool_statuses={"receipt": ("review",)},
+            attached_receipt_ids=("r0024",),
+            mismatch_fields=("total",),
+            has_verified_claims=True,
+        )
+    )
+    assert dec_total.action == "clarify"
+    assert dec_total.clarification_question is not None
+    q_tot = dec_total.clarification_question.lower()
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_tot
+    assert "trùng hoặc mâu thuẫn" in q_tot
+    assert "ghi chú ocr" not in q_tot

@@ -635,3 +635,98 @@ def test_legal_ratio_half_accepts_both_vietnamese_phrase_and_decimal() -> None:
     assert (
         _match_required_fact(fact_half, decimal_resp, {"EV_RAG_l91_d8_k6": ev_l91}).matched is True
     )
+
+
+def test_parse_numeric_token_and_percent_three_decimals() -> None:
+    from eval.grade import _extract_numbers
+
+    assert [(n.value, n.is_percent) for n in _extract_numbers("Tỷ lệ là 2.025%.")] == [
+        (Decimal("2.025"), True)
+    ]
+    assert [(n.value, n.is_percent) for n in _extract_numbers("Chiếm 1.125% doanh thu.")] == [
+        (Decimal("1.125"), True)
+    ]
+    assert [(n.value, n.is_percent) for n in _extract_numbers("Chiếm 2,025 phần trăm.")] == [
+        (Decimal("2.025"), True)
+    ]
+    assert [(n.value, n.is_percent) for n in _extract_numbers("Tổng 120.000 VND.")] == [
+        (Decimal("120000"), False)
+    ]
+    assert [(n.value, n.is_percent) for n in _extract_numbers("Phí 2.025 VND.")] == [
+        (Decimal("2025"), False)
+    ]
+
+
+def test_match_bool_prioritizes_explicit_true_false_tokens_over_quote_phrases() -> None:
+    from eval.grade import _match_bool
+
+    # Verbatim quote contains "cho phép" while conclusion explicitly asserts (false).
+    quote_with_cho_phep_false = (
+        "Theo V76 Điều 24 khoản 3: Tổ chức cung ứng dịch vụ ví điện tử không được cho phép "
+        "khách hàng sử dụng ví điện tử khi chưa liên kết tài khoản; hoặc cho phép liên kết thẻ. "
+        "Kết luận đối chiếu quy định: không cho phép (false)."
+    )
+    assert _match_bool(False, quote_with_cho_phep_false) is True
+    assert _match_bool(True, quote_with_cho_phep_false) is False
+
+    # Verbatim quote contains "không được" while conclusion explicitly asserts (true).
+    quote_with_khong_duoc_true = (
+        "Theo L91 Điều 38 khoản 3: Hộ kinh doanh không phải thực hiện quy định tại Điều 21; "
+        "không được loại trừ nếu không thuộc ngoại lệ. "
+        "Kết luận đối chiếu quy định: được phép (true)."
+    )
+    assert _match_bool(True, quote_with_khong_duoc_true) is True
+    assert _match_bool(False, quote_with_khong_duoc_true) is False
+
+    # Both explicit literal 'true' and 'false' present -> must reject both!
+    ambiguous = "Kết luận: được phép (true) nhưng cũng không cho phép (false)."
+    assert _match_bool(True, ambiguous) is False
+    assert _match_bool(False, ambiguous) is False
+
+    # Fallback natural Vietnamese prose without literal true/false tokens.
+    assert _match_bool(True, "Cơ quan nhà nước có thẩm quyền được miễn thực hiện DPIA.") is True
+    assert _match_bool(False, "Doanh nghiệp này không được miễn thực hiện DPIA.") is True
+    assert _match_bool(True, "Doanh nghiệp này không được miễn thực hiện DPIA.") is False
+    assert _match_bool(True, "Trường hợp xử lý không cần sự đồng ý của chủ thể dữ liệu.") is False
+    assert _match_bool(False, "Trường hợp xử lý không cần sự đồng ý của chủ thể dữ liệu.") is False
+
+
+def test_age_tuoi_matches_years_unit_without_english_parenthetical() -> None:
+    from eval.grade import _extract_numbers, _match_number
+
+    extracted_7 = _extract_numbers("trẻ em từ đủ 07 tuổi trở lên")
+    assert len(extracted_7) == 1
+    assert extracted_7[0].value == Decimal("7")
+    assert extracted_7[0].unit_kind == "years"
+
+    assert _match_number(Decimal("7"), "years", "trẻ em từ đủ 07 tuổi trở lên") is True
+    assert _match_number(Decimal("7"), "days", "trẻ em từ đủ 07 tuổi trở lên") is False
+    assert _match_number(Decimal("14"), "years", "người dưới 14 tuổi chưa có thẻ căn cước") is True
+    assert _match_number(Decimal("18"), "years", "đối tượng khách hàng chưa đủ 18 tuổi") is True
+
+    fact_age = RequiredFact(
+        fact_id="child_consent_age_years",
+        description="Độ tuổi trẻ em cần sự đồng ý riêng",
+        expected_value=Decimal("7"),
+        unit="years",
+        source_agent="legal",
+        article_ref="L91 Điều 24 khoản 2",
+    )
+    ev_l91 = _ev("EV_RAG_l91_d24_k2", "legal", "legal_lookup", "L91:Điều 24 khoản 2")
+    resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 24 khoản 2: việc xử lý dữ liệu cá nhân nhằm công bố đời sống "
+                    "riêng tư của trẻ em từ đủ 07 tuổi trở lên phải có sự đồng ý của trẻ em."
+                ),
+                evidence_ids=["EV_RAG_l91_d24_k2"],
+            )
+        ],
+        trace_id="tr_age_tuoi",
+    )
+    assert _match_required_fact(fact_age, resp, {"EV_RAG_l91_d24_k2": ev_l91}).matched is True

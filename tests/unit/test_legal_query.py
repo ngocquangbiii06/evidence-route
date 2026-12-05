@@ -206,3 +206,81 @@ def test_dev_tune_legal_recall_at_5_meets_target() -> None:
 
     mean_recall, misses = asyncio.run(evaluate())
     assert mean_recall >= 0.90, f"dev_tune Recall@5={mean_recall:.4f} < 0.90; misses={misses}"
+
+
+def test_context_enrichment_preserves_other_clauses_and_articles() -> None:
+    q_d26k4 = (
+        "Theo V76 Điều 26 khoản 4, trách nhiệm kiểm tra giám sát hạn mức ví điện tử "
+        "cá nhân được quy định thế nào?"
+    )
+    subs_d26k4 = build_legal_subqueries(q_d26k4)
+    assert len(subs_d26k4) == 1
+    assert "Điều 26 khoản 4" in subs_d26k4[0]
+    assert "kiểm tra giám sát" in subs_d26k4[0]
+    assert "tổng hạn mức giao dịch ví điện tử cá nhân một tháng" in subs_d26k4[0]
+    assert not is_personal_case_query(subs_d26k4[0])
+
+    q_multi_v76 = (
+        "Theo V76, hạn mức ví điện tử cá nhân thông thường là bao nhiêu và Điều 27 "
+        "quy định số dư tài khoản đảm bảo thanh toán thế nào?"
+    )
+    subs_multi = build_legal_subqueries(q_multi_v76)
+    combined_multi = " ".join(subs_multi)
+    assert "Điều 27" in combined_multi
+    assert "tài khoản đảm bảo thanh toán" in combined_multi
+
+    q_dpia_sme = (
+        "Doanh nghiệp nhỏ chỉ xử lý dữ liệu thông thường nội bộ có được miễn lập DPIA không?"
+    )
+    subs_dpia = build_legal_subqueries(q_dpia_sme)
+    assert len(subs_dpia) == 1
+    assert "Doanh nghiệp nhỏ" in subs_dpia[0]
+    assert "thông thường nội bộ" in subs_dpia[0]
+    assert "Điều 38" in subs_dpia[0]
+    assert not is_personal_case_query(subs_dpia[0])
+
+
+def test_splits_dot_separated_imperatives_without_breaking_decimals_or_abbrevs() -> None:
+    q_dot = (
+        "Trong L91, hãy cho biết thời hạn thông báo vi phạm dữ liệu cá nhân. "
+        "Ngoài ra, quy định về cập nhật hồ sơ đánh giá tác động thế nào."
+    )
+    subs_dot = build_legal_subqueries(q_dot)
+    assert len(subs_dot) == 2
+    assert "thông báo vi phạm" in subs_dot[0].lower()
+    assert "cập nhật hồ sơ" in subs_dot[1].lower()
+    assert "l91" in subs_dot[1].lower()
+
+    # Decimals, abbreviations, ordinals, and leading article headers must NOT cause bogus splits.
+    q_decimal = (
+        "Theo L91, tỷ lệ 2.5% và Điều 1. Phạm vi áp dụng không liên quan, "
+        "hãy cho biết mức phạt tiền tối đa vi phạm chuyển dữ liệu xuyên biên giới?"
+    )
+    subs_dec = build_legal_subqueries(q_decimal)
+    assert len(subs_dec) == 1
+    assert "2.5%" in subs_dec[0]
+
+    # Declarative setup sentence stays attached to the first question when followed by a second.
+    q_setup = (
+        "Giả sử doanh nghiệp xử lý dữ liệu cá nhân tại Việt Nam. "
+        "Hãy nêu thời hạn lập hồ sơ đánh giá tác động xử lý dữ liệu cá nhân theo L91. "
+        "Đồng thời cho biết thời hạn thông báo vi phạm dữ liệu cá nhân là bao lâu."
+    )
+    subs_setup = build_legal_subqueries(q_setup)
+    assert len(subs_setup) == 2
+    assert "việt nam" in subs_setup[0].lower()
+    assert "đánh giá tác động" in subs_setup[0].lower()
+    assert "thông báo vi phạm" in subs_setup[1].lower()
+
+
+def test_english_and_unaccented_query_cues_produce_pure_rule_subqueries() -> None:
+    q_en = (
+        "When does L91 take effect? "
+        "Also, what are the social media do not track and biometric data rules?"
+    )
+    subs_en = build_legal_subqueries(q_en)
+    assert len(subs_en) == 2
+    assert all(not is_personal_case_query(sq) for sq in subs_en)
+    assert "hiệu lực thi hành" in subs_en[0].lower()
+    assert "mạng xã hội" in subs_en[1].lower()
+    assert "dữ liệu sinh trắc học" in subs_en[1].lower()

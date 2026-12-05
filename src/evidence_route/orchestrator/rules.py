@@ -59,9 +59,13 @@ _COMMERCIAL_RECEIPT_TERMS_RE = re.compile(
     r"thiet bi|van phong|dien may|noi that|ca phe|banh mi|may chu|"
     r"ha tang so|sao luu|ban le|may quet|may in|phan mem|ban quyen|"
     r"chuyen mach|in an|thuong mai|sieu thi|cua hang|man hinh|"
-    r"ban lam viec|may tinh"
+    r"ban lam viec|may tinh|"
+    r"giai phap mang|an toan thong tin|kiem thu|tu van|vat tu y te|"
+    r"may do|may chieu|may tram|do hoa|may huy|may ep|"
+    r"cong ty(?:\s+(?:tnhh|co phan))?\s+cong nghe"
     r")\b"
 )
+_ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
 
 _PAYMENT_METHOD_ALIASES: dict[str, str] = {
     "e_wallet": "e_wallet",
@@ -1498,6 +1502,17 @@ def _format_legal_span_annotations(ev: EvidenceItem, base_text: str) -> str:
     return " (" + "; ".join(annotations) + ")"
 
 
+def _extract_quote_point_letters(quote: str) -> list[str]:
+    """Extract deduplicated enumerated Vietnamese point letters (preserving đ distinct from d)."""
+    nfc_quote = unicodedata.normalize("NFC", quote)
+    pts: list[str] = []
+    for raw_pt in _ENUM_POINT_RE.findall(nfc_quote):
+        pt = raw_pt.lower()
+        if pt not in pts:
+            pts.append(pt)
+    return pts
+
+
 def _build_legal_fact_claims(
     legal_result: ToolResult,
     *,
@@ -1506,6 +1521,9 @@ def _build_legal_fact_claims(
 ) -> list[Claim]:
     if legal_result.status != "ok" or not legal_result.evidence:
         return []
+
+    claims: list[Claim] = []
+    seen_eids: set[str] = set()
 
     if cash_prohibition_ask:
         d25k5 = _select_legal_evidence(
@@ -1517,7 +1535,8 @@ def _build_legal_fact_claims(
         )
         if d25k5:
             target_ev = d25k5[0]
-            return [
+            seen_eids.add(target_ev.evidence_id)
+            claims.append(
                 Claim(
                     claim_id="fact_legal_cash_prohibition",
                     kind="fact",
@@ -1532,17 +1551,20 @@ def _build_legal_fact_claims(
                     evidence_ids=[target_ev.evidence_id],
                     rule_id=None,
                 )
-            ]
+            )
 
-    claims: list[Claim] = []
-    seen_eids: set[str] = set()
     for idx, ev in enumerate(legal_result.evidence, start=1):
         if ev.evidence_id in seen_eids:
             continue
         seen_eids.add(ev.evidence_id)
         ref_label = _format_legal_ref(ev.source_ref)
         quote = ev.quote.strip() if isinstance(ev.quote, str) and ev.quote.strip() else ""
-        text = f"Theo {ref_label}: {quote}" if quote else f"Căn cứ quy định tại {ref_label}."
+        header = f"Theo {ref_label}"
+        if quote and "diem" not in _strip_diacritics(ref_label):
+            pts = _extract_quote_point_letters(quote)
+            if pts:
+                header = f"Theo {ref_label}, điểm {', '.join(pts)}"
+        text = f"{header}: {quote}" if quote else f"Căn cứ quy định tại {ref_label}."
         text += _format_legal_span_annotations(ev, text)
         if query:
             polarity = evaluate_legal_condition_polarity(query, ev.source_ref, quote)

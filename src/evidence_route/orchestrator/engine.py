@@ -562,6 +562,11 @@ def _select_annual_bi_result(
         target_entries = [entry for entry in agg_entries if entry[0] == target_year]
         if target_entries:
             return _pick_from(target_entries)
+        if target_year < 2025 or target_year >= 2026:
+            for tool, _args, res in bi_invocations:
+                resolved = tool or (res.evidence[0].tool if res.evidence else "")
+                if resolved == "describe_dataset":
+                    return _enrich_bi_coverage(res, bi_invocations)
 
     full_year_entries = [entry for entry in agg_entries if entry[0] is not None]
     if full_year_entries:

@@ -82,26 +82,55 @@ _PURE_BI_REVENUE_RE = re.compile(
     r"^\s*(?:tong\s+)?(?:doanh\s+thu|revenue)\b[^?]*?(?:bao\s+nhieu|la\s+gi)\s*\??\s*$"
 )
 _LEGAL_CUE_FOLDED_RE = re.compile(
-    r"(?:\bv76\b|\bl91\b|76/vbhn|40/2024|41/2025|22/2026|91/2025|"
+    r"(?:\bv76\b|\bl91\b|76/vbhn|40/2024|41/2025|22/2026|91/2025|13/2023|"
     r"luat|thong\s+tu|nghi\s+dinh|dieu\s+\d+|khoan\s+\d+|"
     r"han\s+muc|over\s+limit|monthly\s+limit|vi\s+dien\s+tu|e[\s-]?wallet|"
+    r"trung\s+gian\s+thanh\s+toan|bu\s+tru\s+dien\s+tu|chuyen\s+mach\s+tai\s+chinh|"
+    r"ho\s+tro\s+thu\s+ho|thu\s+ho\s+chi\s+ho|cong\s+thanh\s+toan\s+dien\s+tu|"
+    r"tai\s+khoan\s+dam\s+bao\s+thanh\s+toan|ngan\s+hang\s+(?:hop\s+tac|lien\s+ket)|"
+    r"thanh\s+vien\s+quyet\s+toan|ky\s+quy|lien\s+ket\s+vi|hoan\s+tra\s+tien|"
+    r"vu\s+thanh\s+toan|cuc\s+cong\s+nghe\s+thong\s+tin|cuc\s+phong\s*,?\s*chong\s+rua\s+tien|"
+    r"thanh\s+tra\s+ngan\s+hang|so\s+giao\s+dich|ngoai\s+hoi|thuong\s+hieu\s+vi|"
+    r"electronic\s+clearing|clearing|financial\s+switching|escrow|payment\s+guarantee\s+account|"
+    r"collection\s+and\s+payment\s+support|payment\s+gateway|licen[cs]es?|"
     r"muc\s+phat|max\s+fine|penalty|xu\s+phat|vi\s+pham|muc\s+tran|"
     r"du\s+lieu\s+ca\s+nhan|personal\s+data|xuyen\s+bien\s+gioi|cross[\s-]?border|"
     r"danh\s+gia\s+tac\s+dong|dpia|thong\s+bao|giay\s+phep|le\s+phi|"
     r"tra\s+lai|nap\s+tien\s+mat|rut\s+tien\s+mat|cap\s+tin\s+dung|"
-    r"hieu\s+luc|cap\s+nhat\s+ho\s+so|kiem\s+tra\s+thuc\s+te|khac\s+phuc|"
-    r"tre\s+em|tuoi|tham\s+dinh|dien\s+toan\s+dam\s+may|cloud|"
-    r"sieu\s+nho|ho\s+kinh\s+doanh|mien\s+(?:lap|thuc\s+hien)|"
+    r"hieu\s+luc|effective\s+date|takes?\s+effect|cap\s+nhat\s+ho\s+so|"
+    r"kiem\s+tra\s+thuc\s+te|khac\s+phuc|chuyen\s+tiep|"
+    r"tre\s+em|children|tuoi|tham\s+dinh|dien\s+toan\s+dam\s+may|cloud|"
+    r"sieu\s+nho|ho\s+kinh\s+doanh|mien\s+(?:lap|thuc\s+hien)|exempt(?:ion)?|"
     r"nhom\s+(?:thanh\s+toan\s+)?thiet\s+yeu|essential\s+services?|"
     r"tra\s+no\s+qua\s+han|to\s+chuc\s+tin\s+dung|"
+    r"chu\s+the\s+du\s+lieu|ben\s+kiem\s+soat|ben\s+xu\s+ly|su\s+dong\s+y|consent|"
+    r"nghiem\s+cam|bi\s+cam|mua\s*,?\s*ban\s+du\s+lieu|ma\s+hoa|giai\s+ma|"
+    r"xoa\s*,?\s*huy|khu\s+nhan\s+dang|tai\s+nhan\s+dang|cong\s+khai\s+du\s+lieu|"
+    r"chuyen\s+giao\s+du\s+lieu|mang\s+xa\s+hoi|social\s+media|truyen\s+thong\s+truc\s+tuyen|"
+    r"online\s+communication|cookies?|khong\s+theo\s+doi|do\s+not\s+track|"
+    r"nghe\s+len|ghi\s+am|ghi\s+hinh|noi\s+cong\s+cong|public\s+places?|"
+    r"tuyen\s+dung|recruitment|nguoi\s+lao\s+dong|thong\s+tin\s+suc\s+khoe|health\s+data|"
+    r"bao\s+hiem|thong\s+tin\s+tin\s+dung|quang\s+cao|advertising|"
+    r"du\s+lieu\s+lon|tri\s+tue\s+nhan\s+tao|chuoi\s+khoi|vu\s+tru\s+ao|"
+    r"vi\s+tri\s+ca\s+nhan|location\s+(?:data|tracking)|dinh\s+vi|rfid|"
+    r"sinh\s+trac\s+hoc|biometric|giay\s+to\s+tuy\s+than|can\s+cuoc|cccd|cmnd|"
+    r"luc\s+luong\s+bao\s+ve|quan\s+ly\s+nha\s+nuoc|"
     r"qua\s+vi\b|bang\s+vi\b|vao\s+vi\b|trong\s+vi\b|cua\s+vi\b|ho\s+so\s+vi\b|mo\s+vi\b|"
     r"han\s+muc\s+vi\b|to\s+chuc\s+vi\b|to\s+chuc\s+cung\s+ung\s+vi\b)",
 )
 
 _QUESTION_CUE_FOLDED_RE = re.compile(
-    r"(?:\?|bao\s+nhieu|bao\s+lau|tu\s+ngay\s+nao|truoc\s+ngay\s+nao|ngay\s+nao|"
-    r"may\s+lan|nhu\s+the\s+nao|hay\s+khong|co\s+duoc|co\s+vuot|co\s+thuoc|"
-    r"co\s+bao\s+gom|co\s+phai|cho\s+biet|la\s+gi|muc\s+tran\s+nao|ap\s+muc\s+tran)"
+    r"(?:\?|bao\s+nhieu|bao\s+lau|tu\s+ngay\s+nao|truoc\s+ngay\s+nao|ngay\s+nao|khi\s+nao|"
+    r"may\s+(?:lan|thang|ngay|nam)|toi\s+da|toi\s+thieu|nhu\s+the\s+nao|"
+    r"quy\s+dinh\s+(?:nhu\s+)?the\s+nao|quy\s+dinh\s+ra\s+sao|\bthe\s+nao\b|\bra\s+sao\b|"
+    r"hay\s+khong|co\s+duoc|co\s+vuot|co\s+thuoc|co\s+bao\s+gom|co\s+phai|co\s+can|"
+    r"co\s+bat\s+buoc|co\s+bi\s+(?:nghiem\s+)?cam|co\s+ap\s+dung|co\s+hieu\s+luc|"
+    r"cho\s+biet|hay\s+neu|neu\s+ro|giai\s+thich|trinh\s+bay|liet\s+ke|"
+    r"la\s+gi|truong\s+hop\s+nao|dieu\s+kien\s+nao|tuoi\s+nao|muc\s+tran\s+nao|ap\s+muc\s+tran|"
+    r"\b(?:what|when|how\s+long|how\s+many|whether|must|allowed|permitted|prohibited|"
+    r"exempt(?:ion)?|effective\s+date|deadline)\b|"
+    r"\bcan\s+(?:a|an|the|we|they|it|users?|organizations?|providers?|banks?|companies?|"
+    r"individuals?|platforms?|social|e[\s-]?wallets?|personal)\b)"
 )
 
 # Grammatical boundary after a completed question phrase followed by ',' (and optional 'và').
@@ -283,12 +312,110 @@ _QUERY_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         "đánh giá tác động xử lý dữ liệu cá nhân",
     ),
     (
+        re.compile(r"\bsocial\s+media(?:\s+platforms?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bonline\s+communication(?:\s+services?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bdo\s+not\s+track\b", re.IGNORECASE),
+        "lựa chọn không theo dõi",
+    ),
+    (
+        re.compile(r"\bbiometric(?:\s+data)?\b", re.IGNORECASE),
+        "dữ liệu sinh trắc học",
+    ),
+    (
+        re.compile(r"\blocation\s+(?:data|tracking)\b", re.IGNORECASE),
+        "dữ liệu vị trí cá nhân định vị",
+    ),
+    (
+        re.compile(r"\belectronic\s+clearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bclearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bfinancial\s+switching\b", re.IGNORECASE),
+        "chuyển mạch tài chính",
+    ),
+    (
+        re.compile(r"\bpayment\s+guarantee\s+account\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bescrow\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bcollection\s+and\s+payment\s+support\b", re.IGNORECASE),
+        "hỗ trợ thu hộ chi hộ",
+    ),
+    (
+        re.compile(r"\bpayment\s+gateway\b", re.IGNORECASE),
+        "cổng thanh toán điện tử",
+    ),
+    (
+        re.compile(r"\bwithdraw(?:ing)?\s+consent\b", re.IGNORECASE),
+        "rút lại sự đồng ý",
+    ),
+    (
+        re.compile(r"\bconsent\b", re.IGNORECASE),
+        "sự đồng ý",
+    ),
+    (
+        re.compile(r"\b(?:children|child)\b", re.IGNORECASE),
+        "trẻ em",
+    ),
+    (
+        re.compile(r"\bhealth\s+data\b", re.IGNORECASE),
+        "thông tin sức khỏe",
+    ),
+    (
+        re.compile(r"\brecruitment\b", re.IGNORECASE),
+        "tuyển dụng lao động",
+    ),
+    (
+        re.compile(r"\badvertising\b", re.IGNORECASE),
+        "dịch vụ quảng cáo",
+    ),
+    (
+        re.compile(r"\bpublic\s+places?\b", re.IGNORECASE),
+        "nơi công cộng",
+    ),
+    (
+        re.compile(r"\blicen[cs]es?\b", re.IGNORECASE),
+        "giấy phép",
+    ),
+    (
+        re.compile(
+            r"\b(?:effective\s+date|takes?\s+effect|comes?\s+into\s+effect)\b", re.IGNORECASE
+        ),
+        "hiệu lực thi hành",
+    ),
+    (
+        re.compile(r"\bprohibited\s+acts?\b", re.IGNORECASE),
+        "các hành vi bị nghiêm cấm",
+    ),
+    (
+        re.compile(r"\b(?:data\s+breach|breach\s+notification)\b", re.IGNORECASE),
+        "thông báo vi phạm quy định bảo vệ dữ liệu cá nhân",
+    ),
+    (
         re.compile(r"\bcloud\b", re.IGNORECASE),
         "điện toán đám mây",
     ),
     (
         re.compile(r"\bindividuals?\b", re.IGNORECASE),
         "cá nhân",
+    ),
+    (
+        re.compile(r"\borganizations?\b", re.IGNORECASE),
+        "tổ chức",
     ),
     (
         re.compile(r"\bmerchant\b", re.IGNORECASE),
@@ -380,15 +507,21 @@ def _extract_query_context(cleaned: str) -> _QueryContext:
     folded = _normalize_whitespace(_strip_diacritics(cleaned))
     has_l91 = bool(
         re.search(
-            r"(?:\bl91\b|91/2025|du\s+lieu\s+ca\s+nhan|personal\s+data|dpia|"
-            r"xuyen\s+bien\s+gioi|cross[\s-]?border)",
+            r"(?:\bl91\b|91/2025|13/2023|du\s+lieu\s+ca\s+nhan|personal\s+data|dpia|"
+            r"xuyen\s+bien\s+gioi|cross[\s-]?border|mang\s+xa\s+hoi|social\s+media|"
+            r"vi\s+tri\s+ca\s+nhan|location\s+(?:data|tracking)|chu\s+the\s+du\s+lieu|"
+            r"ben\s+kiem\s+soat|su\s+dong\s+y|consent)",
             folded,
         )
     )
     has_v76 = bool(
         re.search(
             r"(?:\bv76\b|76/vbhn|40/2024|41/2025|22/2026|trung\s+gian\s+thanh\s+toan|"
-            r"vi\s+dien\s+tu|e[\s-]?wallet|giay\s+phep)",
+            r"vi\s+dien\s+tu|e[\s-]?wallet|giay\s+phep|bu\s+tru\s+dien\s+tu|"
+            r"chuyen\s+mach\s+tai\s+chinh|ho\s+tro\s+thu\s+ho|cong\s+thanh\s+toan\s+dien\s+tu|"
+            r"tai\s+khoan\s+dam\s+bao\s+thanh\s+toan|electronic\s+clearing|financial\s+switching|"
+            r"escrow|payment\s+guarantee\s+account|collection\s+and\s+payment\s+support|"
+            r"payment\s+gateway)",
             folded,
         )
     )
@@ -446,12 +579,107 @@ def _split_numbered_items(text: str) -> list[str] | None:
     return segments if segments else None
 
 
+_ABBREV_BEFORE_DOT: frozenset[str] = frozenset(
+    {"mr", "mrs", "ms", "dr", "prof", "st", "no", "art", "tp", "vs", "etc", "ps"}
+)
+_NUMERIC_SENTENCE_END_PREFIX: frozenset[str] = frozenset(
+    {"dieu", "khoan", "muc", "chuong", "nam", "thang", "ngay", "tuoi", "gio", "lan", "luc"}
+)
+
+
+def _split_safe_sentences(text: str) -> list[str]:
+    """Split text on sentence-ending '.', '?', '!' without splitting decimals/abbrevs/ordinals."""
+    boundaries: list[tuple[int, int]] = []
+    for match in re.finditer(r"([.?!])\s+", text):
+        punct = match.group(1)
+        dot_pos = match.start(1)
+        if punct in {"?", "!"}:
+            boundaries.append((dot_pos + 1, match.end()))
+            continue
+
+        # Inspect token immediately preceding '.' to skip abbreviations, ordinals, and "Điều 1."
+        prefix = text[:dot_pos]
+        tok_match = re.search(r"(\S+)$", prefix)
+        if tok_match is None:
+            continue
+        raw_tok = tok_match.group(1)
+        if "." in raw_tok:
+            # Multi-dot abbreviation (e.g. "P.S.", "v.v.", "e.g.").
+            continue
+        tok_folded = _strip_diacritics(raw_tok).strip("()[]\"'")
+        if len(tok_folded) == 1 and tok_folded.isalpha():
+            continue
+        if tok_folded in _ABBREV_BEFORE_DOT:
+            continue
+
+        if tok_folded.isdigit() and len(tok_folded) <= 2:
+            before_tok = prefix[: tok_match.start()].rstrip()
+            prev_word_match = re.search(r"(\S+)$", before_tok)
+            prev_word = (
+                _strip_diacritics(prev_word_match.group(1)).strip("()[]\"'")
+                if prev_word_match is not None
+                else ""
+            )
+            if prev_word not in _NUMERIC_SENTENCE_END_PREFIX:
+                # List ordinal such as "1. " or "2. ".
+                continue
+            if prev_word == "dieu" and prev_word_match is not None:
+                before_dieu = before_tok[: prev_word_match.start()].strip()
+                if not before_dieu:
+                    # Article heading at start of string: "Điều 1. Phạm vi..."
+                    continue
+
+        boundaries.append((dot_pos + 1, match.end()))
+
+    if not boundaries:
+        return [text.strip()] if text.strip() else []
+
+    parts: list[str] = []
+    cursor = 0
+    for seg_end, next_start in boundaries:
+        chunk = text[cursor:seg_end].strip()
+        if chunk:
+            parts.append(chunk)
+        cursor = next_start
+    tail = text[cursor:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def _split_sentences_preserving_setup(text: str) -> list[str]:
-    """Split on '?' and trailing imperatives while keeping declarative setup attached."""
-    # First split on question marks while keeping the '?' with its clause.
-    parts = [p.strip() for p in re.split(r"(?<=\?)\s+", text) if p.strip()]
-    if len(parts) > 1:
-        return parts
+    """Split on '?', '!', and safe '. ' imperatives while keeping declarative setup attached."""
+    sentences = _split_safe_sentences(text)
+    if len(sentences) >= 2:
+        intent_flags = [
+            ("?" in sent) or bool(_QUESTION_CUE_FOLDED_RE.search(_strip_diacritics(sent)))
+            for sent in sentences
+        ]
+        intent_count = sum(1 for flag in intent_flags if flag)
+        if intent_count >= 2:
+            groups: list[str] = []
+            pending_setup: list[str] = []
+            for sent, is_intent in zip(sentences, intent_flags, strict=True):
+                if is_intent:
+                    if pending_setup:
+                        groups.append(" ".join([*pending_setup, sent]))
+                        pending_setup = []
+                    else:
+                        groups.append(sent)
+                else:
+                    pending_setup.append(sent)
+            if pending_setup:
+                if groups:
+                    groups[-1] = " ".join([groups[-1], *pending_setup])
+                else:
+                    groups.append(" ".join(pending_setup))
+            if len(groups) >= 2:
+                return groups
+
+    # Preserve '?' split even if a trailing clause lacks a standard question cue.
+    q_parts = [p.strip() for p in re.split(r"(?<=\?)\s+", text) if p.strip()]
+    if len(q_parts) > 1:
+        return q_parts
 
     # Single or zero '?' — check semicolon-separated distinct intents.
     semi_parts = [p.strip() for p in text.split(";") if p.strip()]
@@ -620,7 +848,8 @@ def _apply_context_enrichment(segment: str, ctx: _QueryContext) -> str:
             text = f"hạn mức giao dịch ví điện tử cá nhân học phí viện phí điện nước {text}"
             folded = _normalize_whitespace(_strip_diacritics(text))
 
-    # Bridge standard e-wallet limit queries to V76 Điều 26 khoản 1 statutory wording.
+    # Bridge standard e-wallet limit queries to V76 Điều 26 khoản 1 statutory wording
+    # without overwriting other clauses/articles present in text.
     if (
         _EWALLET_LIMIT_FOLDED_RE.search(folded)
         and _EWALLET_MENTION_FOLDED_RE.search(folded)
@@ -628,14 +857,11 @@ def _apply_context_enrichment(segment: str, ctx: _QueryContext) -> str:
         and not _ESSENTIAL_CUE_FOLDED_RE.search(folded)
         and "tong han muc giao dich" not in folded
     ):
-        text = (
-            "tổng hạn mức giao dịch qua các ví điện tử cá nhân tối đa trong một tháng "
-            "đơn vị chấp nhận thanh toán"
-        )
+        text = f"{text} tổng hạn mức giao dịch ví điện tử cá nhân một tháng"
         folded = _normalize_whitespace(_strip_diacritics(text))
 
     # Bridge enterprise DPIA exemption queries (without explicit article/cross-border cloud cues)
-    # to L91 Điều 38 khoản 2-3 statutory wording.
+    # to L91 Điều 38 khoản 2-3 statutory wording without discarding existing query terms.
     if (
         _DPIA_EXEMPT_FOLDED_RE.search(folded)
         and _ENTERPRISE_SIZE_OR_GENERIC_FOLDED_RE.search(folded)
@@ -644,11 +870,13 @@ def _apply_context_enrichment(segment: str, ctx: _QueryContext) -> str:
         and not re.search(r"\bdieu\s+20\b", folded)
     ):
         if "dieu 21" not in folded and "dieu 22" not in folded:
-            text = (
-                "doanh nghiệp nhỏ doanh nghiệp khởi nghiệp hộ kinh doanh doanh nghiệp siêu nhỏ "
-                "được quyền lựa chọn không phải thực hiện quy định xử lý dữ liệu cá nhân"
-            )
-            folded = _normalize_whitespace(_strip_diacritics(text))
+            if "dieu 38" not in folded:
+                doc_tag = "" if re.search(r"\bl91\b|91/2025", folded) else "L91 "
+                text = (
+                    f"{text} {doc_tag}được quyền lựa chọn không phải thực hiện quy định "
+                    "xử lý dữ liệu cá nhân Điều 38"
+                )
+                folded = _normalize_whitespace(_strip_diacritics(text))
         elif "dieu 38" not in folded and "khong phai thuc hien" not in folded:
             text = f"{text} không phải thực hiện quy định tại Điều 21 Điều 22"
             folded = _normalize_whitespace(_strip_diacritics(text))

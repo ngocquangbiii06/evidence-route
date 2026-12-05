@@ -732,3 +732,99 @@ def test_intra_article_cross_reference_expansion_and_oos_preservation() -> None:
 )
 def test_unaccented_personal_case_queries_blocked(query: str) -> None:
     assert is_personal_case_query(query) is True
+
+
+def test_statutory_article_titles_cover_all_v76_and_l91_without_mutating_passages() -> None:
+    from evidence_route.mcp_servers.legal import _STATUTORY_ARTICLE_TITLES
+
+    v76_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "v76"}
+    l91_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "l91"}
+    assert len(v76_keys) == 54
+    assert len(l91_keys) == 39
+    assert all(_STATUTORY_ARTICLE_TITLES[k].strip() for k in _STATUTORY_ARTICLE_TITLES)
+
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    raw = json.loads(chunks_path.read_text(encoding="utf-8"))["passages"]
+    orig_by_ref = {p["ref"]: (p["quote"], p.get("parent_context", "")) for p in raw}
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        # L91 Điều 29 khoản 2 omits "mạng xã hội" and uses "giấy tờ tùy thân" instead of CCCD.
+        hits_d29 = await backend.lookup(
+            "Mạng xã hội và dịch vụ truyền thông trực tuyến có được yêu cầu người dùng "
+            "chụp ảnh căn cước công dân làm yếu tố xác thực tài khoản không?",
+            5,
+        )
+        assert hits_d29
+        assert hits_d29[0].ref == "L91:Điều 29 khoản 2"
+        # Returned passage fields MUST remain completely unmutated.
+        orig_quote, orig_pc = orig_by_ref["L91:Điều 29 khoản 2"]
+        assert hits_d29[0].quote == orig_quote
+        assert hits_d29[0].parent_context == orig_pc
+
+        # Clauses whose quotes omit their article subject/department/service heading.
+        probes = [
+            (
+                "L91:Điều 7 khoản 6",
+                "Các hành vi bị nghiêm cấm mua bán dữ liệu cá nhân theo L91",
+            ),
+            (
+                "V76:Điều 16 khoản 1",
+                "Cung ứng dịch vụ cổng thanh toán điện tử ký hợp đồng ngân hàng hợp tác",
+            ),
+            (
+                "V76:Điều 40 khoản 1",
+                "Trách nhiệm của thành viên quyết toán tham gia Hệ thống bù trừ điện tử",
+            ),
+            (
+                "V76:Điều 47 khoản 1",
+                "Trách nhiệm của Cục Công nghệ thông tin kiểm tra công nghệ thông tin",
+            ),
+            (
+                "V76:Điều 48 khoản 2",
+                "Trách nhiệm của Thanh tra Ngân hàng Nhà nước đối với Công ty Cổ phần "
+                "Thanh toán Quốc gia",
+            ),
+            (
+                "V76:Điều 50 khoản 1",
+                "Trách nhiệm của Sở Giao dịch Ngân hàng Nhà nước quản lý tài sản ký quỹ",
+            ),
+            (
+                "L91:Điều 29 khoản 2",
+                "Điều 29 khoản 2 mạng xã hội yêu cầu chụp ảnh CCCD xác thực tài khoản",
+            ),
+        ]
+        for expected_ref, query in probes:
+            hits = await backend.lookup(query, 5)
+            refs = [p.ref for p in hits]
+            assert expected_ref in refs, f"Expected {expected_ref} in {refs} for {query!r}"
+
+    asyncio.run(run())
+
+
+def test_expanded_english_and_vn_synonym_retrieval_on_full_corpus() -> None:
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        probes = [
+            ("L91:Điều 29 khoản 4", "social media do not track option L91"),
+            ("L91:Điều 31 khoản 4", "biometric data security protection under L91"),
+            ("L91:Điều 31 khoản 3", "location tracking RFID without consent L91"),
+            ("V76:Điều 27 khoản 1", "e-wallet escrow payment guarantee account balance V76"),
+            ("V76:Điều 15 khoản 1", "collection and payment support customer account V76"),
+            ("V76:Điều 11 khoản 1", "electronic clearing net debit cap limit V76"),
+            ("L91:Điều 10 khoản 1", "withdraw consent personal data L91"),
+            ("L91:Điều 24 khoản 2", "children personal data consent L91"),
+            ("L91:Điều 26 khoản 1", "health data insurance consent L91"),
+            ("L91:Điều 25 khoản 1", "recruitment personal data L91"),
+            ("L91:Điều 28 khoản 3", "advertising personal data consent L91"),
+            ("L91:Điều 32 khoản 1", "public place recording personal data L91"),
+            ("L91:Điều 38 khoản 1", "L91 effective date"),
+        ]
+        for expected_ref, query in probes:
+            hits = await backend.lookup(query, 5)
+            refs = [p.ref for p in hits]
+            assert expected_ref in refs, f"Expected {expected_ref} in {refs} for {query!r}"
+
+    asyncio.run(run())

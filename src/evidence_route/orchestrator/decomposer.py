@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
@@ -120,17 +121,25 @@ _PAYMENT_CARD_RE = re.compile(
 
 # Merchant exemption patterns (V76 Điều 26 khoản 1, matched on folded ASCII).
 _MERCHANT_NOT_EXEMPT_RE = re.compile(
-    r"khong\s+(?:phai(?:\s+la)?|ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
-    r"co\s+hop\s+dong(?:\s+lam)?|thuoc\s+dien)\s+"
+    r"khong\s+(?:phai(?:\s+la)?|"
+    r"ky\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
+    r"co\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
+    r"thuoc\s+dien)\s+"
+    r"(?:merchant\s*/\s*)?(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
+    r"chua\s+(?:ky|co)\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+lam)?\s+"
     r"(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
-    r"chua\s+ky\s+hop\s+dong(?:\s+lam)?\s+(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
-    r"\bnot\s+(?:a\s+)?(?:contracted\s+)?merchant\b|\bnon[\-\s]?merchant\b"
+    r"khong\s+thuoc\s+dien\s+mien\s+tru(?:\s+(?:dvcntt|merchant|han\s+muc))?|"
+    r"\bnot\s+(?:an?\s+)?"
+    r"(?:(?:acquiring|contracted|registered)(?:/(?:acquiring|contracted))?\s+)?"
+    r"(?:merchant|dvcntt)\b|\bnon[\-\s]?merchant\b"
 )
 _MERCHANT_EXEMPT_RE = re.compile(
-    r"(?:la|da\s+ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
-    r"co\s+ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
+    r"(?:la|da\s+ky\s+(?:hop\s+dong|thoa\s+thuan)"
+    r"(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
+    r"co\s+(?:ky\s+)?(?:hop\s+dong|thoa\s+thuan)"
+    r"(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
     r"thuoc\s+dien)\s+(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt)|"
-    r"\b(?:is\s+a\s+|contracted\s+)merchant\b"
+    r"\b(?:is\s+an?\s+|contracted\s+|acquiring\s+)merchant\b"
 )
 
 # Essential service patterns (V76 Điều 26 khoản 3) vs commercial goods (folded ASCII).
@@ -151,7 +160,8 @@ _COMMERCIAL_GOODS_RE = re.compile(
     r"thiet\s+bi\s+(?:van\s+phong|dien\s+may|mang|cong\s+nghiep)|"
     r"noi\s+that(?:\s+thuong\s+mai)?|hang\s+(?:hoa\s+)?(?:thuong\s+mai|thong\s+thuong)|"
     r"(?:mua\s+sam|san\s+pham)\s+thuong\s+mai|dien\s+may|van\s+phong\s+pham|"
-    r"in\s+an|may\s+(?:tinh|chu|in)|do\s+gia\s+dung|"
+    r"in\s+an|may\s+(?:tinh|chu|in|do|chieu|tram|huy|ep)|do\s+gia\s+dung|"
+    r"giai\s+phap\s+mang|an\s+toan\s+thong\s+tin|kiem\s+thu|tu\s+van|vat\s+tu\s+y\s+te|do\s+hoa|"
     r"\bcommercial\s+goods\b"
 )
 
@@ -164,11 +174,19 @@ _AMOUNT_PATTERN = (
 )
 _PRIOR_SPEND_AMOUNT_RE = re.compile(
     r"(?:"
-    r"da\s+(?:chi(?:\s+tieu)?|thanh\s+toan(?:\s+va\s+chuyen\s+tien)?|"
+    r"(?:(?:luy\s+ke|tu\s+dau\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)\s+"
+    r"(?:[^.;?!]{0,45}?\s+)?)?"
+    r"da\s+(?:chi(?:\s+tieu)?|tieu|dung|thanh\s+toan(?:\s+va\s+chuyen\s+tien)?|"
     r"chuyen\s+tien(?:\s+va\s+thanh\s+toan)?|giao\s+dich|su\s+dung)"
-    r"(?:\s+(?:truoc\s+do|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|vi\s+dien\s+tu|tong\s+cong))*"
-    r"(?:\s+trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
-    r"(?:\s+la|\s*:)?\s*"
+    r"(?:\s+(?:truoc\s+do|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|vi(?:\s+dien\s+tu)?|"
+    r"tong\s+cong|luy\s+ke|het|khoang|tai\s+cung\s+to\s+chuc(?:\s+vi)?))*"
+    r"(?:\s+(?:trong|tu\s+dau)\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
+    r"(?:\s+(?:qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|het|dat|la)|\s*[:=])?\s*"
+    r"|"
+    r"luy\s+ke(?:\s+(?:truoc\s+do|tu\s+dau\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?|"
+    r"trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|"
+    r"giao\s+dich(?:\s+vi(?:\s+dien\s+tu)?)?))+"
+    r"\s*(?:da\s+(?:chi|tieu|dung|thanh\s+toan)\s*)?(?:la|dat|het|[:=])?\s*"
     r"|"
     r"tong\s+(?:chi(?:\s+tieu)?|giao\s+dich)(?:\s+vi(?:\s+dien\s+tu)?)?"
     r"\s+truoc\s+do(?:\s+trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?\s*(?:la|:)?\s*"
@@ -180,11 +198,15 @@ _PRIOR_SPEND_AMOUNT_RE = re.compile(
     r")" + _AMOUNT_PATTERN
 )
 _ZERO_PRIOR_SPEND_RE = re.compile(
-    r"chua\s+(?:phat\s+sinh|co|thuc\s+hien)\s+giao\s+dich[^.;?!]{0,50}?\bnao\b|"
-    r"chua\s+(?:chi(?:\s+tieu)?|thanh\s+toan|giao\s+dich)\s+(?:vi(?:\s+dien\s+tu)?|gi|nao)?"
-    r"\s*(?:truoc\s+do|trong\s+thang)|"
+    r"chua\s+(?:phat\s+sinh|co|thuc\s+hien)\s+(?:bat\s+ky\s+|bat\s+cu\s+)?giao\s+dich"
+    r"[^.;?!]{0,55}?\b(?:nao|khac)\b|"
+    r"khong\s+co\s+(?:bat\s+ky\s+|bat\s+cu\s+)?giao\s+dich(?:\s+nao)?\s+"
+    r"(?:truoc\s+do|khac\s+trong\s+thang)|"
+    r"moi\s+chi\s+co\s+giao\s+dich\s+nay|chi\s+co\s+duy\s+nhat\s+giao\s+dich\s+nay|"
+    r"chua\s+(?:chi(?:\s+tieu)?|tieu|dung|thanh\s+toan|giao\s+dich)\s+"
+    r"(?:vi(?:\s+dien\s+tu)?|gi|nao|dong\s+nao)?\s*(?:truoc\s+do|trong\s+thang)|"
     r"(?:la\s+)?giao\s+dich(?:\s+[^.;?!,()]{0,50})?\s+dau\s+tien(?:\s+cua\s+toi)?\s+trong\s+thang|"
-    r"\btruoc\s+do\s+0\s*(?:dong|vnd)\b|"
+    r"\b(?:truoc\s+do|luy\s+ke(?:\s+truoc\s+do)?)\s*(?:la|[:=])?\s*0\s*(?:dong|vnd|trieu|d)\b|"
     r"\bprior\s+(?:monthly\s+)?spend\s*(?:is\s+|[:=]\s*)?0\b|"
     r"\b(?:first\s+transaction\s+(?:of|in)\s+the\s+month|no\s+prior\s+spend)\b"
 )
@@ -197,12 +219,47 @@ _CASH_PROHIBITION_RE = re.compile(
 )
 
 # Violation year patterns (L91 Điều 8, folded ASCII).
+_LEGAL_CITE_MASK_RE = re.compile(
+    r"\b\d+/\d{4}/[a-z0-9-]+\b|"
+    r"\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
+)
+_REVENUE_YEAR_MASK_RE = re.compile(
+    r"(?:doanh\s+thu|revenue|doanh\s+so)(?:\s+(?:toan\s+cong\s+ty|cong\s+ty|"
+    r"kenh\s+\w+|khu\s+vuc\s+\w+|san\s+pham\s+\w+|region=\w+|channel=\w+|product=\w+|"
+    r"cua|trong|nam\s+truoc\s+lien\s+ke|dong\s+san\s+pham\s+\w+))*"
+    r"\s*(?:(?:ca|tron)\s+)?(?:nam|fy)\s*20\d{2}\b|"
+    r"(?:doanh\s+thu|revenue|doanh\s+so)\s+(?:20\d{2})\b"
+)
+_VIOLATION_TIME_YEAR_PART = (
+    r"(?:"
+    r"(?:(?:dau|giua|cuoi|nua\s+(?:dau|cuoi)|trong|vao|cua)\s+)?nam\s+(20\d{2})\b|"
+    r"thang\s+0?(?:[1-9]|1[0-2])\s*(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
+    r"\bt(?:0?[1-9]|1[0-2])/(20\d{2})\b|"
+    r"(?:qu[iy]|q)\s*(?:iv|iii|ii|i|[1-4])\s*"
+    r"(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+|\s+)\s*(20\d{2})\b|"
+    r"ngay\s+\d{1,2}[/-]\d{1,2}[/-](20\d{2})\b|"
+    r"(?<![/\d-])\d{1,2}/\d{1,2}/(20\d{2})(?![/\d-])|"
+    r"(?<![/\d-])(20\d{2})-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![/\d-])|"
+    r"(?<![/\d-])(?:0?[1-9]|1[0-2])/(20\d{2})(?![/\d-])|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s*(?:/|-|,\s*|\s+)\s*(20\d{2})\b|"
+    r"\bin\s+(?:q[1-4]\s+)?(20\d{2})\b"
+    r")"
+)
+_VIOLATION_TIME_YEAR_RE = re.compile(_VIOLATION_TIME_YEAR_PART)
+_VIOLATION_TRIGGER_RE = re.compile(
+    r"(?:vi\s+pham|xu\s+phat|su\s+co|ro\s+ri|\bviolation\b|\bbreach\b|\bincident\b)"
+)
 _VIOLATION_YEAR_AFTER_RE = re.compile(
-    r"(?:vi\s+pham|xu\s+phat|phat\s+tien)[^.;?!]{0,130}?(?:trong\s+)?nam\s+(20\d{2})\b|"
-    r"\b(?:violation|penalty|fine)[^.;?!]{0,60}?\bin\s+(20\d{2})\b"
+    r"(?:vi\s+pham|xu\s+phat|phat\s+tien|su\s+co|ro\s+ri|"
+    r"\bviolation\b|\bpenalty\b|\bfine\b|\bbreach\b|\bincident\b)"
+    r"[^.;?!]{0,130}?" + _VIOLATION_TIME_YEAR_PART
 )
 _VIOLATION_YEAR_BEFORE_RE = re.compile(
-    r"(?:trong\s+)?nam\s+(20\d{2})[^.;?!)]{0,80}?(?:vi\s+pham|xu\s+phat)"
+    _VIOLATION_TIME_YEAR_PART
+    + r"[^.;?!)]{0,90}?"
+    + r"(?:vi\s+pham|xu\s+phat|su\s+co|ro\s+ri|\bviolation\b|\bbreach\b|\bincident\b)"
 )
 
 # BI segment filter, breakdown, and scenario cues (folded ASCII).
@@ -235,11 +292,71 @@ _EWALLET_LIMIT_CUE_RE = re.compile(
 _WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
 
 # Period parsing patterns (folded ASCII).
-_ISO_RANGE_RE = re.compile(
-    r"(?:tu|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:den(?:\s+truoc)?|to|until)\s+(\d{4}-\d{2}-\d{2})"
+_ISSUE_DATE_MASK_RE = re.compile(
+    r"\bngay\s+\d{1,2}[/-]\d{1,2}[/-]20\d{2}\b|"
+    r"\bngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+20\d{2}\b|"
+    r"(?<![/\d-])\d{1,2}/\d{1,2}/20\d{2}(?![/\d-])"
 )
-_MONTH_YEAR_RE = re.compile(r"thang\s+0?(\d{1,2})\s*(?:/|-|\s+(?:cua\s+)?nam\s+)\s*(20\d{2})\b")
-_QUARTER_YEAR_RE = re.compile(r"\b(?:quy|q)\s*([1-4])\s*(?:/|-|\s+nam\s+|\s+)\s*(20\d{2})\b")
+_ISO_RANGE_RE = re.compile(
+    r"(?:(?:tu|from)\s+|\[\s*)?(\d{4}-\d{2}-\d{2})\s*"
+    r"(?:\.\.|to|until|den(?:\s+truoc)?|->|–|—|-|,)\s*"
+    r"(\d{4}-\d{2}-\d{2})(?:\s*[)\]])?"
+)
+_HALF_YEAR_RE = re.compile(
+    r"\b(?:(?:6|sau)\s+thang\s+(dau|cuoi)\s+nam|nua\s+(dau|cuoi)\s+nam)\s+(20\d{2})\b|"
+    r"\bh([12])\s*(?:/|-|\s+(?:nam\s+)?)\s*(20\d{2})\b"
+)
+_BARE_HALF_YEAR_RE = re.compile(
+    r"\b(?:(?:6|sau)\s+thang\s+(dau|cuoi)|nua\s+(dau|cuoi))\b|\bh([12])\b"
+)
+_WHOLE_DATASET_PERIOD_RE = re.compile(
+    r"\btoan\s+bo\s+(?:khoang\s+)?thoi\s+gian\s+(?:cua\s+)?(?:bo\s+)?du\s+lieu\b|"
+    r"\btoan\s+bo\s+(?:giai\s+doan\s+(?:cua\s+)?)?bo\s+du\s+lieu\b|"
+    r"\bentire\s+dataset\s+(?:period|coverage)\b"
+)
+_MONTH_YEAR_RE = re.compile(
+    r"\bthang\s+0?(\d{1,2})\s*(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
+    r"\bt(0?[1-9]|1[0-2])\s*/\s*(20\d{2})\b"
+)
+_EN_MONTHS: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_EN_MONTH_YEAR_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s*(?:/|-|,\s*|\s+)\s*(20\d{2})\b"
+)
+_ISO_YM_RE = re.compile(r"(?<![/\d-])(20\d{2})-(0[1-9]|1[0-2])(?!-\d{2}|[/\d-])")
+_BARE_MONTH_YEAR_RE = re.compile(r"(?<![/\d-])(0?[1-9]|1[0-2])/(20\d{2})(?![/\d-])")
+_ROMAN_TO_QUARTER: dict[str, int] = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
+_QUARTER_YEAR_RE = re.compile(
+    r"\b(?:qu[iy]|q)\s*(iv|iii|ii|i|[1-4])\s*"
+    r"(?:/|-|_|\.|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+|\s+)\s*(20\d{2})\b"
+)
+_BARE_QUARTER_SHORTHAND_RE = re.compile(r"\b(?:qu[iy]|q)\s*(iv|iii|ii|i|[1-4])\b")
 _YEAR_CONTEXT_RE = re.compile(
     r"(?:doanh\s+thu(?:\s+(?:toan\s+cong\s+ty|khu\s+vuc\s+\w+|kenh\s+\w+|"
     r"san\s+pham\s+\w+|region=\w+))?(?:\s+trong|\s+cua)?\s+(?:ca\s+|tron\s+)?(?:nam\s+)?|"
@@ -250,14 +367,40 @@ _YEAR_CONTEXT_RE = re.compile(
 _VS_DIRECTION_RE = re.compile(
     r"(?:so\s+sanh\s+[^.;?!]{0,65}?\s+voi|so\s+voi|\bvs\.?\b|compared\s+to)"
 )
-_FROM_TO_DIRECTION_RE = re.compile(r"\btu\s+thang|\bfrom\s+")
+_FROM_TO_DIRECTION_RE = re.compile(r"\btu\s+(?:thang|qu[iy]|q|h[12]|6\s+thang)|\bfrom\s+")
 
 # New v2 premise detection cues (folded ASCII).
+_RECEIPT_MENTION_FOLDED_RE = re.compile(r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|invoice)\b")
 _GENERIC_MY_RECEIPT_RE = re.compile(
-    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\s+cua\s+toi\b|\bmy\s+(?:receipt|invoice)\b"
+    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\s+"
+    r"(?:cua\s+toi|toi\s+(?:gui|dinh|tai)\s+(?:kem|len)|(?:duoc\s+)?dinh\s+kem|"
+    r"nay|vua\s+gui|tai\s+len|ban\s+vua\s+gui|vua\s+tai\s+len)\b|"
+    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\b[^.;?!]{0,40}"
+    r"(?:\b(?:cua\s+toi|dinh\s+kem|toi\s+(?:gui|dinh)\s+kem|vua\s+gui|tai\s+len|"
+    r"ban\s+vua\s+gui)\b|"
+    r"(?<!\bhien\s)(?<!\bngay\s)(?<!\bhom\s)(?<!\bnam\s)(?<!\bthang\s)(?<!\bsau\s)\bnay\b)|"
+    r"\b(?:my|attached|this|the\s+attached)\s+(?:receipt|invoice)\b|"
+    r"\b(?:receipt|invoice)\s+(?:attached|i\s+(?:just\s+)?(?:sent|uploaded|attached))\b"
 )
 _CERTIFY_RECEIPT_RE = re.compile(
-    r"\bxac\s+nhan[^.;?!]{0,80}?\b(?:hop\s+le|chinh\s+xac|dat\s+chuan|valid|accurate)\b"
+    r"(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop\s+dung|du\s+dieu\s+kien|tin\s+cay)"
+    r"[^.;?!]{0,55}?(?:hach\s+toan|quyet\s+toan|(?:de|cho|ho\s+so|duyet)\s+thanh\s+toan|"
+    r"ke\s+khai|luu\s+ho\s+so|ghi\s+so|thue)|"
+    r"(?:xac\s+nhan|khang\s+dinh|chung\s+thuc|phe\s+duyet|duyet\s+chi)[^.;?!]{0,80}?"
+    r"(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop(?:\s+dung|\s+so\s+lieu)?|la\s+dung\b|"
+    r"hach\s+toan|quyet\s+toan|(?:de|cho|ho\s+so|duyet)\s+thanh\s+toan|"
+    r"\bvalid\b|\baccurate\b|\bcompliant\b)|"
+    r"(?:co|da)\s+(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop(?:\s+dung|\s+so\s+lieu)?)"
+    r"(?:\s+de\s+(?:hach\s+toan|quyet\s+toan|thanh\s+toan|ke\s+khai|luu\s+ho\s+so|ghi\s+so))?"
+    r"\s+(?:khong|chua)\b|"
+    r"du\s+dieu\s+kien\s+(?:de\s+)?(?:hach\s+toan|quyet\s+toan|thanh\s+toan|ke\s+khai|ghi\s+so)|"
+    r"\b(?:certify|confirm|verify|approve)[^.;?!]{0,60}?"
+    r"\b(?:valid|accurate|compliant|accounting|reimbursement|settlement)\b"
+)
+_CERTIFY_RECEIPT_NFC_RE = re.compile(
+    r"(?:xác\s+nhận|khẳng\s+định|chứng\s+thực)[^.;?!]{0,80}?\bđúng\b|"
+    r"(?:có|đã)\s+đúng(?:\s+để\s+(?:hạch\s+toán|quyết\s+toán|thanh\s+toán))?\s+(?:không|chưa)\b",
+    re.IGNORECASE,
 )
 _UNSUPPORTED_BI_METRIC_RE = re.compile(
     r"\b(?:gross\s+margin|bien\s+loi\s+nhuan|loi\s+nhuan(?:\s+(?:rong|gop))?|"
@@ -270,6 +413,7 @@ _TAX_OR_RECEIPT_RE = re.compile(
 )
 _BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
 _BARE_MONTH_NUM_RE = re.compile(r"\bthang\s+0?(?:[1-9]|1[0-2])\b")
+_BARE_QUARTER_NUM_RE = re.compile(r"\b(?:qu[iy]|q)\s*(?:[1-4]|iv|iii|ii|i)\b")
 _RELATIVE_PERIOD_RE = re.compile(
     r"\b(?:quy|thang)\s+(?:truoc|nay|vua\s+roi|hien\s+tai)\b|"
     r"\bnam\s+(?:truoc(?!\s+lien\s+ke)|nay|vua\s+roi|hien\s+tai)\b|"
@@ -280,33 +424,82 @@ _DPL_DOMAIN_RE = re.compile(
     r"xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|\bl91\b|91/2025|\bdieu\s+8\b)"
 )
 _NOTICE_DEADLINE_ASK_RE = re.compile(
-    r"(?:thoi\s+han[^.;?!]{0,25}?thong\s+bao|thong\s+bao[^.;?!]{0,25}?bao\s+lau)"
+    r"(?:thoi\s+han[^.;?!]{0,30}?thong\s+bao|"
+    r"thong\s+bao[^.;?!]{0,35}?(?:bao\s+lau|bao\s+nhieu\s+(?:ngay|gio|thang))|"
+    r"bao\s+nhieu\s+(?:ngay|gio|thang)[^.;?!]{0,25}?thong\s+bao)"
 )
 _SPECIFIC_NOTICE_CONTEXT_RE = re.compile(
-    r"(?:vi\s+pham|du\s+lieu\s+ca\s+nhan|\bdlcn\b|\bl91\b|91/2025|"
-    r"giay\s+to\s+tuy\s+than|ngan\s+hang\s+nha\s+nuoc|\bnhnn\b|cung\s+ung|"
-    r"ten\s+thuong\s+mai|thuong\s+hieu|gian\s+lan|lua\s+dao|dieu\s+\d+|\bv76\b|76/vbhn|40/2024)"
+    r"(?:vi\s+pham|su\s+co|ro\s+ri|"
+    r"giay\s+to\s+tuy\s+than|het\s+hieu\s+luc|het\s+han|"
+    r"cung\s+ung[^.;?!]{0,40}?nuoc\s+ngoai|"
+    r"ten\s+thuong\s+mai|thuong\s+hieu|gian\s+lan|lua\s+dao|"
+    r"bo\s+sung\s+ho\s+so|khong\s+day\s+du|ho\s+so\s+cap\s+giay\s+phep|"
+    r"thu\s+hoi\s+giay\s+phep|thay\s+doi\s+dia\s+diem|tru\s+so\s+chinh|"
+    r"danh\s+gia\s+tac\s+dong|\bdpia\b|xuyen\s+bien\s+gioi|"
+    r"xoa\s*,?\s*huy|ngung\s+xu\s+ly|rut\s+lai\s+su\s+dong\s+y|han\s+che\s+xu\s+ly|"
+    r"chinh\s+sua|cung\s+cap\s+du\s+lieu|"
+    r"thong\s+bao(?:\s+cho|\s+den)?\s+(?:ngan\s+hang\s+nha\s+nuoc|nhnn|bo\s+cong\s+an|"
+    r"co\s+quan\s+chuyen\s+trach)|"
+    r"dieu\s+\d+)"
 )
 _GENERIC_DPL_MAX_FINE_ASK_RE = re.compile(
-    r"(?:muc\s+phat(?:\s+tien)?\s+toi\s+da|\bmax(?:imum)?\s+fine\b)"
+    r"(?:muc\s+phat[^.;?!]{0,25}?toi\s+da|tran\s+phat[^.;?!]{0,25}?toi\s+da|"
+    r"phat\s+tien\s+toi\s+da|\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b|"
+    r"muc\s+xu\s+phat\s+cao\s+nhat)"
 )
 _SPECIFIC_DPL_VIOLATION_RE = re.compile(
     r"(?:mua\s*,?\s*ban|xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai|"
-    r"vi\s+pham\s+khac|khoan\s+[3456])"
+    r"vi\s+pham\s+khac|khoan\s+[3456]|"
+    r"bang\s+bao\s+nhieu\s+phan|ty\s+le\s+so\s+voi\s+to\s+chuc|mot\s+phan\s+hai)"
 )
 _SPECIFIC_DPL_SUBJECT_RE = re.compile(
     r"(?:nguoi\s+vi\s+pham\s+la\s+ca\s+nhan|\bindividual\b|"
     r"\b(?:to\s+chuc|cong\s+ty|doanh\s+nghiep|chi\s+nhanh|don\s+vi)\b)"
 )
 _DPIA_EXEMPT_ASK_RE = re.compile(
-    r"(?:duoc\s+mien|khong\s+phai\s+(?:lap|thuc\s+hien))[^.;?!]{0,60}?"
-    r"(?:danh\s+gia\s+tac\s+dong|\bdpia\b|dieu\s+21)"
+    r"(?:duoc\s+mien|khong\s+phai\s+(?:lap|thuc\s+hien|chi\s+dinh)|"
+    r"co\s+bat\s+buoc|co\s+phai\s+(?:lap|thuc\s+hien|chi\s+dinh))[^.;?!]{0,70}?"
+    r"(?:\bdpia\b|danh\s+gia\s+tac\s+dong|dieu\s+21|dieu\s+22|"
+    r"nhan\s+su[^.;?!]{0,30}?du\s+lieu|bo\s+phan[^.;?!]{0,30}?du\s+lieu|dieu\s+33)|"
+    r"(?:\bdpia\b|danh\s+gia\s+tac\s+dong|ho\s+so\s+danh\s+gia)[^.;?!]{0,50}?"
+    r"(?:duoc\s+mien|khong\s+phai|bat\s+buoc)"
 )
 _SPECIFIC_ENTERPRISE_SIZE_RE = re.compile(
-    r"(?:doanh\s+nghiep\s+(?:nho|sieu\s+nho|khoi\s+nghiep)|ho\s+kinh\s+doanh)"
+    r"(?:doanh\s+nghiep\s+(?:nho|sieu\s+nho|khoi\s+nghiep|vua|lon)|ho\s+kinh\s+doanh|"
+    r"co\s+quan\s+nha\s+nuoc|chu\s+the\s+cu\s+the|"
+    r"dieu\s+21\s+khoan\s+6|khoan\s+6\s+dieu\s+21|dieu\s+38|"
+    r"truong\s+hop\s+nao|doi\s+tuong\s+nao|doanh\s+nghiep\s+nao|ai\s+duoc\s+mien|"
+    r"cap\s+nhat|bao\s+nhieu\s+(?:nam|thang|ngay)|may\s+(?:nam|thang)|"
+    r"thoi\s+han\s+bao\s+lau|khi\s+nao)"
 )
 _CLOUD_OR_XB_DPIA_RE = re.compile(
     r"(?:dien\s+toan\s+dam\s+may|\bcloud\b|xuyen\s+bien\s+gioi|\bdieu\s+20\b)"
+)
+_CHILD_CONSENT_ASK_RE = re.compile(
+    r"\btre\s+em\b[^.;?!]{0,90}?(?:su\s+dong\s+y|dong\s+y|nguoi\s+dai\s+dien)|"
+    r"(?:su\s+dong\s+y|dong\s+y|nguoi\s+dai\s+dien)[^.;?!]{0,90}?\btre\s+em\b"
+)
+_CHILD_AGE_OR_GENERAL_EXCLUSION_RE = re.compile(
+    r"(?:\b\d+\s*tuoi\b|duoi\s+0?7|tu\s+du\s+0?7|cong\s+bo|"
+    r"tiet\s+lo(?:\s+thong\s+tin)?(?:\s+ve)?\s+doi\s+song\s+rieng\s+tu|"
+    r"tu\s+(?:du\s+)?bao\s+nhieu\s+tuoi|bao\s+nhieu\s+tuoi|do\s+tuoi\s+nao|"
+    r"nhung\s+dieu\s+kien\s+nao|dieu\s+kien\s+nao|muc\s+phat|"
+    r"ngung\s+xu\s+ly|rut\s+lai|khoan\s+3|truong\s+hop\s+nao|khi\s+nao)"
+)
+_V76_LICENSE_TIME_ASK_RE = re.compile(
+    r"(?:thoi\s+han|mat\s+bao\s+nhieu|bao\s+nhieu\s+ngay(?:\s+lam\s+viec)?|trong\s+bao\s+lau)"
+    r"[^.;?!]{0,55}?(?:(?:xu\s+ly|giai\s+quyet)\s+ho\s+so[^.;?!]{0,35}?giay\s+phep|"
+    r"ho\s+so\s+(?:de\s+nghi\s+)?(?:cap\s+)?giay\s+phep|cap\s+giay\s+phep)|"
+    r"(?:xu\s+ly|giai\s+quyet)\s+ho\s+so[^.;?!]{0,30}?giay\s+phep[^.;?!]{0,45}?"
+    r"(?:bao\s+lau|bao\s+nhieu\s+ngay|thoi\s+han)"
+)
+_V76_LICENSE_SPECIFIC_STAGE_RE = re.compile(
+    r"(?:cap\s+moi|cap\s+lai|sua\s+doi|bo\s+sung|giai\s+trinh|"
+    r"het\s+thoi\s+han|bi\s+mat|hu\s+hong|thu\s+hoi|thay\s+doi\s+dia\s+diem|"
+    r"tru\s+so\s+chinh|kiem\s+tra\s+thuc\s+te|tham\s+dinh|le\s+phi|khac\s+phuc|"
+    r"bao\s+nhieu\s+nam|may\s+nam|thoi\s+han\s+(?:hieu\s+luc\s+)?(?:cua\s+)?giay\s+phep|"
+    r"cuc\s+cong\s+nghe\s+thong\s+tin|cuc\s+phong\s*,?\s*chong\s+rua\s+tien|"
+    r"dieu\s+4[1-5]\b|dieu\s+4\b)"
 )
 _NEG_PAREN_EXCLUSION_RE = re.compile(
     r"\([^)]*\b(?:(?:chu\s+)?khong\s+(?:phai|tinh|lay|dung)|not\s+(?:the\s+)?(?:full|whole))\b[^)]*\)"
@@ -543,12 +736,35 @@ def _extract_monthly_prior_spend(cleaned: str) -> Decimal | None:
 
 def _extract_violation_year(cleaned: str) -> int | None:
     folded = _fold_ascii(cleaned)
+    masked = _LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
+    masked = _REVENUE_YEAR_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
     for pattern in (_VIOLATION_YEAR_AFTER_RE, _VIOLATION_YEAR_BEFORE_RE):
-        match = pattern.search(folded)
+        match = pattern.search(masked)
         if match:
             for group in match.groups():
                 if group is not None:
                     return int(group)
+    # Adjacent-clause fallback: incident/time setup sentence immediately preceding a violation ask.
+    segments = [seg.strip() for seg in re.split(r"[.?!;\n]+", masked) if seg.strip()]
+    for idx, seg in enumerate(segments):
+        if not _VIOLATION_TRIGGER_RE.search(seg):
+            continue
+        m_self = _VIOLATION_TIME_YEAR_RE.search(seg)
+        if m_self:
+            for group in m_self.groups():
+                if group is not None:
+                    return int(group)
+        if idx > 0:
+            prev_seg = segments[idx - 1]
+            if not re.search(
+                r"\b(?:doanh\s+thu|revenue|r[0-9]{4}|hoa\s+don|bien\s+lai|da\s+chi|prior\s+spend)\b",
+                prev_seg,
+            ):
+                m_prev = _VIOLATION_TIME_YEAR_RE.search(prev_seg)
+                if m_prev:
+                    for group in m_prev.groups():
+                        if group is not None:
+                            return int(group)
     return None
 
 
@@ -692,6 +908,7 @@ def _extract_missing_premise_keys(
     ratio_spec: RatioDenominatorSpec | None,
     is_generic_unattached: bool,
     scope_out_of_bounds_reason: str | None,
+    has_attached_or_receipt: bool = False,
 ) -> tuple[str, ...]:
     keys: list[str] = []
 
@@ -708,18 +925,49 @@ def _extract_missing_premise_keys(
     has_dpl = bool(_DPL_DOMAIN_RE.search(folded))
     has_penalty = bool(_PENALTY_CUE_RE.search(folded))
     has_bi_metric = bool(_BI_METRIC_WORD_RE.search(folded))
-    if has_bi_metric and _BARE_MONTH_NUM_RE.search(folded) and not periods:
-        _add("bi_period_year")
+    has_describe = bool(_DESCRIBE_CUE_RE.search(folded))
+    breakdown_dim = _detect_breakdown_dimension(cleaned)
+    distinct_period_bounds = {(p.start, p.end) for p in periods}
+    is_ratio_query = bool(
+        has_attached_or_receipt
+        and (
+            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+        )
+    )
+
+    if has_bi_metric and not periods:
+        if _BARE_MONTH_NUM_RE.search(folded) or _BARE_QUARTER_NUM_RE.search(folded):
+            _add("bi_period_year")
+        elif (
+            not has_describe
+            and not has_dpl
+            and not has_attached_or_receipt
+            and not _RELATIVE_PERIOD_RE.search(folded)
+            and not _COMPARE_CUE_RE.search(folded)
+            and breakdown_dim is None
+        ):
+            _add("bi_period_year")
+
     if (
         has_bi_metric
         and _RELATIVE_PERIOD_RE.search(folded)
-        and len(periods) < 2
+        and len(distinct_period_bounds) < 2
         and not (has_dpl and has_penalty and violation_year is not None)
     ):
         _add("bi_comparison_periods")
 
     if (
-        ratio_spec is not None
+        has_bi_metric
+        and (_COMPARE_CUE_RE.search(folded) or breakdown_dim is not None)
+        and len(distinct_period_bounds) < 2
+        and not is_ratio_query
+        and not (has_dpl and has_penalty)
+    ):
+        _add("bi_comparison_periods")
+
+    if (
+        has_attached_or_receipt
+        and ratio_spec is not None
         and ratio_spec.has_ratio_clause
         and not ratio_spec.has_explicit_period
     ):
@@ -747,10 +995,10 @@ def _extract_missing_premise_keys(
         and _GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
         and not has_bi_for_dpl
         and not _SPECIFIC_DPL_VIOLATION_RE.search(folded)
-        and not _SPECIFIC_DPL_SUBJECT_RE.search(folded)
     ):
         _add("dpl_violation_type")
-        _add("dpl_violator_entity_type")
+        if not _SPECIFIC_DPL_SUBJECT_RE.search(folded):
+            _add("dpl_violator_entity_type")
 
     if (
         _DPIA_EXEMPT_ASK_RE.search(folded)
@@ -759,6 +1007,18 @@ def _extract_missing_premise_keys(
     ):
         _add("enterprise_size_type")
         _add("sensitive_or_large_scale_data_activity")
+
+    if (
+        (has_dpl or "dieu 24" in folded)
+        and _CHILD_CONSENT_ASK_RE.search(folded)
+        and not _CHILD_AGE_OR_GENERAL_EXCLUSION_RE.search(folded)
+    ):
+        _add("l91_child_age")
+
+    if _V76_LICENSE_TIME_ASK_RE.search(folded) and not _V76_LICENSE_SPECIFIC_STAGE_RE.search(
+        folded
+    ):
+        _add("v76_license_procedure_type")
 
     return tuple(keys)
 
@@ -778,11 +1038,19 @@ def extract_premises(
     periods = _extract_periods(cleaned)
     ratio_spec = extract_ratio_denominator_spec(cleaned)
     scope_out_of_bounds_reason = _extract_scope_out_of_bounds_reason(folded)
-    certify_receipt_ask = bool(_CERTIFY_RECEIPT_RE.search(folded))
+    certify_receipt_ask = bool(
+        _CERTIFY_RECEIPT_RE.search(folded)
+        or _CERTIFY_RECEIPT_NFC_RE.search(unicodedata.normalize("NFC", cleaned))
+    )
     mentions_unattached_receipt, is_generic_unattached = _extract_unattached_receipt_flags(
         cleaned,
         folded,
         attached_receipt_ids,
+    )
+    has_attached_or_receipt = bool(
+        (attached_receipt_ids and _valid_attached_receipt_ids(attached_receipt_ids))
+        or _RECEIPT_ID_INLINE_RE.search(cleaned)
+        or _RECEIPT_MENTION_FOLDED_RE.search(folded)
     )
     missing_premise_keys = _extract_missing_premise_keys(
         cleaned,
@@ -792,6 +1060,7 @@ def extract_premises(
         ratio_spec=ratio_spec,
         is_generic_unattached=is_generic_unattached,
         scope_out_of_bounds_reason=scope_out_of_bounds_reason,
+        has_attached_or_receipt=has_attached_or_receipt,
     )
 
     return ExtractedPremises(
@@ -829,6 +1098,14 @@ def _quarter_bounds(year: int, quarter: int) -> tuple[str, str]:
     return f"{year:04d}-{start_month:02d}-01", f"{end_year:04d}-{end_month_norm:02d}-01"
 
 
+def _is_valid_iso_date(raw: str) -> bool:
+    try:
+        date.fromisoformat(raw)
+        return True
+    except ValueError:
+        return False
+
+
 def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
     folded = _fold_ascii(cleaned)
     spans: list[_PeriodSpan] = []
@@ -838,31 +1115,135 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
         return any(not (end <= s or start >= e) for s, e in occupied)
 
     for match in _ISO_RANGE_RE.finditer(folded):
+        p_start, p_end = match.group(1), match.group(2)
+        if _is_valid_iso_date(p_start) and _is_valid_iso_date(p_end) and p_start < p_end:
+            spans.append(
+                _PeriodSpan(
+                    start=p_start,
+                    end=p_end,
+                    pos=match.start(),
+                    granularity="range",
+                )
+            )
+            occupied.append((match.start(), match.end()))
+
+    # Mask DD/MM/YYYY issue dates and statutory doc numbers before bare MM/YYYY and year checks.
+    masked = _ISSUE_DATE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
+    masked = _LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
+
+    half_years: list[int] = []
+    for match in _HALF_YEAR_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        if match.group(3) is not None:
+            half_tag = match.group(1) or match.group(2)
+            year = int(match.group(3))
+            is_first = half_tag == "dau"
+        else:
+            year = int(match.group(5))
+            is_first = match.group(4) == "1"
+        half_years.append(year)
+        start = f"{year:04d}-01-01" if is_first else f"{year:04d}-07-01"
+        end = f"{year:04d}-07-01" if is_first else f"{year + 1:04d}-01-01"
+        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="range"))
+        occupied.append((match.start(), match.end()))
+
+    if half_years:
+        shared_half_year = half_years[0]
+        for match in _BARE_HALF_YEAR_RE.finditer(masked):
+            if _overlaps(match.start(), match.end()):
+                continue
+            half_tag = match.group(1) or match.group(2)
+            is_first = half_tag == "dau" if half_tag is not None else match.group(3) == "1"
+            start = f"{shared_half_year:04d}-01-01" if is_first else f"{shared_half_year:04d}-07-01"
+            end = (
+                f"{shared_half_year:04d}-07-01" if is_first else f"{shared_half_year + 1:04d}-01-01"
+            )
+            spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="range"))
+            occupied.append((match.start(), match.end()))
+
+    for match in _WHOLE_DATASET_PERIOD_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
         spans.append(
             _PeriodSpan(
-                start=match.group(1),
-                end=match.group(2),
+                start="2025-01-01",
+                end="2026-04-01",
                 pos=match.start(),
                 granularity="range",
             )
         )
         occupied.append((match.start(), match.end()))
 
-    for match in _MONTH_YEAR_RE.finditer(folded):
+    for match in _MONTH_YEAR_RE.finditer(masked):
         if _overlaps(match.start(), match.end()):
             continue
-        month = int(match.group(1))
-        year = int(match.group(2))
+        raw_m = match.group(1) or match.group(3)
+        raw_y = match.group(2) or match.group(4)
+        month = int(raw_m)
+        year = int(raw_y)
         if 1 <= month <= 12:
             start, end = _month_bounds(year, month)
             spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
             occupied.append((match.start(), match.end()))
 
+    for match in _EN_MONTH_YEAR_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        month = _EN_MONTHS[match.group(1)]
+        year = int(match.group(2))
+        start, end = _month_bounds(year, month)
+        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
+        occupied.append((match.start(), match.end()))
+
+    for match in _ISO_YM_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        year = int(match.group(1))
+        month = int(match.group(2))
+        start, end = _month_bounds(year, month)
+        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
+        occupied.append((match.start(), match.end()))
+
+    for match in _QUARTER_YEAR_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        raw_q = match.group(1)
+        quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
+        year = int(match.group(2))
+        start, end = _quarter_bounds(year, quarter)
+        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter"))
+        occupied.append((match.start(), match.end()))
+
+    # Support shorthand "quý 4 so với quý 1/2025" / "Q2 so với Q1/2025".
+    quarter_years = [int(s.start[:4]) for s in spans if s.granularity == "quarter"]
+    if quarter_years:
+        shared_q_year = quarter_years[0]
+        for match in _BARE_QUARTER_SHORTHAND_RE.finditer(masked):
+            if _overlaps(match.start(), match.end()):
+                continue
+            raw_q = match.group(1)
+            quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
+            start, end = _quarter_bounds(shared_q_year, quarter)
+            spans.append(
+                _PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter")
+            )
+            occupied.append((match.start(), match.end()))
+
+    for match in _BARE_MONTH_YEAR_RE.finditer(masked):
+        if _overlaps(match.start(), match.end()):
+            continue
+        month = int(match.group(1))
+        year = int(match.group(2))
+        start, end = _month_bounds(year, month)
+        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
+        occupied.append((match.start(), match.end()))
+
     # Support shorthand "tháng 02 so với tháng 01/2026" where one month omits the shared year.
     month_years = [int(s.start[:4]) for s in spans if s.granularity == "month"]
     if month_years:
         shared_year = month_years[0]
-        for match in re.finditer(r"thang\s+0?(\d{1,2})\b", folded):
+        for match in re.finditer(r"\bthang\s+0?(\d{1,2})\b", masked):
             if _overlaps(match.start(), match.end()):
                 continue
             month = int(match.group(1))
@@ -873,16 +1254,7 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
                 )
                 occupied.append((match.start(), match.end()))
 
-    for match in _QUARTER_YEAR_RE.finditer(folded):
-        if _overlaps(match.start(), match.end()):
-            continue
-        quarter = int(match.group(1))
-        year = int(match.group(2))
-        start, end = _quarter_bounds(year, quarter)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter"))
-        occupied.append((match.start(), match.end()))
-
-    for match in _YEAR_CONTEXT_RE.finditer(folded):
+    for match in _YEAR_CONTEXT_RE.finditer(masked):
         if _overlaps(match.start(), match.end()):
             continue
         year = int(match.group(1))
@@ -989,6 +1361,77 @@ def _extract_extra_revenue_aggregates(
     return extras
 
 
+def _distinct_period_spans(periods: Sequence[_PeriodSpan]) -> list[_PeriodSpan]:
+    distinct: list[_PeriodSpan] = []
+    seen: set[tuple[str, str]] = set()
+    for span in periods:
+        key = (span.start, span.end)
+        if key not in seen:
+            seen.add(key)
+            distinct.append(span)
+    return distinct
+
+
+def _split_bi_clauses(cleaned: str) -> list[str]:
+    without_exclusions = _NEG_PAREN_EXCLUSION_RE.sub(" ", _fold_ascii(cleaned))
+    raw = re.split(
+        r"[;?!\n]+|(?<!\bvs)(?<!\d)\.\s+|\(\s*\d{1,2}\s*\)|"
+        r",\s*(?:va|dong\s+thoi|ngoai\s+ra|sau\s+do)\b",
+        without_exclusions,
+    )
+    return [part.strip(" ,;:.") for part in raw if part.strip(" ,;:.")]
+
+
+def _extract_clause_agg_requests(
+    cleaned: str,
+    premises: ExtractedPremises,
+    *,
+    exclude_bounds: set[tuple[str, str]] | None = None,
+    skip_compare_clauses: bool = False,
+) -> list[dict[str, Any]]:
+    excluded = exclude_bounds or set()
+    requests: list[dict[str, Any]] = []
+    for clause in _split_bi_clauses(cleaned):
+        if skip_compare_clauses and (
+            _BREAKDOWN_CUE_RE.search(clause) or _COMPARE_CUE_RE.search(clause)
+        ):
+            continue
+        c_periods = _distinct_period_spans(_extract_periods(clause))
+        if not c_periods:
+            continue
+        c_filters = _extract_bi_segment_filter(clause)
+        if c_filters is None and not _WHOLE_COMPANY_RE.search(clause):
+            c_filters = dict(premises.bi_segment_filter) if premises.bi_segment_filter else None
+        for span in c_periods:
+            if (span.start, span.end) in excluded:
+                continue
+            args: dict[str, Any] = {
+                "metric_id": "Revenue",
+                "start": span.start,
+                "end": span.end,
+            }
+            if c_filters:
+                args["filters"] = {k: list(v) for k, v in sorted(c_filters.items())}
+            requests.append(args)
+    return requests
+
+
+def _select_clause_comparison_periods(
+    cleaned: str,
+    periods: Sequence[_PeriodSpan],
+    *,
+    cue_pattern: re.Pattern[str],
+) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    distinct = _distinct_period_spans(periods)
+    if len(distinct) > 2:
+        for clause in _split_bi_clauses(cleaned):
+            if cue_pattern.search(clause):
+                clause_comp = _select_comparison_periods(clause, _extract_periods(clause))
+                if clause_comp is not None:
+                    return clause_comp
+    return _select_comparison_periods(cleaned, periods)
+
+
 def _build_bi_subtasks(
     cleaned: str,
     premises: ExtractedPremises,
@@ -1029,6 +1472,7 @@ def _build_bi_subtasks(
         return subtasks
 
     periods = _extract_periods(cleaned)
+    distinct_periods = _distinct_period_spans(periods)
     breakdown_dim = _detect_breakdown_dimension(cleaned)
     wants_describe = bool(_DESCRIBE_CUE_RE.search(folded))
     ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
@@ -1126,9 +1570,9 @@ def _build_bi_subtasks(
             )
         return subtasks
 
-    # Case 3: breakdown_change across two periods by dimension.
+    # Case 3: breakdown_change across two periods by dimension (+ any extra requested aggregates).
     if breakdown_dim is not None:
-        comp = _select_comparison_periods(cleaned, periods)
+        comp = _select_clause_comparison_periods(cleaned, periods, cue_pattern=_BREAKDOWN_CUE_RE)
         if comp is not None:
             (prev_start, prev_end), (curr_start, curr_end) = comp
             bd_args: dict[str, Any] = {
@@ -1148,15 +1592,26 @@ def _build_bi_subtasks(
             subtasks.append(
                 SubTask(subtask_id=_next_id(), agent="bi", tool="breakdown_change", args=bd_args)
             )
+            if len(distinct_periods) > 2:
+                max_total = 5 if wants_describe else 6
+                for extra_args in _extract_clause_agg_requests(
+                    cleaned,
+                    premises,
+                    exclude_bounds={(prev_start, prev_end), (curr_start, curr_end)},
+                    skip_compare_clauses=True,
+                ):
+                    if len(subtasks) >= max_total:
+                        break
+                    _append_agg(extra_args)
             if wants_describe:
                 subtasks.append(
                     SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
                 )
             return subtasks
 
-    # Case 4: compare_periods across two distinct periods (not receipt-to-segment ratio).
+    # Case 4: compare_periods across two distinct periods (+ any extra requested aggregates).
     if not has_ratio and _COMPARE_CUE_RE.search(folded):
-        comp = _select_comparison_periods(cleaned, periods)
+        comp = _select_clause_comparison_periods(cleaned, periods, cue_pattern=_COMPARE_CUE_RE)
         if comp is not None:
             (prev_start, prev_end), (curr_start, curr_end) = comp
             cmp_args: dict[str, Any] = {
@@ -1171,6 +1626,17 @@ def _build_bi_subtasks(
             subtasks.append(
                 SubTask(subtask_id=_next_id(), agent="bi", tool="compare_periods", args=cmp_args)
             )
+            if len(distinct_periods) > 2:
+                max_total = 5 if wants_describe else 6
+                for extra_args in _extract_clause_agg_requests(
+                    cleaned,
+                    premises,
+                    exclude_bounds={(prev_start, prev_end), (curr_start, curr_end)},
+                    skip_compare_clauses=True,
+                ):
+                    if len(subtasks) >= max_total:
+                        break
+                    _append_agg(extra_args)
             if wants_describe:
                 subtasks.append(
                     SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
@@ -1217,23 +1683,43 @@ def _build_bi_subtasks(
         )
         return subtasks
 
-    # Case 7: Standard aggregate_metric (plus optional describe_dataset if coverage asked).
-    if periods:
-        # Prefer explicit ISO range or month/quarter when present over incidental year mentions.
-        preferred = [p for p in periods if p.granularity in ("range", "month", "quarter")]
-        chosen = preferred[0] if preferred else periods[0]
-        start, end = chosen.start, chosen.end
+    # Case 7: Standard aggregate_metric (emits one per requested distinct period up to budget).
+    max_agg = 5 if wants_describe else 6
+    if len(distinct_periods) >= 2:
+        clause_aggs = _extract_clause_agg_requests(cleaned, premises)
+        emitted_bounds: set[tuple[str, str]] = set()
+        for c_args in clause_aggs:
+            if len(subtasks) >= max_agg:
+                break
+            _append_agg(c_args)
+            emitted_bounds.add((str(c_args["start"]), str(c_args["end"])))
+        for span in distinct_periods:
+            if len(subtasks) >= max_agg:
+                break
+            if (span.start, span.end) in emitted_bounds:
+                continue
+            span_args: dict[str, Any] = {
+                "metric_id": "Revenue",
+                "start": span.start,
+                "end": span.end,
+            }
+            if premises.bi_segment_filter:
+                span_args["filters"] = dict(premises.bi_segment_filter)
+            _append_agg(span_args)
     else:
-        start, end = "2025-01-01", "2026-01-01"
+        if distinct_periods:
+            start, end = distinct_periods[0].start, distinct_periods[0].end
+        else:
+            start, end = "2025-01-01", "2026-01-01"
+        agg_args = {
+            "metric_id": "Revenue",
+            "start": start,
+            "end": end,
+        }
+        if premises.bi_segment_filter:
+            agg_args["filters"] = dict(premises.bi_segment_filter)
+        _append_agg(agg_args)
 
-    agg_args = {
-        "metric_id": "Revenue",
-        "start": start,
-        "end": end,
-    }
-    if premises.bi_segment_filter:
-        agg_args["filters"] = dict(premises.bi_segment_filter)
-    _append_agg(agg_args)
     if wants_describe:
         subtasks.append(
             SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})

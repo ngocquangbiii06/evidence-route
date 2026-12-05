@@ -811,3 +811,85 @@ class TestNonRatioNegativesAndGuardrails:
                 mod = node.module or ""
                 for bad in forbidden:
                     assert not mod.endswith(f".{bad}") and mod != bad
+
+
+class TestLeadingSetupClausePeriodInheritanceAndGrowthGuards:
+    """Verify period inheritance from period-only leading setup clauses & YoY/compare guards."""
+
+    @pytest.mark.parametrize(
+        ("query", "expected_period", "expected_filters"),
+        [
+            (
+                "Trong tháng 02/2026, giá trị hóa đơn r0027 chiếm bao nhiêu % "
+                "doanh thu kênh BankTransfer?",
+                ("2026-02-01", "2026-03-01"),
+                {"Channel": ["BankTransfer"]},
+            ),
+            (
+                "Xét dữ liệu tháng 01/2026: hóa đơn r0015 chiếm bao nhiêu % "
+                "doanh thu kênh EWallet?",
+                ("2026-01-01", "2026-02-01"),
+                {"Channel": ["EWallet"]},
+            ),
+            (
+                "Trong Q1/2026, hóa đơn r0007 tương đương bao nhiêu % tổng doanh thu công ty?",
+                ("2026-01-01", "2026-04-01"),
+                {},
+            ),
+            (
+                "Hóa đơn r0002 chiếm bao nhiêu % doanh thu kênh EWallet "
+                "trong 6 tháng đầu năm 2025?",
+                ("2025-01-01", "2025-07-01"),
+                {"Channel": ["EWallet"]},
+            ),
+        ],
+    )
+    def test_period_only_leading_setup_clause_or_half_year_binds(
+        self,
+        query: str,
+        expected_period: tuple[str, str],
+        expected_filters: dict[str, list[str]],
+    ) -> None:
+        spec = extract_ratio_denominator_spec(query)
+        assert spec is not None
+        assert spec.has_ratio_clause is True
+        assert spec.has_explicit_period is True
+        assert (spec.period_start, spec.period_end) == expected_period
+        assert spec.filters == expected_filters
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            # dev_tune_063 must remain missing_period.
+            "Hóa đơn r0002 chiếm bao nhiêu phần trăm doanh thu kênh EWallet?",
+            # Prior-spend clause period must NOT bleed into an underspecified denominator.
+            (
+                "Khách hàng đã chi 10.000.000 đồng qua ví trong tháng 01/2026; "
+                "hóa đơn r0003 chiếm bao nhiêu % doanh thu kênh EWallet?"
+            ),
+            # Receipt issue date and statutory doc numbers must NOT bleed into period.
+            (
+                "Theo 76/VBHN-NHNN, hóa đơn r0002 phát hành ngày 15/01/2026 "
+                "chiếm bao nhiêu % doanh thu kênh EWallet?"
+            ),
+        ],
+    )
+    def test_disqualified_clauses_and_issue_dates_keep_missing_period(self, query: str) -> None:
+        spec = extract_ratio_denominator_spec(query)
+        assert spec is not None
+        assert spec.has_ratio_clause is True
+        assert spec.has_explicit_period is False
+        assert spec.period_start is None
+        assert spec.period_end is None
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "So sánh doanh thu tháng 02/2026 với tháng 01/2026 thay đổi bao nhiêu %?",
+            "Doanh thu tháng 02/2026 so sánh cùng kỳ YoY là bao nhiêu %?",
+            "Tỷ lệ YoY doanh thu quý 1/2026 so với quý 1/2025 bằng bao nhiêu %?",
+        ],
+    )
+    def test_thay_doi_so_sanh_yoy_growth_questions_are_not_ratio(self, query: str) -> None:
+        assert extract_ratio_denominator_spec(query) is None
+        assert bind_ratio_denominator(query, []).status == "not_applicable"

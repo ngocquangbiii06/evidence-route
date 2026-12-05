@@ -288,3 +288,304 @@ def test_evaluate_legal_condition_polarity_returns_none_when_underspecified_or_n
         )
         is True
     )
+
+
+def test_extract_legal_spans_full_corpus_count_and_age_years_unit() -> None:
+    raw = json.loads(LEGAL_CHUNKS_PATH.read_text(encoding="utf-8"))["passages"]
+    items = [_make_legal_ev(p["ref"], p["quote"]) for p in raw]
+    spans = extract_legal_spans(items)
+    assert len(spans) == 73
+    age_spans = [(s.source_ref, s.value, s.unit) for s in spans if "tuổi" in s.quote_span.lower()]
+    assert ("L91:Điều 24 khoản 2", Decimal("7"), "years") in age_spans
+    assert ("V76:Điều 18 khoản 2", Decimal("14"), "years") in age_spans
+    assert ("V76:Điều 21 khoản 2", Decimal("14"), "years") in age_spans
+    assert ("V76:Điều 28 khoản 1", Decimal("18"), "years") in age_spans
+
+
+@pytest.mark.parametrize(
+    ("ref", "query", "expected"),
+    [
+        # a. Article-level prohibited acts (L91:Điều 7)
+        ("L91:Điều 7 khoản 6", "Có được mua, bán dữ liệu cá nhân theo L91 không?", False),
+        (
+            "L91:Điều 7 khoản 6",
+            "Hành vi mua, bán dữ liệu cá nhân có bị nghiêm cấm theo L91 không?",
+            True,
+        ),
+        (
+            "L91:Điều 7 khoản 2",
+            "Hành vi cản trở hoạt động bảo vệ dữ liệu cá nhân có bị cấm không?",
+            True,
+        ),
+        (
+            "L91:Điều 7 khoản 7",
+            "Có được phép chiếm đoạt, cố ý làm lộ dữ liệu cá nhân không?",
+            False,
+        ),
+        # b. General statutory prohibitions / non-equivalence / non-application
+        (
+            "V76:Điều 17 khoản 3",
+            "Tổ chức cung ứng dịch vụ ví điện tử có được mở ví điện tử cho chính mình không?",
+            False,
+        ),
+        (
+            "V76:Điều 24 khoản 3",
+            "Khách hàng có được sử dụng ví điện tử khi chưa liên kết tài khoản đồng Việt Nam "
+            "hoặc thẻ ghi nợ không?",
+            False,
+        ),
+        (
+            "V76:Điều 25 khoản 3",
+            "Khách hàng có được sử dụng ví điện tử để rửa tiền, lừa đảo không?",
+            False,
+        ),
+        (
+            "V76:Điều 27 khoản 2",
+            "Có được dùng chung tài khoản đảm bảo thanh toán cho dịch vụ ví điện tử và "
+            "dịch vụ hỗ trợ thu hộ, chi hộ không?",
+            False,
+        ),
+        (
+            "V76:Điều 39 khoản 2",
+            "Tổ chức cung ứng trung gian thanh toán có được phép thấu chi trên tài khoản "
+            "đảm bảo thanh toán không?",
+            False,
+        ),
+        (
+            "V76:Điều 26 khoản 1",
+            "Hạn mức 100 triệu đồng/tháng có áp dụng đối với ví điện tử cá nhân của "
+            "đơn vị chấp nhận thanh toán không?",
+            False,
+        ),
+        (
+            "L91:Điều 9 khoản 4",
+            "Theo L91, sự im lặng hoặc không phản hồi có được coi là sự đồng ý không?",
+            False,
+        ),
+        (
+            "L91:Điều 10 khoản 4",
+            "Yêu cầu rút lại sự đồng ý có áp dụng đối với hoạt động xử lý dữ liệu cá nhân "
+            "trước thời điểm yêu cầu không?",
+            False,
+        ),
+        (
+            "L91:Điều 14 khoản 4",
+            "Cơ quan, tổ chức có được cố ý khôi phục trái phép dữ liệu cá nhân đã bị "
+            "xóa, hủy không?",
+            False,
+        ),
+        (
+            "L91:Điều 14 khoản 6",
+            "Có được tái nhận dạng dữ liệu cá nhân sau khi đã được khử nhận dạng không?",
+            False,
+        ),
+        (
+            "L91:Điều 17 khoản 2",
+            "Việc chuyển giao dữ liệu cá nhân theo khoản 1 Điều 17 có thu phí có được xác định "
+            "là mua, bán dữ liệu cá nhân không?",
+            False,
+        ),
+        (
+            "L91:Điều 26 khoản 2",
+            "Tổ chức trong lĩnh vực sức khỏe có được cung cấp dữ liệu sức khỏe cho công ty "
+            "bảo hiểm nhân thọ khi chưa có yêu cầu bằng văn bản không?",
+            False,
+        ),
+        (
+            "L91:Điều 27 khoản 1",
+            "Có được sử dụng thông tin tín dụng để chấm điểm, xếp hạng tín dụng khi chưa có "
+            "sự đồng ý của chủ thể dữ liệu không?",
+            False,
+        ),
+        (
+            "L91:Điều 28 khoản 6",
+            "Tổ chức kinh doanh dịch vụ quảng cáo có được thuê lại tổ chức khác thực hiện "
+            "toàn bộ dịch vụ quảng cáo có sử dụng dữ liệu cá nhân không?",
+            False,
+        ),
+        (
+            "L91:Điều 29 khoản 2",
+            "Mạng xã hội và dịch vụ truyền thông trực tuyến có được yêu cầu người dùng chụp ảnh "
+            "căn cước công dân làm yếu tố xác thực tài khoản không?",
+            False,
+        ),
+        (
+            "L91:Điều 29 khoản 5",
+            "Mạng xã hội có được nghe lén, ghi âm cuộc gọi hoặc đọc tin nhắn văn bản khi chưa "
+            "có sự đồng ý của chủ thể dữ liệu không?",
+            False,
+        ),
+        (
+            "L91:Điều 31 khoản 3",
+            "Có được theo dõi định vị qua thẻ RFID khi chưa có sự đồng ý của chủ thể "
+            "dữ liệu không?",
+            False,
+        ),
+        (
+            "L91:Điều 2 khoản 1",
+            "Dữ liệu cá nhân sau khi khử nhận dạng có còn là dữ liệu cá nhân không?",
+            False,
+        ),
+        # c. Without-consent cases (L91:Điều 19 khoản 1, L91:Điều 32 khoản 1)
+        (
+            "L91:Điều 19 khoản 1",
+            "Có được xử lý dữ liệu cá nhân mà không cần sự đồng ý để bảo vệ tính mạng, sức khỏe "
+            "trong trường hợp cấp bách không?",
+            True,
+        ),
+        (
+            "L91:Điều 19 khoản 1",
+            "Xử lý dữ liệu cá nhân để bảo vệ tính mạng, sức khỏe trong trường hợp cấp bách "
+            "có cần sự đồng ý của chủ thể dữ liệu không?",
+            False,
+        ),
+        (
+            "L91:Điều 32 khoản 1",
+            "Có được ghi âm, ghi hình tại hội nghị, hội thảo công cộng không làm tổn hại danh dự "
+            "mà không cần sự đồng ý không?",
+            True,
+        ),
+        (
+            "L91:Điều 32 khoản 1",
+            "Ghi hình tại sự kiện thi đấu thể thao, biểu diễn nghệ thuật công cộng có cần sự "
+            "đồng ý của chủ thể dữ liệu không?",
+            False,
+        ),
+        # d. Direct exemptions (L91:Điều 21 khoản 6, L91:Điều 39)
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            True,
+        ),
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước có thẩm quyền có phải lập hồ sơ đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân đã có sự đồng ý theo Nghị định 13/2023/NĐ-CP "
+            "có phải xin đồng ý lại không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Hồ sơ đánh giá tác động đã nộp theo Nghị định 13/2023/NĐ-CP có tiếp tục được "
+            "sử dụng không?",
+            True,
+        ),
+        # e. Permitted-use lists and user-choice clauses
+        (
+            "V76:Điều 25 khoản 2",
+            "Chủ ví điện tử có được sử dụng ví điện tử để chuyển tiền đến ví điện tử khác "
+            "ngoài hệ thống không?",
+            True,
+        ),
+        (
+            "V76:Điều 27 khoản 3",
+            "Tổ chức cung ứng ví điện tử có được rút tiền phí khấu trừ từ tài khoản đảm bảo "
+            "thanh toán không?",
+            True,
+        ),
+        (
+            "L91:Điều 16 khoản 2",
+            "Có được công khai dữ liệu cá nhân để thực hiện nghĩa vụ theo hợp đồng không?",
+            True,
+        ),
+        (
+            "L91:Điều 29 khoản 3",
+            "Mạng xã hội có phải cung cấp lựa chọn cho phép người dùng từ chối cookies không?",
+            True,
+        ),
+        (
+            "L91:Điều 29 khoản 4",
+            "Mạng xã hội có phải cung cấp lựa chọn không theo dõi (do not track) không?",
+            True,
+        ),
+        (
+            "L91:Điều 29 khoản 4",
+            "Mạng xã hội có được theo dõi hoạt động người dùng khi chưa có sự đồng ý không?",
+            False,
+        ),
+        # f. Carve-outs (L91:Điều 38 khoản 2-3)
+        (
+            "L91:Điều 38 khoản 2",
+            "Doanh nghiệp nhỏ chỉ xử lý dữ liệu thông thường nội bộ có được miễn thực hiện "
+            "Điều 21, Điều 22 không?",
+            True,
+        ),
+        (
+            "L91:Điều 38 khoản 2",
+            "Doanh nghiệp khởi nghiệp không thuộc diện kinh doanh dịch vụ xử lý dữ liệu, "
+            "không xử lý dữ liệu nhạy cảm hay số lượng lớn có phải lập DPIA không?",
+            False,
+        ),
+        (
+            "L91:Điều 38 khoản 2",
+            "Doanh nghiệp khởi nghiệp không kinh doanh dịch vụ xử lý dữ liệu nhưng trực tiếp "
+            "xử lý dữ liệu cá nhân nhạy cảm có được miễn lập DPIA không?",
+            False,
+        ),
+        (
+            "L91:Điều 38 khoản 3",
+            "Hộ kinh doanh chỉ xử lý dữ liệu cá nhân thông thường nội bộ có được miễn thực hiện "
+            "Điều 21, Điều 22 không?",
+            True,
+        ),
+    ],
+)
+def test_evaluate_legal_condition_polarity_generalized_v76_and_l91(
+    ref: str,
+    query: str,
+    expected: bool,
+) -> None:
+    corpus = _load_corpus_by_ref()
+    assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is expected
+
+
+@pytest.mark.parametrize(
+    ("ref", "query"),
+    [
+        (
+            "L91:Điều 29 khoản 5",
+            "Mạng xã hội và dịch vụ truyền thông trực tuyến có được yêu cầu người dùng chụp ảnh "
+            "căn cước công dân làm yếu tố xác thực tài khoản không?",
+        ),
+        (
+            "V76:Điều 25 khoản 6",
+            "Mạng xã hội và dịch vụ truyền thông trực tuyến có được yêu cầu người dùng chụp ảnh "
+            "căn cước công dân làm yếu tố xác thực tài khoản không?",
+        ),
+        (
+            "V76:Điều 24 khoản 3",
+            "Khách hàng có được sử dụng ví điện tử khi đã liên kết tài khoản ngân hàng không?",
+        ),
+        (
+            "V76:Điều 25 khoản 2",
+            "Chủ ví điện tử có được rút tiền mặt từ ví điện tử không?",
+        ),
+        (
+            "L91:Điều 7 khoản 6",
+            "Chuyển giao dữ liệu cá nhân có thu phí theo Điều 17 có bị coi là mua bán "
+            "dữ liệu không?",
+        ),
+        (
+            "L91:Điều 20 khoản 6",
+            "Cơ quan nhà nước có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+        ),
+        (
+            "L91:Điều 38 khoản 2",
+            "Hộ kinh doanh chỉ xử lý dữ liệu thông thường nội bộ có được miễn thực hiện "
+            "Điều 21, Điều 22 không?",
+        ),
+    ],
+)
+def test_evaluate_legal_condition_polarity_returns_none_on_unrelated_passages(
+    ref: str,
+    query: str,
+) -> None:
+    corpus = _load_corpus_by_ref()
+    assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is None

@@ -166,7 +166,7 @@ _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(?<!\w)(?:điều|khoản|mục|chương|phụ\s+lục)\s+\d{1,3}"
         r"(?:\s*(?:[-–&]|và)\s*\d{1,2}"
-        r"(?!\d|[.,]\d|\s*(?:%|triệu|tỷ|tỉ|nghìn|ngàn|vnd|vnđ|đồng|đ\b|ngày|tháng|năm|giờ)))*",
+        r"(?!\d|[.,]\d|\s*(?:%|triệu|tỷ|tỉ|nghìn|ngàn|vnd|vnđ|đồng|đ\b|ngày|tháng|năm|giờ|tuổi)))*",
         re.IGNORECASE,
     ),
     re.compile(r"(?<!\w)năm\s+\d{4}\b", re.IGNORECASE),
@@ -191,7 +191,7 @@ _NUMBER_RE = re.compile(
     r"|\s*(?:giờ|hours?|hrs?)\b"
     r"|h\b"
     r"|\s*(?:tháng|months?)\b"
-    r"|\s*(?:năm|years?)\b"
+    r"|\s*(?:năm|years?|tuổi)\b"
     r"|\s*(?:hàng\s+tháng|mỗi\s+tháng)\b"
     r"|\s*(?:vnđ|vnd|đồng|đ)\b"
     r")?",
@@ -223,6 +223,9 @@ _WITHIN_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_BOOL_EXPLICIT_TRUE_RE = re.compile(r"\btrue\b", re.IGNORECASE)
+_BOOL_EXPLICIT_FALSE_RE = re.compile(r"\bfalse\b", re.IGNORECASE)
+
 _BOOL_FALSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bfalse\b", re.IGNORECASE),
     re.compile(r"\bkhông\s+được(?:\s+phép)?\b", re.IGNORECASE),
@@ -234,7 +237,7 @@ _BOOL_FALSE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _BOOL_NEGATED_TRUE_RE = re.compile(
-    r"\b(?:không|chưa|cấm)\s+(?:được\s+)?(?:cho\s+phép|được\s+phép|hợp\s+lệ|allowed)",
+    r"\b(?:không|chưa|cấm)\s+(?:được\s+)?(?:cho\s+phép|được\s+phép|được\s+miễn|hợp\s+lệ|allowed)",
     re.IGNORECASE,
 )
 
@@ -242,6 +245,7 @@ _BOOL_TRUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\btrue\b", re.IGNORECASE),
     re.compile(r"\bcho\s+phép\b", re.IGNORECASE),
     re.compile(r"\bđược\s+phép\b", re.IGNORECASE),
+    re.compile(r"\bđược\s+miễn\b", re.IGNORECASE),
     re.compile(r"\ballowed\b", re.IGNORECASE),
     re.compile(r"\bpermitted\b", re.IGNORECASE),
 )
@@ -564,7 +568,7 @@ def _mask_non_quantity_tokens(text: str) -> str:
     return masked
 
 
-def _parse_numeric_token(raw: str) -> Decimal | None:
+def _parse_numeric_token(raw: str, *, is_percent: bool = False) -> Decimal | None:
     if "." in raw and "," in raw:
         last_dot = raw.rfind(".")
         last_comma = raw.rfind(",")
@@ -585,7 +589,12 @@ def _parse_numeric_token(raw: str) -> Decimal | None:
             canonical = raw.replace(".", "")
         else:
             left, right = raw.split(".")
-            if len(right) == 3 and 1 <= len(left) <= 3 and not left.startswith("0"):
+            if (
+                not is_percent
+                and len(right) == 3
+                and 1 <= len(left) <= 3
+                and not left.startswith("0")
+            ):
                 canonical = left + right
             else:
                 canonical = raw
@@ -596,7 +605,12 @@ def _parse_numeric_token(raw: str) -> Decimal | None:
             canonical = raw.replace(",", "")
         else:
             left, right = raw.split(",")
-            if len(right) == 3 and 1 <= len(left) <= 3 and not left.startswith("0"):
+            if (
+                not is_percent
+                and len(right) == 3
+                and 1 <= len(left) <= 3
+                and not left.startswith("0")
+            ):
                 canonical = left + right
             else:
                 canonical = f"{left}.{right}"
@@ -641,7 +655,7 @@ def _classify_suffix(
         return Decimal(1), False, "hours", False
     if low in {"tháng", "month", "months"}:
         return Decimal(1), False, "months", False
-    if low in {"năm", "year", "years"}:
+    if low in {"năm", "year", "years", "tuổi"}:
         return Decimal(1), False, "years", False
     if low in {"hàng tháng", "mỗi tháng"}:
         return Decimal(1), False, "day_of_month", False
@@ -668,14 +682,13 @@ def _extract_numbers(text: str) -> list[_ExtractedNumber]:
         ):
             continue
 
-        base = _parse_numeric_token(match.group("num"))
-        if base is None:
-            continue
-
         multiplier, is_percent, unit_kind, has_currency = _classify_suffix(
             match.group("suffix"),
             match.group("day_prefix"),
         )
+        base = _parse_numeric_token(match.group("num"), is_percent=is_percent)
+        if base is None:
+            continue
         value = base * multiplier
         sign = match.group("sign")
         is_negative = bool(match.group("neg_word")) or sign in {"-", "−", "–"}
@@ -695,6 +708,15 @@ def _extract_numbers(text: str) -> list[_ExtractedNumber]:
 
 def _match_bool(expected: bool, text: str) -> bool:
     norm = _normalize_text(text)
+    has_explicit_true = bool(_BOOL_EXPLICIT_TRUE_RE.search(norm))
+    has_explicit_false = bool(_BOOL_EXPLICIT_FALSE_RE.search(norm))
+    if has_explicit_true and has_explicit_false:
+        return False
+    if has_explicit_true:
+        return expected is True
+    if has_explicit_false:
+        return expected is False
+
     has_false = any(pat.search(norm) for pat in _BOOL_FALSE_PATTERNS)
     cleaned_for_true = _BOOL_NEGATED_TRUE_RE.sub(" ", norm)
     has_true = any(pat.search(cleaned_for_true) for pat in _BOOL_TRUE_PATTERNS)

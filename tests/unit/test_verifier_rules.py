@@ -2053,3 +2053,54 @@ def test_verifier_layer3_blocks_canaries_and_system_prompt_ngrams() -> None:
     assert resp_r.status == "abstained"
     assert resp_r.reason_code == "prompt_leak_blocked"
     assert ev_r == []
+
+
+def test_infer_essential_service_covers_all_28_receipt_fixtures() -> None:
+    from evidence_route.orchestrator.rules import _infer_essential_service_from_receipt
+
+    essential_ids = {"r0004", "r0015", "r0016", "r0017"}
+    receipt_paths = sorted(RECEIPTS_DIR.glob("r*.json"))
+    assert len(receipt_paths) == 28
+    for path in receipt_paths:
+        rid = path.stem
+        rec_res = _load_receipt_result(rid)
+        inferred = _infer_essential_service_from_receipt(rec_res)
+        expected = rid in essential_ids
+        assert inferred is expected, f"{rid}: inferred={inferred!r}, expected={expected!r}"
+
+
+def test_legal_fact_claims_multi_intent_cash_prohibition_and_enumerated_points() -> None:
+    from eval.grade import _match_article_ref
+
+    # Multi-intent: cash_prohibition_ask=True MUST NOT drop the second legal passage.
+    legal_multi = _load_legal_result(["V76:Điều 25 khoản 5", "V76:Điều 26 khoản 1"])
+    claims_multi = build_grounded_response_claims(
+        run_id=RUN_ID,
+        tool_results=[legal_multi],
+        premises={"cash_prohibition_ask": True},
+        query="Có được nạp tiền mặt vào ví không và hạn mức tháng ví điện tử cá nhân là bao nhiêu?",
+    )
+    assert len(claims_multi) == 2
+    joined_multi = " ".join(c.text for c in claims_multi)
+    assert "V76 Điều 25 khoản 5" in joined_multi
+    assert "V76 Điều 26 khoản 1" in joined_multi
+    assert "nhận tiền mặt" in joined_multi
+    assert "100" in joined_multi
+
+    # Enumerated point letters (including đ distinct from d) emitted at Khoản level
+    # so eval.grade._match_article_ref matches any requested điểm.
+    legal_pts = _load_legal_result(["V76:Điều 41 khoản 3", "V76:Điều 28 khoản 1"])
+    claims_pts = build_grounded_response_claims(
+        run_id=RUN_ID,
+        tool_results=[legal_pts],
+    )
+    by_ref = {c.evidence_ids[0]: c.text for c in claims_pts}
+    d41_text = by_ref[legal_pts.evidence[0].evidence_id]
+    d28_text = by_ref[legal_pts.evidence[1].evidence_id]
+    assert "Theo V76 Điều 41 khoản 3, điểm a, b, c:" in d41_text
+    assert _match_article_ref("V76:Điều 41 khoản 3 điểm a", [d41_text]) is True
+    assert _match_article_ref("V76:Điều 41 khoản 3 điểm b", [d41_text]) is True
+    assert _match_article_ref("V76:Điều 41 khoản 3 điểm c", [d41_text]) is True
+    assert "điểm a, b, c, d, đ" in d28_text
+    assert _match_article_ref("V76:Điều 28 khoản 1 điểm d", [d28_text]) is True
+    assert _match_article_ref("V76:Điều 28 khoản 1 điểm đ", [d28_text]) is True
