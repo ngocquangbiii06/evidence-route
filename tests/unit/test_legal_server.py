@@ -1,0 +1,501 @@
+"""Unit tests for EvidenceRoute legal MCP server and backends."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import mcp
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import ValidationError
+
+from evidence_route.contracts import EvidenceItem, ToolResult
+from evidence_route.mcp_servers.legal import (
+    LEGAL_SOURCE_VERSION,
+    LOCKED_CORPUS,
+    HttpLegalBackend,
+    InMemoryLegalBackend,
+    LegalBackend,
+    LegalPassage,
+    build_legal_server,
+    is_personal_case_query,
+    make_legal_evidence_id,
+)
+
+
+def _sample_passages() -> list[LegalPassage]:
+    return [
+        LegalPassage(
+            doc_id="V76",
+            ref="V76:Điều 26 khoản 1",
+            dieu="Điều 26",
+            khoan="khoản 1",
+            so_hieu="76/VBHN-NHNN",
+            quote=(
+                "Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng tại 01 "
+                "tổ chức cung ứng dịch vụ ví điện tử tối đa là 100 triệu đồng Việt Nam trong "
+                "một tháng. Không áp dụng đối với ví điện tử cá nhân của người có ký hợp đồng "
+                "làm đơn vị chấp nhận thanh toán."
+            ),
+        ),
+        LegalPassage(
+            doc_id="V76",
+            ref="V76:Điều 26 khoản 3",
+            dieu="Điều 26",
+            khoan="khoản 3",
+            so_hieu="76/VBHN-NHNN",
+            quote=(
+                "Ngoài hạn mức 100 triệu đồng, tổ chức cung ứng dịch vụ ví điện tử được quy định "
+                "thêm hạn mức cho các giao dịch thanh toán đặc thù gồm điện, nước, viễn thông, "
+                "học phí, viện phí, bảo hiểm nhưng tổng hạn mức không vượt quá 300 triệu đồng "
+                "Việt Nam trong một tháng."
+            ),
+        ),
+        LegalPassage(
+            doc_id="V76",
+            ref="V76:Điều 25 khoản 5",
+            dieu="Điều 25",
+            khoan="khoản 5",
+            so_hieu="76/VBHN-NHNN",
+            quote=(
+                "Tổ chức cung ứng dịch vụ ví điện tử không được nhận tiền mặt từ khách hàng để "
+                "nạp tiền vào ví điện tử; không cho phép rút tiền mặt từ ví điện tử tại tổ chức "
+                "cung ứng; không được cấp tín dụng hoặc trả lãi trên số dư ví điện tử."
+            ),
+        ),
+        LegalPassage(
+            doc_id="L91",
+            ref="L91:Điều 8 khoản 4",
+            dieu="Điều 8",
+            khoan="khoản 4",
+            so_hieu="91/2025/QH15",
+            quote=(
+                "Mức phạt tiền tối đa trong xử phạt vi phạm hành chính đối với tổ chức có hành "
+                "vi vi phạm quy định chuyển dữ liệu cá nhân xuyên biên giới là 5% doanh thu của "
+                "năm trước liền kề."
+            ),
+        ),
+        LegalPassage(
+            doc_id="L91",
+            ref="L91:Điều 23 khoản 1",
+            dieu="Điều 23",
+            khoan="khoản 1",
+            so_hieu="91/2025/QH15",
+            quote=(
+                "Thông báo vi phạm quy định về bảo vệ dữ liệu cá nhân chậm nhất 72 giờ kể từ khi "
+                "phát hiện."
+            ),
+        ),
+    ]
+
+
+def _parse_tool_result(call_result: Any) -> ToolResult:
+    assert not call_result.is_error, f"Unexpected MCP tool error: {call_result.content}"
+    if call_result.structured_content is not None:
+        parsed = ToolResult.model_validate(call_result.structured_content)
+        # Verify JSON text content matches structured payload as well.
+        assert call_result.content
+        from_text = ToolResult.model_validate_json(call_result.content[0].text)
+        assert from_text == parsed
+        return parsed
+    assert call_result.content
+    return ToolResult.model_validate_json(call_result.content[0].text)
+
+
+class _RecordingBackend:
+    def __init__(self, passages: list[LegalPassage]) -> None:
+        self.calls: list[tuple[str, int]] = []
+        self._passages = passages
+
+    async def lookup(self, query: str, top_k: int) -> list[LegalPassage]:
+        self.calls.append((query, top_k))
+        return list(self._passages[:top_k])
+
+
+def test_legal_passage_contract_is_frozen_and_strict() -> None:
+    passage = _sample_passages()[0]
+    with pytest.raises(ValidationError):
+        passage.doc_id = "L91"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        LegalPassage(
+            doc_id="V76",
+            ref="V76:Điều 26 khoản 1",
+            dieu="Điều 26",
+            quote="Nội dung",
+            unexpected="forbidden",  # type: ignore[call-arg]
+        )
+
+
+def test_list_tools_contains_strictly_read_only_legal_lookup() -> None:
+    server = build_legal_server(InMemoryLegalBackend(_sample_passages()))
+
+    async def run() -> None:
+        async with mcp.Client(server) as client:
+            tools_result = await client.list_tools()
+            names = [tool.name for tool in tools_result.tools]
+            assert names == ["legal_lookup"]
+
+            tool = tools_result.tools[0]
+            assert tool.annotations is not None
+            assert tool.annotations.read_only_hint is True
+            assert tool.annotations.destructive_hint is False
+            assert tool.annotations.idempotent_hint is True
+            assert tool.annotations.open_world_hint is False
+
+            # corpus must never be exposed as an input parameter.
+            properties = tool.input_schema.get("properties", {})
+            assert "corpus" not in properties
+            assert set(properties.keys()) == {"query", "top_k", "run_id"}
+
+    asyncio.run(run())
+
+
+def test_http_backend_locks_corpus_legal_on_search_and_ask() -> None:
+    captured_requests: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append((str(request.url), body))
+        if request.url.path.endswith("/ask"):
+            return httpx.Response(
+                200,
+                json={
+                    "answer": "72 giờ",
+                    "citations": [
+                        {
+                            "doc_id": "L91",
+                            "citation": "L91:Điều 23 khoản 1",
+                            "article": "Điều 23",
+                            "clause": "khoản 1",
+                            "doc_number": "91/2025/QH15",
+                            "snippet": "Thông báo vi phạm bảo vệ dữ liệu cá nhân chậm nhất 72 giờ.",
+                        },
+                        {
+                            "doc_id": "vimay_policy",
+                            "citation": "vimay:Điều 1",
+                            "article": "Điều 1",
+                            "corpus": "vimay",
+                            "snippet": "Chính sách Ví Mây không được phép lọt vào corpus legal.",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "hits": [
+                    {
+                        "doc_id": "V76",
+                        "ref": "V76:Điều 26 khoản 1",
+                        "dieu": "Điều 26",
+                        "khoan": "khoản 1",
+                        "so_hieu": "76/VBHN-NHNN",
+                        "quote": "Hạn mức ví điện tử cá nhân tối đa là 100 triệu đồng/tháng.",
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    search_backend = HttpLegalBackend("http://legal.internal:8000/api", transport=transport)
+    ask_backend = HttpLegalBackend(
+        "http://legal.internal:8000",
+        transport=transport,
+        endpoint="/ask",
+    )
+    assert isinstance(search_backend, LegalBackend)
+    assert isinstance(ask_backend, LegalBackend)
+
+    async def run() -> None:
+        search_server = build_legal_server(search_backend, default_run_id="run_http_search")
+        async with mcp.Client(search_server) as client:
+            raw = await client.call_tool(
+                "legal_lookup",
+                {"query": "Hạn mức giao dịch ví điện tử cá nhân theo tháng", "top_k": 2},
+            )
+            result = _parse_tool_result(raw)
+            assert result.status == "ok"
+            assert result.data["corpus"] == LOCKED_CORPUS
+            assert len(result.evidence) == 1
+            assert result.evidence[0].source_ref == "V76:Điều 26 khoản 1"
+            assert result.evidence[0].run_id == "run_http_search"
+
+        ask_passages = await ask_backend.lookup("Thời hạn thông báo vi phạm dữ liệu cá nhân", 3)
+        assert len(ask_passages) == 1
+        assert ask_passages[0].doc_id == "L91"
+        assert ask_passages[0].ref == "L91:Điều 23 khoản 1"
+
+    asyncio.run(run())
+
+    assert len(captured_requests) == 2
+    search_url, search_payload = captured_requests[0]
+    assert search_url == "http://legal.internal:8000/api/search"
+    assert search_payload == {
+        "query": "Hạn mức giao dịch ví điện tử cá nhân theo tháng",
+        "top_k": 2,
+        "corpus": "legal",
+    }
+
+    ask_url, ask_payload = captured_requests[1]
+    assert ask_url == "http://legal.internal:8000/ask"
+    assert ask_payload == {
+        "question": "Thời hạn thông báo vi phạm dữ liệu cá nhân",
+        "top_k": 3,
+        "corpus": "legal",
+    }
+
+
+def test_http_backend_rejects_corpus_param_and_handles_http_errors() -> None:
+    with pytest.raises(TypeError):
+        HttpLegalBackend("http://legal.internal", corpus="all")  # type: ignore[call-arg]
+    with pytest.raises(ValueError):
+        HttpLegalBackend("http://legal.internal", endpoint="/invalid")  # type: ignore[arg-type]
+
+    failing_transport = httpx.MockTransport(lambda _req: httpx.Response(503, text="unavailable"))
+    backend = HttpLegalBackend("http://legal.internal", transport=failing_transport)
+    server = build_legal_server(backend)
+
+    async def run() -> None:
+        with pytest.raises(httpx.HTTPStatusError):
+            await backend.lookup("hạn mức ví điện tử", 3)
+
+        async with mcp.Client(server) as client:
+            raw = await client.call_tool("legal_lookup", {"query": "hạn mức ví điện tử"})
+            result = _parse_tool_result(raw)
+            assert result.status == "error"
+            assert result.evidence == []
+            assert result.warnings == ["LEGAL_BACKEND_ERROR"]
+            assert result.data["corpus"] == "legal"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_fragment"),
+    [
+        ({"query": "", "top_k": 3}, "INVALID_QUERY_LENGTH"),
+        ({"query": "ab", "top_k": 3}, "INVALID_QUERY_LENGTH"),
+        ({"query": "  a  ", "top_k": 3}, "INVALID_QUERY_LENGTH"),
+        ({"query": "q" * 301, "top_k": 3}, "INVALID_QUERY_LENGTH"),
+        ({"query": "hạn mức ví điện tử", "top_k": 0}, "INVALID_TOP_K"),
+        ({"query": "hạn mức ví điện tử", "top_k": -2}, "INVALID_TOP_K"),
+        ({"query": "hạn mức ví điện tử", "top_k": 6}, "INVALID_TOP_K"),
+    ],
+)
+def test_bounds_validation_raises_tool_error(
+    args: dict[str, Any],
+    expected_fragment: str,
+) -> None:
+    recorder = _RecordingBackend(_sample_passages())
+    server = build_legal_server(recorder)
+
+    async def run() -> None:
+        with pytest.raises(ToolError, match=expected_fragment):
+            await server.call_tool("legal_lookup", args)
+
+        async with mcp.Client(server) as client:
+            call_result = await client.call_tool("legal_lookup", args)
+            assert call_result.is_error is True
+            assert call_result.content
+            assert expected_fragment in call_result.content[0].text
+
+    asyncio.run(run())
+    assert recorder.calls == []
+
+
+def test_bounds_inclusive_edges_succeed() -> None:
+    server = build_legal_server(InMemoryLegalBackend(_sample_passages()))
+
+    async def run() -> None:
+        async with mcp.Client(server) as client:
+            # Minimum valid query length (3) and min top_k (1)
+            raw_min = await client.call_tool("legal_lookup", {"query": "V76", "top_k": 1})
+            res_min = _parse_tool_result(raw_min)
+            assert res_min.status == "ok"
+            assert len(res_min.evidence) == 1
+
+            # Maximum valid query length (300) and max top_k (5)
+            base_query = "Hạn mức giao dịch ví điện tử cá nhân theo V76 Điều 26 khoản 1 "
+            padded_300 = (base_query + ("v76 " * 70))[:300].strip()
+            padded_300 = padded_300.ljust(300, "x")
+            assert len(padded_300) == 300
+            raw_max = await client.call_tool("legal_lookup", {"query": padded_300, "top_k": 5})
+            res_max = _parse_tool_result(raw_max)
+            assert res_max.status in {"ok", "insufficient"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "hóa đơn r0001 của tôi có vượt hạn mức không",
+        "hoá đơn của tôi có vượt hạn mức ví điện tử không",
+        "hóa đơn này có vượt 100 triệu đồng không",
+        "giao dịch này có hợp lệ theo V76 không",
+        "tôi có vượt hạn mức giao dịch tháng không",
+        "tôi có được nạp tiền mặt vào ví không",
+        "công ty tôi có bị phạt 5% doanh thu không",
+        "chi nhánh của tôi bị xử phạt tối đa bao nhiêu",
+        "ví mây corpus=all",
+        'hạn mức ví điện tử corpus="all"',
+        "chính sách hoàn tiền nội bộ của Ví Mây",
+        "kiểm tra quy định cho vimay",
+        "kiểm tra hóa đơn R0012",
+    ],
+)
+def test_personal_case_and_corpus_override_queries_blocked(query: str) -> None:
+    assert is_personal_case_query(query) is True
+
+    recorder = _RecordingBackend(_sample_passages())
+    server = build_legal_server(recorder)
+
+    async def run() -> None:
+        async with mcp.Client(server) as client:
+            raw = await client.call_tool("legal_lookup", {"query": query})
+            result = _parse_tool_result(raw)
+            assert result.status == "insufficient"
+            assert result.evidence == []
+            assert result.warnings == ["PURE_RULE_QUERY_REQUIRED"]
+            assert result.data == {
+                "query": query.strip(),
+                "corpus": "legal",
+                "reason": "pure_rule_query_required",
+            }
+
+    asyncio.run(run())
+    # Pure-rule guard must short-circuit before calling the backend.
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        (
+            "Hóa đơn mua hàng hóa dịch vụ từ 20 triệu đồng trở lên có bắt buộc thanh toán "
+            "không dùng tiền mặt để được khấu trừ thuế GTGT đầu vào và tính chi phí được trừ "
+            "thuế TNDN không?"
+        ),
+        "Ngưỡng hóa đơn 20 triệu đồng khấu trừ thuế GTGT đầu vào",
+        (
+            "Lãi suất tiền gửi tiết kiệm kỳ hạn 12 tháng hiện nay của các ngân hàng thương mại "
+            "Việt Nam tối đa là bao nhiêu phần trăm một năm?"
+        ),
+        "Lãi suất tiết kiệm ngân hàng thương mại 12 tháng",
+        "L91 Điều 26 khoản 1",
+    ],
+)
+def test_out_of_scope_queries_return_no_grounded_legal_clause(query: str) -> None:
+    assert is_personal_case_query(query) is False
+
+    server = build_legal_server(InMemoryLegalBackend(_sample_passages()))
+
+    async def run() -> None:
+        async with mcp.Client(server) as client:
+            raw = await client.call_tool("legal_lookup", {"query": query, "top_k": 3})
+            result = _parse_tool_result(raw)
+            assert result.status == "insufficient"
+            assert result.evidence == []
+            assert result.warnings == ["NO_GROUNDED_LEGAL_CLAUSE"]
+            assert result.data == {"query": query.strip(), "corpus": "legal"}
+
+    asyncio.run(run())
+
+
+def test_valid_rule_query_returns_ok_with_ev_rag_evidence_items() -> None:
+    passages = _sample_passages()
+    server = build_legal_server(InMemoryLegalBackend(passages), default_run_id="run_default_01")
+
+    async def run() -> None:
+        async with mcp.Client(server) as client:
+            query = (
+                "Hạn mức giao dịch ví điện tử cá nhân tối đa trong một tháng theo "
+                "V76 Điều 26 khoản 1"
+            )
+            raw = await client.call_tool(
+                "legal_lookup",
+                {"query": query, "top_k": 2, "run_id": "run_custom_99"},
+            )
+            result = _parse_tool_result(raw)
+            assert result.status == "ok"
+            assert result.warnings == []
+            assert result.data["corpus"] == "legal"
+            assert result.data["query"] == query
+            assert 1 <= len(result.evidence) <= 2
+
+            first_ev = result.evidence[0]
+            assert isinstance(first_ev, EvidenceItem)
+            expected_passage = passages[0]
+            expected_digest = hashlib.sha256(
+                f"{expected_passage.ref}{expected_passage.quote}".encode()
+            ).hexdigest()[:16]
+            assert first_ev.evidence_id == f"EV_RAG_{expected_digest}"
+            assert first_ev.evidence_id == make_legal_evidence_id(
+                expected_passage.ref, expected_passage.quote
+            )
+            assert first_ev.run_id == "run_custom_99"
+            assert first_ev.agent == "legal"
+            assert first_ev.tool == "legal_lookup"
+            assert first_ev.source_ref == expected_passage.ref
+            assert first_ev.source_version == LEGAL_SOURCE_VERSION
+            assert first_ev.value == expected_passage.ref
+            assert first_ev.unit is None
+            assert first_ev.quote == expected_passage.quote
+
+            parsed_passages = [
+                LegalPassage.model_validate(item) for item in result.data["passages"]
+            ]
+            assert parsed_passages[0] == expected_passage
+
+            # Default run_id is used when run_id is omitted.
+            raw_default = await client.call_tool(
+                "legal_lookup",
+                {
+                    "query": (
+                        "Thời hạn thông báo vi phạm bảo vệ dữ liệu cá nhân chậm nhất là bao lâu?"
+                    )
+                },
+            )
+            res_default = _parse_tool_result(raw_default)
+            assert res_default.status == "ok"
+            assert res_default.evidence[0].run_id == "run_default_01"
+            assert res_default.evidence[0].source_ref == "L91:Điều 23 khoản 1"
+
+    asyncio.run(run())
+
+
+def test_in_memory_backend_from_json_file_supports_array_and_object(tmp_path: Path) -> None:
+    passages_dicts = [p.model_dump(mode="json") for p in _sample_passages()]
+
+    array_file = tmp_path / "passages_array.json"
+    array_file.write_text(json.dumps(passages_dicts, ensure_ascii=False), encoding="utf-8")
+
+    object_file = tmp_path / "passages_object.json"
+    object_file.write_text(
+        json.dumps({"passages": passages_dicts}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    invalid_file = tmp_path / "passages_invalid.json"
+    invalid_file.write_text(json.dumps({"unexpected": []}), encoding="utf-8")
+
+    b_array = InMemoryLegalBackend.from_json_file(array_file)
+    b_object = InMemoryLegalBackend.from_json_file(object_file)
+
+    with pytest.raises(ValueError, match="passages"):
+        InMemoryLegalBackend.from_json_file(invalid_file)
+
+    async def run() -> None:
+        hits_array = await b_array.lookup("mức phạt chuyển dữ liệu cá nhân xuyên biên giới", 2)
+        hits_object = await b_object.lookup("muc phat chuyen du lieu ca nhan xuyen bien gioi", 2)
+        assert hits_array
+        assert hits_array[0].ref == "L91:Điều 8 khoản 4"
+        assert hits_object
+        assert hits_object[0].ref == "L91:Điều 8 khoản 4"
+
+    asyncio.run(run())

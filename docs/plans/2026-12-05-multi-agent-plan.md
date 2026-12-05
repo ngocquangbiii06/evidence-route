@@ -109,7 +109,7 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 | | [x] W0-B | W0-A | `src/evidence_route/contracts/**`, `tests/unit/test_contracts.py` | §4 đóng băng, test xanh |
 | | [x] W0-C (song song W0-B) | W0-A | `configs/bi_demo/**`, `data/receipts/**`, `eval/datasets/{schema.py,dev.jsonl}` | 40 ca dev, 12–15 fixture hoá đơn (gồm 120tr, sai cộng, thiếu tổng, injection), CSV BI 30–50 dòng VND |
 | | [ ] Người dùng (song song đến hết W2) | W0-C schema | `eval/private/test.jsonl` (ngoài repo agent) | ≥30 ca tự viết; tổng 100 ca; SHA-256 commit trước W3 |
-| W1 (3 ngày) | [ ] W1-A | W0-B | `src/evidence_route/mcp_servers/legal.py`, `tests/unit/test_legal_server.py` | in-memory test xanh, `corpus="legal"` cố định |
+| W1 (3 ngày) | [x] W1-A | W0-B | `src/evidence_route/mcp_servers/legal.py`, `tests/unit/test_legal_server.py` | in-memory test xanh, `corpus="legal"` cố định |
 | | [ ] W1-B | W0-B, W0-C | `src/evidence_route/orchestrator/bi_normalize.py`, `tests/unit/test_bi_normalize.py` | gọi `bi-analyst-mcp` thật với CSV demo, ra `EV_BI_*` |
 | | [ ] W1-C | W0-B, W0-C | `src/evidence_route/mcp_servers/receipt.py`, `tests/unit/test_receipt_server.py` | fixture + `vireceipt.verify` → `EV_REC_*`, trạng thái `review` giữ nguyên |
 | | [ ] W1-D | W0-B | `src/evidence_route/orchestrator/{mcp_pool.py,replay.py,keyword_router.py}`, `data/replay/**`, test tương ứng | allowlist theo vai + replay theo hash |
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w0` (`D:\multi-agent-assistant`, root checkout), code HEAD `e1b5e6c` (trên nền `main` `bd48f0a`).
-- Xong / đang dở (file:hàm): Xong Kickoff B2–B4 trên `main` + xong trọn bộ W0: `W0-A` (`pyproject.toml`, `uv.lock`, `configs/agents.yaml`, `docs/spec.md`), `W0-B` (`src/evidence_route/contracts/{models.py,llm.py,__init__.py}`, `tests/unit/test_contracts.py`), `W0-C` (`configs/bi_demo/`, `data/receipts/r0001..r0014.json`, `eval/datasets/{schema.py,dev.jsonl}`). Đang dừng chờ duyệt trước W1.
-- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q` → `All checks passed!`, `128 passed`; `uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl` → `BI demo OK (42 rows, 84B VND)`, `Receipts OK (14 fixtures: 12 clean, 2 review)`, `Dataset OK (40 dev cases)`.
-- Quyết định đã chốt / hướng đã fail: Đã chốt D1–D4 (`EvidenceRoute` / `evidence_route`, MCP stdio + RAG/ViReceipt-live HTTP, 40 dev + 100 test giữ ngoài máy tới W3, tự viết ≥30 ca, ghi hạn chế README); khoá SHA 3 repo gốc (`trust-layer-rag` `c1d162c`, `evidence-bi-analyst` `e8044a8`, `vireceipt` `61642dd`); hook `.githooks/pre-commit` đã chặn thử commit `.env` giả (exit code 1).
-- Số vòng review & debug đã dùng: review plan 1/1; review code W0: 0/2 (chưa review độc lập — dừng chờ người dùng duyệt trước W1); debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho Kickoff + W0-A; `gemini-4-neon` `xhigh` cho W0-B & W0-C).
-- Bước kế tiếp (chỉ 1): Người dùng duyệt W0 (có thể yêu cầu 1 vòng review độc lập Codex `full` `gpt-6.2-astra` trên W0 hoặc cho phép mở `feat/w1` chạy W1-A..E song song + W1-Int; đồng thời dùng `eval/datasets/schema.py` chuẩn bị `eval/private/test.jsonl` ngoài máy).
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), tách từ `feat/w0` (`fef36f4`).
+- Xong / đang dở (file:hàm): Xong W0 + W1-A (`src/evidence_route/mcp_servers/legal.py:build_legal_server`, `tests/unit/test_legal_server.py`); chuẩn bị commit tiếp W1-B..E và chạy W1-Int.
+- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q` → `All checks passed!`, `245 passed` (W1-A: 32 passed).
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; `legal_lookup` khoá `corpus="legal"` và từ chối tình huống cá nhân (`PURE_RULE_QUERY_REQUIRED`).
+- Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
+- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A, `gemini-4-neon` `xhigh` cho W0-B/C & W1-A).
+- Bước kế tiếp (chỉ 1): Kiểm tra + commit W1-B (`bi_normalize.py`), W1-C (`receipt.py`), W1-D (`mcp_pool.py`/`replay.py`/`keyword_router.py`), W1-E (`eval/grade.py`) rồi thực thi W1-Int Lead.
