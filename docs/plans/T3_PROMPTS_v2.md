@@ -2,6 +2,21 @@
 
 Repo: `D:\multi-agent-assistant`, nhánh `feat/v2-plan`. Cả hai thread đều chỉ đọc và không sửa file nào.
 
+## Cách gọn — 1 thread tự gọi cả hai reviewer (Claude `claudeAgent`, model `claude-opus-5-5`, effort `high`)
+
+Bạn điều phối vòng review plan v2 (vòng 1/2). Repo `D:\multi-agent-assistant`, nhánh `feat/v2-plan` (không tạo worktree
+mới, không push). CẤM mở: `eval/private/**`, `tmp/replay-locked-test/**`, `tmp/live/**`, `.env*` (trừ `.env.example`).
+Bước 1: dùng `delegate_task` gửi SONG SONG hai review, nội dung lấy NGUYÊN VĂN từ file `docs/plans/T3_PROMPTS_v2.md`:
+- khối "Thread 1 — Astra review" → `providerInstanceId: "codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f"`,
+  `model: "gpt-6.2-astra"`, `target.options: { reasoningEffort: "xhigh" }`;
+- khối "Thread 2 — Neon review" → `providerInstanceId: "antigravity_2"`, `model: "gemini-4-neon"`,
+  `target.options: { thought_level: "xhigh" }`.
+Nếu không gọi được một reviewer (hết quota, lỗi), KHÔNG tự review thay bằng Claude: ghi rõ "chưa review độc lập" cho
+phần đó và báo người dùng.
+Bước 2: khi đủ hai bản review, làm đúng việc của khối "Thread 3 — Chốt" bên dưới (gộp P0/P1, tổng hợp D1–D8, hỏi người
+dùng chốt). Chỉ sau khi người dùng chốt mới viết `docs/plans/2026-12-XX-v2-plan.md`, commit trên `feat/v2-plan`, rồi
+dừng chờ duyệt. Không viết code.
+
 ## Thread 1 — Astra review (Codex `full`, model `gpt-6.2-astra`, reasoningEffort `xhigh`)
 
 Bạn là reviewer độc lập, CHỈ ĐỌC, không sửa file, không chạy lệnh tốn tiền hay lệnh gọi mạng.
