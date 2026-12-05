@@ -119,7 +119,7 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 | | [x] W2-B | W0-B | `src/evidence_route/orchestrator/{verifier.py,rules.py}`, test tương ứng | claim fact/derived, thiếu tiền đề → clarify |
 | | [x] W2-C | W0-B | `src/evidence_route/orchestrator/{llm_router.py,decomposer.py}`, test tương ứng | tách câu tình huống → truy vấn quy định thuần |
 | | [x] W2-D | W1-Int, W2-A..C | `src/evidence_route/orchestrator/{engine.py,single_agent.py}`, `tests/integration/test_multi_agent_e2e.py` | cặp demo 120tr (answered / clarify) chạy; baseline S xong |
-| W3 (3 ngày) | [ ] W3-A | W0-B | `eval/{metrics.py,stats.py,report.py}`, `tests/unit/test_eval_metrics.py` | McNemar exact, bootstrap theo cụm, Holm |
+| W3 (3 ngày) | [x] W3-A | W0-B | `eval/{metrics.py,stats.py,report.py}`, `tests/unit/test_eval_metrics.py` | McNemar exact, bootstrap theo cụm, Holm |
 | | [ ] W3-B | W2-D | `eval/runner.py`, `tests/unit/test_eval_runner.py` | chạy M/S/K xen kẽ, kiểm SHA test |
 | | [ ] W3-Run Lead | W3-A, W3-B, test SHA | `eval/results/**`, `data/replay/**` | chỉnh trên dev → khoá → chạy test 1 lần → báo cáo |
 | W4 (2,5 ngày) | [ ] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `c0d3b29` → chuẩn bị commit W2-D.
-- Xong / đang dở (file:hàm): Xong W0 + W1 + W2 (`src/evidence_route/orchestrator/{engine.py,single_agent.py}`, `tests/integration/test_multi_agent_e2e.py`); chuẩn bị giao song song W3-A + W4-A.
-- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff format --check .; ruff check .; pytest -q` → `36 files already formatted`, `All checks passed!`, `321 passed in 11.37s` (offline `dev.jsonl`: M=40/40, K=40/40, S=26/40).
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; M/K/S cùng chung `MCPToolPool`, `verifier`, và `budgets`.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `f71790a` → chuẩn bị commit W3-A.
+- Xong / đang dở (file:hàm): Xong W3-A (`eval/{stats.py,metrics.py,report.py}`, `tests/unit/test_eval_metrics.py`) và chờ commit W4-A (`src/evidence_route/api/**`).
+- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff format --check .; ruff check .; pytest -o addopts="" -q` → `42 files already formatted`, `All checks passed!`, `351 passed` (`W3-A`: 11 passed).
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; báo cáo `grounded_claim_rate` kèm `answer_rate`, McNemar exact + cluster bootstrap theo `scenario_id` + Holm trên chỉ số phụ.
 - Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C, W1-A..E & W2-A..D).
-- Bước kế tiếp (chỉ 1): Giao song song W3-A (`eval/{metrics,stats,report}.py`) và W4-A (`src/evidence_route/api/**`) trên `antigravity_2` / `gemini-4-neon` (`xhigh`).
+- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C, W1-A..E, W2-A..D, W3-A).
+- Bước kế tiếp (chỉ 1): Commit W3-A và W4-A, sau đó giao song song W3-B và W4-B.
