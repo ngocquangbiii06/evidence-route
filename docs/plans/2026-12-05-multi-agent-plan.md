@@ -115,7 +115,7 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 | | [x] W1-D | W0-B | `src/evidence_route/orchestrator/{mcp_pool.py,replay.py,keyword_router.py}`, `data/replay/**`, test tương ứng | allowlist theo vai + replay theo hash |
 | | [x] W1-E | W0-B, W0-C | `eval/grade.py`, `tests/unit/test_grade.py` | chấm luật chạy được trên dev |
 | | [x] W1-Int Lead | W1-A..E | `src/evidence_route/orchestrator/engine.py` (khung), `tests/integration/test_offline_e2e.py` | E2E offline xanh qua cả 3 server |
-| W2 (3,5 ngày) | [ ] W2-A | W0-B | `src/evidence_route/orchestrator/llm.py`, `tests/unit/test_llm_cache.py` | client OpenAI-compat + cache + pacing + replay |
+| W2 (3,5 ngày) | [x] W2-A | W0-B | `src/evidence_route/orchestrator/llm.py`, `tests/unit/test_llm_cache.py` | client OpenAI-compat + cache + pacing + replay |
 | | [ ] W2-B | W0-B | `src/evidence_route/orchestrator/{verifier.py,rules.py}`, test tương ứng | claim fact/derived, thiếu tiền đề → clarify |
 | | [ ] W2-C | W0-B | `src/evidence_route/orchestrator/{llm_router.py,decomposer.py}`, test tương ứng | tách câu tình huống → truy vấn quy định thuần |
 | | [ ] W2-D | W1-Int, W2-A..C | `src/evidence_route/orchestrator/{engine.py,single_agent.py}`, `tests/integration/test_multi_agent_e2e.py` | cặp demo 120tr (answered / clarify) chạy; baseline S xong |
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `e956247` → chuẩn bị commit W1-Int Lead.
-- Xong / đang dở (file:hàm): Xong W0 + toàn bộ Wave 1 (`W1-A..E` + `W1-Int Lead`: `src/evidence_route/orchestrator/engine.py:OrchestratorEngine`, `tests/integration/test_offline_e2e.py`). Chuẩn bị giao song song W2-A, W2-B, W2-C.
-- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q` → `All checks passed!`, `250 passed` (E2E offline qua cả 3 MCP server + replay roundtrip).
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; máy trạng thái 5 bước (`route→decompose→delegate→verify→respond`) chạy song song DAG wave + chặn `max_steps` + giữ nguyên trạng thái `review`.
-- Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0 (sửa 1 cảnh báo `B023` trên `engine.py` trước khi commit).
-- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C & W1-A..E).
-- Bước kế tiếp (chỉ 1): Giao song song W2-A (`llm.py`), W2-B (`verifier.py`/`rules.py`), W2-C (`llm_router.py`/`decomposer.py`) trên `antigravity_2` / `gemini-4-neon` (`xhigh`).
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `e268ecb` → chuẩn bị commit W2-A.
+- Xong / đang dở (file:hàm): Xong W0 + Wave 1 + W2-A (`src/evidence_route/orchestrator/llm.py:OpenAICompatLLMClient`, `tests/unit/test_llm_cache.py`); chuẩn bị commit tiếp W2-B, W2-C và giao W2-D.
+- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q` → `All checks passed!`, `317 passed` (W2-A: 21 passed).
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; `llm.py` khoá `temperature=0.0`, pacing token-bucket + `Retry-After` và xoá secret/header/OCR trước khi ghi replay.
+- Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
+- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C, W1-A..E & W2-A).
+- Bước kế tiếp (chỉ 1): Commit W2-B (`rules.py`, `verifier.py`), W2-C (`llm_router.py`, `decomposer.py`) rồi giao W2-D (`engine.py`, `single_agent.py`).
