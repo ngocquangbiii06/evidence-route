@@ -122,7 +122,7 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 | W3 (3 ngày) | [x] W3-A | W0-B | `eval/{metrics.py,stats.py,report.py}`, `tests/unit/test_eval_metrics.py` | McNemar exact, bootstrap theo cụm, Holm |
 | | [ ] W3-B | W2-D | `eval/runner.py`, `tests/unit/test_eval_runner.py` | chạy M/S/K xen kẽ, kiểm SHA test |
 | | [ ] W3-Run Lead | W3-A, W3-B, test SHA | `eval/results/**`, `data/replay/**` | chỉnh trên dev → khoá → chạy test 1 lần → báo cáo |
-| W4 (2,5 ngày) | [ ] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
+| W4 (2,5 ngày) | [x] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
 | | [ ] W4-B | W1-Int | `docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml` | CI Linux: ruff + pytest + eval offline + compose smoke E2E |
 | | [ ] W4-Final Lead | W4-A, W4-B, W3-Run | `README.md`, `docs/assets/**` | 3 ảnh, Mermaid, Limitations, lệnh PowerShell UTF-8 |
 
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `f71790a` → chuẩn bị commit W3-A.
-- Xong / đang dở (file:hàm): Xong W3-A (`eval/{stats.py,metrics.py,report.py}`, `tests/unit/test_eval_metrics.py`) và chờ commit W4-A (`src/evidence_route/api/**`).
-- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff format --check .; ruff check .; pytest -o addopts="" -q` → `42 files already formatted`, `All checks passed!`, `351 passed` (`W3-A`: 11 passed).
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; báo cáo `grounded_claim_rate` kèm `answer_rate`, McNemar exact + cluster bootstrap theo `scenario_id` + Holm trên chỉ số phụ.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `1d782d5` → chuẩn bị commit W4-A.
+- Xong / đang dở (file:hàm): Xong W3-A + W4-A (`src/evidence_route/api/{app.py,static/index.html}`, `tests/unit/test_api.py`); chuẩn bị giao song song W3-B và W4-B.
+- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -o addopts="" -q` → `All checks passed!`, `351 passed in 12.95s` (`W4-A`: 19 passed).
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; TraceStore giới hạn bộ nhớ, làm sạch bí mật & không lưu `ocr_text`/ảnh thô; UI offline 100% không dùng `innerHTML`.
 - Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C, W1-A..E, W2-A..D, W3-A).
-- Bước kế tiếp (chỉ 1): Commit W3-A và W4-A, sau đó giao song song W3-B và W4-B.
+- Họ model đã viết code: Gemini (`antigravity_2` / `ultrababi`: `gemini-pro-orchestrator` cho W0-A & W1-Int, `gemini-4-neon` `xhigh` cho W0-B/C, W1-A..E, W2-A..D, W3-A, W4-A).
+- Bước kế tiếp (chỉ 1): Giao song song W3-B (`eval/runner.py`) trên `antigravity_2` / `gemini-4-neon` (`xhigh`) và W4-B (`docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml`) trên `claudeAgent` / `claude-sonnet-5-5` (`high`).
