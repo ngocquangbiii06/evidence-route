@@ -953,11 +953,34 @@ async def _clone_isolated_injected_client(
         if isinstance(llm_client, _CountingLLMClient):
             return _CountingLLMClient(cloned_inner), True
         cloned_wrapper: Any = copy.copy(llm_client)
-        cloned_wrapper.inner = cloned_inner
-        if hasattr(cloned_wrapper, "_active"):
-            cloned_wrapper._active = None
-        if hasattr(cloned_wrapper, "_active_run"):
-            cloned_wrapper._active_run = None
+        try:
+            cloned_wrapper.inner = cloned_inner
+        except (AttributeError, TypeError):
+            rebound_attr = False
+            if hasattr(cloned_wrapper, "__dict__"):
+                for attr_k, attr_v in list(vars(cloned_wrapper).items()):
+                    if attr_v is inner_client:
+                        object.__setattr__(cloned_wrapper, attr_k, cloned_inner)
+                        rebound_attr = True
+            for cls in type(cloned_wrapper).__mro__:
+                slots = getattr(cls, "__slots__", ())
+                if isinstance(slots, str):
+                    slots = (slots,)
+                for slot_name in slots:
+                    if (
+                        slot_name not in ("__dict__", "__weakref__")
+                        and getattr(cloned_wrapper, slot_name, None) is inner_client
+                    ):
+                        object.__setattr__(cloned_wrapper, slot_name, cloned_inner)
+                        rebound_attr = True
+            if not rebound_attr:
+                return cloned_inner, True
+        for reset_attr in ("_active", "_active_run"):
+            if hasattr(cloned_wrapper, reset_attr):
+                try:
+                    setattr(cloned_wrapper, reset_attr, None)
+                except (AttributeError, TypeError):
+                    pass
         return cast(LLMClient, cloned_wrapper), True
 
     if isinstance(llm_client, ReplayLLMClient):

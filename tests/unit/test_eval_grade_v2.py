@@ -1487,10 +1487,11 @@ def test_legal_same_article_multi_clause_and_multi_point_segregation(
         is True
     )
 
-    # 6. Comma and 'và' joined multi-clause claims on same article MUST also segregate.
+    # 6. Comma, 'và', and 'và theo ..., <payload>' joined clauses MUST segregate.
     for joined_text in (
         "Theo L91 Điều 23 khoản 1 là 24 giờ, khoản 2 là 72 giờ.",
         "Theo L91 Điều 23 khoản 1 là 24 giờ và khoản 2 là 72 giờ.",
+        "Điều 23 khoản 1 là 24 giờ và theo khoản 2, thời hạn là 72 giờ.",
     ):
         joined_bad_resp = spliced_same_art.model_copy(
             update={"claims": [spliced_same_art.claims[0].model_copy(update={"text": joined_text})]}
@@ -1501,6 +1502,23 @@ def test_legal_same_article_multi_clause_and_multi_point_segregation(
             ).matched
             is False
         )
+
+    # Clause referencing another khoản only as an exception (no separate payload) still PASSES.
+    exception_only_resp = spliced_same_art.model_copy(
+        update={
+            "claims": [
+                spliced_same_art.claims[0].model_copy(
+                    update={"text": "Theo L91 Điều 23 khoản 1 là 72 giờ, trừ trường hợp khoản 2."}
+                )
+            ]
+        }
+    )
+    assert (
+        _match_required_fact(
+            fact_72h_k1, exception_only_resp, {"EV_RAG_l91_d23_k1": ev_d23_k1}
+        ).matched
+        is True
+    )
 
     # Joint conjunction sharing one value without separate clause payloads still PASSES.
     joint_shared_resp = spliced_same_art.model_copy(

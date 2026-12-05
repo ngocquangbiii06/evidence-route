@@ -38,8 +38,13 @@ _CONFIRMATORY_SPECS: tuple[tuple[str, str, str], ...] = (
     ("H1", "M_v2", "M_v1"),
     ("H2", "M_v2", "S_v2"),
 )
-_RESIDUAL_EVIDENCE_ID_RE = re.compile(r"(?<!\w)EV_(?:CALC|RAG|BI|REC)_[A-Za-z0-9_.-]+(?!\w)")
-_BLIND_TRACE_OR_EVAL_ID_RE = re.compile(r"(?<!\w)(?:trace|eval)_[A-Za-z0-9_.-]+(?!\w)")
+_RESIDUAL_EVIDENCE_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])EV_(?:CALC|RAG|BI|REC)_[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?![A-Za-z0-9])"
+)
+_BLIND_TRACE_OR_EVAL_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:trace|eval)_[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _BLIND_VARIANT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
 )

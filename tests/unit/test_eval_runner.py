@@ -2447,6 +2447,53 @@ async def test_injected_worker_counting_wrapper_is_isolated_per_rep_variant_and_
     for variant in ("M_v2", "S_v2"):
         assert bundle.metrics.systems[variant].cache_hits_total == 0
 
+    # Read-only @property .inner wrapper must also clone & isolate without AttributeError.
+    class _ReadOnlyPropertyWrapper:
+        def __init__(self, inner: LLMClient) -> None:
+            self._inner = inner
+
+        @property
+        def inner(self) -> LLMClient:
+            return self._inner
+
+        async def complete(
+            self,
+            messages: Sequence[LLMMessage],
+            tools: Sequence[dict[str, Any]] | None = None,
+            schema: Any = None,
+        ) -> LLMResponse:
+            return await self._inner.complete(messages, tools=tools, schema=schema)
+
+    prop_calls_before = fallback_calls
+    ro_unused = tmp_path / "ro_shared_unused"
+    ro_replay_root = tmp_path / "ro_iso_replays"
+    ro_wrapped = _ReadOnlyPropertyWrapper(
+        ReplayLLMClient(
+            replay_store=ReplayStore(ro_unused),
+            record_replay=True,
+            fallback_fn=_fallback,
+        )
+    )
+    bundle_ro = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=dataset_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "S_v2"],
+            n_runs=2,
+            replay_dir=ro_replay_root,
+            record_replay=True,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        llm_client=ro_wrapped,  # type: ignore[arg-type]
+        runner_factory=lambda _v, _p, c: _WrappedPromptRunner(c),
+    )
+    assert fallback_calls - prop_calls_before == 8
+    assert not ro_unused.exists()
+    for variant in ("M_v2", "S_v2"):
+        assert bundle_ro.metrics.systems[variant].cache_hits_total == 0
+
 
 def test_require_isolated_replay_dir_rejects_symlinks_and_unreadable_dirs(
     tmp_path: Path,

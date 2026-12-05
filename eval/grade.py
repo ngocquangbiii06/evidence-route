@@ -1508,7 +1508,7 @@ def _split_legal_clause_conjunctions(chunk: str) -> list[str]:
     pending_sep = ""
     length = len(chunk)
     idx = 0
-    conj_re = re.compile(r"\s+(?:và|còn|trong\s+khi)\s+", re.IGNORECASE)
+    conj_re = re.compile(r"\s+(?:và|còn|nhưng|trong\s+khi)\s+", re.IGNORECASE)
 
     while idx < length:
         ch = chunk[idx]
@@ -1560,13 +1560,14 @@ def _split_legal_clause_conjunctions(chunk: str) -> list[str]:
         return [chunk]
 
     merged: list[str] = [non_empty[0][1]]
-    for sep, piece in non_empty[1:]:
+    for idx_piece, (sep, piece) in enumerate(non_empty[1:], start=1):
         left = merged[-1]
+        tail_from_piece = " ".join(part for _, part in non_empty[idx_piece:])
         if (
             _has_unmasked_legal_ref(left)
             and _has_legal_fact_payload(left)
             and _has_unmasked_legal_ref(piece)
-            and _has_legal_fact_payload(piece)
+            and (_has_legal_fact_payload(piece) or _has_legal_fact_payload(tail_from_piece))
         ):
             merged.append(piece)
         else:

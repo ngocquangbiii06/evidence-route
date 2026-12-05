@@ -936,7 +936,7 @@ def test_blind_adjudication_deidentifies_ev_calc_hashes_and_embedded_ids() -> No
                 Claim(
                     claim_id="c_sem",
                     kind="derived",
-                    text=f"Tổng lũy kế (ref {sem_eid}) vượt hạn mức.",
+                    text=f"Tổng lũy kế (_{sem_eid}_ và _trace_{variant.lower()}_01_) vượt hạn mức.",
                     evidence_ids=[sem_eid],
                     rule_id="ewallet_monthly_limit",
                 )
@@ -956,7 +956,10 @@ def test_blind_adjudication_deidentifies_ev_calc_hashes_and_embedded_ids() -> No
         exclude={"item_id"}
     )
     assert "EV_CALC_ewallet_cum_" not in sem_by_var["M_v2"].model_dump_json()
-    assert "EV_CALC_REDACTED" in sem_by_var["M_v2"].response_claims[0]
+    assert "trace_" not in sem_by_var["M_v2"].model_dump_json().lower()
+    assert sem_by_var["M_v2"].response_claims[0] == (
+        "Tổng lũy kế (_EV_CALC_REDACTED_ và _[REDACTED_ID]_) vượt hạn mức."
+    )
 
 
 def test_report_cli_rejects_output_input_path_collisions(tmp_path: Path) -> None:
