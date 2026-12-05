@@ -132,6 +132,30 @@ class TestLegalChunksFixture:
         assert "30 ngày" in by_ref["V76:Điều 28 khoản 3"]["quote"]
         assert "ngày 10 hàng tháng" in by_ref["V76:Điều 30 khoản 2"]["quote"]
 
+    def test_full_corpus_in_memory_backend_through_mcp_tool_pool(self) -> None:
+        from evidence_route.mcp_servers.legal import InMemoryLegalBackend, build_legal_server
+
+        backend = InMemoryLegalBackend.from_json_file(LEGAL_CHUNKS_PATH)
+        pool = MCPToolPool(servers={"legal": build_legal_server(backend)})
+
+        async def _run() -> None:
+            res = await pool.call_tool(
+                role="legal",
+                agent="legal",
+                tool="legal_lookup",
+                args={
+                    "query": "Mức phạt tiền tối đa chuyển dữ liệu cá nhân xuyên biên giới theo L91",
+                    "top_k": 3,
+                },
+                run_id="run_full_corpus_01",
+            )
+            assert res.status == "ok"
+            refs = [ev.source_ref for ev in res.evidence]
+            assert "L91:Điều 8 khoản 4" in refs
+            assert "L91:Điều 8 khoản 5" in refs
+
+        anyio.run(_run)
+
 
 class TestReplayStore:
     def test_compute_replay_key_is_deterministic_and_ignores_volatile_fields(self) -> None:
