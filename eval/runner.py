@@ -48,6 +48,8 @@ from evidence_route.orchestrator.llm import (
     OpenAICompatLLMClient,
     TokenBucketPacer,
     build_default_llm_client,
+    resolve_llm_api_key,
+    resolve_llm_provider,
     scrub_secrets,
 )
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
@@ -313,10 +315,14 @@ def build_locked_llm_client(
         )
 
     env = environ if environ is not None else os.environ
-    resolved_api_key = (api_key if api_key is not None else env.get("LLM_API_KEY", "")).strip()
+    provider = resolve_llm_provider(model or env.get("LLM_MODEL"), env)
+    resolved_api_key = (
+        api_key if api_key is not None else resolve_llm_api_key(provider, env)
+    ).strip()
     if is_locked_test_run and effective_mode == "live" and not resolved_api_key:
         raise ValueError(
-            "Locked live test runs require LLM_API_KEY (silent offline fallback is disallowed)."
+            "Locked live test runs require an API key (LLM_API_KEY or ANTHROPIC_API_KEY); "
+            "silent offline fallback is disallowed."
         )
 
     locked_params: dict[str, Any] = dict(params) if params is not None else {}
@@ -409,9 +415,10 @@ def _extract_client_secrets(
     if isinstance(api_key, str) and api_key.strip():
         found.append(api_key.strip())
     env = environ if environ is not None else os.environ
-    env_key = env.get("LLM_API_KEY", "")
-    if isinstance(env_key, str) and env_key.strip() and env_key.strip() not in found:
-        found.append(env_key.strip())
+    for env_name in ("LLM_API_KEY", "ANTHROPIC_API_KEY"):
+        env_key = env.get(env_name, "")
+        if isinstance(env_key, str) and env_key.strip() and env_key.strip() not in found:
+            found.append(env_key.strip())
     return tuple(found)
 
 

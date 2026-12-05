@@ -1000,6 +1000,24 @@ class OpenAICompatLLMClient:
         return llm_response
 
 
+def resolve_llm_provider(model: str | None, environ: Mapping[str, str]) -> str:
+    """Pick ``anthropic`` or ``openai`` from ``LLM_PROVIDER`` or the model name."""
+    explicit = environ.get("LLM_PROVIDER", "").strip().lower()
+    if explicit in {"anthropic", "openai"}:
+        return explicit
+    if explicit:
+        raise ValueError(
+            f"Unsupported LLM_PROVIDER {explicit!r}; expected 'anthropic' or 'openai'."
+        )
+    return "anthropic" if (model or "").strip().startswith("claude-") else "openai"
+
+
+def resolve_llm_api_key(provider: str, environ: Mapping[str, str]) -> str:
+    """Read the API key for ``provider`` from the environment (empty string when unset)."""
+    name = "ANTHROPIC_API_KEY" if provider == "anthropic" else "LLM_API_KEY"
+    return environ.get(name, "").strip()
+
+
 def build_default_llm_client(
     *,
     mode: str | None = None,
@@ -1034,8 +1052,26 @@ def build_default_llm_client(
         )
 
     resolved_store = replay_store if replay_store is not None else ReplayStore()
-    resolved_model = (model or env.get("LLM_MODEL") or DEFAULT_MODEL).strip()
-    resolved_api_key = (api_key if api_key is not None else env.get("LLM_API_KEY", "")).strip()
+    provider = resolve_llm_provider(model or env.get("LLM_MODEL"), env)
+    default_model = "claude-haiku-5-5" if provider == "anthropic" else DEFAULT_MODEL
+    resolved_model = (model or env.get("LLM_MODEL") or default_model).strip()
+    resolved_api_key = (
+        api_key if api_key is not None else resolve_llm_api_key(provider, env)
+    ).strip()
+
+    if effective_mode == "live" and resolved_api_key and provider == "anthropic":
+        from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
+
+        return AnthropicLLMClient(
+            api_key=resolved_api_key,
+            model=resolved_model,
+            prompt_version=prompt_version,
+            data_version=data_version,
+            replay_store=resolved_store,
+            record_replay=True if record_replay is None else record_replay,
+            pacer=pacer if pacer is not None else TokenBucketPacer(),
+            max_retries=max_retries,
+        )
 
     if effective_mode == "live" and resolved_api_key:
         resolved_base_url = (base_url or env.get("LLM_BASE_URL") or DEFAULT_BASE_URL).strip()
@@ -1086,6 +1122,8 @@ __all__ = [
     "build_default_llm_client",
     "compute_llm_cache_key",
     "parse_retry_after",
+    "resolve_llm_api_key",
+    "resolve_llm_provider",
     "scrub_replay_payload",
     "scrub_secrets",
 ]

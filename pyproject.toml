@@ -18,6 +18,7 @@ dependencies = [
   "pandas>=2.2,<4",
   "evidence-bi-analyst",
   "vireceipt",
+  "anthropic>=1.0",
 ]
 
 [dependency-groups]
