@@ -1036,25 +1036,24 @@ def _extract_group_ev_meta(ev: EvidenceItem) -> tuple[str, str] | None:
 def _split_top_level(text: str, *, include_comma: bool) -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
-    paren_depth = 0
-    bracket_depth = 0
+    # Stack handles standard pairs "(...)", "[...]" as well as half-open intervals "[start, end)".
+    delims: list[str] = []
     length = len(text)
     idx = 0
     while idx < length:
         ch = text[idx]
-        if ch == "(":
-            paren_depth += 1
+        if ch in "([":
+            delims.append(ch)
             buf.append(ch)
         elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-            buf.append(ch)
-        elif ch == "[":
-            bracket_depth += 1
+            if delims:
+                delims.pop()
             buf.append(ch)
         elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
+            if delims and delims[-1] == "[":
+                delims.pop()
             buf.append(ch)
-        elif paren_depth == 0 and bracket_depth == 0:
+        elif not delims:
             is_break = False
             if ch in ";\n":
                 is_break = True

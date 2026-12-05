@@ -1549,6 +1549,50 @@ def test_grade_rejects_swapped_period_amounts_in_dev_007_single_and_granular_ev(
     ]
     assert grade_case(case_007, good_gran_resp, trace_gran, swapped_ev_store).task_success is False
 
+    # Half-open interval notation "[start, end)" must close on ")" so commas between periods split.
+    valid_half_open = good_gran_resp.model_copy(
+        update={
+            "claims": [
+                good_gran_resp.claims[0].model_copy(
+                    update={
+                        "text": (
+                            "Giai đoạn [2026-01-01, 2026-02-01) đạt 8.000.000.000 VND, "
+                            "giai đoạn [2026-02-01, 2026-03-01) đạt 7.200.000.000 VND, "
+                            "chênh lệch -800.000.000 VND (tăng trưởng -10%)."
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    assert (
+        grade_case(
+            case_007, valid_half_open, trace_gran, [ev_prev, ev_curr, ev_delta, ev_growth]
+        ).task_success
+        is True
+    )
+
+    for swapped_text in (
+        (
+            "Giai đoạn [2026-01-01, 2026-02-01) đạt 7.200.000.000 VND, "
+            "giai đoạn [2026-02-01, 2026-03-01) đạt 8.000.000.000 VND, "
+            "chênh lệch -800.000.000 VND (tăng trưởng -10%)."
+        ),
+        (
+            "Kỳ trước ([2026-01-01, 2026-02-01)) đạt 7,2 tỷ đồng, "
+            "kỳ hiện tại ([2026-02-01, 2026-03-01)) đạt 8.000.000.000 VND, "
+            "chênh lệch -800.000.000 VND (tăng trưởng -10%)."
+        ),
+    ):
+        swapped_half_open = good_gran_resp.model_copy(
+            update={"claims": [good_gran_resp.claims[0].model_copy(update={"text": swapped_text})]}
+        )
+        swapped_grade = grade_case(
+            case_007, swapped_half_open, trace_gran, [ev_prev, ev_curr, ev_delta, ev_growth]
+        )
+        assert swapped_grade.task_success is False
+        assert swapped_grade.all_required_facts_present is False
+
 
 def test_grade_rejects_swapped_segment_amounts_in_dev_008_and_dev_009(
     dev_cases_by_id: dict[str, EvalCase],
