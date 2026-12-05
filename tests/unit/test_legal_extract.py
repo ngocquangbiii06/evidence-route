@@ -589,3 +589,87 @@ def test_evaluate_legal_condition_polarity_returns_none_on_unrelated_passages(
 ) -> None:
     corpus = _load_corpus_by_ref()
     assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is None
+
+
+@pytest.mark.parametrize(
+    ("ref", "query", "expected"),
+    [
+        # L91:Điều 21 khoản 6 — competent vs non-competent state agency.
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            True,
+        ),
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước không có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            False,
+        ),
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước không có thẩm quyền có phải lập hồ sơ đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            True,
+        ),
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước vượt quá thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            False,
+        ),
+        # L91:Điều 20 khoản 6 — exemption list point requiring "có thẩm quyền".
+        (
+            "L91:Điều 20 khoản 6",
+            "Việc chuyển dữ liệu cá nhân xuyên biên giới của cơ quan nhà nước có thẩm quyền "
+            "có được miễn đánh giá tác động không?",
+            True,
+        ),
+        (
+            "L91:Điều 20 khoản 6",
+            "Việc chuyển dữ liệu cá nhân xuyên biên giới của cơ quan nhà nước không có thẩm quyền "
+            "có được miễn đánh giá tác động không?",
+            False,
+        ),
+        (
+            "L91:Điều 20 khoản 6",
+            "Việc chuyển dữ liệu cá nhân xuyên biên giới của cơ quan nhà nước ngoài thẩm quyền "
+            "có phải thực hiện đánh giá tác động không?",
+            True,
+        ),
+        # L91:Điều 39 khoản 1 — prior consent NOT obtained under Decree 13/2023.
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa có sự đồng ý theo Nghị định 13/2023/NĐ-CP "
+            "có được tiếp tục thực hiện mà không phải xin đồng ý lại không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân không được đồng ý theo Nghị định 13/2023/NĐ-CP "
+            "có phải xin đồng ý lại không?",
+            True,
+        ),
+        # L91:Điều 39 khoản 2 — prior DPIA NOT filed under Decree 13/2023.
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa nộp hồ sơ đánh giá tác động theo Nghị định 13/2023/NĐ-CP "
+            "có được tiếp tục sử dụng và miễn lập hồ sơ không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa lập hồ sơ đánh giá tác động theo Nghị định 13/2023/NĐ-CP "
+            "có phải lập hồ sơ theo L91 không?",
+            True,
+        ),
+    ],
+)
+def test_negated_eligibility_conditions_guard_legal_exemptions(
+    ref: str,
+    query: str,
+    expected: bool,
+) -> None:
+    corpus = _load_corpus_by_ref()
+    assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is expected

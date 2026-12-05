@@ -113,6 +113,7 @@ class AnthropicLLMClient:
         prompt_version: str = DEFAULT_PROMPT_VERSION,
         data_version: str = DEFAULT_DATA_VERSION,
         replay_store: ReplayStore | None = None,
+        read_replay: bool = True,
         record_replay: bool = True,
         pacer: TokenBucketPacer | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
@@ -137,6 +138,7 @@ class AnthropicLLMClient:
         self.prompt_version = prompt_version
         self.data_version = data_version
         self.replay_store = replay_store
+        self.read_replay = bool(read_replay)
         self.record_replay = bool(record_replay)
         self.pacer = pacer
         self.max_retries = max_retries
@@ -329,7 +331,7 @@ class AnthropicLLMClient:
         schema: type[BaseModel] | dict[str, Any] | None = None,
     ) -> LLMResponse:
         cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        if self.replay_store is not None:
+        if self.replay_store is not None and self.read_replay:
             cached = self.replay_store.get_llm(cache_key)
             if cached is not None:
                 cached_response = _deserialize_llm_response(cached)

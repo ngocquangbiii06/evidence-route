@@ -1518,3 +1518,461 @@ async def test_v1_freeze_bridge_custom_worker_module_and_worktree_guards(tmp_pat
         assert result.evidence[0].value == Decimal("72")
         assert bridge.last_cache_hits == 2
         assert bridge.last_cost_usd == pytest.approx(0.0042)
+
+
+def test_verify_manifest_rejects_missing_member_and_resolves_parent_dir(tmp_path: Path) -> None:
+    ds_dir = tmp_path / "eval" / "private"
+    ds_dir.mkdir(parents=True)
+    ds_file = ds_dir / "test_v2.jsonl"
+    ds_file.write_text('{"case": 1}\n', encoding="utf-8", newline="\n")
+    sibling = tmp_path / "eval" / "shared_rubric.json"
+    sibling.write_text('{"ok": true}\n', encoding="utf-8", newline="\n")
+
+    ds_sha = compute_file_sha256(ds_file)
+    sib_sha = compute_file_sha256(sibling)
+    manifest = ds_dir / "test_manifest_v2.sha256"
+
+    # Member relative to manifest_dir.parent ("shared_rubric.json") resolves cleanly.
+    manifest.write_text(
+        f"{ds_sha}  private/test_v2.jsonl\n{sib_sha}  shared_rubric.json\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    assert verify_manifest_sha256(ds_file, manifest) == ds_sha
+
+    # Deleting a listed sealed manifest member must raise FileNotFoundError (never silently skip).
+    sibling.unlink()
+    with pytest.raises(FileNotFoundError, match="shared_rubric.json"):
+        verify_manifest_sha256(ds_file, manifest)
+
+
+@pytest.mark.anyio
+async def test_locked_test_v2_entrypoint_locks_and_local_legal_corpus(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eval.runner import _build_shared_mcp_pool
+    from evidence_route.mcp_servers.legal import InMemoryLegalBackend
+
+    # 1. _build_shared_mcp_pool uses local legal_chunks.json even when TRUST_LAYER_RAG_URL is set.
+    monkeypatch.setenv("TRUST_LAYER_RAG_URL", "http://127.0.0.1:19999/should-never-be-called")
+    pool = _build_shared_mcp_pool(EvalRunnerConfig(mode="live", receipts_dir=RECEIPTS_DIR))
+    legal_res = await pool.call_tool(
+        role="legal",
+        agent="legal",
+        tool="legal_lookup",
+        args={"query": "72 giờ thông báo vi phạm bảo vệ dữ liệu cá nhân"},
+        run_id="run_local_check",
+    )
+    assert legal_res.status == "ok"
+    assert any(ev.evidence_id.startswith("EV_RAG_") for ev in legal_res.evidence)
+    assert InMemoryLegalBackend is not None
+
+    # 2. Sealed test_v2.jsonl enforces all 4 v2 variants, n_runs=3, and live model/replay locks.
+    v2_cases = [
+        _make_oos_case("test_v2_001", split="test_v2", scenario_id="locked_v2_oos_001"),
+    ]
+    ds_path = _write_jsonl(tmp_path / "sealed_v2_cases.jsonl", v2_cases)
+    ds_sha = compute_file_sha256(ds_path)
+    manifest_path = tmp_path / "sealed_v2.sha256"
+    manifest_path.write_text(f"{ds_sha}  sealed_v2_cases.jsonl\n", encoding="utf-8", newline="\n")
+
+    # Reject partial variant subset on test_v2.
+    with pytest.raises(ValueError, match="M_v2|S_v2|K_v2|M_v1|variants"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="offline",
+                variants=["M_v2", "S_v2"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                bootstrap_resamples=200,
+            )
+        )
+
+    # Reject n_runs != 3 on test_v2.
+    with pytest.raises(ValueError, match="n_runs|3"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="offline",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=1,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                bootstrap_resamples=200,
+            )
+        )
+
+    # Live test_v2 rejects record_replay=False.
+    with pytest.raises(ValueError, match="--record-replay"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                replay_dir=tmp_path / "live_empty_1",
+                record_replay=False,
+                bootstrap_resamples=200,
+            ),
+            environ={"ANTHROPIC_API_KEY": "sk-ant-test-key-12345"},
+        )
+
+    # Live test_v2 rejects non-registered model.
+    with pytest.raises(ValueError, match="claude-haiku-5-5"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                replay_dir=tmp_path / "live_empty_2",
+                record_replay=True,
+                model="gpt-4o-mini",
+                bootstrap_resamples=200,
+            ),
+            environ={"ANTHROPIC_API_KEY": "sk-ant-test-key-12345"},
+        )
+
+    # Locked live rejects injected llm_client carrying a replay_store.
+    class _LiveClientWithStore(_StubTelemetryLLM):
+        def __init__(self, store: ReplayStore) -> None:
+            super().__init__()
+            self.model = "claude-haiku-5-5"
+            self.replay_store = store
+
+    with pytest.raises(ValueError, match="replay_store"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                bootstrap_resamples=200,
+            ),
+            llm_client=_LiveClientWithStore(ReplayStore(tmp_path / "inj_store")),
+        )
+
+
+@pytest.mark.anyio
+async def test_v2_no_cross_case_replay_reuse_and_adjudication_export_cli(tmp_path: Path) -> None:
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="iso_scen_001"),
+        _make_legal_case("dev_tune_002", split="dev_tune", scenario_id="iso_scen_002"),
+    ]
+    dataset_path = _write_jsonl(tmp_path / "iso_cases.jsonl", cases)
+    replay_root = tmp_path / "case_iso_replay"
+    adj_sheet = tmp_path / "sheet.jsonl"
+    adj_key = tmp_path / "key.json"
+    out_json = tmp_path / "report.json"
+
+    # CLI validation for --adjudication-out / --adjudication-key-out.
+    with pytest.raises(SystemExit):
+        parse_args(["--adjudication-out", str(adj_sheet)], environ={})
+    with pytest.raises(SystemExit):
+        parse_args(["--adjudication-key-out", str(adj_key)], environ={})
+    with pytest.raises(SystemExit):
+        parse_args(
+            ["--adjudication-out", str(adj_sheet), "--adjudication-key-out", str(adj_sheet)],
+            environ={},
+        )
+
+    fallback_calls = 0
+
+    def _fallback(
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: Any,
+    ) -> LLMResponse:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return LLMResponse(
+            content=f"reply_{fallback_calls}",
+            usage=LLMUsage(tokens_in=10, tokens_out=5, cost_usd=Decimal("0.0005")),
+            model="stub-model",
+            cache_hit=False,
+            latency_ms=1,
+        )
+
+    class _IdenticalPromptRunner:
+        def __init__(self, variant: VariantName, client: LLMClient) -> None:
+            self.variant = variant
+            self.client = client
+
+        async def run(
+            self,
+            query: str,
+            *,
+            attached_receipt_ids: Sequence[str] = (),
+            run_id: str | None = None,
+            trace_id: str | None = None,
+        ) -> EngineRunResult:
+            assert run_id is not None and trace_id is not None
+            # Send the EXACT SAME prompt across different cases to verify zero cross-case hits.
+            await self.client.complete([LLMMessage(role="user", content="CONSTANT_PROMPT")])
+            ev = EvidenceItem(
+                evidence_id="EV_RAG_l91_d23_k1",
+                run_id=run_id,
+                agent="legal",
+                tool="legal_lookup",
+                source_ref="L91:Điều 23 khoản 1",
+                source_version="v2",
+                value=Decimal(72),
+                unit="hours",
+                quote="chậm nhất 72 giờ Bearer secret_tok_9999",
+            )
+            resp = FinalResponse(
+                status="answered",
+                reason_code="verified_facts",
+                claims=[
+                    Claim(
+                        claim_id="c1",
+                        kind="fact",
+                        text="Theo L91 Điều 23 khoản 1, thời hạn 72 giờ (Bearer secret_tok_9999).",
+                        evidence_ids=["EV_RAG_l91_d23_k1"],
+                    )
+                ],
+                clarification_question=None,
+                trace_id=trace_id,
+            )
+            return EngineRunResult(
+                run_id=run_id,
+                trace_id=trace_id,
+                response=resp,
+                trace=[],
+                evidence=[ev],
+                plan=None,
+                states_visited=["respond"],
+            )
+
+    bundle = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=dataset_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "S_v2"],
+            n_runs=1,
+            replay_dir=replay_root,
+            record_replay=True,
+            output_json=out_json,
+            adjudication_out=adj_sheet,
+            adjudication_key_out=adj_key,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        fallback_fn=_fallback,
+        runner_factory=lambda v, _p, c: _IdenticalPromptRunner(v, c),
+    )
+
+    # 2 cases * 2 variants = 4 fresh calls, ZERO cross-case cache hits!
+    assert fallback_calls == 4
+    for v in ("M_v2", "S_v2"):
+        assert bundle.metrics.systems[v].cache_hits_total == 0
+        for rec in bundle.records_by_variant[v]:
+            assert rec.response is not None
+            assert rec.evidence
+            assert "secret_tok_9999" not in rec.response.claims[0].text
+            assert "secret_tok_9999" not in (rec.evidence[0].quote or "")
+
+    # Report JSON embeds execution_records; one-shot adjudication sheet + key written cleanly.
+    report_payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert "execution_records" in report_payload
+    assert adj_sheet.is_file()
+    assert adj_key.is_file()
+    sheet_text = adj_sheet.read_text(encoding="utf-8")
+    assert "M_v2" not in sheet_text
+    assert "S_v2" not in sheet_text
+    assert "secret_tok_9999" not in sheet_text
+
+
+@pytest.mark.anyio
+async def test_v1_bridge_timeout_restarts_worker_and_runner_fault_tolerance_checkpoints(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from eval.v1_bridge import V1FreezeBridgeRunner
+    from evidence_route.orchestrator.llm import LLMClientError
+
+    # 1. Verify default V1FreezeBridgeRunner timeout is 300.0s.
+    default_bridge = V1FreezeBridgeRunner(v1_checkout_dir=REPO_ROOT, verify_commit=False)
+    assert default_bridge._request_timeout_seconds == 300.0
+
+    # 2. Custom mock worker that hangs on query containing "HANG" and succeeds otherwise.
+    worker_dir = tmp_path / "timeout_workers"
+    worker_dir.mkdir()
+    (worker_dir / "hang_once_worker.py").write_text(
+        "\n".join(
+            [
+                "import json, sys, time",
+                "for raw in sys.stdin:",
+                "    raw = raw.strip()",
+                "    if not raw:",
+                "        continue",
+                "    req = json.loads(raw)",
+                "    if 'HANG' in req['query']:",
+                "        time.sleep(10.0)",
+                "    out = {",
+                "        'ok': True,",
+                "        'run_id': req['run_id'],",
+                "        'trace_id': req['trace_id'],",
+                "        'response': {",
+                "            'status': 'abstained',",
+                "            'reason_code': 'out_of_scope',",
+                "            'claims': [],",
+                "            'clarification_question': None,",
+                "            'trace_id': req['trace_id'],",
+                "        },",
+                "        'trace': [],",
+                "        'evidence': [],",
+                "        'plan': None,",
+                "        'states_visited': ['respond'],",
+                "        'cache_hits': 0,",
+                "        'cost_usd': 0.0,",
+                "    }",
+                "    sys.stdout.write(json.dumps(out) + '\\n')",
+                "    sys.stdout.flush()",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{worker_dir}{os.pathsep}{existing_pp}" if existing_pp else str(worker_dir)
+
+    async with V1FreezeBridgeRunner(
+        v1_checkout_dir=REPO_ROOT,
+        verify_commit=False,
+        worker_module="hang_once_worker",
+        environ=env,
+        request_timeout_seconds=0.4,
+    ) as bridge:
+        pid_1 = bridge.worker_pid
+        assert pid_1 is not None
+        with pytest.raises(RuntimeError, match="timed out"):
+            await bridge.run("PLEASE HANG", run_id="r_hang", trace_id="t_hang")
+        pid_2 = bridge.worker_pid
+        assert pid_2 is not None and pid_2 != pid_1
+        recovered = await bridge.run("healthy query", run_id="r_ok", trace_id="t_ok")
+        assert recovered.response.status == "abstained"
+        assert bridge.worker_pid == pid_2
+
+    # 3. Runner fault tolerance + incremental partial checkpoint cleaned up on completion.
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="ft_scen_001"),
+        _make_legal_case("dev_tune_002", split="dev_tune", scenario_id="ft_scen_002"),
+    ]
+    ds_path = _write_jsonl(tmp_path / "ft_cases.jsonl", cases)
+    out_json = tmp_path / "ft_report.json"
+    partial_path = out_json.with_name(f"{out_json.name}.partial.json")
+    saw_partial_after_rep1 = False
+
+    class _FlakyRunner:
+        def __init__(self, variant: VariantName) -> None:
+            self.variant = variant
+
+        async def run(
+            self,
+            query: str,
+            *,
+            attached_receipt_ids: Sequence[str] = (),
+            run_id: str | None = None,
+            trace_id: str | None = None,
+        ) -> EngineRunResult:
+            nonlocal saw_partial_after_rep1
+            assert run_id is not None and trace_id is not None
+            if "_rep2" in run_id and partial_path.is_file():
+                saw_partial_after_rep1 = True
+            if self.variant == "S_v2" and "dev_tune_001" in run_id and "_rep1" in run_id:
+                raise TimeoutError("worker timed out with Bearer secret_err_tok")
+            if self.variant == "M_v2" and "dev_tune_002" in run_id and "_rep2" in run_id:
+                raise LLMClientError("upstream failure sk-secret123456")
+            ev = EvidenceItem(
+                evidence_id="EV_RAG_l91_d23_k1",
+                run_id=run_id,
+                agent="legal",
+                tool="legal_lookup",
+                source_ref="L91:Điều 23 khoản 1",
+                source_version="v2",
+                value=Decimal(72),
+                unit="hours",
+                quote="chậm nhất 72 giờ",
+            )
+            return EngineRunResult(
+                run_id=run_id,
+                trace_id=trace_id,
+                response=FinalResponse(
+                    status="answered",
+                    reason_code="verified_facts",
+                    claims=[
+                        Claim(
+                            claim_id="c1",
+                            kind="fact",
+                            text="Theo L91 Điều 23 khoản 1, thời hạn là 72 giờ.",
+                            evidence_ids=["EV_RAG_l91_d23_k1"],
+                        )
+                    ],
+                    trace_id=trace_id,
+                ),
+                trace=[],
+                evidence=[ev],
+                plan=None,
+                states_visited=["respond"],
+            )
+
+    bundle = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=ds_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "S_v2"],
+            n_runs=2,
+            output_json=out_json,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        llm_client=_StubTelemetryLLM(),
+        runner_factory=lambda v, _p, _c: _FlakyRunner(v),
+    )
+
+    assert saw_partial_after_rep1 is True
+    assert out_json.is_file()
+    assert not partial_path.exists()
+
+    s_err_rec = next(
+        r
+        for r in bundle.records_by_variant["S_v2"]
+        if r.case.case_id == "dev_tune_001" and r.run_index == 0
+    )
+    assert s_err_rec.grade.task_success is False
+    assert s_err_rec.response is not None
+    assert s_err_rec.response.status == "abstained"
+    assert s_err_rec.response.reason_code == "runner_execution_error"
+    assert s_err_rec.trace[0].status == "timeout:worker"
+
+    m_err_rec = next(
+        r
+        for r in bundle.records_by_variant["M_v2"]
+        if r.case.case_id == "dev_tune_002" and r.run_index == 1
+    )
+    assert m_err_rec.grade.task_success is False
+    assert m_err_rec.response is not None
+    assert m_err_rec.response.reason_code == "runner_execution_error"
+    assert m_err_rec.trace[0].status == "error:runner_execution_error"
+    assert "secret_err_tok" not in out_json.read_text(encoding="utf-8")
+    assert "sk-secret123456" not in out_json.read_text(encoding="utf-8")

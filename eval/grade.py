@@ -1185,6 +1185,52 @@ _BI_GROUP_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "pos": (re.compile(r"(?<![a-z0-9])pos(?![a-z0-9])"),),
 }
 _VA_SPLIT_RE = re.compile(r"\s+và\s+", re.IGNORECASE)
+_DIEU_NUM_RE = re.compile(r"\bdieu\s+(\d+)\b")
+_CLAUSE_PREFIX_NUM_RE = re.compile(r"(?:^|:\s*)\d+\Z")
+_DIGIT_SENTENCE_BREAK_RE = re.compile(r"(?<=\d)\.\s+(?=[A-ZÀ-Ỹ])")
+_RECEIPT_SLOT_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "subtotal": (
+        re.compile(r"\b(?:subtotal|sub[\s-]?total)\b"),
+        re.compile(
+            r"\b(?:tam\s+tinh|tong\s+tien\s+hang|cong\s+tien\s+hang|tien\s+hang|"
+            r"truoc\s+thue|chua\s+thue)\b"
+        ),
+    ),
+    "discount": (re.compile(r"\b(?:discount|giam\s+gia|chiet\s+khau|khuyen\s+mai|uu\s+dai)\b"),),
+    "vat": (re.compile(r"\b(?:vat|gtgt|thue\s+gtgt|thue\s+gia\s+tri\s+gia\s+tang|tien\s+thue)\b"),),
+    "total": (
+        re.compile(r"(?<!sub[\s-])\b(?:grand\s+total|total)\b"),
+        re.compile(
+            r"\b(?:tong\s+tien(?!\s+hang)|tong\s+cong|tong\s+thanh\s+toan|"
+            r"tong\s+so\s+tien|tong\s+gia\s+tri|phai\s+thanh\s+toan|phai\s+tra)\b"
+        ),
+    ),
+    "tax_code": (re.compile(r"\b(?:tax[\s_]?code|tax[\s_]?id|ma\s+so\s+thue|mst)\b"),),
+    "date": (
+        re.compile(
+            r"\b(?:issued?[\s_]?date|ngay\s+phat\s+hanh|ngay\s+lap|ngay\s+xuat|"
+            r"ngay\s+hoa\s+don|ngay\s+chung\s+tu)\b"
+        ),
+        re.compile(r"\bngay\s*:"),
+    ),
+    "payment_method": (
+        re.compile(
+            r"\b(?:payment[\s_]?method|hinh\s+thuc\s+thanh\s+toan|"
+            r"phuong\s+thuc\s+thanh\s+toan|thanh\s+toan\s+(?:bang|qua)|tra\s+bang)\b"
+        ),
+    ),
+    "seller_name": (
+        re.compile(
+            r"\b(?:seller(?:[\s_]?name)?|vendor|don\s+vi\s+ban|nguoi\s+ban|"
+            r"ben\s+ban|nha\s+cung\s+cap|ten\s+cong\s+ty)\b"
+        ),
+    ),
+}
+_RECEIPT_MONEY_SLOTS: frozenset[str] = frozenset({"subtotal", "discount", "vat", "total"})
+_INTERNAL_LEGAL_XREF_FOLDED_RE = re.compile(
+    r"(?:dap\s+ung\s+)?quy\s+dinh\s+tai\s+(?:diem\s+[a-z0-9]+\s+)?(?:khoan\s+\d+\s+)?"
+    r"dieu\s+\d+\s+(?:thong\s+tu\s+nay|luat\s+nay|nghi\s+dinh\s+(?:so\s+)?\d+/\d+)"
+)
 
 
 def _is_comparison_metric(fact: RequiredFact) -> bool:
@@ -1406,6 +1452,167 @@ def _split_bi_clauses(text: str) -> list[tuple[str, set[str], set[tuple[int, int
     return results
 
 
+def _format_legal_ev_text(seg_evs: Sequence[EvidenceItem]) -> str:
+    parts: list[str] = []
+    for ev in seg_evs:
+        if isinstance(ev.quote, str) and ev.quote.strip():
+            parts.append(ev.quote.strip())
+        if ev.value is not None:
+            if ev.unit and ev.unit.strip():
+                unit_clean = ev.unit.strip()
+                if unit_clean.lower() == "day_of_month":
+                    parts.append(f"ngày {ev.value}")
+                else:
+                    parts.append(f"{ev.value} {unit_clean.replace('_', ' ')}")
+            else:
+                parts.append(str(ev.value))
+    return "\n".join(parts)
+
+
+_SEMICOLON_NON_POINT_RE = re.compile(r";(?!\s*[a-zđ]\)\s)", re.IGNORECASE)
+
+
+def _split_legal_subclauses(text: str) -> list[str]:
+    """Split legal text on ';' (outside lettered points) or '. ' (outside ': 2. ')."""
+    parts: list[str] = []
+    for segment in _SEMICOLON_NON_POINT_RE.split(text):
+        stripped = segment.strip()
+        if not stripped:
+            continue
+        start = 0
+        for match in re.finditer(r"\.\s+", stripped):
+            before = stripped[start : match.start()]
+            if _CLAUSE_PREFIX_NUM_RE.search(before):
+                continue
+            chunk = before.strip()
+            if chunk:
+                parts.append(chunk)
+            start = match.end()
+        tail = stripped[start:].strip()
+        if tail:
+            parts.append(tail)
+    return parts
+
+
+def _matching_legal_subclauses_text(
+    claim_text: str,
+    seg_ref: str,
+    clause_only_ref: str,
+) -> str | None:
+    raw_subs = _split_legal_subclauses(claim_text)
+    if len(raw_subs) <= 1:
+        return None
+    sub_articles = [
+        set(
+            _DIEU_NUM_RE.findall(
+                _INTERNAL_LEGAL_XREF_FOLDED_RE.sub(" ", _strip_diacritics(_normalize_text(sub)))
+            )
+        )
+        for sub in raw_subs
+    ]
+    distinct_articles: set[str] = set().union(*sub_articles)
+    if len(distinct_articles) <= 1:
+        return None
+
+    doc_match = re.match(r"^(v76|l91)\b", seg_ref)
+    seg_doc = doc_match.group(1) if doc_match else None
+
+    def _sub_has_doc_alias(sub: str) -> bool:
+        norm_sub = _normalize_text(sub)
+        folded_sub = _strip_diacritics(norm_sub)
+        return any(
+            alias in norm_sub or alias in folded_sub
+            for aliases in _DOC_ALIASES.values()
+            for alias in aliases
+        )
+
+    def _sub_matches(sub: str) -> bool:
+        cands = [sub]
+        if seg_doc is not None and not _sub_has_doc_alias(sub):
+            cands.append(f"{seg_doc} {sub}")
+        return bool(
+            _match_article_ref(seg_ref, cands)
+            or (clause_only_ref and _match_article_ref(clause_only_ref, cands))
+        )
+
+    sub_match_flags = [_sub_matches(sub) for sub in raw_subs]
+    if not any(sub_match_flags):
+        return None
+    if not any(
+        arts and not matched for arts, matched in zip(sub_articles, sub_match_flags, strict=True)
+    ):
+        return None
+
+    matched_subs: list[str] = []
+    active_match: bool | None = None
+    for sub, arts, is_match in zip(raw_subs, sub_articles, sub_match_flags, strict=True):
+        if arts or is_match:
+            active_match = is_match
+            if is_match:
+                matched_subs.append(sub)
+        elif active_match is True:
+            matched_subs.append(sub)
+    return "\n".join(matched_subs) if matched_subs else None
+
+
+def _extract_receipt_slots(text: str) -> set[str]:
+    folded = _strip_diacritics(_normalize_text(text))
+    slots: set[str] = set()
+    for slot, patterns in _RECEIPT_SLOT_PATTERNS.items():
+        if any(pat.search(folded) for pat in patterns):
+            slots.add(slot)
+    return slots
+
+
+def _infer_receipt_slot(fact: RequiredFact) -> str | None:
+    fid = fact.fact_id.strip().lower()
+    if "subtotal" in fid:
+        return "subtotal"
+    if "discount" in fid:
+        return "discount"
+    if "tax_code" in fid or "mst" in fid:
+        return "tax_code"
+    if "vat" in fid:
+        return "vat"
+    if "total" in fid:
+        return "total"
+    if "date" in fid:
+        return "date"
+    if "payment_method" in fid or "payment" in fid:
+        return "payment_method"
+    if "seller" in fid or "vendor" in fid or "merchant" in fid:
+        return "seller_name"
+    desc_slots = _extract_receipt_slots(fact.description)
+    if len(desc_slots) == 1:
+        return next(iter(desc_slots))
+    return None
+
+
+def _receipt_ev_matches(fact: RequiredFact, ev: EvidenceItem) -> bool:
+    if ev.value is None:
+        return False
+    expected = fact.expected_value
+    if isinstance(expected, (int, Decimal)) and not isinstance(expected, bool):
+        if isinstance(ev.value, bool):
+            return False
+        try:
+            return Decimal(str(ev.value)) == Decimal(expected)
+        except InvalidOperation:
+            return False
+    return _match_fact_value(fact, str(ev.value), [ev])
+
+
+def _split_receipt_clauses(text: str) -> list[str]:
+    clauses: list[str] = []
+    for segment in _split_top_level(text, include_comma=False):
+        for comma_part in _split_top_level(segment, include_comma=True):
+            for piece in _DIGIT_SENTENCE_BREAK_RE.split(comma_part):
+                cleaned = piece.strip()
+                if cleaned:
+                    clauses.append(cleaned)
+    return clauses
+
+
 def _match_fact_value(
     fact: RequiredFact,
     text: str,
@@ -1478,20 +1685,37 @@ def _match_required_fact(
         for seg_ref in segments:
             clause_only_ref = _strip_diem_from_ref(seg_ref)
             has_point_req = bool(_parse_article_points(seg_ref))
+            ref_target = clause_only_ref or seg_ref
             seg_matched = False
             for claim_text, claim_legal_evs in grounded_legal_claims:
-                if not _match_fact_value(fact, claim_text, claim_legal_evs):
-                    continue
-                ev_refs = [ev.source_ref for ev in claim_legal_evs]
-                if not _match_article_ref(seg_ref, [claim_text, *ev_refs]):
-                    continue
-                if clause_only_ref and not _match_article_ref(clause_only_ref, ev_refs):
-                    continue
-                if has_point_req and all(
-                    _POINT_MENTION_RE.search(_fold_keep_d_bar(_normalize_text(r))) for r in ev_refs
-                ):
-                    if not _match_article_ref(seg_ref, ev_refs):
+                seg_evs: list[EvidenceItem] = []
+                for ev in claim_legal_evs:
+                    if not _match_article_ref(ref_target, [ev.source_ref]):
                         continue
+                    if has_point_req and _POINT_MENTION_RE.search(
+                        _fold_keep_d_bar(_normalize_text(ev.source_ref))
+                    ):
+                        if not _match_article_ref(seg_ref, [ev.source_ref]):
+                            continue
+                    seg_evs.append(ev)
+                if not seg_evs:
+                    continue
+                seg_ev_refs = [ev.source_ref for ev in seg_evs]
+                if not _match_article_ref(seg_ref, [claim_text, *seg_ev_refs]):
+                    continue
+                if not _match_fact_value(fact, claim_text, seg_evs):
+                    continue
+                if not isinstance(expected, bool):
+                    ev_text = _format_legal_ev_text(seg_evs)
+                    if ev_text and not _match_fact_value(fact, ev_text, seg_evs):
+                        continue
+                matching_subs_text = _matching_legal_subclauses_text(
+                    claim_text, seg_ref, clause_only_ref
+                )
+                if matching_subs_text is not None and not _match_fact_value(
+                    fact, matching_subs_text, seg_evs
+                ):
+                    continue
                 seg_matched = True
                 break
             if not seg_matched:
@@ -1649,6 +1873,58 @@ def _match_required_fact(
             ]
 
         combined_scoped = "\n".join(clause[0] for clause in filtered_clauses)
+    elif fact.source_agent == "receipt":
+        target_slot = _infer_receipt_slot(fact)
+        candidate_claims = scoped_claims
+        if target_slot is not None:
+            slot_evs = [
+                ev
+                for ev in source_items
+                if ev.evidence_id.endswith(f"_{target_slot}") and ev.value is not None
+            ]
+            if slot_evs:
+                matched_slot_evs = [ev for ev in slot_evs if _receipt_ev_matches(fact, ev)]
+                if not matched_slot_evs:
+                    return FactCheck(
+                        fact_id=fact.fact_id,
+                        matched=False,
+                        detail=(
+                            f"Granular receipt evidence EV_REC_*_{target_slot} does not match "
+                            f"expected value {expected!r}."
+                        ),
+                    )
+                matched_slot_eids = {ev.evidence_id for ev in matched_slot_evs}
+                candidate_claims = [
+                    claim
+                    for claim in scoped_claims
+                    if any(eid in matched_slot_eids for eid in claim.evidence_ids)
+                ]
+                if not candidate_claims:
+                    return FactCheck(
+                        fact_id=fact.fact_id,
+                        matched=False,
+                        detail=(
+                            f"No claim cites granular receipt evidence EV_REC_*_{target_slot} "
+                            f"for {fact.fact_id!r}."
+                        ),
+                    )
+
+            tagged_clauses = [
+                (clause, _extract_receipt_slots(clause))
+                for claim in candidate_claims
+                for clause in _split_receipt_clauses(claim.text)
+            ]
+            target_clauses = [c for c, slots in tagged_clauses if target_slot in slots]
+            if target_clauses:
+                combined_scoped = "\n".join(target_clauses)
+            elif target_slot in _RECEIPT_MONEY_SLOTS:
+                combined_scoped = "\n".join(
+                    c for c, slots in tagged_clauses if not (slots & _RECEIPT_MONEY_SLOTS)
+                )
+            else:
+                combined_scoped = "\n".join(c for c, _ in tagged_clauses)
+        else:
+            combined_scoped = "\n".join(claim.text for claim in candidate_claims)
 
     value_ok = _match_fact_value(fact, combined_scoped, source_items)
 

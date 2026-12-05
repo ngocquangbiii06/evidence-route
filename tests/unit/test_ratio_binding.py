@@ -872,6 +872,15 @@ class TestLeadingSetupClausePeriodInheritanceAndGrowthGuards:
                 "Theo 76/VBHN-NHNN, hóa đơn r0002 phát hành ngày 15/01/2026 "
                 "chiếm bao nhiêu % doanh thu kênh EWallet?"
             ),
+            # Arbitrary non-period leading clauses must NOT bleed into denominator period.
+            (
+                "Hợp đồng hết hạn tháng 02/2026. "
+                "Hóa đơn r0002 chiếm bao nhiêu % doanh thu kênh EWallet?"
+            ),
+            (
+                "Công ty thành lập tháng 01/2026: "
+                "hóa đơn r0002 chiếm bao nhiêu % doanh thu kênh EWallet?"
+            ),
         ],
     )
     def test_disqualified_clauses_and_issue_dates_keep_missing_period(self, query: str) -> None:
@@ -881,6 +890,9 @@ class TestLeadingSetupClausePeriodInheritanceAndGrowthGuards:
         assert spec.has_explicit_period is False
         assert spec.period_start is None
         assert spec.period_end is None
+        binding = bind_ratio_denominator(query, [])
+        assert binding.status == "missing_period"
+        assert binding.missing_premises == ("bi_denominator_period",)
 
     @pytest.mark.parametrize(
         "query",

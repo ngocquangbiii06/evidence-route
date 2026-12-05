@@ -20,7 +20,7 @@ from eval.stats import (
     mcnemar_exact_test,
     paired_cluster_permutation_test,
 )
-from evidence_route.contracts.models import TraceStep
+from evidence_route.contracts.models import EvidenceItem, FinalResponse, TraceStep
 
 VariantName = str
 
@@ -57,6 +57,8 @@ class CaseExecutionRecord(_MetricsModel):
     case: EvalCase
     grade: CaseGrade
     trace: list[TraceStep]
+    response: FinalResponse | None = None
+    evidence: list[EvidenceItem] = Field(default_factory=list)
     run_index: int = Field(default=0, ge=0)
     cache_hits: int = Field(default=0, ge=0)
     estimated_cost_usd: float = Field(default=0.0, ge=0.0)
@@ -229,6 +231,8 @@ class BenchmarkMetrics(_MetricsModel):
     family_m_vs_s: dict[str, PairedComparison]
     holm_secondary: dict[str, HolmAdjustment]
     confirmatory_comparisons: list[ClusterHypothesisComparison] = Field(default_factory=list)
+    case_to_cluster: dict[str, str] = Field(default_factory=dict)
+    case_to_family: dict[str, str] = Field(default_factory=dict)
 
 
 def _clean_zero(value: float) -> float:
@@ -673,8 +677,10 @@ def _build_confirmatory_cluster_comparisons(
             (hid, sys_a, sys_b, rate_a_pct, rate_b_pct, perm, boot.ci_low_pct, boot.ci_high_pct)
         )
 
-    holm_adj = holm_bonferroni(raw_p_values, alpha=0.05)
-    family_size = len(active_specs)
+    is_complete_family = len(active_specs) == len(specs)
+    holm_inputs = {hid: raw_p_values.get(hid, 1.0) for hid, _, _ in specs}
+    holm_adj = holm_bonferroni(holm_inputs, alpha=0.05)
+    family_size = len(specs)
     results: list[ClusterHypothesisComparison] = []
     for hid, sys_a, sys_b, rate_a_pct, rate_b_pct, perm, ci_low, ci_high in raw_items:
         adj = holm_adj[hid]
@@ -684,7 +690,7 @@ def _build_confirmatory_cluster_comparisons(
                 comparison_id=f"{hid}:{sys_a}_vs_{sys_b}",
                 system_a=sys_a,
                 system_b=sys_b,
-                is_confirmatory=True,
+                is_confirmatory=is_complete_family,
                 n_cases=n_cases,
                 n_runs=n_runs,
                 n_clusters=perm.n_clusters,
@@ -695,7 +701,7 @@ def _build_confirmatory_cluster_comparisons(
                 ci_95_high_pct=ci_high,
                 permutation=perm,
                 holm_adjusted_p=adj.adjusted_p,
-                holm_reject_null=adj.reject_null,
+                holm_reject_null=bool(adj.reject_null and is_complete_family),
                 holm_family_size=family_size,
             )
         )
@@ -804,6 +810,17 @@ def _index_and_validate_runs(
     ordered_keys = sorted(ref_keys)
     ref_by_key = indexed_by_variant[ref_variant]
     ref_first_run = min(run_indices_by_variant[ref_variant])
+
+    ref_cases_by_id = {cid: ref_by_key[(ref_first_run, cid)].case for cid in ref_case_ids}
+    for cid in sorted(ref_cases_by_id.keys()):
+        case = ref_cases_by_id[cid]
+        if case.injection and case.clean_pair_id is not None:
+            clean_pair = ref_cases_by_id.get(case.clean_pair_id)
+            if clean_pair is not None and case.scenario_id != clean_pair.scenario_id:
+                raise ValueError(
+                    f"Injection case {case.case_id!r} has scenario_id {case.scenario_id!r} "
+                    f"!= clean pair {clean_pair.case_id!r} scenario_id {clean_pair.scenario_id!r}."
+                )
 
     aligned: dict[str, list[CaseExecutionRecord]] = {}
     for variant, by_key in indexed_by_variant.items():
@@ -946,6 +963,17 @@ def compute_benchmark_metrics(
                 }
             )
 
+        case_to_cluster = {
+            cid: sc
+            for cid, sc in sorted({r.case.case_id: r.case.scenario_id for r in records_m}.items())
+        }
+        case_to_family = {
+            cid: fam
+            for cid, fam in sorted(
+                {r.case.case_id: r.case.scenario_family for r in records_m}.items()
+            )
+        }
+
         return BenchmarkMetrics(
             dataset_name=dataset_name,
             split=split,
@@ -959,6 +987,8 @@ def compute_benchmark_metrics(
             family_m_vs_s=family_m_vs_s,
             holm_secondary=holm_secondary,
             confirmatory_comparisons=[],
+            case_to_cluster=case_to_cluster,
+            case_to_family=case_to_family,
         )
 
     # v2 multi-variant evaluation mode
@@ -1051,6 +1081,17 @@ def compute_benchmark_metrics(
             }
         )
 
+    case_to_cluster_v2 = {
+        cid: sc
+        for cid, sc in sorted({r.case.case_id: r.case.scenario_id for r in records_m_v2}.items())
+    }
+    case_to_family_v2 = {
+        cid: fam
+        for cid, fam in sorted(
+            {r.case.case_id: r.case.scenario_family for r in records_m_v2}.items()
+        )
+    }
+
     return BenchmarkMetrics(
         dataset_name=dataset_name,
         split=split,
@@ -1064,6 +1105,8 @@ def compute_benchmark_metrics(
         family_m_vs_s=family_m_vs_s_v2,
         holm_secondary=holm_secondary_v2,
         confirmatory_comparisons=confirmatory_comparisons,
+        case_to_cluster=case_to_cluster_v2,
+        case_to_family=case_to_family_v2,
     )
 
 

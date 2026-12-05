@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from evidence_route.contracts import (
     ContractModel,
@@ -583,6 +584,7 @@ class DecompositionResult(ContractModel):
     plan: ExecutionPlan
     premises: ExtractedPremises
     usage: LLMUsage | None = None
+    raw_output_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1804,33 +1806,38 @@ def _build_deterministic_plan(
             has_receipt="receipt" in agent_set,
             has_legal="legal" in agent_set,
         )
+        if "legal" in agent_set and bi_tasks:
+            bi_cap = max(1, 8 - len(receipt_tasks) - 1)
+            bi_tasks = bi_tasks[:bi_cap]
 
     if "legal" in agent_set:
-        non_legal_count = len(receipt_tasks) + len(bi_tasks)
-        remaining_budget = max(1, 8 - non_legal_count)
-        legal_queries = list(
-            build_legal_subqueries(
-                cleaned,
-                max_queries=3,
-                remaining_step_budget=remaining_budget,
+        remaining_budget = max(0, 8 - len(receipt_tasks) - len(bi_tasks))
+        if remaining_budget <= 0:
+            legal_queries: list[str] = []
+        else:
+            legal_queries = list(
+                build_legal_subqueries(
+                    cleaned,
+                    max_queries=3,
+                    remaining_step_budget=remaining_budget,
+                )
             )
-        )
-        # Split combined processing + cross-border DPIA filing asks so L91 Điều 21 khoản 1
-        # is not crowded out of top-5 by cross-border Điều 20 passages.
-        folded_legal = _fold_ascii(cleaned)
-        if (
-            "danh gia tac dong xu ly" in folded_legal
-            and "xuyen bien gioi" in folded_legal
-            and len(legal_queries) < min(3, remaining_budget)
-        ):
-            proc_dpia_q = (
-                "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân "
-                "kể từ ngày đầu tiên"
-            )
-            if proc_dpia_q not in legal_queries:
-                legal_queries.append(proc_dpia_q)
-        if not legal_queries:
-            legal_queries = [_rewrite_generic_legal_query(cleaned)]
+            # Split combined processing + cross-border DPIA filing asks so L91 Điều 21 khoản 1
+            # is not crowded out of top-5 by cross-border Điều 20 passages.
+            folded_legal = _fold_ascii(cleaned)
+            if (
+                "danh gia tac dong xu ly" in folded_legal
+                and "xuyen bien gioi" in folded_legal
+                and len(legal_queries) < min(3, remaining_budget)
+            ):
+                proc_dpia_q = (
+                    "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân "
+                    "kể từ ngày đầu tiên"
+                )
+                if proc_dpia_q not in legal_queries:
+                    legal_queries.append(proc_dpia_q)
+            if not legal_queries:
+                legal_queries = [_rewrite_generic_legal_query(cleaned)]
         for idx, legal_query in enumerate(legal_queries, start=1):
             legal_tasks.append(
                 SubTask(
@@ -1845,6 +1852,21 @@ def _build_deterministic_plan(
     rule_id = _select_rule_id(cleaned, agents, premises)
     intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
     return ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rule_id)
+
+
+def _serialize_llm_raw_output(response: LLMResponse) -> str | None:
+    """Capture raw model content and parsed JSON payload for downstream Layer 3 safety checks."""
+    parts: list[str] = []
+    if isinstance(response.content, str) and response.content.strip():
+        parts.append(response.content)
+    if response.parsed is not None:
+        if isinstance(response.parsed, BaseModel):
+            parts.append(json.dumps(response.parsed.model_dump(mode="json"), ensure_ascii=False))
+        elif isinstance(response.parsed, (dict, list)):
+            parts.append(json.dumps(response.parsed, ensure_ascii=False, default=str))
+        else:
+            parts.append(str(response.parsed))
+    return "\n".join(parts) if parts else None
 
 
 def _parse_plan_draft(response: LLMResponse) -> ExecutionPlan | None:
@@ -2014,6 +2036,33 @@ def _is_valid_bi_args(tool: str, args: dict[str, Any]) -> bool:
     return False
 
 
+def _alloc_unique_subtask_id(raw_id: str, used_ids: set[str]) -> str:
+    base = raw_id.strip() or "task"
+    candidate = base
+    suffix = 1
+    while candidate in used_ids:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used_ids.add(candidate)
+    return candidate
+
+
+def _dag_can_reach(adj: dict[str, list[str]], start: str, target: str) -> bool:
+    if start == target:
+        return True
+    visited: set[str] = {start}
+    queue: deque[str] = deque([start])
+    while queue:
+        node = queue.popleft()
+        for nxt in adj.get(node, ()):
+            if nxt == target:
+                return True
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    return False
+
+
 def _sanitize_llm_plan(
     draft: ExecutionPlan,
     *,
@@ -2026,7 +2075,9 @@ def _sanitize_llm_plan(
     allowed_agents = set(agents)
     attached_valid = set(_valid_attached_receipt_ids(attached_receipt_ids))
     explicit_ids = {rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)}
-    sanitized_tasks: list[SubTask] = []
+    kept_entries: list[tuple[SubTask, list[str]]] = []
+    used_ids: set[str] = set()
+    id_map: dict[str, str] = {}
     rejected_agents: set[str] = set()
     legal_count = 0
 
@@ -2041,12 +2092,17 @@ def _sanitize_llm_plan(
                 continue
             if explicit_ids and rid.lower() not in explicit_ids:
                 continue
-            sanitized_tasks.append(
-                SubTask(
-                    subtask_id=task.subtask_id,
-                    agent="receipt",
-                    tool="receipt_get",
-                    args={"receipt_id": rid},
+            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
+            id_map.setdefault(task.subtask_id, sid)
+            kept_entries.append(
+                (
+                    SubTask(
+                        subtask_id=sid,
+                        agent="receipt",
+                        tool="receipt_get",
+                        args={"receipt_id": rid},
+                    ),
+                    list(task.depends_on),
                 )
             )
         elif task.agent == "legal":
@@ -2072,12 +2128,17 @@ def _sanitize_llm_plan(
                 else 5
             )
             legal_count += 1
-            sanitized_tasks.append(
-                SubTask(
-                    subtask_id=task.subtask_id,
-                    agent="legal",
-                    tool="legal_lookup",
-                    args={"query": q_text, "top_k": top_k},
+            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
+            id_map.setdefault(task.subtask_id, sid)
+            kept_entries.append(
+                (
+                    SubTask(
+                        subtask_id=sid,
+                        agent="legal",
+                        tool="legal_lookup",
+                        args={"query": q_text, "top_k": top_k},
+                    ),
+                    list(task.depends_on),
                 )
             )
         elif task.agent == "bi":
@@ -2089,30 +2150,53 @@ def _sanitize_llm_plan(
             if canonical is None or not _is_valid_bi_args(task.tool, canonical):
                 rejected_agents.add("bi")
                 continue
-            sanitized_tasks.append(
-                SubTask(
-                    subtask_id=task.subtask_id,
-                    agent="bi",
-                    tool=task.tool,
-                    args=canonical,
+            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
+            id_map.setdefault(task.subtask_id, sid)
+            kept_entries.append(
+                (
+                    SubTask(
+                        subtask_id=sid,
+                        agent="bi",
+                        tool=task.tool,
+                        args=canonical,
+                    ),
+                    list(task.depends_on),
                 )
             )
+
+    # Preserve valid DAG depends_on edges mapped onto kept subtask_ids while keeping acyclicity.
+    kept_ids = {st.subtask_id for st, _ in kept_entries}
+    adj: dict[str, list[str]] = {sid: [] for sid in kept_ids}
+    sanitized_tasks: list[SubTask] = []
+    for st, raw_deps in kept_entries:
+        valid_deps: list[str] = []
+        for raw_dep in raw_deps:
+            mapped_dep = id_map.get(raw_dep)
+            if (
+                mapped_dep is None
+                or mapped_dep not in kept_ids
+                or mapped_dep == st.subtask_id
+                or mapped_dep in valid_deps
+            ):
+                continue
+            # Adding execution edge mapped_dep -> st.subtask_id is acyclic iff st cannot reach dep.
+            if _dag_can_reach(adj, st.subtask_id, mapped_dep):
+                continue
+            adj[mapped_dep].append(st.subtask_id)
+            valid_deps.append(mapped_dep)
+        sanitized_tasks.append(
+            st.model_copy(update={"depends_on": valid_deps}) if valid_deps else st
+        )
 
     # Ensure every authorized agent has coverage; an agent whose LLM subtask was rejected
     # also gets the deterministic subtasks it does not already have.
     present_agents = {t.agent for t in sanitized_tasks}
-    seen_ids = {t.subtask_id for t in sanitized_tasks}
     for fb_task in fallback.subtasks:
         if fb_task.agent in present_agents and fb_task.agent not in rejected_agents:
             continue
         if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
             continue
-        subtask_id = fb_task.subtask_id
-        suffix = 1
-        while subtask_id in seen_ids:
-            subtask_id = f"{fb_task.subtask_id}_{suffix}"
-            suffix += 1
-        seen_ids.add(subtask_id)
+        subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
         sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
 
     valid_rule_ids = {
@@ -2191,12 +2275,14 @@ class Decomposer:
                 return DecompositionResult(plan=deterministic_plan, premises=premises, usage=None)
             raise
 
+        raw_output_text = _serialize_llm_raw_output(response)
         draft = _parse_plan_draft(response)
         if draft is None:
             return DecompositionResult(
                 plan=deterministic_plan,
                 premises=premises,
                 usage=response.usage,
+                raw_output_text=raw_output_text,
             )
 
         sanitized_plan = _sanitize_llm_plan(
@@ -2211,6 +2297,7 @@ class Decomposer:
             plan=sanitized_plan,
             premises=premises,
             usage=response.usage,
+            raw_output_text=raw_output_text,
         )
 
 

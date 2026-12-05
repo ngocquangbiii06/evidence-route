@@ -66,6 +66,22 @@ _COMMERCIAL_RECEIPT_TERMS_RE = re.compile(
     r")\b"
 )
 _ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
+_POLARITY_PROHIBITION_RE = re.compile(
+    r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s+khong|"
+    r"thuoc\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|la\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|"
+    r"co\s+vi\s+pham)"
+)
+_POLARITY_EXEMPTION_RE = re.compile(
+    r"(?:duoc\s+mien|co\s+mien|khong\s+phai\s+(?:thuc\s+hien|danh\s+gia|lap|chi\s+dinh|xin)|"
+    r"thuoc\s+truong\s+hop\s+khong\s+phai)"
+)
+_POLARITY_OBLIGATION_RE = re.compile(
+    r"(?:co\s+phai\s+|co\s+bat\s+buoc|bat\s+buoc\s+phai|co\s+can\s+(?:co\s+)?(?:su\s+)?dong\s+y)"
+)
+_POLARITY_INCLUSION_RE = re.compile(
+    r"(?:co\s+thuoc\s+(?:truong\s+hop|nhom|dien)|co\s+bao\s+gom|"
+    r"co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|co\s+con\s+la|co\s+ap\s+dung)"
+)
 
 _PAYMENT_METHOD_ALIASES: dict[str, str] = {
     "e_wallet": "e_wallet",
@@ -1513,6 +1529,40 @@ def _extract_quote_point_letters(quote: str) -> list[str]:
     return pts
 
 
+def _render_legal_polarity_conclusion(query: str, polarity: bool) -> str:
+    """Render a question-faithful Vietnamese polarity conclusion suffix for a legal claim."""
+    q_folded = " ".join(_strip_diacritics(query).split())
+    if _POLARITY_PROHIBITION_RE.search(q_folded):
+        return (
+            " Kết luận đối chiếu quy định: bị nghiêm cấm (true)."
+            if polarity
+            else " Kết luận đối chiếu quy định: không thuộc hành vi bị nghiêm cấm (false)."
+        )
+    if _POLARITY_EXEMPTION_RE.search(q_folded):
+        return (
+            " Kết luận đối chiếu quy định: được miễn theo quy định (true)."
+            if polarity
+            else " Kết luận đối chiếu quy định: không được miễn theo quy định (false)."
+        )
+    if _POLARITY_OBLIGATION_RE.search(q_folded):
+        return (
+            " Kết luận đối chiếu quy định: bắt buộc theo quy định (true)."
+            if polarity
+            else " Kết luận đối chiếu quy định: không bắt buộc thực hiện (false)."
+        )
+    if _POLARITY_INCLUSION_RE.search(q_folded):
+        return (
+            " Kết luận đối chiếu quy định: đúng theo quy định (true)."
+            if polarity
+            else " Kết luận đối chiếu quy định: không đúng theo quy định (false)."
+        )
+    return (
+        " Kết luận đối chiếu quy định: được phép (true)."
+        if polarity
+        else " Kết luận đối chiếu quy định: không cho phép (false)."
+    )
+
+
 def _build_legal_fact_claims(
     legal_result: ToolResult,
     *,
@@ -1568,10 +1618,8 @@ def _build_legal_fact_claims(
         text += _format_legal_span_annotations(ev, text)
         if query:
             polarity = evaluate_legal_condition_polarity(query, ev.source_ref, quote)
-            if polarity is True:
-                text += " Kết luận đối chiếu quy định: được phép (true)."
-            elif polarity is False:
-                text += " Kết luận đối chiếu quy định: không cho phép (false)."
+            if polarity is not None:
+                text += _render_legal_polarity_conclusion(query, polarity)
         claims.append(
             Claim(
                 claim_id=f"fact_legal_{idx}",

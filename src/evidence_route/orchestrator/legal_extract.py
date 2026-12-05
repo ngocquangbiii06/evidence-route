@@ -215,6 +215,13 @@ _OBLIGATION_QUERY_POLARITY_RE = re.compile(
     r"(?:co\s+phai\s+(?:thuc\s+hien|lap|danh\s+gia|chi\s+dinh|gui|cap\s+nhat|xin|thoa\s+thuan)|"
     r"co\s+bat\s+buoc\b|bat\s+buoc\s+phai\b)"
 )
+_NEGATED_COMPETENCE_RE = re.compile(
+    r"(?:khong|chua)\s+co\s+tham\s+quyen|(?:vuot\s+qua|ngoai|trai)\s+tham\s+quyen"
+)
+_NEGATED_PRIOR_CONSENT_RE = re.compile(
+    r"(?:chua|khong)\s+(?:duoc\s+|co\s+)?(?:su\s+)?dong\s+y(?!\s+lai)"
+)
+_NEGATED_PRIOR_DPIA_RE = re.compile(r"(?:chua|khong)\s+(?:lap|gui|nop|co)\s+ho\s+so")
 
 _PROHIBITION_BOILERPLATE_PHRASES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bdu\s+lieu\s+ca\s+nhan\b"),
@@ -889,6 +896,8 @@ def _evaluate_direct_exemption(q_folded: str, quote_folded: str) -> bool | None:
         if "co quan nha nuoc" in q_folded and (
             "danh gia tac dong" in q_folded or "dieu 21" in q_folded
         ):
+            if _NEGATED_COMPETENCE_RE.search(q_folded):
+                return True if asks_obligation else False
             if asks_exempt:
                 return True
             if asks_obligation:
@@ -899,11 +908,12 @@ def _evaluate_direct_exemption(q_folded: str, quote_folded: str) -> bool | None:
         if ("13/2023" in q_folded or "nghi dinh 13" in q_folded) and re.search(
             r"(?:dong\s+y\s+lai|thoa\s+thuan\s+lai|tiep\s+tuc\s+thuc\s+hien)", q_folded
         ):
+            negated_prior_consent = bool(_NEGATED_PRIOR_CONSENT_RE.search(q_folded))
             asks_continue = bool(re.search(r"tiep\s+tuc\s+thuc\s+hien", q_folded))
             if asks_exempt or (asks_continue and not asks_obligation):
-                return True
+                return False if negated_prior_consent else True
             if asks_obligation or re.search(r"co\s+can\s+xin", q_folded):
-                return False
+                return True if negated_prior_consent else False
 
     # L91:Điều 39 khoản 2 — Decree 13/2023 DPIA filings continue to be used without re-filing.
     if (
@@ -915,11 +925,12 @@ def _evaluate_direct_exemption(q_folded: str, quote_folded: str) -> bool | None:
             and ("danh gia tac dong" in q_folded or "ho so" in q_folded)
             and "cap nhat" not in q_folded
         ):
+            negated_prior_dpia = bool(_NEGATED_PRIOR_DPIA_RE.search(q_folded))
             asks_continue = bool(re.search(r"tiep\s+tuc(?:\s+duoc)?\s+su\s+dung", q_folded))
             if asks_exempt or (asks_continue and not asks_obligation):
-                return True
+                return False if negated_prior_dpia else True
             if asks_obligation or re.search(r"co\s+can\s+lap", q_folded):
-                return False
+                return True if negated_prior_dpia else False
 
     # L91:Điều 5 khoản 4 — no duplicate risk assessment under Data Law.
     if "khong phai thuc hien danh gia rui ro" in quote_folded:
@@ -1128,7 +1139,7 @@ def _evaluate_exemption_list(q_folded: str, quote_folded: str) -> bool | None:
         return None
 
     q_tokens = _polarity_tokens(q_folded)
-    matched_point = False
+    matched_point_text: str | None = None
     for idx, pm in enumerate(point_matches):
         start = pm.end()
         end = point_matches[idx + 1].start() if idx + 1 < len(point_matches) else len(body)
@@ -1141,15 +1152,21 @@ def _evaluate_exemption_list(q_folded: str, quote_folded: str) -> bool | None:
             distinctive = point_tokens
         overlap = distinctive & q_tokens
         if len(overlap) >= 3 and (len(overlap) / len(distinctive)) >= 0.55:
-            matched_point = True
+            matched_point_text = point_text
             break
 
-    if not matched_point:
+    if matched_point_text is None:
         return None
 
-    if _EXEMPT_QUERY_POLARITY_RE.search(q_folded):
+    asks_exempt = bool(_EXEMPT_QUERY_POLARITY_RE.search(q_folded))
+    asks_obligation = bool(_OBLIGATION_QUERY_POLARITY_RE.search(q_folded)) and not asks_exempt
+
+    if "co tham quyen" in matched_point_text and _NEGATED_COMPETENCE_RE.search(q_folded):
+        return True if asks_obligation else False
+
+    if asks_exempt:
         return True
-    if _OBLIGATION_QUERY_POLARITY_RE.search(q_folded):
+    if asks_obligation:
         return False
     return True
 

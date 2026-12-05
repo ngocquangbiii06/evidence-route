@@ -392,3 +392,116 @@ def test_known_model_defaults_to_v2_without_pricing_warning() -> None:
     assert llm.prompt_version == "v2"
     assert llm.data_version == "v2"
     assert not any("_PRICING" in str(w.message) for w in caught)
+
+
+def test_read_replay_false_bypasses_cache_reads_while_recording_live_replies(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from evidence_route.orchestrator.llm import OpenAICompatLLMClient
+
+    store = ReplayStore(tmp_path / "anthropic_store")
+    messages = [LLMMessage(role="user", content="identical prompt")]
+
+    # Warm the cache first.
+    warm_llm, warm_fake = _client(
+        [_message([{"type": "text", "text": "cached_first"}])],
+        replay_store=store,
+        record_replay=True,
+    )
+    first = asyncio.run(warm_llm.complete(messages))
+    assert first.content == "cached_first"
+    assert first.cache_hit is False
+    assert len(warm_fake.messages.calls) == 1
+
+    # With read_replay=False, AnthropicLLMClient must skip get_llm and overwrite with live reply.
+    no_read_llm, no_read_fake = _client(
+        [_message([{"type": "text", "text": "fresh_live"}])],
+        replay_store=store,
+        read_replay=False,
+        record_replay=True,
+    )
+    second = asyncio.run(no_read_llm.complete(messages))
+    assert len(no_read_fake.messages.calls) == 1
+    assert second.cache_hit is False
+    assert second.content == "fresh_live"
+
+    # Verify the fresh live reply was still recorded to the replay store.
+    reader = build_default_llm_client(mode="offline", model=MODEL, replay_store=store, environ={})
+    replayed = asyncio.run(reader.complete(messages))
+    assert replayed.cache_hit is True
+    assert replayed.content == "fresh_live"
+
+    # Also verify build_default_llm_client & build_locked_llm_client thread read_replay=False.
+    built_anthropic = build_default_llm_client(
+        mode="live",
+        model=MODEL,
+        replay_store=store,
+        read_replay=False,
+        environ={"ANTHROPIC_API_KEY": "test-key"},
+    )
+    assert isinstance(built_anthropic, AnthropicLLMClient)
+    assert built_anthropic.read_replay is False
+
+    locked_anthropic = build_locked_llm_client(
+        mode="live",
+        is_locked_test_run=True,
+        model=MODEL,
+        replay_store=store,
+        read_replay=False,
+        environ={"ANTHROPIC_API_KEY": "test-key"},
+    )
+    assert isinstance(locked_anthropic, AnthropicLLMClient)
+    assert locked_anthropic.read_replay is False
+
+    # Same check for OpenAICompatLLMClient.
+    openai_store = ReplayStore(tmp_path / "openai_store")
+    call_counter = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_counter
+        call_counter += 1
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"role": "assistant", "content": f"reply_{call_counter}"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    transport = httpx.MockTransport(_handler)
+    oai_warm = OpenAICompatLLMClient(
+        api_key="sk-test-openai-key-1234",
+        model="gpt-4o-mini",
+        replay_store=openai_store,
+        record_replay=True,
+        transport=transport,
+    )
+    oai_first = asyncio.run(oai_warm.complete(messages))
+    assert oai_first.content == "reply_1"
+    assert oai_first.cache_hit is False
+
+    oai_noread = OpenAICompatLLMClient(
+        api_key="sk-test-openai-key-1234",
+        model="gpt-4o-mini",
+        replay_store=openai_store,
+        read_replay=False,
+        record_replay=True,
+        transport=transport,
+    )
+    oai_second = asyncio.run(oai_noread.complete(messages))
+    assert call_counter == 2
+    assert oai_second.cache_hit is False
+    assert oai_second.content == "reply_2"
+
+    built_oai = build_default_llm_client(
+        mode="live",
+        model="gpt-4o-mini",
+        replay_store=openai_store,
+        read_replay=False,
+        environ={"LLM_API_KEY": "sk-test-openai-key-1234"},
+    )
+    assert isinstance(built_oai, OpenAICompatLLMClient)
+    assert built_oai.read_replay is False

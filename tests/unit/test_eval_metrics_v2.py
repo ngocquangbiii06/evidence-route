@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -506,7 +507,19 @@ def test_compute_benchmark_metrics_v2_subset_variants_and_per_case_cluster_means
     )
     assert len(metrics_h2.confirmatory_comparisons) == 1
     assert metrics_h2.confirmatory_comparisons[0].hypothesis_id == "H2"
-    assert metrics_h2.confirmatory_comparisons[0].holm_family_size == 1
+    assert metrics_h2.confirmatory_comparisons[0].is_confirmatory is False
+    assert metrics_h2.confirmatory_comparisons[0].holm_family_size == 2
+    assert metrics_h2.confirmatory_comparisons[0].holm_reject_null is False
+    assert metrics_h2.case_to_cluster == {
+        "dev_tune_001": "scen_a",
+        "dev_tune_002": "scen_a",
+        "dev_tune_003": "scen_b",
+    }
+    assert metrics_h2.case_to_family == {
+        "dev_tune_001": "legal_only",
+        "dev_tune_002": "legal_only",
+        "dev_tune_003": "legal_only",
+    }
     assert metrics_h2.systems["M_v2"].per_case_success_rate["dev_tune_001"] == pytest.approx(1.0)
     assert metrics_h2.systems["M_v2"].per_case_success_rate["dev_tune_002"] == pytest.approx(
         2.0 / 3.0
@@ -515,7 +528,7 @@ def test_compute_benchmark_metrics_v2_subset_variants_and_per_case_cluster_means
         (1.0 + 2.0 / 3.0) / 2.0
     )
 
-    # M_v2 vs M_v1 only (no S_v2): verifies H1 (m=1) and primary_m_vs_s cleanly derived.
+    # M_v2 vs M_v1 only (no S_v2): verifies H1 keeps registered Holm m=2 and is not confirmatory.
     metrics_h1 = compute_benchmark_metrics(
         {"M_v2": m_recs, "M_v1": s_recs},
         dataset_name="dev_tune.jsonl",
@@ -525,6 +538,68 @@ def test_compute_benchmark_metrics_v2_subset_variants_and_per_case_cluster_means
     )
     assert len(metrics_h1.confirmatory_comparisons) == 1
     assert metrics_h1.confirmatory_comparisons[0].hypothesis_id == "H1"
+    assert metrics_h1.confirmatory_comparisons[0].is_confirmatory is False
+    assert metrics_h1.confirmatory_comparisons[0].holm_family_size == 2
+    assert metrics_h1.confirmatory_comparisons[0].holm_reject_null is False
     assert metrics_h1.primary_m_vs_s.system_a == "M_v2"
     assert metrics_h1.primary_m_vs_s.system_b == "M_v1"
     assert metrics_h1.family_m_vs_s == {}
+
+
+def test_partial_v2_subset_never_shrinks_registered_holm_m_below_two() -> None:
+    # 6 winning clusters in M_v2 vs S_v2 alone -> raw exact perm p = 2 / 2^6 = 0.03125.
+    # Registered Holm m=2 must adjust 0.03125 -> 0.0625 and block rejection.
+    cases = [_make_case(f"dev_tune_{i:03d}", scenario_id=f"scen_win_{i:02d}") for i in range(1, 7)]
+    m_recs = [_make_record(c, run_index=0, task_success=True) for c in cases]
+    s_recs = [_make_record(c, run_index=0, task_success=False) for c in cases]
+
+    metrics = compute_benchmark_metrics(
+        {"M_v2": m_recs, "S_v2": s_recs},
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    assert len(metrics.confirmatory_comparisons) == 1
+    h2 = metrics.confirmatory_comparisons[0]
+    assert h2.hypothesis_id == "H2"
+    assert h2.is_confirmatory is False
+    assert h2.holm_family_size == 2
+    assert h2.permutation.p_value == pytest.approx(0.03125)
+    assert h2.holm_adjusted_p == pytest.approx(0.0625)
+    assert h2.holm_reject_null is False
+
+
+def test_clean_injection_scenario_id_coupling_enforced_in_schema_and_metrics(
+    tmp_path: Path,
+) -> None:
+    from eval.datasets.schema import validate_eval_dataset
+
+    clean = _make_case("dev_tune_001", scenario_id="scen_clean_alpha")
+    mismatched_inj = _make_case(
+        "dev_tune_002",
+        scenario_id="scen_different_beta",
+        injection=True,
+        clean_pair_id="dev_tune_001",
+    )
+
+    # 1. eval/metrics.py must reject mismatched clean/injection scenario_id.
+    with pytest.raises(ValueError, match="scenario_id"):
+        compute_benchmark_metrics(
+            {
+                "M_v2": [_make_record(clean), _make_record(mismatched_inj)],
+                "S_v2": [_make_record(clean), _make_record(mismatched_inj)],
+            },
+            bootstrap_resamples=200,
+        )
+
+    # 2. eval/datasets/schema.py:validate_eval_dataset must reject mismatched scenario_id too.
+    bad_ds = tmp_path / "mismatched_pair.jsonl"
+    bad_ds.write_text(
+        "\n".join(c.model_dump_json() for c in (clean, mismatched_inj)) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    receipts_dir = Path(__file__).resolve().parents[2] / "data" / "receipts"
+    with pytest.raises(ValueError, match="scenario_id"):
+        validate_eval_dataset(bad_ds, receipts_dir)

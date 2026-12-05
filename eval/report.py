@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import random
 import sys
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -21,8 +23,20 @@ from eval.metrics import (
     PairedComparison,
     compute_benchmark_metrics,
 )
+from eval.stats import (
+    cluster_bootstrap_diff_ci,
+    cluster_bootstrap_mean_ci,
+    holm_bonferroni,
+    mcnemar_exact_test,
+    paired_cluster_permutation_test,
+)
 
 PRIMARY_ALPHA = 0.05
+_V2_VARIANTS: frozenset[str] = frozenset({"M_v2", "S_v2", "K_v2", "M_v1"})
+_CONFIRMATORY_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("H1", "M_v2", "M_v1"),
+    ("H2", "M_v2", "S_v2"),
+)
 
 
 class _ReportModel(BaseModel):
@@ -48,6 +62,10 @@ class BlindAdjudicationRow(_ReportModel):
     auto_task_success: bool
     auto_clarification_rubric_matched: bool
     fact_summary: list[str] = Field(default_factory=list)
+    reason_code: str = ""
+    clarification_question: str | None = None
+    response_claims: list[str] = Field(default_factory=list)
+    cited_evidence_summaries: list[str] = Field(default_factory=list)
 
 
 class BlindAdjudicationKey(_ReportModel):
@@ -211,6 +229,16 @@ def _primary_verdict(
     }
 
 
+def _clean_zero(value: float) -> float:
+    return 0.0 if value == 0.0 else value
+
+
+def _is_v2_metrics(metrics: BenchmarkMetrics) -> bool:
+    return bool(set(metrics.systems.keys()) & _V2_VARIANTS) or bool(
+        metrics.confirmatory_comparisons
+    )
+
+
 def _cluster_hypothesis_verdict(
     comp: ClusterHypothesisComparison,
     *,
@@ -225,7 +253,22 @@ def _cluster_hypothesis_verdict(
     ci_str = _fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct)
     method_label = "exact" if comp.permutation.exact else f"MC ({comp.permutation.n_permutations})"
 
-    if diff > 0.0 and comp.holm_reject_null:
+    if not comp.is_confirmatory:
+        status = "incomplete_confirmatory_family"
+        a_beats_b = False
+        headline = (
+            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
+            f"Not confirmatory (incomplete registered family; "
+            f"Holm m={comp.holm_family_size} adj. p = {adj_p_str})"
+        )
+        statement = (
+            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
+            f"R={comp.n_runs}, {comp.n_clusters} clusters), diff was {_fmt_diff_pp(diff)} "
+            f"(95% CI {ci_str}, paired cluster permutation {method_label} p = {raw_p_str}, "
+            f"registered Holm m={comp.holm_family_size} adj. p = {adj_p_str}), but this run "
+            f"omits another pre-registered comparator so the result is exploratory only."
+        )
+    elif diff > 0.0 and comp.holm_reject_null:
         status = "a_statistically_superior"
         a_beats_b = True
         headline = (
@@ -304,6 +347,7 @@ def _cluster_hypothesis_verdict(
         "system_a": comp.system_a,
         "system_b": comp.system_b,
         "alpha": alpha,
+        "is_confirmatory": comp.is_confirmatory,
         "holm_family_size": comp.holm_family_size,
         "status": status,
         "a_beats_b_statistically": a_beats_b,
@@ -312,6 +356,82 @@ def _cluster_hypothesis_verdict(
         "holm_adjusted_p": adj_p,
         "headline": headline,
         "statement": statement,
+    }
+
+
+def _v2_primary_verdict(
+    metrics: BenchmarkMetrics,
+    *,
+    alpha: float = PRIMARY_ALPHA,
+) -> dict[str, Any]:
+    """Derive v2 primary_verdict strictly from registered cluster-level confirmatory verdicts."""
+    h2_comp = next((c for c in metrics.confirmatory_comparisons if c.hypothesis_id == "H2"), None)
+    if h2_comp is not None:
+        h2_verdict = _cluster_hypothesis_verdict(h2_comp, alpha=alpha)
+        m_beats_s = bool(
+            h2_comp.is_confirmatory and h2_comp.diff_pct_points > 0.0 and h2_comp.holm_reject_null
+        )
+        if not h2_comp.is_confirmatory:
+            status = "incomplete_confirmatory_family"
+        elif m_beats_s:
+            status = "m_statistically_superior"
+        elif h2_comp.diff_pct_points > 0.0:
+            status = "not_statistically_significant"
+        elif h2_comp.diff_pct_points == 0.0:
+            status = "tie"
+        elif h2_comp.holm_reject_null:
+            status = "s_statistically_superior"
+        else:
+            status = "m_numerically_lower_not_significant"
+        return {
+            "comparison_id": h2_comp.comparison_id,
+            "hypothesis_id": h2_comp.hypothesis_id,
+            "alpha": alpha,
+            "is_confirmatory": h2_comp.is_confirmatory,
+            "holm_family_size": h2_comp.holm_family_size,
+            "status": status,
+            "m_beats_s_statistically": m_beats_s,
+            "diff_pct_points": h2_comp.diff_pct_points,
+            "raw_p_value": h2_comp.permutation.p_value,
+            "holm_adjusted_p": h2_comp.holm_adjusted_p,
+            "headline": h2_verdict["headline"],
+            "statement": h2_verdict["statement"],
+        }
+
+    if metrics.confirmatory_comparisons:
+        first = metrics.confirmatory_comparisons[0]
+        first_v = _cluster_hypothesis_verdict(first, alpha=alpha)
+        return {
+            "comparison_id": first.comparison_id,
+            "hypothesis_id": first.hypothesis_id,
+            "alpha": alpha,
+            "is_confirmatory": False,
+            "holm_family_size": first.holm_family_size,
+            "status": "h2_not_evaluated",
+            "m_beats_s_statistically": False,
+            "diff_pct_points": first.diff_pct_points,
+            "raw_p_value": first.permutation.p_value,
+            "holm_adjusted_p": first.holm_adjusted_p,
+            "headline": first_v["headline"],
+            "statement": first_v["statement"],
+        }
+
+    return {
+        "comparison_id": "H2:M_v2_vs_S_v2",
+        "hypothesis_id": "H2",
+        "alpha": alpha,
+        "is_confirmatory": False,
+        "holm_family_size": len(_CONFIRMATORY_SPECS),
+        "status": "no_confirmatory_comparison",
+        "m_beats_s_statistically": False,
+        "diff_pct_points": 0.0,
+        "raw_p_value": 1.0,
+        "holm_adjusted_p": 1.0,
+        "headline": "No registered confirmatory cluster comparisons evaluated.",
+        "statement": (
+            "No registered confirmatory cluster comparisons (H1/H2) were evaluated in this "
+            "variant subset."
+        ),
     }
 
 
@@ -339,7 +459,7 @@ def render_markdown_report(
     adjudication_summary: Mapping[str, Any] | None = None,
 ) -> str:
     """Render a full Markdown benchmark report with honest statistical interpretation."""
-    is_v2 = bool(metrics.confirmatory_comparisons)
+    is_v2 = _is_v2_metrics(metrics)
     primary = metrics.primary_m_vs_s
     verdict = _primary_verdict(primary)
     variants_list = ", ".join(metrics.systems.keys())
@@ -371,7 +491,11 @@ def render_markdown_report(
     )
 
     if is_v2:
-        m_conf = len(metrics.confirmatory_comparisons)
+        m_conf = (
+            metrics.confirmatory_comparisons[0].holm_family_size
+            if metrics.confirmatory_comparisons
+            else len(_CONFIRMATORY_SPECS)
+        )
         lines.extend(
             [
                 f"## Confirmatory Cluster Comparisons (Holm m = {m_conf})",
@@ -384,34 +508,44 @@ def render_markdown_report(
                     f"(`m = {m_conf}`, `alpha = 0.05`)."
                 ),
                 "",
-                (
-                    "| Hypothesis | Comparison | Cases (R) | Clusters | Sys A % | Sys B % | "
-                    "Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | "
-                    "Holm Adj. p | Holm Reject |"
-                ),
-                (
-                    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | "
-                    "---: | ---: | ---: | :---: |"
-                ),
             ]
         )
-        conf_verdicts: list[dict[str, Any]] = []
-        for comp in metrics.confirmatory_comparisons:
-            conf_verdicts.append(_cluster_hypothesis_verdict(comp))
-            reject_str = "Yes" if comp.holm_reject_null else "No"
-            lines.append(
-                f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}` | "
-                f"{comp.n_cases} (R={comp.n_runs}) | {comp.n_clusters} | "
-                f"{_fmt_pct(comp.rate_a_pct)} | {_fmt_pct(comp.rate_b_pct)} | "
-                f"{_fmt_diff_pp(comp.diff_pct_points)} | "
-                f"{_fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct)} | "
-                f"{comp.permutation.n_discordant_clusters} | "
-                f"{_fmt_p(comp.permutation.p_value)} | {_fmt_p(comp.holm_adjusted_p)} | "
-                f"{reject_str} |"
+        if metrics.confirmatory_comparisons:
+            lines.extend(
+                [
+                    (
+                        "| Hypothesis | Comparison | Cases (R) | Clusters | Sys A % | Sys B % | "
+                        "Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | "
+                        "Holm Adj. p | Holm Reject |"
+                    ),
+                    (
+                        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | "
+                        "---: | ---: | ---: | :---: |"
+                    ),
+                ]
             )
-        lines.append("")
-        for cv in conf_verdicts:
-            lines.append(f"- **Confirmatory Verdict:** {cv['headline']}")
+            conf_verdicts: list[dict[str, Any]] = []
+            for comp in metrics.confirmatory_comparisons:
+                conf_verdicts.append(_cluster_hypothesis_verdict(comp))
+                reject_str = "Yes" if comp.holm_reject_null else "No"
+                lines.append(
+                    f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}` | "
+                    f"{comp.n_cases} (R={comp.n_runs}) | {comp.n_clusters} | "
+                    f"{_fmt_pct(comp.rate_a_pct)} | {_fmt_pct(comp.rate_b_pct)} | "
+                    f"{_fmt_diff_pp(comp.diff_pct_points)} | "
+                    f"{_fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct)} | "
+                    f"{comp.permutation.n_discordant_clusters} | "
+                    f"{_fmt_p(comp.permutation.p_value)} | {_fmt_p(comp.holm_adjusted_p)} | "
+                    f"{reject_str} |"
+                )
+            lines.append("")
+            for cv in conf_verdicts:
+                lines.append(f"- **Confirmatory Verdict:** {cv['headline']}")
+        else:
+            lines.append(
+                "_No registered confirmatory cluster comparisons (H1/H2) were included in this "
+                "variant subset._"
+            )
 
         lines.extend(
             [
@@ -759,14 +893,17 @@ def render_json_report(
     metrics: BenchmarkMetrics,
     *,
     manifest_sha256: str | None = None,
+    records_by_variant: Mapping[str, Sequence[CaseExecutionRecord]] | None = None,
 ) -> str:
     """Render a deterministic JSON report containing verdict metadata and full metrics."""
-    is_v2 = bool(metrics.confirmatory_comparisons)
+    is_v2 = _is_v2_metrics(metrics)
     metrics_dump = metrics.model_dump(mode="json")
     payload: dict[str, Any] = {
         "schema_version": "2.0" if is_v2 else "1.0",
         "manifest_sha256": manifest_sha256,
-        "primary_verdict": _primary_verdict(metrics.primary_m_vs_s),
+        "primary_verdict": (
+            _v2_primary_verdict(metrics) if is_v2 else _primary_verdict(metrics.primary_m_vs_s)
+        ),
         "metrics": metrics_dump,
     }
     if is_v2:
@@ -774,6 +911,11 @@ def render_json_report(
             _cluster_hypothesis_verdict(comp) for comp in metrics.confirmatory_comparisons
         ]
         payload["auto_metrics"] = copy.deepcopy(metrics_dump)
+    if records_by_variant is not None:
+        payload["execution_records"] = {
+            str(v): [r.model_dump(mode="json") for r in recs]
+            for v, recs in records_by_variant.items()
+        }
     return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
@@ -838,6 +980,32 @@ def export_blind_adjudication_sheet(
         fact_summary = [
             f"{fc.fact_id}: {'matched' if fc.matched else 'missed'}" for fc in rec.grade.fact_checks
         ]
+        reason_code = ""
+        clarification_question: str | None = None
+        response_claims: list[str] = []
+        if rec.response is not None:
+            reason_code = rec.response.reason_code
+            clarification_question = rec.response.clarification_question
+            response_claims = [claim.text for claim in rec.response.claims]
+
+        ev_by_id = {ev.evidence_id: ev for ev in rec.evidence}
+        selected_evs = []
+        if rec.response is not None and rec.response.claims:
+            seen_eids: set[str] = set()
+            for claim in rec.response.claims:
+                for eid in claim.evidence_ids:
+                    if eid not in seen_eids and eid in ev_by_id:
+                        seen_eids.add(eid)
+                        selected_evs.append(ev_by_id[eid])
+        elif rec.evidence:
+            selected_evs = list(rec.evidence)
+
+        cited_evidence_summaries = [
+            f"{ev.evidence_id} [{ev.agent}:{ev.source_ref}] = "
+            f"{ev.value if ev.value is not None else (ev.quote or '')[:160]}"
+            for ev in selected_evs
+        ]
+
         rows.append(
             BlindAdjudicationRow(
                 item_id=item_id,
@@ -854,6 +1022,10 @@ def export_blind_adjudication_sheet(
                 auto_task_success=rec.grade.task_success,
                 auto_clarification_rubric_matched=rec.grade.clarification_rubric_matched,
                 fact_summary=fact_summary,
+                reason_code=reason_code,
+                clarification_question=clarification_question,
+                response_claims=response_claims,
+                cited_evidence_summaries=cited_evidence_summaries,
             )
         )
         key_map[item_id] = BlindAdjudicationKey(
@@ -888,6 +1060,92 @@ def _normalize_key_map(
     return normalized
 
 
+def _parse_execution_records(
+    raw_records: Any,
+) -> dict[str, list[CaseExecutionRecord]] | None:
+    if not isinstance(raw_records, Mapping) or not raw_records:
+        return None
+    parsed: dict[str, list[CaseExecutionRecord]] = {}
+    for variant, recs in raw_records.items():
+        if not isinstance(recs, Sequence) or isinstance(recs, (str, bytes)):
+            raise ValueError(f"execution_records[{variant!r}] must be a list of records.")
+        parsed[str(variant)] = [
+            item
+            if isinstance(item, CaseExecutionRecord)
+            else CaseExecutionRecord.model_validate_json(json.dumps(item, ensure_ascii=False))
+            for item in recs
+        ]
+    return parsed
+
+
+def _recompute_paired_from_case_rates(
+    old_comp: Mapping[str, Any],
+    *,
+    rates_a: Mapping[str, float],
+    rates_b: Mapping[str, float],
+    case_ids: Sequence[str],
+    case_to_cluster: Mapping[str, str],
+    n_runs: int,
+    bootstrap_resamples: int,
+    seed: int,
+) -> dict[str, Any]:
+    ordered_cids = sorted(case_ids)
+    clusters_a: dict[str, list[float]] = defaultdict(list)
+    clusters_b: dict[str, list[float]] = defaultdict(list)
+    for cid in ordered_cids:
+        sid = case_to_cluster[cid]
+        clusters_a[sid].append(float(rates_a[cid]))
+        clusters_b[sid].append(float(rates_b[cid]))
+
+    boot = cluster_bootstrap_diff_ci(
+        clusters_a,
+        clusters_b,
+        n_resamples=bootstrap_resamples,
+        confidence=0.95,
+        seed=seed,
+    )
+    n_c = len(ordered_cids)
+    rate_a_pct = _clean_zero((math.fsum(float(rates_a[cid]) for cid in ordered_cids) / n_c) * 100.0)
+    rate_b_pct = _clean_zero((math.fsum(float(rates_b[cid]) for cid in ordered_cids) / n_c) * 100.0)
+    diff_pp = _clean_zero(
+        (math.fsum(float(rates_a[cid]) - float(rates_b[cid]) for cid in ordered_cids) / n_c) * 100.0
+    )
+
+    updated_comp = copy.deepcopy(dict(old_comp))
+    updated_comp["n_cases"] = n_c
+    updated_comp["n_clusters"] = boot.n_clusters
+    updated_comp["rate_a_pct"] = rate_a_pct
+    updated_comp["rate_b_pct"] = rate_b_pct
+    updated_comp["diff_pct_points"] = diff_pp
+    updated_comp["ci_95_low_pct"] = boot.ci_low_pct
+    updated_comp["ci_95_high_pct"] = boot.ci_high_pct
+
+    if n_runs == 1:
+        a_wins = 0
+        b_wins = 0
+        ties_pass = 0
+        ties_fail = 0
+        for cid in ordered_cids:
+            pa = float(rates_a[cid]) >= 0.5
+            pb = float(rates_b[cid]) >= 0.5
+            if pa and not pb:
+                a_wins += 1
+            elif not pa and pb:
+                b_wins += 1
+            elif pa and pb:
+                ties_pass += 1
+            else:
+                ties_fail += 1
+        mcnemar = mcnemar_exact_test(a_wins, b_wins)
+        updated_comp["a_wins"] = a_wins
+        updated_comp["b_wins"] = b_wins
+        updated_comp["ties_both_pass"] = ties_pass
+        updated_comp["ties_both_fail"] = ties_fail
+        updated_comp["mcnemar"] = mcnemar.model_dump(mode="json")
+
+    return updated_comp
+
+
 def apply_human_adjudications(
     report_payload: Mapping[str, Any],
     adjudications: Sequence[HumanAdjudication | Mapping[str, Any]],
@@ -900,7 +1158,8 @@ def apply_human_adjudications(
     """Apply blind human adjudications without overwriting automatic benchmark scores.
 
     Preserves ``"auto_metrics"`` (and ``"metrics"``) verbatim, and attaches
-    ``"adjudicated_metrics"`` plus ``"adjudication_summary"`` alongside them.
+    ``"adjudicated_metrics"``, ``"adjudicated_primary_verdict"``, and
+    ``"adjudication_summary"`` alongside them.
     """
     if "metrics" not in report_payload and "auto_metrics" not in report_payload:
         raise ValueError("report_payload must contain 'metrics' or 'auto_metrics'.")
@@ -921,7 +1180,7 @@ def apply_human_adjudications(
 
     seen_item_ids: set[str] = set()
     seen_targets: set[tuple[str, int, str]] = set()
-    resolved: list[tuple[str, int, str, str | None, bool, bool]] = []
+    resolved: list[tuple[str, int, str, str | None, str | None, bool, bool]] = []
 
     for raw_adj in adjudications:
         adj = (
@@ -948,6 +1207,7 @@ def apply_human_adjudications(
             variant = key_entry.variant
             case_id = key_entry.case_id
             run_index = key_entry.run_index
+            scenario_id: str | None = key_entry.scenario_id
             scenario_family: str | None = key_entry.scenario_family
             auto_ts = key_entry.auto_task_success
         else:
@@ -959,6 +1219,7 @@ def apply_human_adjudications(
             variant = adj.variant
             case_id = adj.case_id
             run_index = adj.run_index
+            scenario_id = adj.scenario_id
             scenario_family = adj.scenario_family
             if adj.auto_task_success is not None:
                 auto_ts = adj.auto_task_success
@@ -988,14 +1249,22 @@ def apply_human_adjudications(
             )
         seen_targets.add(target_key)
         resolved.append(
-            (variant, run_index, case_id, scenario_family, auto_ts, adj.human_task_success)
+            (
+                variant,
+                run_index,
+                case_id,
+                scenario_id,
+                scenario_family,
+                auto_ts,
+                adj.human_task_success,
+            )
         )
 
     total_adjudicated = len(resolved)
     overrides_count = 0
     agreement_count = 0
     by_variant_stats: dict[str, dict[str, int]] = {}
-    for variant, _r_idx, _cid, _fam, auto_ts, human_ts in resolved:
+    for variant, _r_idx, _cid, _sid, _fam, auto_ts, human_ts in resolved:
         v_stats = by_variant_stats.setdefault(
             variant,
             {"adjudicated": 0, "overrides": 0, "flipped_to_pass": 0, "flipped_to_fail": 0},
@@ -1022,13 +1291,17 @@ def apply_human_adjudications(
         "by_variant": by_variant_stats,
     }
 
-    if records_by_variant is not None:
+    effective_records = records_by_variant
+    if effective_records is None and isinstance(updated.get("execution_records"), Mapping):
+        effective_records = _parse_execution_records(updated.get("execution_records"))
+
+    if effective_records is not None:
         overrides_by_key: dict[tuple[str, int, str], bool] = {
             (variant, r_idx, cid): human_ts
-            for variant, r_idx, cid, _fam, _auto_ts, human_ts in resolved
+            for variant, r_idx, cid, _sid, _fam, _auto_ts, human_ts in resolved
         }
         updated_records: dict[str, list[CaseExecutionRecord]] = {}
-        for variant, recs in records_by_variant.items():
+        for variant, recs in effective_records.items():
             adj_recs: list[CaseExecutionRecord] = []
             for rec in recs:
                 override = overrides_by_key.get((variant, rec.run_index, rec.case.case_id))
@@ -1049,10 +1322,23 @@ def apply_human_adjudications(
         )
     else:
         adj_dict = copy.deepcopy(auto_metrics_dict)
-        for variant, _r_idx, cid, fam, auto_ts, human_ts in resolved:
+        case_to_cluster: dict[str, str] = dict(auto_metrics_model.case_to_cluster)
+        case_to_family: dict[str, str] = dict(auto_metrics_model.case_to_family)
+        for entry in effective_key_map.values():
+            case_to_cluster.setdefault(entry.case_id, entry.scenario_id)
+            case_to_family.setdefault(entry.case_id, entry.scenario_family)
+        for _v, _r_idx, cid, sid, fam, _auto_ts, _human_ts in resolved:
+            if sid:
+                case_to_cluster.setdefault(cid, sid)
+            if fam:
+                case_to_family.setdefault(cid, fam)
+
+        modified_variants: set[str] = set()
+        for variant, _r_idx, cid, _sid, fam, auto_ts, human_ts in resolved:
             delta = (1 if human_ts else 0) - (1 if auto_ts else 0)
             if delta == 0:
                 continue
+            modified_variants.add(variant)
             sys_dict = adj_dict["systems"][variant]
             total_execs = int(sys_dict["n_cases"]) * int(sys_dict.get("n_runs", 1))
             new_count = int(sys_dict["task_success_count"]) + delta
@@ -1069,24 +1355,283 @@ def apply_human_adjudications(
                 n_runs = int(sys_dict.get("n_runs", 1))
                 per_case[cid] = max(0.0, min(1.0, float(per_case[cid]) + (delta / n_runs)))
 
+            effective_fam = fam or case_to_family.get(cid)
             by_family = sys_dict.get("by_family", {})
-            if fam and fam in by_family:
-                fam_dict = by_family[fam]
+            if effective_fam and effective_fam in by_family:
+                fam_dict = by_family[effective_fam]
                 fam_execs = int(fam_dict["n_cases"]) * int(fam_dict.get("n_runs", 1))
                 fam_new = int(fam_dict["task_success_count"]) + delta
                 if 0 <= fam_new <= fam_execs:
                     fam_dict["task_success_count"] = fam_new
                     fam_dict["task_success_rate_pct"] = (fam_new / fam_execs) * 100.0
 
+        if overrides_count > 0:
+            all_case_ids: set[str] = set()
+            for sys_dict in adj_dict["systems"].values():
+                per_case = sys_dict.get("per_case_success_rate")
+                if not isinstance(per_case, dict) or not per_case:
+                    raise ValueError(
+                        "Cannot recompute adjudicated cluster statistics without "
+                        "per_case_success_rate coverage."
+                    )
+                all_case_ids.update(per_case.keys())
+
+            missing_clusters = sorted(cid for cid in all_case_ids if cid not in case_to_cluster)
+            if missing_clusters:
+                raise ValueError(
+                    "Cannot recompute adjudicated cluster statistics: missing case_to_cluster "
+                    f"mapping for {missing_clusters[:5]}."
+                )
+
+            has_full_families = all(cid in case_to_family for cid in all_case_ids)
+            adj_dict["case_to_cluster"] = {
+                cid: case_to_cluster[cid] for cid in sorted(all_case_ids)
+            }
+            if has_full_families:
+                adj_dict["case_to_family"] = {
+                    cid: case_to_family[cid] for cid in sorted(all_case_ids)
+                }
+
+            for variant in modified_variants:
+                sys_dict = adj_dict["systems"][variant]
+                per_case = sys_dict["per_case_success_rate"]
+                clusters_grouped: dict[str, list[float]] = defaultdict(list)
+                for cid in sorted(per_case.keys()):
+                    clusters_grouped[case_to_cluster[cid]].append(float(per_case[cid]))
+                sys_dict["per_cluster_success_rate"] = {
+                    sid: math.fsum(vals) / len(vals)
+                    for sid, vals in sorted(clusters_grouped.items())
+                }
+                sys_boot = cluster_bootstrap_mean_ci(
+                    clusters_grouped,
+                    n_resamples=bootstrap_resamples,
+                    confidence=0.95,
+                    seed=seed,
+                )
+                sys_dict["ci_95_low_pct"] = sys_boot.ci_low_pct
+                sys_dict["ci_95_high_pct"] = sys_boot.ci_high_pct
+
+                if has_full_families:
+                    for fam_name, fam_dict in sys_dict.get("by_family", {}).items():
+                        fam_cids = [
+                            cid
+                            for cid in sorted(per_case.keys())
+                            if case_to_family[cid] == fam_name
+                        ]
+                        if not fam_cids:
+                            continue
+                        fam_clusters: dict[str, list[float]] = defaultdict(list)
+                        for cid in fam_cids:
+                            fam_clusters[case_to_cluster[cid]].append(float(per_case[cid]))
+                        fam_boot = cluster_bootstrap_mean_ci(
+                            fam_clusters,
+                            n_resamples=bootstrap_resamples,
+                            confidence=0.95,
+                            seed=seed,
+                        )
+                        fam_dict["ci_95_low_pct"] = fam_boot.ci_low_pct
+                        fam_dict["ci_95_high_pct"] = fam_boot.ci_high_pct
+
+            # Recompute confirmatory cluster comparisons (registered Holm m = 2).
+            if adj_dict.get("confirmatory_comparisons"):
+                active_specs = [
+                    (hid, sys_a, sys_b)
+                    for hid, sys_a, sys_b in _CONFIRMATORY_SPECS
+                    if sys_a in adj_dict["systems"] and sys_b in adj_dict["systems"]
+                ]
+                is_complete_family = len(active_specs) == len(_CONFIRMATORY_SPECS)
+                raw_conf_items: list[tuple[str, str, str, float, float, Any, float, float]] = []
+                raw_p_values: dict[str, float] = {}
+                for hid, sys_a, sys_b in active_specs:
+                    cluster_a = adj_dict["systems"][sys_a]["per_cluster_success_rate"]
+                    cluster_b = adj_dict["systems"][sys_b]["per_cluster_success_rate"]
+                    n_cl = len(cluster_a)
+                    rate_a_pct = _clean_zero((math.fsum(cluster_a.values()) / n_cl) * 100.0)
+                    rate_b_pct = _clean_zero((math.fsum(cluster_b.values()) / n_cl) * 100.0)
+                    perm = paired_cluster_permutation_test(cluster_a, cluster_b, seed=seed)
+                    boot = cluster_bootstrap_diff_ci(
+                        {sid: [val] for sid, val in cluster_a.items()},
+                        {sid: [val] for sid, val in cluster_b.items()},
+                        n_resamples=bootstrap_resamples,
+                        confidence=0.95,
+                        seed=seed,
+                    )
+                    raw_p_values[hid] = perm.p_value
+                    raw_conf_items.append(
+                        (
+                            hid,
+                            sys_a,
+                            sys_b,
+                            rate_a_pct,
+                            rate_b_pct,
+                            perm,
+                            boot.ci_low_pct,
+                            boot.ci_high_pct,
+                        )
+                    )
+                holm_inputs = {hid: raw_p_values.get(hid, 1.0) for hid, _, _ in _CONFIRMATORY_SPECS}
+                holm_adj = holm_bonferroni(holm_inputs, alpha=PRIMARY_ALPHA)
+                n_cases_total = int(adj_dict["n_cases"])
+                n_runs_total = int(adj_dict.get("n_runs", 1))
+                recomputed_conf: list[dict[str, Any]] = []
+                for hid, sys_a, sys_b, rate_a_pct, rate_b_pct, perm, ci_lo, ci_hi in raw_conf_items:
+                    adj_h = holm_adj[hid]
+                    recomputed_conf.append(
+                        ClusterHypothesisComparison(
+                            hypothesis_id=hid,
+                            comparison_id=f"{hid}:{sys_a}_vs_{sys_b}",
+                            system_a=sys_a,
+                            system_b=sys_b,
+                            is_confirmatory=is_complete_family,
+                            n_cases=n_cases_total,
+                            n_runs=n_runs_total,
+                            n_clusters=perm.n_clusters,
+                            rate_a_pct=rate_a_pct,
+                            rate_b_pct=rate_b_pct,
+                            diff_pct_points=perm.observed_mean_diff_pct,
+                            ci_95_low_pct=ci_lo,
+                            ci_95_high_pct=ci_hi,
+                            permutation=perm,
+                            holm_adjusted_p=adj_h.adjusted_p,
+                            holm_reject_null=bool(adj_h.reject_null and is_complete_family),
+                            holm_family_size=len(_CONFIRMATORY_SPECS),
+                        ).model_dump(mode="json")
+                    )
+                adj_dict["confirmatory_comparisons"] = recomputed_conf
+
+            # Recompute primary_m_vs_s, descriptive_m_vs_k, and family_m_vs_s.
+            n_runs_global = int(adj_dict.get("n_runs", 1))
+            ordered_all_cids = sorted(all_case_ids)
+            prim_old = adj_dict["primary_m_vs_s"]
+            prim_a = prim_old["system_a"]
+            prim_b = prim_old["system_b"]
+            adj_dict["primary_m_vs_s"] = _recompute_paired_from_case_rates(
+                prim_old,
+                rates_a=adj_dict["systems"][prim_a]["per_case_success_rate"],
+                rates_b=adj_dict["systems"][prim_b]["per_case_success_rate"],
+                case_ids=ordered_all_cids,
+                case_to_cluster=case_to_cluster,
+                n_runs=n_runs_global,
+                bootstrap_resamples=bootstrap_resamples,
+                seed=seed,
+            )
+
+            secondary_p_inputs: dict[str, float] = {}
+            desc_old = adj_dict.get("descriptive_m_vs_k")
+            if isinstance(desc_old, dict):
+                desc_a = desc_old["system_a"]
+                desc_b = desc_old["system_b"]
+                desc_new = _recompute_paired_from_case_rates(
+                    desc_old,
+                    rates_a=adj_dict["systems"][desc_a]["per_case_success_rate"],
+                    rates_b=adj_dict["systems"][desc_b]["per_case_success_rate"],
+                    case_ids=ordered_all_cids,
+                    case_to_cluster=case_to_cluster,
+                    n_runs=n_runs_global,
+                    bootstrap_resamples=bootstrap_resamples,
+                    seed=seed,
+                )
+                adj_dict["descriptive_m_vs_k"] = desc_new
+                secondary_p_inputs[str(desc_new["comparison_id"])] = float(
+                    desc_new["mcnemar"]["p_value"]
+                )
+
+            fam_comps_old = adj_dict.get("family_m_vs_s")
+            if isinstance(fam_comps_old, dict) and fam_comps_old and has_full_families:
+                new_fam_comps: dict[str, Any] = {}
+                for fam_name, fam_comp_old in fam_comps_old.items():
+                    fam_cids = [cid for cid in ordered_all_cids if case_to_family[cid] == fam_name]
+                    if not fam_cids:
+                        new_fam_comps[fam_name] = fam_comp_old
+                        continue
+                    fa = fam_comp_old["system_a"]
+                    fb = fam_comp_old["system_b"]
+                    fam_new = _recompute_paired_from_case_rates(
+                        fam_comp_old,
+                        rates_a=adj_dict["systems"][fa]["per_case_success_rate"],
+                        rates_b=adj_dict["systems"][fb]["per_case_success_rate"],
+                        case_ids=fam_cids,
+                        case_to_cluster=case_to_cluster,
+                        n_runs=n_runs_global,
+                        bootstrap_resamples=bootstrap_resamples,
+                        seed=seed,
+                    )
+                    new_fam_comps[fam_name] = fam_new
+                    secondary_p_inputs[str(fam_new["comparison_id"])] = float(
+                        fam_new["mcnemar"]["p_value"]
+                    )
+                adj_dict["family_m_vs_s"] = new_fam_comps
+
+            if n_runs_global == 1 and secondary_p_inputs:
+                holm_sec = holm_bonferroni(secondary_p_inputs, alpha=PRIMARY_ALPHA)
+                adj_dict["holm_secondary"] = {
+                    k: v.model_dump(mode="json") for k, v in holm_sec.items()
+                }
+                if isinstance(adj_dict.get("descriptive_m_vs_k"), dict):
+                    cid_key = str(adj_dict["descriptive_m_vs_k"]["comparison_id"])
+                    if cid_key in holm_sec:
+                        adj_dict["descriptive_m_vs_k"]["holm_adjusted_p"] = holm_sec[
+                            cid_key
+                        ].adjusted_p
+                        adj_dict["descriptive_m_vs_k"]["holm_reject_null"] = holm_sec[
+                            cid_key
+                        ].reject_null
+                if isinstance(adj_dict.get("family_m_vs_s"), dict):
+                    for fam_comp in adj_dict["family_m_vs_s"].values():
+                        cid_key = str(fam_comp["comparison_id"])
+                        if cid_key in holm_sec:
+                            fam_comp["holm_adjusted_p"] = holm_sec[cid_key].adjusted_p
+                            fam_comp["holm_reject_null"] = holm_sec[cid_key].reject_null
+
         adjudicated_model = BenchmarkMetrics.model_validate(adj_dict)
 
     updated["adjudicated_metrics"] = adjudicated_model.model_dump(mode="json")
     updated["adjudication_summary"] = adjudication_summary
+    is_v2_adj = _is_v2_metrics(adjudicated_model)
+    updated["adjudicated_primary_verdict"] = (
+        _v2_primary_verdict(adjudicated_model)
+        if is_v2_adj
+        else _primary_verdict(adjudicated_model.primary_m_vs_s)
+    )
     if adjudicated_model.confirmatory_comparisons:
         updated["adjudicated_confirmatory_verdicts"] = [
             _cluster_hypothesis_verdict(comp) for comp in adjudicated_model.confirmatory_comparisons
         ]
     return updated
+
+
+def write_blind_adjudication_artifacts(
+    sheet_path: Path,
+    key_path: Path,
+    rows: Sequence[BlindAdjudicationRow],
+    key_map: Mapping[str, BlindAdjudicationKey],
+) -> None:
+    """Write blind adjudication rows (JSONL or JSON) and sealed key map as UTF-8 LF."""
+    if sheet_path.resolve() == key_path.resolve():
+        raise ValueError("Blind adjudication sheet and key map must be written to distinct paths.")
+    if sheet_path.suffix.lower() == ".jsonl":
+        sheet_content = "\n".join(row.model_dump_json() for row in rows) + "\n" if rows else ""
+    else:
+        sheet_content = (
+            json.dumps(
+                [row.model_dump(mode="json") for row in rows],
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            + "\n"
+        )
+    key_content = (
+        json.dumps(
+            {item_id: entry.model_dump(mode="json") for item_id, entry in key_map.items()},
+            indent=2,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        + "\n"
+    )
+    _write_utf8_lf(sheet_path, sheet_content)
+    _write_utf8_lf(key_path, key_content)
 
 
 def _configure_utf8_stdio() -> None:
@@ -1172,12 +1717,63 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional output path for the UTF-8 LF JSON report.",
     )
+    parser.add_argument(
+        "--export-adjudication-sheet",
+        type=Path,
+        default=None,
+        help=(
+            "Optional output path to export a variant-blind adjudication sheet from "
+            "embedded execution_records (requires --export-key-map)."
+        ),
+    )
+    parser.add_argument(
+        "--export-key-map",
+        type=Path,
+        default=None,
+        help=(
+            "Optional output path to write the sealed decoding key map alongside "
+            "--export-adjudication-sheet (must be a distinct path)."
+        ),
+    )
 
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        if (args.export_adjudication_sheet is None) != (args.export_key_map is None):
+            raise ValueError(
+                "--export-adjudication-sheet and --export-key-map must be provided together."
+            )
+        if (
+            args.export_adjudication_sheet is not None
+            and args.export_key_map is not None
+            and args.export_adjudication_sheet.resolve() == args.export_key_map.resolve()
+        ):
+            raise ValueError(
+                "--export-adjudication-sheet and --export-key-map must be distinct paths."
+            )
+
         if not args.report_json.is_file():
             raise FileNotFoundError(f"Report JSON file not found: {args.report_json}")
         payload: dict[str, Any] = json.loads(args.report_json.read_text(encoding="utf-8-sig"))
+
+        if args.export_adjudication_sheet is not None and args.export_key_map is not None:
+            parsed_records = _parse_execution_records(payload.get("execution_records"))
+            if not parsed_records:
+                raise ValueError(
+                    f"{args.report_json}: missing 'execution_records' required to export blind "
+                    "adjudication sheet."
+                )
+            cases_by_id: dict[str, EvalCase] = {}
+            for recs in parsed_records.values():
+                for rec in recs:
+                    cases_by_id.setdefault(rec.case.case_id, rec.case)
+            ordered_cases = [cases_by_id[cid] for cid in sorted(cases_by_id.keys())]
+            rows, key_map_out = export_blind_adjudication_sheet(ordered_cases, parsed_records)
+            write_blind_adjudication_artifacts(
+                args.export_adjudication_sheet,
+                args.export_key_map,
+                rows,
+                key_map_out,
+            )
 
         if args.adjudications is not None:
             adjudications = _load_adjudications_file(args.adjudications)
@@ -1210,7 +1806,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_utf8_lf(args.output_md, md_text)
         if args.output_json is not None:
             _write_utf8_lf(args.output_json, json_text)
-        if args.output_md is None and args.output_json is None:
+        if (
+            args.output_md is None
+            and args.output_json is None
+            and args.export_adjudication_sheet is None
+        ):
             print(md_text, end="")
     except Exception as exc:
         print(f"REPORT FAILED: {exc}", file=sys.stderr)
@@ -1228,6 +1828,7 @@ __all__ = [
     "main",
     "render_json_report",
     "render_markdown_report",
+    "write_blind_adjudication_artifacts",
 ]
 
 

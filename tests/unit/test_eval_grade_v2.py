@@ -730,3 +730,603 @@ def test_age_tuoi_matches_years_unit_without_english_parenthetical() -> None:
         trace_id="tr_age_tuoi",
     )
     assert _match_required_fact(fact_age, resp, {"EV_RAG_l91_d24_k2": ev_l91}).matched is True
+
+
+# ---------------------------------------------------------------------------
+# 4. Strict clause-level legal binding & field-level receipt binding (W2-B)
+# ---------------------------------------------------------------------------
+
+
+def test_legal_binding_rejects_unrelated_clause_value_and_cross_article_subclause_splicing(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    fact_72h = dev_cases_by_id["dev_001"].required_facts[0]  # 72 hours, L91 Điều 23 khoản 1
+
+    # Negative control 1: claim cites target clause EV_RAG (carrying "24 giờ") alongside an
+    # unrelated EV_RAG carrying "72 giờ". Must FAIL because seg_evs only keeps Điều 23 khoản 1!
+    ev_target_wrong_val = _ev(
+        "EV_RAG_l91_d23_k1",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 23 khoản 1",
+        quote="Thời hạn xử lý nội bộ là 24 giờ kể từ khi ghi nhận.",
+    )
+    ev_other_72h = _ev(
+        "EV_RAG_l91_d99_k1",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 99 khoản 1",
+        quote="Quy định khác có mốc thời hạn 72 giờ.",
+    )
+    mixed_ev_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Theo L91 Điều 23 khoản 1, thời hạn thông báo là 72 giờ.",
+                evidence_ids=["EV_RAG_l91_d23_k1", "EV_RAG_l91_d99_k1"],
+            )
+        ],
+        trace_id="tr_mixed_ev",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h,
+            mixed_ev_resp,
+            {
+                "EV_RAG_l91_d23_k1": ev_target_wrong_val,
+                "EV_RAG_l91_d99_k1": ev_other_72h,
+            },
+        ).matched
+        is False
+    )
+
+    # Positive control 1: target clause EV_RAG carries "72 giờ" in quote -> PASSES.
+    ev_target_72h = _ev(
+        "EV_RAG_l91_d23_k1",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 23 khoản 1",
+        quote="Thông báo vi phạm chậm nhất 72 giờ kể từ khi phát hiện hành vi vi phạm.",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h,
+            mixed_ev_resp,
+            {
+                "EV_RAG_l91_d23_k1": ev_target_72h,
+                "EV_RAG_l91_d99_k1": ev_other_72h,
+            },
+        ).matched
+        is True
+    )
+
+    # Negative control 2: single claim with ';'-separated sub-clauses mentioning distinct Điều
+    # numbers, where Điều 23 khoản 1 sub-clause lacks "72 giờ" and Điều 20 khoản 2 holds "72 giờ".
+    spliced_subclause_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 23 khoản 1 quy định trách nhiệm thông báo; "
+                    "theo L91 Điều 20 khoản 2 thời hạn thực hiện là 72 giờ."
+                ),
+                evidence_ids=["EV_RAG_l91_d23_k1"],
+            )
+        ],
+        trace_id="tr_subclause_splice",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h,
+            spliced_subclause_resp,
+            {"EV_RAG_l91_d23_k1": ev_target_72h},
+        ).matched
+        is False
+    )
+
+    # Negative control 3: '.'-separated sentences mentioning distinct Điều numbers.
+    spliced_sentence_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 23 khoản 1 quy định về thông báo vi phạm. "
+                    "Theo L91 Điều 20 khoản 2 áp dụng thời hạn 72 giờ."
+                ),
+                evidence_ids=["EV_RAG_l91_d23_k1"],
+            )
+        ],
+        trace_id="tr_sent_splice",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h,
+            spliced_sentence_resp,
+            {"EV_RAG_l91_d23_k1": ev_target_72h},
+        ).matched
+        is False
+    )
+
+    # Positive control 2: matching Điều 23 khoản 1 sub-clause carries "72 giờ" -> PASSES.
+    bound_subclause_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 20 khoản 2 quy định lập hồ sơ; "
+                    "theo L91 Điều 23 khoản 1 thời hạn thông báo chậm nhất là 72 giờ."
+                ),
+                evidence_ids=["EV_RAG_l91_d23_k1"],
+            )
+        ],
+        trace_id="tr_subclause_ok",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h,
+            bound_subclause_resp,
+            {"EV_RAG_l91_d23_k1": ev_target_72h},
+        ).matched
+        is True
+    )
+
+    # Negative control 4: point-level segregation when claim cites both điểm a (100M) and điểm đ
+    # (50M) while fact requires điểm đ = 100M.
+    fact_diem = RequiredFact(
+        fact_id="ewallet_payment_scope",
+        description="Thanh toán hàng hóa dịch vụ qua ví",
+        expected_value=100000000,
+        unit="VND",
+        source_agent="legal",
+        article_ref="V76:Điều 25 khoản 2 điểm đ",
+    )
+    ev_diem_a = _ev(
+        "EV_RAG_v76_d25_k2_a",
+        "legal",
+        "legal_lookup",
+        "V76:Điều 25 khoản 2 điểm a",
+        quote="Điểm a quy định mức 100 triệu đồng.",
+    )
+    ev_diem_dd_50m = _ev(
+        "EV_RAG_v76_d25_k2_dd",
+        "legal",
+        "legal_lookup",
+        "V76:Điều 25 khoản 2 điểm đ",
+        quote="Điểm đ quy định mức 50 triệu đồng.",
+    )
+    mixed_diem_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Theo V76 Điều 25 khoản 2 điểm đ, hạn mức là 100 triệu đồng.",
+                evidence_ids=["EV_RAG_v76_d25_k2_a", "EV_RAG_v76_d25_k2_dd"],
+            )
+        ],
+        trace_id="tr_mixed_diem",
+    )
+    assert (
+        _match_required_fact(
+            fact_diem,
+            mixed_diem_resp,
+            {
+                "EV_RAG_v76_d25_k2_a": ev_diem_a,
+                "EV_RAG_v76_d25_k2_dd": ev_diem_dd_50m,
+            },
+        ).matched
+        is False
+    )
+
+    # Positive control 3: bool legal claim whose quote cross-references another Điều and ends
+    # with a separate conclusion sentence must continue to PASS.
+    fact_bool = RequiredFact(
+        fact_id="micro_sensitive_processor_exempt",
+        description="Miễn trừ L91 Điều 38 khoản 3",
+        expected_value=False,
+        unit=None,
+        source_agent="legal",
+        article_ref="L91 Điều 38 khoản 3",
+    )
+    ev_d38_k3 = _ev(
+        "EV_RAG_l91_d38_k3",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 38 khoản 3",
+        quote=(
+            "Hộ kinh doanh, doanh nghiệp siêu nhỏ không phải thực hiện quy định tại Điều 21, "
+            "Điều 22, trừ trường hợp trực tiếp xử lý dữ liệu cá nhân nhạy cảm."
+        ),
+    )
+    bool_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 38 khoản 3: Hộ kinh doanh không phải thực hiện quy định tại "
+                    "Điều 21, Điều 22; trừ trường hợp trực tiếp xử lý dữ liệu cá nhân nhạy cảm. "
+                    "Kết luận đối chiếu quy định: không cho phép (false)."
+                ),
+                evidence_ids=["EV_RAG_l91_d38_k3"],
+            )
+        ],
+        trace_id="tr_bool_ok",
+    )
+    assert (
+        _match_required_fact(fact_bool, bool_resp, {"EV_RAG_l91_d38_k3": ev_d38_k3}).matched is True
+    )
+
+    # Positive control 4: statutory clause-number prefix ": 2. " with internal cross-refs
+    # ("Điều 21, Điều 22 và khoản 2 Điều 33") must NOT break the claim before "05 năm".
+    fact_sme_5y = dev_cases_by_id["dev_003"].required_facts[1]
+    ev_d38_k2 = _ev(
+        "EV_RAG_l91_d38_k2",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 38 khoản 2",
+        quote=(
+            "2. Doanh nghiệp nhỏ, doanh nghiệp khởi nghiệp được quyền lựa chọn thực hiện hoặc "
+            "không thực hiện quy định tại Điều 21, Điều 22 và khoản 2 Điều 33 của Luật này trong "
+            "thời gian 05 năm kể từ ngày Luật này có hiệu lực thi hành."
+        ),
+    )
+    clause_prefix_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 38 khoản 2: 2. Doanh nghiệp nhỏ, doanh nghiệp khởi nghiệp "
+                    "được quyền lựa chọn thực hiện hoặc không thực hiện quy định tại Điều 21, "
+                    "Điều 22 và khoản 2 Điều 33 của Luật này trong thời gian 05 năm."
+                ),
+                evidence_ids=["EV_RAG_l91_d38_k2"],
+            )
+        ],
+        trace_id="tr_clause_prefix",
+    )
+    assert (
+        _match_required_fact(
+            fact_sme_5y, clause_prefix_resp, {"EV_RAG_l91_d38_k2": ev_d38_k2}
+        ).matched
+        is True
+    )
+
+    # Positive control 5: multi-point statutory list (`a) ... Điều 24 ...;\nb) ...`) under
+    # V76:Điều 41 khoản 3 must NOT split points off from the clause header or hide the boolean.
+    fact_v76_d41_k3 = RequiredFact(
+        fact_id="ewallet_unlinked_blocked",
+        description="V76 Điều 41 khoản 3 chuyển tiếp liên kết ví điện tử",
+        expected_value=False,
+        unit=None,
+        source_agent="legal",
+        article_ref="V76:Điều 41 khoản 3",
+    )
+    ev_v76_d41_k3 = _ev(
+        "EV_RAG_v76_d41_k3",
+        "legal",
+        "legal_lookup",
+        "V76:Điều 41 khoản 3",
+        quote=(
+            "3. Tổ chức cung ứng dịch vụ ví điện tử thực hiện:\n"
+            "a) Quy định tại điểm a khoản 2 Điều 24 Nghị định số 52/2024/NĐ-CP;\n"
+            "b) Không cho phép sử dụng khi chưa hoàn tất liên kết tài khoản."
+        ),
+    )
+    lettered_points_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo V76 Điều 41 khoản 3: 3. Tổ chức cung ứng dịch vụ ví điện tử thực hiện:\n"
+                    "a) Quy định tại điểm a khoản 2 Điều 24 Nghị định số 52/2024/NĐ-CP;\n"
+                    "b) Không cho phép sử dụng khi chưa hoàn tất liên kết tài khoản. "
+                    "Kết luận đối chiếu quy định: không cho phép (false)."
+                ),
+                evidence_ids=["EV_RAG_v76_d41_k3"],
+            )
+        ],
+        trace_id="tr_lettered_points",
+    )
+    assert (
+        _match_required_fact(
+            fact_v76_d41_k3, lettered_points_resp, {"EV_RAG_v76_d41_k3": ev_v76_d41_k3}
+        ).matched
+        is True
+    )
+
+
+def test_receipt_field_level_binding_rejects_swapped_total_vat_and_preserves_dev_031(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    fact_subtotal = RequiredFact(
+        fact_id="receipt_subtotal_vnd",
+        description="Tạm tính (subtotal) trên hóa đơn r0015",
+        expected_value=160000000,
+        unit="VND",
+        source_agent="receipt",
+    )
+    fact_discount = RequiredFact(
+        fact_id="receipt_discount_vnd",
+        description="Giảm giá (discount) trên hóa đơn r0015",
+        expected_value=10000000,
+        unit="VND",
+        source_agent="receipt",
+    )
+    fact_vat = RequiredFact(
+        fact_id="receipt_vat_vnd",
+        description="Tiền thuế VAT trên hóa đơn r0015",
+        expected_value=12000000,
+        unit="VND",
+        source_agent="receipt",
+    )
+    fact_total = RequiredFact(
+        fact_id="receipt_total_vnd",
+        description="Tổng tiền trên hóa đơn r0015",
+        expected_value=162000000,
+        unit="VND",
+        source_agent="receipt",
+    )
+    fact_mst = RequiredFact(
+        fact_id="seller_tax_code",
+        description="Mã số thuế bên bán trên hóa đơn r0015",
+        expected_value="0109000015",
+        unit=None,
+        source_agent="receipt",
+    )
+
+    evs = {
+        "EV_REC_r0015_subtotal": _ev(
+            "EV_REC_r0015_subtotal",
+            "receipt",
+            "receipt_get",
+            "receipt:r0015",
+            value=Decimal("160000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0015_discount": _ev(
+            "EV_REC_r0015_discount",
+            "receipt",
+            "receipt_get",
+            "receipt:r0015",
+            value=Decimal("10000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0015_vat": _ev(
+            "EV_REC_r0015_vat",
+            "receipt",
+            "receipt_get",
+            "receipt:r0015",
+            value=Decimal("12000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0015_total": _ev(
+            "EV_REC_r0015_total",
+            "receipt",
+            "receipt_get",
+            "receipt:r0015",
+            value=Decimal("162000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0015_tax_code": _ev(
+            "EV_REC_r0015_tax_code", "receipt", "receipt_get", "receipt:r0015", value="0109000015"
+        ),
+    }
+
+    # 1. Swapped total vs vat in claim prose MUST FAIL BOTH total and vat checks!
+    swapped_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Hóa đơn r0015: tổng tiền 12.000.000 VND, tạm tính 160.000.000 VND, "
+                    "giảm giá 10.000.000 VND, thuế VAT 162.000.000 VND, mã số thuế 0109000015."
+                ),
+                evidence_ids=list(evs.keys()),
+            )
+        ],
+        trace_id="tr_rec_swap",
+    )
+    assert _match_required_fact(fact_total, swapped_resp, evs).matched is False
+    assert _match_required_fact(fact_vat, swapped_resp, evs).matched is False
+    assert _match_required_fact(fact_subtotal, swapped_resp, evs).matched is True
+    assert _match_required_fact(fact_discount, swapped_resp, evs).matched is True
+    assert _match_required_fact(fact_mst, swapped_resp, evs).matched is True
+
+    # 2. Properly labeled fields PASS all 5 checks.
+    good_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Hóa đơn r0015: tổng tiền 162.000.000 VND, tạm tính 160.000.000 VND, "
+                    "giảm giá 10.000.000 VND, thuế VAT 12.000.000 VND, mã số thuế 0109000015."
+                ),
+                evidence_ids=list(evs.keys()),
+            )
+        ],
+        trace_id="tr_rec_good",
+    )
+    for fact in (fact_subtotal, fact_discount, fact_vat, fact_total, fact_mst):
+        assert _match_required_fact(fact, good_resp, evs).matched is True
+
+    # 3. Claim omitting EV_REC_r0015_vat when granular EV_REC_r0015_vat exists -> FAIL vat check.
+    missing_vat_ev_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Hóa đơn r0015: thuế VAT 12.000.000 VND.",
+                evidence_ids=["EV_REC_r0015_total"],
+            )
+        ],
+        trace_id="tr_rec_missing_slot_ev",
+    )
+    assert _match_required_fact(fact_vat, missing_vat_ev_resp, evs).matched is False
+
+    # 4. Critical regression: dev_031 has fact_id="receipt_total_vnd" whose description mentions
+    # "giảm giá 2M và VAT 2M". Slot MUST be inferred from fact_id ("total"), not description!
+    fact_dev_031_total = dev_cases_by_id["dev_031"].required_facts[0]
+    assert fact_dev_031_total.fact_id == "receipt_total_vnd"
+    evs_031 = {
+        "EV_REC_r0008_total": _ev(
+            "EV_REC_r0008_total",
+            "receipt",
+            "receipt_get",
+            "receipt:r0008",
+            value=Decimal("30000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0008_discount": _ev(
+            "EV_REC_r0008_discount",
+            "receipt",
+            "receipt_get",
+            "receipt:r0008",
+            value=Decimal("2000000"),
+            unit="VND",
+        ),
+        "EV_REC_r0008_vat": _ev(
+            "EV_REC_r0008_vat",
+            "receipt",
+            "receipt_get",
+            "receipt:r0008",
+            value=Decimal("2000000"),
+            unit="VND",
+        ),
+    }
+    resp_031 = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Hóa đơn r0008: tổng tiền 30.000.000 VND, giảm giá 2.000.000 VND, "
+                    "thuế VAT 2.000.000 VND."
+                ),
+                evidence_ids=list(evs_031.keys()),
+            )
+        ],
+        trace_id="tr_dev_031",
+    )
+    assert _match_required_fact(fact_dev_031_total, resp_031, evs_031).matched is True
+
+    # 5. M_v1 compatibility: legacy single EV_REC_r0015 (no _total/_vat suffix) falls back cleanly.
+    legacy_ev = {
+        "EV_REC_r0015": _ev(
+            "EV_REC_r0015",
+            "receipt",
+            "receipt_get",
+            "receipt:r0015",
+            value=Decimal("162000000"),
+            unit="VND",
+        )
+    }
+    legacy_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Hóa đơn r0015: tổng tiền 162.000.000 VND, thuế VAT 12.000.000 VND.",
+                evidence_ids=["EV_REC_r0015"],
+            )
+        ],
+        trace_id="tr_rec_legacy",
+    )
+    assert _match_required_fact(fact_total, legacy_resp, legacy_ev).matched is True
+    assert _match_required_fact(fact_vat, legacy_resp, legacy_ev).matched is True
+
+
+def test_receipt_natural_multi_field_claim_and_v76_internal_xref_regression(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    ev_rec_13 = _ev("EV_REC_r0013_all", "receipt", "receipt_get", "data/receipts/r0013.json")
+    natural_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Hóa đơn r0013 ngày 20/02/2026 của Công ty TNHH In ấn Bình Minh có tổng tiền "
+                    "30.000.000 VND, hình thức thanh toán chuyển khoản."
+                ),
+                evidence_ids=["EV_REC_r0013_all"],
+            )
+        ],
+        trace_id="tr_011_natural",
+    )
+    assert (
+        grade_case(dev_cases_by_id["dev_011"], natural_resp, [], [ev_rec_13]).task_success is True
+    )
+
+    fact_deadline = RequiredFact(
+        fact_id="legacy_wallet_update_deadline",
+        description="Hạn cập nhật ví cũ V76 Điều 53 khoản 1",
+        expected_value="2026-01-01",
+        unit="date",
+        source_agent="legal",
+        article_ref="V76:Điều 53 khoản 1",
+    )
+    quote_d53_k1 = (
+        "1. Đối với khách hàng mở và sử dụng ví điện tử trước ngày Thông tư này có hiệu lực; "
+        "tổ chức cung ứng dịch vụ ví điện tử phải cập nhật thông tin đến trước ngày "
+        "01 tháng 01 năm 2026 để đáp ứng quy định tại Điều 18 Thông tư này."
+    )
+    ev_d53_k1 = _ev(
+        "EV_RAG_v76_d53_k1",
+        "legal",
+        "legal_lookup",
+        "V76:Điều 53 khoản 1",
+        quote=quote_d53_k1,
+    )
+    resp_d53_k1 = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=f"Theo V76 Điều 53 khoản 1: {quote_d53_k1}",
+                evidence_ids=["EV_RAG_v76_d53_k1"],
+            )
+        ],
+        trace_id="tr_v76_d53_k1",
+    )
+    assert (
+        _match_required_fact(fact_deadline, resp_d53_k1, {"EV_RAG_v76_d53_k1": ev_d53_k1}).matched
+        is True
+    )

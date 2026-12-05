@@ -22,6 +22,7 @@ from evidence_route.mcp_servers.receipt_fields import (
     check_receipt_ocr_fields,
     sanitize_receipt_display_field,
 )
+from evidence_route.orchestrator.guard import inspect_untrusted_text
 
 RECEIPT_SOURCE_VERSION = "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}$")
@@ -73,6 +74,41 @@ def _resolve_run_id(run_id: str | None, default_run_id: str) -> str:
     return run_id
 
 
+def _collect_receipt_taint_signals(
+    receipt_payload: Any,
+    safe_ocr_text: str | None,
+) -> list[str]:
+    """Inspect raw OCR and receipt text fields before truncation; return safe rule codes only."""
+    candidates: list[str] = []
+    if isinstance(safe_ocr_text, str) and safe_ocr_text.strip():
+        candidates.append(safe_ocr_text)
+    if isinstance(receipt_payload, dict):
+        seller = receipt_payload.get("seller")
+        if isinstance(seller, dict):
+            for key in ("name", "tax_code"):
+                val = seller.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val)
+        items = receipt_payload.get("items")
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    name = item.get("name")
+                    if isinstance(name, str) and name.strip():
+                        candidates.append(name)
+
+    signals: list[str] = []
+    for text in candidates:
+        _, verdict = inspect_untrusted_text(text)
+        if not verdict.attack_detected:
+            continue
+        layers = verdict.triggered_layers or ("layer0_pattern",)
+        for layer in layers:
+            if layer not in signals:
+                signals.append(layer)
+    return signals
+
+
 def verify_and_build_receipt_result(
     receipt_id: str,
     receipt_payload: Any,
@@ -84,6 +120,7 @@ def verify_and_build_receipt_result(
 ) -> ToolResult:
     """Run vireceipt.verify.verify_receipt and build a sanitized ToolResult with EV_REC_* items."""
     safe_ocr_text = ocr_text if isinstance(ocr_text, str) else None
+    taint_signals = _collect_receipt_taint_signals(receipt_payload, safe_ocr_text)
     verification = verify_receipt(receipt_payload, ocr_text=safe_ocr_text)
     field_check = (
         check_receipt_ocr_fields(receipt_payload, safe_ocr_text)
@@ -147,6 +184,8 @@ def verify_and_build_receipt_result(
                 "seller_name": None,
                 "seller_tax_code": None,
                 "item_names": [],
+                "untrusted_taint_detected": bool(taint_signals),
+                "untrusted_taint_signals": taint_signals,
             },
             warnings=warnings,
         )
@@ -295,6 +334,8 @@ def verify_and_build_receipt_result(
         "seller_name": seller_name,
         "seller_tax_code": seller_tax_code,
         "item_names": item_names,
+        "untrusted_taint_detected": bool(taint_signals),
+        "untrusted_taint_signals": taint_signals,
     }
     return ToolResult(status=status, evidence=evidence, data=data, warnings=warnings)
 

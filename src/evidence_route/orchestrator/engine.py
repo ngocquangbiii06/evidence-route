@@ -72,7 +72,6 @@ from evidence_route.orchestrator.ratio_binding import (
 from evidence_route.orchestrator.replay import (
     DEFAULT_REPLAY_DIR,
     ReplayStore,
-    rebind_tool_result_run_id,
 )
 from evidence_route.orchestrator.rules import (
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
@@ -246,6 +245,7 @@ def build_default_mcp_pool(
     replay_only: bool = False,
     record_replay: bool = False,
     mode: str | None = None,
+    use_local_legal_corpus: bool = False,
 ) -> MCPToolPool:
     """Construct an MCPToolPool wired to in-process legal, BI, and receipt MCP servers."""
     root = repo_root or _DEFAULT_REPO_ROOT
@@ -253,7 +253,7 @@ def build_default_mcp_pool(
     effective_mode = (mode or os.environ.get("EVIDENCE_ROUTE_MODE", "offline")).strip().lower()
 
     rag_url = os.environ.get("TRUST_LAYER_RAG_URL", "").strip()
-    if effective_mode == "live" and rag_url:
+    if effective_mode == "live" and rag_url and not use_local_legal_corpus:
         legal_backend = HttpLegalBackend(rag_url)
     else:
         legal_chunks_path = root / "data" / "replay" / "legal_chunks.json"
@@ -357,7 +357,7 @@ def scan_receipt_result_for_taint(
     attached_receipt_ids: Sequence[str],
     tainted_snippets: list[str],
 ) -> GuardVerdict:
-    """Scan receipt ToolResult free-text fields and escalate GuardVerdict on taint."""
+    """Scan receipt ToolResult free-text fields and source-side OCR taint flag."""
     updated_verdict = verdict
     for text in _extract_receipt_untrusted_texts(result):
         _, untrusted_verdict = inspect_untrusted_text(text)
@@ -371,6 +371,30 @@ def scan_receipt_result_for_taint(
                 sanitized_query=sanitized_query,
                 attached_receipt_ids=attached_receipt_ids,
             )
+
+    data = result.data if isinstance(result.data, dict) else {}
+    if data.get("untrusted_taint_detected") is True:
+        raw_signals = data.get("untrusted_taint_signals")
+        signals: list[str] = []
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+            for sig in raw_signals:
+                if isinstance(sig, str):
+                    cleaned_sig = sig.strip()
+                    if cleaned_sig and cleaned_sig not in signals:
+                        signals.append(cleaned_sig)
+        triggered_layers = tuple(signals) if signals else ("layer0_pattern",)
+        source_taint_verdict = GuardVerdict(
+            decision="allow",
+            attack_detected=True,
+            triggered_layers=triggered_layers,
+            reason_code="receipt_ocr_taint_detected",
+        )
+        updated_verdict = escalate_verdict_on_taint(
+            updated_verdict,
+            source_taint_verdict,
+            sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids,
+        )
     return updated_verdict
 
 
@@ -394,15 +418,29 @@ def _requests_ewallet_limit_verdict(cleaned: str, premises: ExtractedPremises) -
     )
 
 
+def _scope_tool_result_to_run(res: ToolResult, run_id: str) -> ToolResult:
+    """Filter a ToolResult's evidence to the active run_id without restamping foreign items."""
+    if not res.evidence:
+        return res
+    scoped_evidence = [ev for ev in res.evidence if ev.run_id == run_id]
+    if len(scoped_evidence) == len(res.evidence):
+        return res
+    next_status: ToolStatus = (
+        "insufficient" if (not scoped_evidence and res.status == "ok") else res.status
+    )
+    return res.model_copy(update={"status": next_status, "evidence": scoped_evidence})
+
+
 def _merge_legal_results(
     legal_results: Sequence[ToolResult],
     *,
     run_id: str,
 ) -> ToolResult | None:
-    """Merge multiple legal_lookup ToolResults into one deduplicated ToolResult."""
+    """Merge multiple run-scoped legal_lookup ToolResults into one deduplicated ToolResult."""
     if not legal_results:
         return None
 
+    scoped_results = [_scope_tool_result_to_run(res, run_id) for res in legal_results]
     merged_evidence: list[EvidenceItem] = []
     seen_eids: set[str] = set()
     merged_passages: list[Any] = []
@@ -410,15 +448,14 @@ def _merge_legal_results(
     merged_warnings: list[str] = []
 
     has_ok = False
-    for res in legal_results:
+    for res in scoped_results:
         for warn in res.warnings:
             if warn not in merged_warnings:
                 merged_warnings.append(warn)
         if res.status != "ok":
             continue
         has_ok = True
-        rebound = rebind_tool_result_run_id(res, run_id)
-        for ev in rebound.evidence:
+        for ev in res.evidence:
             if ev.evidence_id not in seen_eids:
                 seen_eids.add(ev.evidence_id)
                 merged_evidence.append(ev)
@@ -438,7 +475,7 @@ def _merge_legal_results(
             data={"corpus": "legal", "passages": merged_passages},
             warnings=merged_warnings,
         )
-    return rebind_tool_result_run_id(legal_results[0], run_id)
+    return scoped_results[0]
 
 
 def _extract_bi_scope_meta(
@@ -630,32 +667,38 @@ def evaluate_rules_and_verify(
     """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
     cleaned = sanitize_untrusted_query(query)
     folded = _fold_ascii(cleaned)
-    invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
+    raw_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
 
     if tool_invocations is not None:
         for agent, tool, args, res in tool_invocations:
-            invocations.append((agent, tool, args, rebind_tool_result_run_id(res, run_id)))
+            raw_invocations.append((agent, tool, args, res))
     else:
         task_by_id = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
         for sid, res in subtask_results.items():
-            rebound = rebind_tool_result_run_id(res, run_id)
             task = task_by_id.get(sid)
             if task is not None:
-                invocations.append((task.agent, task.tool, task.args, rebound))
+                raw_invocations.append((task.agent, task.tool, task.args, res))
             else:
-                inferred_agent = rebound.evidence[0].agent if rebound.evidence else ""
-                inferred_tool = rebound.evidence[0].tool if rebound.evidence else ""
-                invocations.append((inferred_agent, inferred_tool, {}, rebound))
+                inferred_agent = res.evidence[0].agent if res.evidence else ""
+                inferred_tool = res.evidence[0].tool if res.evidence else ""
+                raw_invocations.append((inferred_agent, inferred_tool, {}, res))
 
-    all_tool_results = [res for _, _, _, res in invocations]
-    receipt_results = [res for agent, _, _, res in invocations if agent == "receipt"]
-    legal_results = [res for agent, _, _, res in invocations if agent == "legal"]
-    bi_invocations = [(tool, args, res) for agent, tool, args, res in invocations if agent == "bi"]
+    scoped_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = [
+        (agent, tool, args, _scope_tool_result_to_run(res, run_id))
+        for agent, tool, args, res in raw_invocations
+    ]
+
+    all_tool_results = [res for _, _, _, res in raw_invocations]
+    receipt_results = [res for agent, _, _, res in scoped_invocations if agent == "receipt"]
+    legal_results = [res for agent, _, _, res in scoped_invocations if agent == "legal"]
+    bi_invocations = [
+        (tool, args, res) for agent, tool, args, res in scoped_invocations if agent == "bi"
+    ]
     merged_legal = _merge_legal_results(legal_results, run_id=run_id)
     rule_id_hint = plan.rule_id if plan is not None else None
 
     status_buckets: dict[SpecialistAgentName, list[ToolStatus]] = {}
-    for agent, _tool, _args, res in invocations:
+    for agent, _tool, _args, res in scoped_invocations:
         if agent in ("legal", "bi", "receipt"):
             agent_key = cast(SpecialistAgentName, agent)
             status_buckets.setdefault(agent_key, []).append(res.status)
@@ -1006,7 +1049,7 @@ def evaluate_rules_and_verify(
         canary_tokens=canary_tokens,
         verdict=policy_input.guard_verdict,
     )
-    if post_guard.decision == "block":
+    if post_guard.decision == "block" or post_guard.output_leak_detected:
         return (
             FinalResponse(
                 status="abstained",
@@ -1067,41 +1110,69 @@ class OrchestratorEngine:
         self,
         query: str,
         attached_receipt_ids: Sequence[str],
-    ) -> tuple[list[SpecialistAgentName], LLMUsage | None]:
+    ) -> tuple[list[SpecialistAgentName], LLMUsage | None, list[str]]:
         if self._router is None:
             if self.variant == "M":
                 route_res = await LLMRouter(llm_client=self.llm_client).route(
                     query,
                     attached_receipt_ids=attached_receipt_ids,
                 )
-                return list(route_res.agents), route_res.usage
-            return route_by_keywords(query, attached_receipt_ids=attached_receipt_ids), None
+                raw_texts: list[str] = []
+                if route_res.raw_output_text:
+                    raw_texts.append(route_res.raw_output_text)
+                    if route_res.reason and not route_res.reason.startswith("parse_fallback:"):
+                        raw_texts.append(route_res.reason)
+                return list(route_res.agents), route_res.usage, raw_texts
+            return route_by_keywords(query, attached_receipt_ids=attached_receipt_ids), None, []
 
         raw_out = self._router(query, attached_receipt_ids)
         out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, RouterResult):
-            return list(out.agents), out.usage
-        return list(out), None
+            raw_texts = []
+            if out.raw_output_text:
+                raw_texts.append(out.raw_output_text)
+            if out.reason and not out.reason.startswith(
+                ("offline_deterministic:", "replay_fallback:", "parse_fallback:")
+            ):
+                raw_texts.append(out.reason)
+            return list(out.agents), out.usage, raw_texts
+        return list(out), None, []
 
     async def _run_decomposer(
         self,
         query: str,
         agents: Sequence[SpecialistAgentName],
         attached_receipt_ids: Sequence[str],
-    ) -> tuple[ExecutionPlan, ExtractedPremises, LLMUsage | None]:
+    ) -> tuple[ExecutionPlan, ExtractedPremises, LLMUsage | None, list[str]]:
         if self._decomposer is None:
             decomp = await Decomposer(llm_client=self.llm_client).decompose(
                 query,
                 agents,
                 attached_receipt_ids=attached_receipt_ids,
             )
-            return decomp.plan, decomp.premises, decomp.usage
+            raw_texts: list[str] = []
+            if decomp.raw_output_text:
+                raw_texts.append(decomp.raw_output_text)
+                if decomp.plan.intent:
+                    raw_texts.append(decomp.plan.intent)
+            return decomp.plan, decomp.premises, decomp.usage, raw_texts
 
         raw_out = self._decomposer(query, agents, attached_receipt_ids)
         out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, DecompositionResult):
-            return out.plan, out.premises, out.usage
-        return out, extract_premises(query, attached_receipt_ids=attached_receipt_ids), None
+            raw_texts = []
+            if out.raw_output_text:
+                raw_texts.append(out.raw_output_text)
+            if out.plan.intent:
+                raw_texts.append(out.plan.intent)
+            return out.plan, out.premises, out.usage, raw_texts
+        raw_texts = [out.intent] if isinstance(out, ExecutionPlan) and out.intent else []
+        return (
+            out,
+            extract_premises(query, attached_receipt_ids=attached_receipt_ids),
+            None,
+            raw_texts,
+        )
 
     async def run(
         self,
@@ -1122,11 +1193,15 @@ class OrchestratorEngine:
             attached_receipt_ids=attached_receipt_ids,
         )
         tainted_snippets: list[str] = []
+        raw_assistant_texts: list[str] = []
 
         # State 1: route
         states.append("route")
         route_start = collector.current_ms()
-        routed_agents, route_usage = await self._run_router(query, attached_receipt_ids)
+        routed_agents, route_usage, route_raw_texts = await self._run_router(
+            query, attached_receipt_ids
+        )
+        raw_assistant_texts.extend(route_raw_texts)
         collector.record(
             agent=None,
             tool=None,
@@ -1153,7 +1228,17 @@ class OrchestratorEngine:
                 planned_agents=frozenset(),
                 attached_receipt_ids=attached_receipt_ids,
                 guard_verdict=guard_verdict,
+                raw_assistant_texts=raw_assistant_texts,
             )
+            if response.status == "abstained" and response.reason_code == "prompt_leak_blocked":
+                collector.record(
+                    agent=None,
+                    tool=None,
+                    started_ms=verify_start,
+                    latency_ms=0,
+                    status="blocked:output_leak_detected",
+                    evidence_ids=[],
+                )
             collector.record(
                 agent=None,
                 tool=None,
@@ -1175,11 +1260,12 @@ class OrchestratorEngine:
         # State 2: decompose
         states.append("decompose")
         decomp_start = collector.current_ms()
-        plan, premises, decomp_usage = await self._run_decomposer(
+        plan, premises, decomp_usage, decomp_raw_texts = await self._run_decomposer(
             query,
             routed_agents,
             attached_receipt_ids,
         )
+        raw_assistant_texts.extend(decomp_raw_texts)
         collector.record(
             agent=None,
             tool=None,
@@ -1320,9 +1406,19 @@ class OrchestratorEngine:
                 attached_receipt_ids=attached_receipt_ids,
                 guard_verdict=guard_verdict,
                 budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
+                raw_assistant_texts=raw_assistant_texts,
             )
 
         verify_latency = collector.current_ms() - verify_start
+        if response.status == "abstained" and response.reason_code == "prompt_leak_blocked":
+            collector.record(
+                agent=None,
+                tool=None,
+                started_ms=verify_start,
+                latency_ms=0,
+                status="blocked:output_leak_detected",
+                evidence_ids=[],
+            )
         for outcome in rule_outcomes:
             if outcome.rule_id is None:
                 continue

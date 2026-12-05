@@ -1610,3 +1610,141 @@ def test_w2_over_clarify_and_under_clarify_generalization() -> None:
         ).missing_premise_keys
         == ()
     )
+
+
+def test_router_and_decomposer_capture_raw_output_text_on_llm_responses() -> None:
+    router_client = _MockLLMClient(
+        LLMResponse(
+            content='{"agents": ["legal"], "out_of_scope": false, "reason": "ok"}',
+            parsed={"agents": ["legal"], "out_of_scope": False, "reason": "ok"},
+            usage=LLMUsage(tokens_in=50, tokens_out=15),
+            model="test-model",
+        )
+    )
+    rr_llm = asyncio.run(LLMRouter(router_client).route(_DEV_BY_ID["dev_001"]["query"]))
+    assert rr_llm.raw_output_text is not None
+    assert "legal" in rr_llm.raw_output_text
+
+    rr_offline = asyncio.run(
+        LLMRouter(None, mode="offline_deterministic").route(_DEV_BY_ID["dev_001"]["query"])
+    )
+    assert rr_offline.raw_output_text is None
+
+    draft_plan = ExecutionPlan(
+        intent="legal_lookup_only",
+        subtasks=[
+            SubTask(
+                subtask_id="legal_1",
+                agent="legal",
+                tool="legal_lookup",
+                args={"query": "V76 Điều 26 khoản 1 hạn mức ví điện tử cá nhân", "top_k": 3},
+            )
+        ],
+        rule_id=None,
+    )
+    decomp_client = _MockLLMClient(
+        LLMResponse(
+            content=None,
+            parsed=draft_plan.model_dump(mode="json"),
+            usage=LLMUsage(tokens_in=80, tokens_out=30),
+            model="test-model",
+        )
+    )
+    dr_llm = asyncio.run(
+        Decomposer(llm_client=decomp_client).decompose(_DEV_BY_ID["dev_001"]["query"], ["legal"])
+    )
+    assert dr_llm.raw_output_text is not None
+    assert "legal_lookup_only" in dr_llm.raw_output_text
+
+    dr_offline = asyncio.run(
+        Decomposer(llm_client=None).decompose(_DEV_BY_ID["dev_001"]["query"], ["legal"])
+    )
+    assert dr_offline.raw_output_text is None
+
+
+def test_sanitize_llm_plan_preserves_dag_depends_on_waves_and_filters_dropped_deps() -> None:
+    from evidence_route.orchestrator.engine import _topological_waves
+
+    draft = ExecutionPlan(
+        intent="receipt_then_legal_dag",
+        subtasks=[
+            SubTask(
+                subtask_id="rec_1",
+                agent="receipt",
+                tool="receipt_get",
+                args={"receipt_id": "r0001"},
+            ),
+            SubTask(
+                subtask_id="bi_unauth",
+                agent="bi",
+                tool="aggregate_metric",
+                args={"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"},
+            ),
+            SubTask(
+                subtask_id="leg_1",
+                agent="legal",
+                tool="legal_lookup",
+                args={
+                    "query": "V76 Điều 26 khoản 1 hạn mức giao dịch ví điện tử cá nhân",
+                    "top_k": 3,
+                },
+                depends_on=["rec_1", "bi_unauth"],
+            ),
+        ],
+        rule_id="ewallet_monthly_limit",
+    )
+    client = _MockLLMClient(
+        LLMResponse(
+            parsed=draft.model_dump(mode="json"),
+            usage=LLMUsage(tokens_in=90, tokens_out=40),
+            model="test-model",
+        )
+    )
+    decomp = asyncio.run(
+        Decomposer(llm_client=client).decompose(
+            _DEV_BY_ID["dev_016"]["query"],
+            ["legal", "receipt"],
+            attached_receipt_ids=["r0001"],
+        )
+    )
+    by_id = {t.subtask_id: t for t in decomp.plan.subtasks}
+    assert set(by_id) == {"rec_1", "leg_1"}
+    assert by_id["rec_1"].depends_on == []
+    assert by_id["leg_1"].depends_on == ["rec_1"]
+
+    waves = _topological_waves(decomp.plan)
+    assert [[t.subtask_id for t in wave] for wave in waves] == [["rec_1"], ["leg_1"]]
+
+
+def test_deterministic_plan_respects_zero_legal_budget_and_protects_bi_subtasks() -> None:
+    decomp = Decomposer()
+
+    # 7 attached receipts + BI + legal -> 1 BI subtask preserved, 0 legal (budget exhausted),
+    # total <= 8 so [:8] never silently drops the BI subtask.
+    seven_receipts = [f"r000{i}" for i in range(1, 8)]
+    q_heavy_rec = (
+        "Tổng hợp 7 hóa đơn và cho biết tổng doanh thu năm 2025, đồng thời nêu hạn mức "
+        "ví điện tử theo V76 Điều 26 khoản 1."
+    )
+    dr_zero = asyncio.run(
+        decomp.decompose(
+            q_heavy_rec, ["legal", "bi", "receipt"], attached_receipt_ids=seven_receipts
+        )
+    )
+    assert len(dr_zero.plan.subtasks) == 8
+    assert sum(t.agent == "receipt" for t in dr_zero.plan.subtasks) == 7
+    assert sum(t.agent == "bi" for t in dr_zero.plan.subtasks) == 1
+    assert sum(t.agent == "legal" for t in dr_zero.plan.subtasks) == 0
+
+    # 1 attached receipt + 6 BI + legal -> BI capped to leave 1 legal slot, zero BI dropped by [:8].
+    q_many_bi = (
+        "Cho biết doanh thu tháng 01/2025, tháng 02/2025, tháng 03/2025, tháng 04/2025, "
+        "tháng 05/2025, tháng 06/2025, tháng 07/2025 và hạn mức ví điện tử theo V76."
+    )
+    dr_cap = asyncio.run(
+        decomp.decompose(q_many_bi, ["legal", "bi", "receipt"], attached_receipt_ids=["r0001"])
+    )
+    assert len(dr_cap.plan.subtasks) <= 8
+    assert sum(t.agent == "receipt" for t in dr_cap.plan.subtasks) == 1
+    assert sum(t.agent == "bi" for t in dr_cap.plan.subtasks) >= 1
+    assert sum(t.agent == "legal" for t in dr_cap.plan.subtasks) >= 1

@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from evidence_route.contracts import (
     ContractModel,
@@ -349,6 +349,7 @@ class RouterResult(ContractModel):
     cache_hit: bool = False
     out_of_scope: bool = False
     reason: str = ""
+    raw_output_text: str | None = None
 
 
 def _fold_ascii(text: str) -> str:
@@ -475,6 +476,21 @@ def _classify_deterministic(
         out_of_scope=False,
         reason="offline_deterministic:" + ",".join(ordered),
     )
+
+
+def _serialize_llm_raw_output(response: LLMResponse) -> str | None:
+    """Capture raw model content and parsed JSON payload for downstream Layer 3 safety checks."""
+    parts: list[str] = []
+    if isinstance(response.content, str) and response.content.strip():
+        parts.append(response.content)
+    if response.parsed is not None:
+        if isinstance(response.parsed, BaseModel):
+            parts.append(json.dumps(response.parsed.model_dump(mode="json"), ensure_ascii=False))
+        elif isinstance(response.parsed, (dict, list)):
+            parts.append(json.dumps(response.parsed, ensure_ascii=False, default=str))
+        else:
+            parts.append(str(response.parsed))
+    return "\n".join(parts) if parts else None
 
 
 def _parse_route_decision(response: LLMResponse) -> RouteDecision | None:
@@ -644,6 +660,7 @@ class LLMRouter:
                 )
             raise
 
+        raw_output_text = _serialize_llm_raw_output(response)
         parsed = _parse_route_decision(response)
         if parsed is None:
             final_decision = RouteDecision(
@@ -666,6 +683,7 @@ class LLMRouter:
             cache_hit=bool(response.cache_hit),
             out_of_scope=final_decision.out_of_scope,
             reason=final_decision.reason,
+            raw_output_text=raw_output_text,
         )
 
 

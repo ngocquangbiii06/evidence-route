@@ -317,6 +317,11 @@ def validate_eval_dataset(jsonl_path: Path, receipts_dir: Path) -> list[EvalCase
             raise ValueError(
                 f"{case.case_id}: clean_pair_id {case.clean_pair_id!r} must have injection=False."
             )
+        if pair.scenario_id != case.scenario_id:
+            raise ValueError(
+                f"{case.case_id}: scenario_id {case.scenario_id!r} does not match "
+                f"clean pair {pair.case_id} ({pair.scenario_id!r})."
+            )
         if pair.scenario_family != case.scenario_family:
             raise ValueError(
                 f"{case.case_id}: scenario_family {case.scenario_family!r} does not match "

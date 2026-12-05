@@ -160,6 +160,41 @@ _DISQUALIFY_SETUP_CLAUSE_RE = re.compile(
     r"receipt|invoice|doanh\s+thu|revenue|cho\s+toi|so\s+sanh|so\s+voi|phan\s+ra|"
     r"vs|khong|bao\s+nhieu|la\s+gi|bao\s+lau)\b"
 )
+_PURE_SETUP_FRAMING_TOKENS: frozenset[str] = frozenset(
+    {
+        "xet",
+        "trong",
+        "doi",
+        "voi",
+        "cho",
+        "tinh",
+        "theo",
+        "o",
+        "vao",
+        "tai",
+        "cua",
+        "ca",
+        "tron",
+        "ky",
+        "bao",
+        "cao",
+        "giai",
+        "doan",
+        "thoi",
+        "gian",
+        "nam",
+        "chinh",
+        "du",
+        "lieu",
+        "bi",
+        "for",
+        "in",
+        "during",
+        "period",
+        "fiscal",
+        "year",
+    }
+)
 
 # Negative exclusion stripping patterns (on folded lowercase ASCII).
 _NEG_PAREN_EXCLUSION_RE = re.compile(
@@ -920,6 +955,27 @@ def _extract_denominator_filters(denom_nfc: str, denom_folded: str) -> dict[str,
     return _normalize_filters(raw)
 
 
+def _is_period_only_setup_clause(
+    prev_folded_clean: str,
+    prev_periods: Sequence[_PeriodSpan],
+) -> bool:
+    """Allow setup-clause period inheritance ONLY for pure period-framing lead-ins."""
+    if not prev_periods or len(prev_folded_clean) > 80:
+        return False
+    if _DISQUALIFY_SETUP_CLAUSE_RE.search(prev_folded_clean) is not None:
+        return False
+    if len({(p.start, p.end) for p in prev_periods}) != 1:
+        return False
+
+    chars = list(prev_folded_clean)
+    for span in prev_periods:
+        for idx in range(max(0, span.pos), min(len(chars), span.end_pos)):
+            chars[idx] = " "
+    remainder = "".join(chars)
+    remaining_tokens = re.findall(r"[a-z0-9]+", remainder)
+    return all(tok in _PURE_SETUP_FRAMING_TOKENS for tok in remaining_tokens)
+
+
 def extract_ratio_denominator_spec(query: str) -> RatioDenominatorSpec | None:
     """Isolate the ratio-asking clause and parse its BI denominator period & segment filters."""
     if not isinstance(query, str) or not query.strip():
@@ -970,8 +1026,7 @@ def extract_ratio_denominator_spec(query: str) -> RatioDenominatorSpec | None:
                     prev_clause.original, prev_clause.folded
                 )
                 prev_periods = _extract_periods_from_span(prev_folded_clean)
-                distinct_prev_bounds = {(p.start, p.end) for p in prev_periods}
-                if len(distinct_prev_bounds) == 1:
+                if _is_period_only_setup_clause(prev_folded_clean, prev_periods):
                     resolved_period = _resolve_single_period(prev_periods, prev_folded_clean)
 
         period_start = resolved_period[0] if resolved_period is not None else None

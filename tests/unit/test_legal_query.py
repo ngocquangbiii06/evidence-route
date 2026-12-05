@@ -109,7 +109,8 @@ def test_respects_max_queries_and_remaining_step_budget() -> None:
     assert len(build_legal_subqueries(query, max_queries=3, remaining_step_budget=8)) == 3
     assert len(build_legal_subqueries(query, max_queries=2, remaining_step_budget=8)) == 2
     assert len(build_legal_subqueries(query, max_queries=3, remaining_step_budget=1)) == 1
-    assert len(build_legal_subqueries(query, max_queries=3, remaining_step_budget=0)) == 1
+    assert build_legal_subqueries(query, max_queries=3, remaining_step_budget=0) == []
+    assert build_legal_subqueries(query, max_queries=3, remaining_step_budget=-1) == []
     assert build_legal_subqueries(query, max_queries=0, remaining_step_budget=8) == []
     assert build_legal_subqueries("   ") == []
 

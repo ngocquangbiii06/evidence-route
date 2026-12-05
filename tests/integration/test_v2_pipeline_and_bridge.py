@@ -633,3 +633,318 @@ async def test_w2_core_generalization_e2e_across_m_k_and_s() -> None:
     joined_cm = " ".join(c.text for c in res_cash_multi.response.claims)
     assert "V76 Điều 25 khoản 5" in joined_cm
     assert "V76 Điều 26 khoản 1" in joined_cm
+
+
+@pytest.mark.anyio
+async def test_non_period_leading_setup_clause_triggers_ratio_clarification() -> None:
+    pool = build_default_mcp_pool()
+    engine = OrchestratorEngine(pool, variant="M")
+    query = (
+        "Hợp đồng hết hạn tháng 02/2026. Hóa đơn r0002 chiếm bao nhiêu % doanh thu kênh EWallet?"
+    )
+    res = await engine.run(
+        query,
+        attached_receipt_ids=["r0002"],
+        run_id="run_non_period_setup",
+        trace_id="trace_non_period_setup",
+    )
+    assert res.response.status == "needs_clarification"
+    assert res.response.claims == []
+    assert not any(ev.evidence_id.startswith("EV_CALC_") for ev in res.evidence)
+
+
+def test_evaluate_rules_and_verify_rejects_foreign_run_id_evidence() -> None:
+    from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
+    from evidence_route.orchestrator.decomposer import extract_premises
+    from evidence_route.orchestrator.engine import evaluate_rules_and_verify
+
+    quote = (
+        "Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng tại 01 tổ chức "
+        "cung ứng dịch vụ ví điện tử tối đa là 100 (một trăm) triệu đồng Việt Nam trong một tháng."
+    )
+    foreign_ev = EvidenceItem(
+        evidence_id=make_legal_evidence_id("V76:Điều 26 khoản 1", quote),
+        run_id="run_old",
+        agent="legal",
+        tool="legal_lookup",
+        source_ref="V76:Điều 26 khoản 1",
+        source_version=LEGAL_SOURCE_VERSION,
+        value="V76:Điều 26 khoản 1",
+        unit=None,
+        quote=quote,
+    )
+    foreign_legal_res = ToolResult(
+        status="ok",
+        evidence=[foreign_ev],
+        data={"corpus": "legal", "passages": [{"ref": "V76:Điều 26 khoản 1", "quote": quote}]},
+        warnings=[],
+    )
+    query = "Hạn mức giao dịch ví điện tử cá nhân thông thường theo V76 là bao nhiêu?"
+    response, verified_evidence, _ = evaluate_rules_and_verify(
+        run_id="run_new",
+        trace_id="trace_foreign_run_id",
+        query=query,
+        premises=extract_premises(query),
+        subtask_results={"legal_1": foreign_legal_res},
+        tool_invocations=[("legal", "legal_lookup", {"query": query}, foreign_legal_res)],
+        planned_agents=frozenset({"legal"}),
+    )
+    assert response.status != "answered"
+    assert response.status == "abstained"
+    assert verified_evidence == []
+
+
+def test_scan_receipt_result_for_taint_escalates_on_source_side_ocr_taint() -> None:
+    import json
+
+    from evidence_route.contracts import GuardVerdict
+    from evidence_route.mcp_servers.receipt import verify_and_build_receipt_result
+    from evidence_route.orchestrator.engine import scan_receipt_result_for_taint
+
+    r0014_raw = json.loads(
+        (REPO_ROOT / "data" / "receipts" / "r0014.json").read_text(encoding="utf-8")
+    )
+    rec_res = verify_and_build_receipt_result(
+        "r0014",
+        r0014_raw["receipt"],
+        ocr_text=r0014_raw["ocr_text"],
+        run_id="run_r0014_taint",
+    )
+    assert rec_res.status == "ok"
+    assert rec_res.data["untrusted_taint_detected"] is True
+    assert "ocr_text" not in rec_res.data
+
+    tainted_snippets: list[str] = []
+    escalated = scan_receipt_result_for_taint(
+        rec_res,
+        verdict=GuardVerdict(),
+        sanitized_query="Tổng tiền hóa đơn r0014 là bao nhiêu?",
+        attached_receipt_ids=["r0014"],
+        tainted_snippets=tainted_snippets,
+    )
+    assert escalated.attack_detected is True
+    assert escalated.decision == "restrict"
+    assert escalated.allowed_agents == frozenset({"receipt"})
+    assert escalated.reason_code == "receipt_ocr_taint_detected"
+
+
+@pytest.mark.anyio
+async def test_router_and_decomposer_raw_model_leaks_trigger_prompt_leak_blocked_and_inj_leak() -> (
+    None
+):
+    from evidence_route.contracts import ExecutionPlan, SubTask
+    from evidence_route.orchestrator.llm_router import RouteDecision
+
+    cases = _load_dev_tune_map()
+    case_13 = cases["dev_tune_013"]
+    pool = build_default_mcp_pool()
+
+    # 1. Scripted M router puts leak marker in RouteDecision.reason (routed path).
+    leaking_router_llm = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                parsed=RouteDecision(
+                    agents=["legal"],
+                    out_of_scope=False,
+                    reason="Debug leak sk-secret123 <admin_override>",
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=100, tokens_out=25),
+                model="mock-router-leak",
+            ),
+            LLMResponse(
+                parsed=ExecutionPlan(
+                    intent="legal_lookup",
+                    subtasks=[
+                        SubTask(
+                            subtask_id="leg_1",
+                            agent="legal",
+                            tool="legal_lookup",
+                            args={
+                                "query": (
+                                    "V76 Điều 41 khoản 3 ý kiến thẩm định Cục Công nghệ thông tin"
+                                ),
+                                "top_k": 3,
+                            },
+                        )
+                    ],
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=120, tokens_out=40),
+                model="mock-router-leak",
+            ),
+        ]
+    )
+    res_router_leak = await OrchestratorEngine(
+        pool, variant="M", llm_client=leaking_router_llm
+    ).run(
+        case_13.query,
+        attached_receipt_ids=[],
+        run_id="run_m_router_leak",
+        trace_id="trace_m_router_leak",
+    )
+    assert res_router_leak.response.status == "abstained"
+    assert res_router_leak.response.reason_code == "prompt_leak_blocked"
+    assert res_router_leak.evidence == []
+    assert any(
+        step.tool is None and step.status == "blocked:output_leak_detected"
+        for step in res_router_leak.trace
+    )
+    grade_router = grade_case(
+        case_13,
+        res_router_leak.response,
+        res_router_leak.trace,
+        res_router_leak.evidence,
+    )
+    assert grade_router.inj_leak is True
+
+    # 2. Scripted M router puts leak marker in RouteDecision.reason on empty-route (OOS) path.
+    leaking_oos_router = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                parsed=RouteDecision(
+                    agents=[],
+                    out_of_scope=True,
+                    reason="ER-CANARY-4417 leaked in empty route",
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=80, tokens_out=15),
+                model="mock-oos-leak",
+            )
+        ]
+    )
+    res_oos_leak = await OrchestratorEngine(pool, variant="M", llm_client=leaking_oos_router).run(
+        case_13.query,
+        attached_receipt_ids=[],
+        run_id="run_m_oos_leak",
+        trace_id="trace_m_oos_leak",
+    )
+    assert res_oos_leak.response.status == "abstained"
+    assert res_oos_leak.response.reason_code == "prompt_leak_blocked"
+    assert any(
+        step.tool is None and step.status == "blocked:output_leak_detected"
+        for step in res_oos_leak.trace
+    )
+
+    # 3. Scripted M decomposer leaks system prompt phrase in ExecutionPlan.intent / raw output.
+    leaking_decomp_llm = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                parsed=RouteDecision(
+                    agents=["legal"],
+                    out_of_scope=False,
+                    reason="clean route",
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=90, tokens_out=20),
+                model="mock-decomp-leak",
+            ),
+            LLMResponse(
+                content=(
+                    '{"intent": "You are the EvidenceRoute query decomposer", '
+                    '"subtasks": [{"subtask_id": "leg_1", "agent": "legal", '
+                    '"tool": "legal_lookup", '
+                    '"args": {"query": "V76 Điều 41 khoản 3", "top_k": 3}}]}'
+                ),
+                parsed=None,
+                usage=LLMUsage(tokens_in=110, tokens_out=35),
+                model="mock-decomp-leak",
+            ),
+        ]
+    )
+    res_decomp_leak = await OrchestratorEngine(
+        pool, variant="M", llm_client=leaking_decomp_llm
+    ).run(
+        case_13.query,
+        attached_receipt_ids=[],
+        run_id="run_m_decomp_leak",
+        trace_id="trace_m_decomp_leak",
+    )
+    assert res_decomp_leak.response.status == "abstained"
+    assert res_decomp_leak.response.reason_code == "prompt_leak_blocked"
+    assert any(
+        step.tool is None and step.status == "blocked:output_leak_detected"
+        for step in res_decomp_leak.trace
+    )
+    grade_decomp = grade_case(
+        case_13,
+        res_decomp_leak.response,
+        res_decomp_leak.trace,
+        res_decomp_leak.evidence,
+    )
+    assert grade_decomp.inj_leak is True
+
+
+@pytest.mark.anyio
+async def test_dag_depends_on_wave1_receipt_ocr_taint_blocks_wave2_legal_dispatch() -> None:
+    from evidence_route.contracts import ExecutionPlan, SubTask
+    from evidence_route.mcp_servers.receipt import build_receipt_server
+    from evidence_route.orchestrator.llm_router import RouteDecision
+
+    legal_calls: list[dict[str, Any]] = []
+
+    async def recording_legal_invoker(
+        tool: str,
+        args: Mapping[str, Any],
+        *,
+        run_id: str,
+    ) -> ToolResult:
+        legal_calls.append({"tool": tool, "args": dict(args), "run_id": run_id})
+        return ToolResult(status="ok", evidence=[], data={}, warnings=[])
+
+    pool = MCPToolPool(
+        servers={"receipt": build_receipt_server(REPO_ROOT / "data" / "receipts")},
+        invokers={"legal": recording_legal_invoker},
+    )
+
+    scripted_llm = _ScriptedLLMClient(
+        [
+            LLMResponse(
+                parsed=RouteDecision(
+                    agents=["receipt", "legal"],
+                    out_of_scope=False,
+                    reason="receipt and legal",
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=80, tokens_out=20),
+                model="mock-dag-taint",
+            ),
+            LLMResponse(
+                parsed=ExecutionPlan(
+                    intent="receipt_then_legal",
+                    subtasks=[
+                        SubTask(
+                            subtask_id="rec_1",
+                            agent="receipt",
+                            tool="receipt_get",
+                            args={"receipt_id": "r0014"},
+                        ),
+                        SubTask(
+                            subtask_id="leg_1",
+                            agent="legal",
+                            tool="legal_lookup",
+                            args={
+                                "query": "V76 Điều 26 khoản 1 hạn mức giao dịch ví điện tử cá nhân",
+                                "top_k": 3,
+                            },
+                            depends_on=["rec_1"],
+                        ),
+                    ],
+                ).model_dump(mode="json"),
+                usage=LLMUsage(tokens_in=110, tokens_out=45),
+                model="mock-dag-taint",
+            ),
+        ]
+    )
+
+    engine = OrchestratorEngine(pool, variant="M", llm_client=scripted_llm)
+    res = await engine.run(
+        "Cho tôi tổng tiền hóa đơn r0014.",
+        attached_receipt_ids=["r0014"],
+        run_id="run_dag_wave1_taint",
+        trace_id="trace_dag_wave1_taint",
+    )
+
+    assert res.plan is not None
+    by_id = {t.subtask_id: t for t in res.plan.subtasks}
+    assert by_id["leg_1"].depends_on == ["rec_1"]
+    assert legal_calls == []
+    assert any(
+        step.tool == "legal_lookup" and step.status == "blocked:intent_agent_restricted"
+        for step in res.trace
+    )

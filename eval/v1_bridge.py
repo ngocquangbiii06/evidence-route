@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -152,7 +153,7 @@ class V1FreezeBridgeRunner:
         verify_commit: bool = True,
         worker_module: str | None = None,
         environ: Mapping[str, str] | None = None,
-        request_timeout_seconds: float = 120.0,
+        request_timeout_seconds: float = 300.0,
     ) -> None:
         effective_mode = mode.strip().lower()
         if effective_mode not in {"offline", "live"}:
@@ -310,7 +311,7 @@ class V1FreezeBridgeRunner:
         secrets = _collect_env_secrets(self._environ)
         return _scrub_bridge_text(raw, secrets=secrets)
 
-    async def __aenter__(self) -> V1FreezeBridgeRunner:
+    async def _start_worker(self) -> None:
         checkout_dir = self._resolve_checkout()
         self.resolved_checkout_dir = checkout_dir
         self._stderr_chunks = bytearray()
@@ -345,9 +346,7 @@ class V1FreezeBridgeRunner:
             self._stdout_stream = None
             raise
 
-        return self
-
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def _stop_worker(self, *, force: bool = False) -> None:
         proc = self._process
         stack = self._exit_stack
         self._process = None
@@ -360,25 +359,37 @@ class V1FreezeBridgeRunner:
                     await proc.stdin.aclose()
             except Exception:
                 pass
-            with anyio.move_on_after(_SHUTDOWN_TIMEOUT_SECONDS):
-                await proc.wait()
+            if not force:
+                with anyio.move_on_after(_SHUTDOWN_TIMEOUT_SECONDS):
+                    await proc.wait()
             if proc.returncode is None:
                 try:
                     proc.terminate()
                 except ProcessLookupError:
                     pass
-                with anyio.move_on_after(2.0):
+                with anyio.move_on_after(1.0 if force else 2.0):
                     await proc.wait()
             if proc.returncode is None:
                 try:
                     proc.kill()
                 except ProcessLookupError:
                     pass
-                with anyio.move_on_after(2.0):
+                with anyio.move_on_after(1.0 if force else 2.0):
                     await proc.wait()
 
         if stack is not None:
             await stack.aclose()
+
+    async def _restart_worker(self) -> None:
+        await self._stop_worker(force=True)
+        await self._start_worker()
+
+    async def __aenter__(self) -> V1FreezeBridgeRunner:
+        await self._start_worker()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self._stop_worker(force=False)
 
     async def run(
         self,
@@ -412,6 +423,13 @@ class V1FreezeBridgeRunner:
         ).encode("utf-8")
 
         async with self._io_lock:
+            if self._process is None or self._process.stdin is None or self._stdout_stream is None:
+                await self._start_worker()
+            assert (
+                self._process is not None
+                and self._process.stdin is not None
+                and self._stdout_stream is not None
+            )
             try:
                 with anyio.fail_after(self._request_timeout_seconds):
                     await self._process.stdin.send(wire_line)
@@ -422,12 +440,20 @@ class V1FreezeBridgeRunner:
             except TimeoutError as exc:
                 stderr_tail = self._stderr_tail()
                 detail = f"; worker stderr: {stderr_tail}" if stderr_tail else ""
+                try:
+                    await self._restart_worker()
+                except Exception:
+                    pass
                 raise RuntimeError(
                     f"v1-freeze worker timed out after {self._request_timeout_seconds:g}s{detail}"
                 ) from exc
             except (anyio.IncompleteRead, anyio.EndOfStream, anyio.BrokenResourceError) as exc:
                 stderr_tail = self._stderr_tail()
                 detail = f"; worker stderr: {stderr_tail}" if stderr_tail else ""
+                try:
+                    await self._restart_worker()
+                except Exception:
+                    pass
                 raise RuntimeError(f"v1-freeze worker exited unexpectedly{detail}") from exc
 
         decoded_line = raw_line.rstrip(b"\r").decode("utf-8")
@@ -638,7 +664,54 @@ async def _worker_event_loop(args: argparse.Namespace) -> int:
     if provider != "anthropic":
         locked_params["temperature"] = LOCKED_TEMPERATURE
 
-    replay_store = ReplayStore(base_dir=Path(args.replay_dir) if args.replay_dir else None)
+    class _RunScopedReplayStore(ReplayStore):
+        def __init__(
+            self,
+            base_dir: Path | str | None = None,
+            *,
+            read_replay: bool = True,
+        ) -> None:
+            super().__init__(base_dir=base_dir)
+            self._read_replay = bool(read_replay)
+            self._active_run_id: str | None = None
+            self._call_seq: int = 0
+            self._pending_get_key: str | None = None
+
+        def set_active_run(self, active_run_id: str) -> None:
+            self._active_run_id = active_run_id
+            self._call_seq = 0
+            self._pending_get_key = None
+
+        def _scoped_key(self, key: str, seq: int) -> str:
+            if not self._active_run_id:
+                return key
+            raw = f"{self._active_run_id}\0{seq}\0{key}".encode()
+            return hashlib.sha256(raw).hexdigest()
+
+        def get_llm(self, key: str) -> dict[str, Any] | None:
+            if not self._read_replay:
+                return None
+            self._call_seq += 1
+            self._pending_get_key = key
+            scoped = self._scoped_key(key, self._call_seq)
+            result = super().get_llm(scoped)
+            if result is not None:
+                self._pending_get_key = None
+            return result
+
+        def put_llm(self, key: str, payload: dict[str, Any]) -> Path:
+            if self._pending_get_key == key:
+                self._pending_get_key = None
+            else:
+                self._call_seq += 1
+                self._pending_get_key = None
+            scoped = self._scoped_key(key, self._call_seq)
+            return super().put_llm(scoped, payload)
+
+    replay_store = _RunScopedReplayStore(
+        base_dir=Path(args.replay_dir) if args.replay_dir else None,
+        read_replay=(effective_mode != "live"),
+    )
     base_llm_client = build_default_llm_client(
         mode=effective_mode,
         replay_store=replay_store,
@@ -682,14 +755,20 @@ async def _worker_event_loop(args: argparse.Namespace) -> int:
                     raise ValueError("Worker request must be a JSON object.")
                 query = str(req["query"])
                 attached = tuple(req.get("attached_receipt_ids") or ())
-                run_id = req.get("run_id")
+                raw_run_id = req.get("run_id")
+                effective_req_run_id = (
+                    str(raw_run_id).strip()
+                    if isinstance(raw_run_id, str) and raw_run_id.strip()
+                    else f"run_{uuid.uuid4().hex[:12]}"
+                )
                 trace_id = req.get("trace_id")
+                replay_store.set_active_run(effective_req_run_id)
 
                 with counting_client.capture() as telemetry:
                     result = await engine.run(
                         query,
                         attached_receipt_ids=attached,
-                        run_id=run_id,
+                        run_id=effective_req_run_id,
                         trace_id=trace_id,
                     )
 

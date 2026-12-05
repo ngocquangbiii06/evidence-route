@@ -951,9 +951,9 @@ def build_legal_subqueries(
     remaining_step_budget: int = 8,
 ) -> list[str]:
     """Split and sanitize a user query into pure-rule queries bounded by step budget."""
-    if max_queries <= 0:
+    if max_queries <= 0 or remaining_step_budget <= 0:
         return []
-    limit = min(max_queries, max(1, remaining_step_budget))
+    limit = min(max_queries, remaining_step_budget)
 
     cleaned = _strip_untrusted_directives(query)
     if not cleaned:

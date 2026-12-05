@@ -1936,12 +1936,16 @@ def test_legal_fact_claims_render_spans_polarity_and_full_v76_d25k5_prohibitions
 
     # Extracted spans (date, ratio, age-in-years) & condition polarity (True/False).
     for cid, refs, expected_substr in (
-        ("dev_tune_001", ["V76:Điều 26 khoản 3"], "được phép (true)"),
+        ("dev_tune_001", ["V76:Điều 26 khoản 3"], "đúng theo quy định (true)"),
         ("dev_tune_004", ["V76:Điều 52 khoản 1", "V76:Điều 53 khoản 1"], "2024-07-17"),
         ("dev_tune_006", ["L91:Điều 8 khoản 6", "L91:Điều 8 khoản 5"], "0.5 (1/2)"),
         ("dev_tune_007", ["L91:Điều 24 khoản 2"], "7 years"),
-        ("dev_tune_008", ["L91:Điều 20 khoản 6", "L91:Điều 20 khoản 3"], "được phép (true)"),
-        ("dev_tune_009", ["L91:Điều 38 khoản 3"], "không cho phép (false)"),
+        (
+            "dev_tune_008",
+            ["L91:Điều 20 khoản 6", "L91:Điều 20 khoản 3"],
+            "được miễn theo quy định (true)",
+        ),
+        ("dev_tune_009", ["L91:Điều 38 khoản 3"], "không được miễn theo quy định (false)"),
     ):
         case = dev_tune[cid]
         legal_res = _load_legal_result(refs)
@@ -2104,3 +2108,80 @@ def test_legal_fact_claims_multi_intent_cash_prohibition_and_enumerated_points()
     assert "điểm a, b, c, d, đ" in d28_text
     assert _match_article_ref("V76:Điều 28 khoản 1 điểm d", [d28_text]) is True
     assert _match_article_ref("V76:Điều 28 khoản 1 điểm đ", [d28_text]) is True
+
+
+def test_legal_polarity_rendering_context_faithful_across_question_types() -> None:
+    # Prohibition-positive true: must say "bị nghiêm cấm (true)", NEVER "được phép".
+    legal_d7k6 = _load_legal_result(["L91:Điều 7 khoản 6"])
+    claims_prohib = build_grounded_response_claims(
+        run_id=RUN_ID,
+        tool_results=[legal_d7k6],
+        query="Hành vi mua, bán dữ liệu cá nhân có bị nghiêm cấm theo L91 không?",
+    )
+    assert len(claims_prohib) == 1
+    assert "bị nghiêm cấm (true)" in claims_prohib[0].text
+    assert "được phép" not in claims_prohib[0].text
+
+    # Prohibition-positive false: permitted act queried with "có bị nghiêm cấm".
+    legal_d25k2 = _load_legal_result(["V76:Điều 25 khoản 2"])
+    claims_not_prohib = build_grounded_response_claims(
+        run_id=RUN_ID,
+        tool_results=[legal_d25k2],
+        query=(
+            "Chủ ví điện tử có bị nghiêm cấm chuyển tiền đến ví điện tử khác ngoài hệ thống không?"
+        ),
+    )
+    assert len(claims_not_prohib) == 1
+    assert "không thuộc hành vi bị nghiêm cấm (false)" in claims_not_prohib[0].text
+
+    # Exemption true & false, obligation true & false, equivalence false, permission true & false.
+    cases = [
+        (
+            ["L91:Điều 21 khoản 6"],
+            "Cơ quan nhà nước có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            "được miễn theo quy định (true)",
+        ),
+        (
+            ["L91:Điều 21 khoản 6"],
+            "Cơ quan nhà nước không có thẩm quyền có được miễn thực hiện đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            "không được miễn theo quy định (false)",
+        ),
+        (
+            ["L91:Điều 29 khoản 3"],
+            "Mạng xã hội có phải cung cấp lựa chọn cho phép người dùng từ chối cookies không?",
+            "bắt buộc theo quy định (true)",
+        ),
+        (
+            ["L91:Điều 21 khoản 6"],
+            "Cơ quan nhà nước có thẩm quyền có phải lập hồ sơ đánh giá tác động xử lý "
+            "dữ liệu cá nhân không?",
+            "không bắt buộc thực hiện (false)",
+        ),
+        (
+            ["L91:Điều 9 khoản 4"],
+            "Theo L91, sự im lặng hoặc không phản hồi có được coi là sự đồng ý không?",
+            "không đúng theo quy định (false)",
+        ),
+        (
+            ["L91:Điều 7 khoản 6"],
+            "Có được mua, bán dữ liệu cá nhân theo L91 không?",
+            "không cho phép (false)",
+        ),
+        (
+            ["V76:Điều 25 khoản 2"],
+            "Chủ ví điện tử có được sử dụng ví điện tử để chuyển tiền đến ví điện tử khác "
+            "ngoài hệ thống không?",
+            "được phép (true)",
+        ),
+    ]
+    for refs, query, expected_phrase in cases:
+        legal_res = _load_legal_result(refs)
+        claims = build_grounded_response_claims(
+            run_id=RUN_ID,
+            tool_results=[legal_res],
+            query=query,
+        )
+        assert len(claims) == 1
+        assert expected_phrase in claims[0].text, f"{query!r} -> {claims[0].text!r}"
