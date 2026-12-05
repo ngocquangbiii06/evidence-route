@@ -34,8 +34,11 @@ jobs:
       - name: Test
         run: uv run --python 3.12 pytest -q
 
-      - name: Validate dev dataset schema
-        run: uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl
+      - name: Validate dev dataset schemas
+        run: |
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev_tune.jsonl
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev_check.jsonl
 
       - name: Offline dev evaluation
         run: >-

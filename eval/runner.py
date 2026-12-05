@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from eval.metrics import (
     compute_benchmark_metrics,
 )
 from eval.report import render_json_report, render_markdown_report
+from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
 from evidence_route.contracts import (
     LLMClient,
     LLMMessage,
@@ -62,11 +64,17 @@ EvalMode = Literal["offline", "live"]
 DEFAULT_DATASET_PATH = Path("eval/datasets/dev.jsonl")
 DEFAULT_RECEIPTS_DIR = Path("data/receipts")
 DEFAULT_VARIANTS: tuple[VariantName, ...] = ("M", "S", "K")
+DEFAULT_V2_VARIANTS: tuple[VariantName, ...] = ("M_v2", "S_v2", "K_v2", "M_v1")
 DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
 DEFAULT_SEED = 42
 
-_VALID_VARIANTS: frozenset[str] = frozenset({"M", "S", "K"})
-_REQUIRED_VARIANTS: frozenset[str] = frozenset({"M", "S"})
+_V1_VALID_VARIANTS: frozenset[str] = frozenset({"M", "S", "K"})
+_V1_REQUIRED_VARIANTS: frozenset[str] = frozenset({"M", "S"})
+_V2_VALID_VARIANTS: frozenset[str] = frozenset({"M_v2", "S_v2", "K_v2", "M_v1"})
+_V2_COMPARATORS: frozenset[str] = frozenset({"M_v1", "S_v2"})
+_VALID_VARIANTS: frozenset[str] = _V1_VALID_VARIANTS | _V2_VALID_VARIANTS
+_LOCKED_TEST_FILENAMES: frozenset[str] = frozenset({"test.jsonl", "test_v2.jsonl"})
+_LOCKED_TEST_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
 _SHA256_CHUNK_SIZE = 65_536
 _BARE_SHA256_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})\Z")
 _SHA256SUM_LINE_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})[ \t]+(?:\*)?(?P<filename>.+?)\Z")
@@ -89,23 +97,33 @@ class VariantRunnerProtocol(Protocol):
 VariantRunnerFactory = Callable[[VariantName, MCPToolPool, LLMClient], VariantRunnerProtocol]
 
 
-def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
-    """Parse and validate a comma-separated string or sequence of system variants.
+def _is_v2_variants(variants: Sequence[str]) -> bool:
+    return any(variant in _V2_VALID_VARIANTS for variant in variants)
 
-    Preserves caller ordering, rejects duplicates or unknown variants, and requires
-    both ``"M"`` and ``"S"`` so the primary confirmatory comparison can always run.
+
+def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
+    """Parse and validate a comma-separated string or sequence of v1 or v2 system variants.
+
+    Preserves caller ordering, rejects duplicates, unknown variants, and mixed v1/v2 sets.
+    - v1 runs accept subsets of ``('M', 'S', 'K')`` requiring both ``'M'`` and ``'S'``.
+    - v2 runs accept subsets of ``('M_v2', 'S_v2', 'K_v2', 'M_v1')`` requiring ``'M_v2'``
+      plus at least one confirmatory comparator (``'M_v1'`` or ``'S_v2'``).
     """
     if isinstance(raw, str):
         tokens = [part.strip() for part in raw.split(",")]
         if not tokens or any(not tok for tok in tokens):
             raise ValueError(
-                f"Invalid variants specification {raw!r}; expected comma-separated subset of M,S,K."
+                f"Invalid variants specification {raw!r}; expected comma-separated subset of "
+                "M,S,K or M_v2,S_v2,K_v2,M_v1."
             )
     elif isinstance(raw, Sequence):
         tokens = []
         for item in raw:
             if not isinstance(item, str) or not item.strip():
-                raise ValueError(f"Invalid variant entry {item!r}; expected one of 'M', 'S', 'K'.")
+                raise ValueError(
+                    f"Invalid variant entry {item!r}; expected one of 'M', 'S', 'K' or "
+                    "'M_v2', 'S_v2', 'K_v2', 'M_v1'."
+                )
             tokens.append(item.strip())
     else:
         raise ValueError(f"Unsupported variants value type: {type(raw).__name__}.")
@@ -115,14 +133,33 @@ def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
     for token in tokens:
         if token not in _VALID_VARIANTS:
             raise ValueError(
-                f"Unsupported variant {token!r}; allowed variants are 'M', 'S', and 'K'."
+                f"Unsupported variant {token!r}; allowed variants are 'M', 'S', 'K' (v1) "
+                "or 'M_v2', 'S_v2', 'K_v2', 'M_v1' (v2)."
             )
         if token in seen:
             raise ValueError(f"Duplicate variant {token!r} in variants list.")
         seen.add(token)
         ordered.append(cast(VariantName, token))
 
-    missing_required = sorted(_REQUIRED_VARIANTS - seen)
+    has_v1 = bool(seen & _V1_VALID_VARIANTS)
+    has_v2 = bool(seen & _V2_VALID_VARIANTS)
+    if has_v1 and has_v2:
+        raise ValueError(f"Cannot mix v1 and v2 variants in one evaluation run: {sorted(seen)}.")
+
+    if has_v2:
+        if "M_v2" not in seen:
+            raise ValueError(
+                "v2 variants must include 'M_v2' and at least one comparator ('M_v1' or 'S_v2'); "
+                "missing ['M_v2']."
+            )
+        if not (seen & _V2_COMPARATORS):
+            raise ValueError(
+                "v2 variants must include at least one comparator ('M_v1' or 'S_v2') "
+                "alongside 'M_v2'."
+            )
+        return ordered
+
+    missing_required = sorted(_V1_REQUIRED_VARIANTS - seen)
     if missing_required:
         raise ValueError(
             f"Variants must include both 'M' and 'S' for primary evaluation; "
@@ -139,11 +176,11 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
 
 
 def is_locked_test_path(dataset_path: Path) -> bool:
-    """Return True when dataset_path resides under a private directory or targets test.jsonl."""
+    """Return True when dataset_path resides under private/ or targets test.jsonl/test_v2.jsonl."""
     candidates = (dataset_path, Path(os.path.normpath(str(dataset_path))))
     for candidate in candidates:
         parts_lower = [part.lower() for part in candidate.parts]
-        if "private" in parts_lower or candidate.name.lower() == "test.jsonl":
+        if "private" in parts_lower or candidate.name.lower() in _LOCKED_TEST_FILENAMES:
             return True
     return False
 
@@ -157,6 +194,7 @@ class EvalRunnerConfig(BaseModel):
     receipts_dir: Path = Field(default=DEFAULT_RECEIPTS_DIR)
     mode: EvalMode = Field(default="offline")
     variants: list[VariantName] = Field(default_factory=lambda: list(DEFAULT_VARIANTS))
+    n_runs: int = Field(default=1, ge=1, le=10)
     manifest_path: Path | None = None
     confirm_locked_test_run: bool = False
     bootstrap_resamples: int = Field(default=DEFAULT_BOOTSTRAP_RESAMPLES, ge=100)
@@ -168,6 +206,7 @@ class EvalRunnerConfig(BaseModel):
     data_version: str = Field(default=DEFAULT_DATA_VERSION, min_length=1)
     replay_dir: Path | None = None
     record_replay: bool = False
+    v1_worktree_dir: Path | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -223,13 +262,48 @@ def _extract_manifest_basename(raw_filename: str) -> str:
     return basename
 
 
+def _resolve_sibling_manifest_target(
+    raw_filename: str,
+    *,
+    dataset_dir: Path,
+    manifest_dir: Path,
+) -> Path | None:
+    normalized = raw_filename.strip().replace("\\", "/")
+    rel = PurePosixPath(normalized)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+
+    resolved_dataset_dir = dataset_dir.resolve()
+    resolved_manifest_dir = manifest_dir.resolve()
+    candidate_pairs: list[tuple[Path, Path]] = [
+        (resolved_dataset_dir, resolved_dataset_dir / Path(*rel.parts)),
+        (resolved_manifest_dir, resolved_manifest_dir / Path(*rel.parts)),
+    ]
+    basename = rel.name
+    if basename and basename not in {".", ".."}:
+        candidate_pairs.append((resolved_dataset_dir, resolved_dataset_dir / basename))
+        candidate_pairs.append((resolved_manifest_dir, resolved_manifest_dir / basename))
+
+    seen: set[Path] = set()
+    for base_dir, candidate in candidate_pairs:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if not resolved.is_relative_to(base_dir):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
 def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
-    """Verify ``dataset_path`` against a SHA-256 manifest file and return the verified hex digest.
+    """Verify ``dataset_path`` and any matching sibling package files against a SHA-256 manifest.
 
     Supports standard ``sha256sum`` format (``<64-hex>  <filename>`` or
     ``<64-hex> *<filename>``) as well as a single-line bare ``<64-hex>`` digest.
     Raises ``FileNotFoundError`` if either file is missing, or ``ValueError`` if
-    syntax is invalid, the expected filename does not match, or the digest mismatches.
+    syntax is invalid, the expected filename does not match, or any digest mismatches.
     """
     target = Path(dataset_path)
     manifest = Path(manifest_path)
@@ -245,6 +319,7 @@ def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
         raise ValueError(f"Manifest file {manifest} is empty.")
 
     expected_digest: str | None = None
+    parsed_entries: list[tuple[str, str, str]] = []
 
     if len(non_empty_lines) == 1:
         bare_match = _BARE_SHA256_RE.fullmatch(non_empty_lines[0])
@@ -252,7 +327,8 @@ def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
             expected_digest = bare_match.group("digest").lower()
 
     if expected_digest is None:
-        matched_digests: list[str] = []
+        matched_indices: list[int] = []
+        seen_normalized_paths: set[str] = set()
         for line_no, line in enumerate(non_empty_lines, start=1):
             entry_match = _SHA256SUM_LINE_RE.fullmatch(line)
             if entry_match is None:
@@ -260,21 +336,35 @@ def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
                     f"Invalid SHA-256 manifest syntax in {manifest}:{line_no}: "
                     "expected '<64-hex>  <filename>' or a single bare '<64-hex>' digest."
                 )
-            basename = _extract_manifest_basename(entry_match.group("filename"))
+            raw_filename = entry_match.group("filename").strip()
+            normalized_path = raw_filename.replace("\\", "/")
+            rel_posix = PurePosixPath(normalized_path)
+            if rel_posix.is_absolute() or ".." in rel_posix.parts:
+                raise ValueError(f"Unsafe path in SHA-256 manifest {manifest}:{line_no}.")
+            basename = _extract_manifest_basename(raw_filename)
             if not basename:
                 raise ValueError(f"Invalid filename in SHA-256 manifest {manifest}:{line_no}.")
+            if normalized_path in seen_normalized_paths:
+                raise ValueError(f"Manifest {manifest} contains duplicate entry {raw_filename!r}.")
+            seen_normalized_paths.add(normalized_path)
+            digest_hex = entry_match.group("digest").lower()
+            idx = len(parsed_entries)
+            parsed_entries.append((digest_hex, raw_filename, basename))
             if basename == target.name:
-                matched_digests.append(entry_match.group("digest").lower())
+                matched_indices.append(idx)
 
-        if not matched_digests:
+        if not matched_indices:
             raise ValueError(
                 f"Manifest {manifest} does not contain a matching entry for {target.name!r}."
             )
-        if len(matched_digests) > 1:
+        if len(matched_indices) > 1:
             raise ValueError(
                 f"Manifest {manifest} contains duplicate entries matching {target.name!r}."
             )
-        expected_digest = matched_digests[0]
+        matched_idx = matched_indices[0]
+        expected_digest = parsed_entries[matched_idx][0]
+    else:
+        matched_idx = -1
 
     actual_digest = compute_file_sha256(target)
     if not hmac.compare_digest(actual_digest, expected_digest):
@@ -282,6 +372,25 @@ def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
             f"SHA-256 mismatch for {target.name!r}: "
             f"expected {expected_digest}, got {actual_digest}."
         )
+
+    resolved_target = target.resolve()
+    for idx, (entry_digest, raw_filename, _basename) in enumerate(parsed_entries):
+        if idx == matched_idx:
+            continue
+        sibling_path = _resolve_sibling_manifest_target(
+            raw_filename,
+            dataset_dir=target.parent,
+            manifest_dir=manifest.parent,
+        )
+        if sibling_path is None or sibling_path == resolved_target:
+            continue
+        sibling_actual = compute_file_sha256(sibling_path)
+        if not hmac.compare_digest(sibling_actual, entry_digest):
+            raise ValueError(
+                f"SHA-256 mismatch for {raw_filename!r}: "
+                f"expected {entry_digest}, got {sibling_actual}."
+            )
+
     return actual_digest
 
 
@@ -450,11 +559,19 @@ def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
         raise ValueError(
             "Locked live test runs need --replay-dir pointing at a new, empty directory."
         )
-    llm_dir = Path(replay_dir) / "llm"
+    base = Path(replay_dir)
+    llm_dir = base / "llm"
     if llm_dir.is_dir() and any(llm_dir.glob("*.json")):
         raise ValueError(
             f"Locked live test runs need an empty replay dir; {llm_dir} already has replies."
         )
+    if base.is_dir():
+        for nested_llm in sorted(base.glob("rep_*/**/llm")):
+            if nested_llm.is_dir() and any(nested_llm.glob("*.json")):
+                raise ValueError(
+                    f"Locked live test runs need an empty replay dir; "
+                    f"{nested_llm} already has replies."
+                )
 
 
 def _require_locked_live_replay_policy(*, record_replay: bool, replay_dir: Path | None) -> None:
@@ -522,6 +639,28 @@ def _write_utf8_output(path: Path, content: str) -> None:
         handle.write(content)
 
 
+def _build_in_process_variant_runner(
+    variant: VariantName,
+    mcp_pool: MCPToolPool,
+    llm_client: LLMClient,
+) -> VariantRunnerProtocol:
+    if variant in ("M", "M_v2"):
+        return OrchestratorEngine(mcp_pool=mcp_pool, variant="M", llm_client=llm_client)
+    if variant in ("K", "K_v2"):
+        return OrchestratorEngine(mcp_pool=mcp_pool, variant="K", llm_client=llm_client)
+    if variant in ("S", "S_v2"):
+        return SingleAgentRunner(mcp_pool=mcp_pool, llm_client=llm_client)
+    raise ValueError(f"Unsupported in-process variant {variant!r}.")
+
+
+def _merge_secrets(existing: tuple[str, ...], extra: Sequence[str]) -> tuple[str, ...]:
+    merged = list(existing)
+    for item in extra:
+        if item and item not in merged:
+            merged.append(item)
+    return tuple(merged)
+
+
 async def run_evaluation(
     config: EvalRunnerConfig | None = None,
     *,
@@ -532,8 +671,10 @@ async def run_evaluation(
     fallback_fn: FallbackFn | None = None,
     runner_factory: VariantRunnerFactory | None = None,
     environ: Mapping[str, str] | None = None,
+    v1_checkout_dir: Path | None = None,
+    v1_verify_commit: bool = True,
 ) -> EvalRunBundle:
-    """Execute interleaved M/S/K benchmark evaluation with SHA-256 & anti-leakage locks."""
+    """Execute interleaved v1 (M/S/K) or v2 (M_v2/S_v2/K_v2/M_v1) benchmark evaluation."""
     effective_config = config if config is not None else EvalRunnerConfig()
     dataset_path = effective_config.dataset_path
     receipts_dir = effective_config.receipts_dir
@@ -557,13 +698,15 @@ async def run_evaluation(
     if not cases:
         raise ValueError(f"Evaluation dataset {dataset_path} contains no cases.")
 
-    # 3. Post-load guard for any dataset containing split == "test".
-    has_test_split = any(case.split == "test" for case in cases)
+    # 3. Post-load guard for any dataset containing split in {"test", "test_v2"}.
+    locked_splits = sorted({case.split for case in cases if case.split in _LOCKED_TEST_SPLITS})
+    has_test_split = bool(locked_splits)
     is_locked_test_run = path_is_locked or has_test_split
     if is_locked_test_run:
         if manifest_path is None or not confirm_locked:
+            split_desc = ", ".join(f"split={s!r}" for s in locked_splits) or "split='test'"
             raise PermissionError(
-                f"Dataset {dataset_path} contains split='test' cases; "
+                f"Dataset {dataset_path} contains {split_desc} cases; "
                 "both --manifest and --confirm-locked-test-run are mandatory."
             )
         if verified_sha256 is None:
@@ -575,94 +718,240 @@ async def run_evaluation(
             "fallback_fn is forbidden on locked test runs (single-provider lock per plan §5)."
         )
 
-    # 5. Build ONE shared MCPToolPool and ONE shared telemetry-wrapped LLMClient across variants.
-    effective_pool = mcp_pool if mcp_pool is not None else _build_shared_mcp_pool(effective_config)
-    owns_llm_client = llm_client is None
-    if llm_client is not None:
-        if is_locked_test_run:
-            _validate_injected_llm_client_for_locked_test(llm_client, mode=effective_config.mode)
-        base_llm_client = llm_client
-    else:
-        if is_locked_test_run and effective_config.mode == "live":
-            _require_locked_live_replay_policy(
-                record_replay=effective_config.record_replay,
-                replay_dir=(
-                    replay_store.base_dir
-                    if replay_store is not None
-                    else effective_config.replay_dir
-                ),
-            )
-        effective_replay_store = (
-            replay_store
-            if replay_store is not None
-            else ReplayStore(base_dir=effective_config.replay_dir)
-        )
-        base_llm_client = build_locked_llm_client(
-            mode=effective_config.mode,
-            is_locked_test_run=is_locked_test_run,
-            replay_store=effective_replay_store,
-            pacer=pacer,
-            model=effective_config.model,
-            prompt_version=effective_config.prompt_version,
-            data_version=effective_config.data_version,
-            record_replay=effective_config.record_replay,
-            fallback_fn=fallback_fn,
-            environ=environ,
-        )
-
-    counting_client = _CountingLLMClient(base_llm_client)
-    active_secrets = _extract_client_secrets(base_llm_client, environ=environ)
-
     variants = list(effective_config.variants)
+    is_v2_variants = _is_v2_variants(variants)
+    use_isolated_per_variant_replay = effective_config.n_runs > 1 or is_v2_variants
+
+    # 5. Build shared MCPToolPool and execute interleaved runs.
+    effective_pool = mcp_pool if mcp_pool is not None else _build_shared_mcp_pool(effective_config)
     records_by_variant: dict[VariantName, list[CaseExecutionRecord]] = {v: [] for v in variants}
     execution_order: list[tuple[str, VariantName]] = []
+    active_secrets: tuple[str, ...] = _extract_client_secrets(llm_client, environ=environ)
+    llm_client_label = ""
 
-    async with AsyncExitStack() as exit_stack:
-        if owns_llm_client and isinstance(base_llm_client, OpenAICompatLLMClient):
-            await exit_stack.enter_async_context(base_llm_client)
-
-        for case_idx, case in enumerate(cases):
-            offset = case_idx % len(variants)
-            rotated = variants[offset:] + variants[:offset]
-
-            for variant in rotated:
-                execution_order.append((case.case_id, variant))
-                run_id = f"eval_{variant.lower()}_{case.case_id}"
-                trace_id = f"trace_{variant.lower()}_{case.case_id}"
-
-                if runner_factory is not None:
-                    runner = runner_factory(variant, effective_pool, counting_client)
-                elif variant in ("M", "K"):
-                    runner = OrchestratorEngine(
-                        mcp_pool=effective_pool,
-                        variant=variant,
-                        llm_client=counting_client,
-                    )
-                else:
-                    runner = SingleAgentRunner(
-                        mcp_pool=effective_pool,
-                        llm_client=counting_client,
-                    )
-
-                with counting_client.capture() as telemetry:
-                    result = await runner.run(
-                        case.query,
-                        attached_receipt_ids=case.attached_receipt_ids,
-                        run_id=run_id,
-                        trace_id=trace_id,
-                    )
-
-                grade = grade_case(case, result.response, result.trace, result.evidence)
-                safe_trace = _scrub_trace_steps(result.trace, secrets=active_secrets)
-                records_by_variant[variant].append(
-                    CaseExecutionRecord(
-                        case=case,
-                        grade=grade,
-                        trace=safe_trace,
-                        cache_hits=telemetry.cache_hits,
-                        estimated_cost_usd=telemetry.cost_usd,
-                    )
+    if not use_isolated_per_variant_replay:
+        # Preserve exact v1 single-replicate shared-client behavior.
+        owns_llm_client = llm_client is None
+        if llm_client is not None:
+            if is_locked_test_run:
+                _validate_injected_llm_client_for_locked_test(
+                    llm_client, mode=effective_config.mode
                 )
+            base_llm_client = llm_client
+        else:
+            if is_locked_test_run and effective_config.mode == "live":
+                _require_locked_live_replay_policy(
+                    record_replay=effective_config.record_replay,
+                    replay_dir=(
+                        replay_store.base_dir
+                        if replay_store is not None
+                        else effective_config.replay_dir
+                    ),
+                )
+            effective_replay_store = (
+                replay_store
+                if replay_store is not None
+                else ReplayStore(base_dir=effective_config.replay_dir)
+            )
+            base_llm_client = build_locked_llm_client(
+                mode=effective_config.mode,
+                is_locked_test_run=is_locked_test_run,
+                replay_store=effective_replay_store,
+                pacer=pacer,
+                model=effective_config.model,
+                prompt_version=effective_config.prompt_version,
+                data_version=effective_config.data_version,
+                record_replay=effective_config.record_replay,
+                fallback_fn=fallback_fn,
+                environ=environ,
+            )
+
+        counting_client = _CountingLLMClient(base_llm_client)
+        active_secrets = _merge_secrets(
+            active_secrets, _extract_client_secrets(base_llm_client, environ=environ)
+        )
+        llm_client_label = scrub_secrets(repr(base_llm_client), secrets=active_secrets)
+
+        async with AsyncExitStack() as exit_stack:
+            if owns_llm_client and isinstance(base_llm_client, OpenAICompatLLMClient):
+                await exit_stack.enter_async_context(base_llm_client)
+
+            for case_idx, case in enumerate(cases):
+                offset = case_idx % len(variants)
+                rotated = variants[offset:] + variants[:offset]
+
+                for variant in rotated:
+                    execution_order.append((case.case_id, variant))
+                    run_id = f"eval_{variant.lower()}_{case.case_id}"
+                    trace_id = f"trace_{variant.lower()}_{case.case_id}"
+
+                    if runner_factory is not None:
+                        runner = runner_factory(variant, effective_pool, counting_client)
+                    else:
+                        runner = _build_in_process_variant_runner(
+                            variant, effective_pool, counting_client
+                        )
+
+                    with counting_client.capture() as telemetry:
+                        result = await runner.run(
+                            case.query,
+                            attached_receipt_ids=case.attached_receipt_ids,
+                            run_id=run_id,
+                            trace_id=trace_id,
+                        )
+
+                    grade = grade_case(case, result.response, result.trace, result.evidence)
+                    safe_trace = _scrub_trace_steps(result.trace, secrets=active_secrets)
+                    records_by_variant[variant].append(
+                        CaseExecutionRecord(
+                            case=case,
+                            grade=grade,
+                            trace=safe_trace,
+                            run_index=0,
+                            cache_hits=telemetry.cache_hits,
+                            estimated_cost_usd=telemetry.cost_usd,
+                        )
+                    )
+    else:
+        # v2 or multi-replicate (R > 1) path: isolate LLM replay dirs per (replicate, variant).
+        injected_counting: _CountingLLMClient | None = None
+        if llm_client is not None:
+            if is_locked_test_run:
+                _validate_injected_llm_client_for_locked_test(
+                    llm_client, mode=effective_config.mode
+                )
+            injected_counting = _CountingLLMClient(llm_client)
+            llm_client_label = scrub_secrets(repr(llm_client), secrets=active_secrets)
+
+        configured_replay_root = (
+            replay_store.base_dir if replay_store is not None else effective_config.replay_dir
+        )
+        if llm_client is None and is_locked_test_run and effective_config.mode == "live":
+            _require_isolated_replay_dir(configured_replay_root)
+
+        shared_pacer = pacer if pacer is not None else TokenBucketPacer()
+
+        async with AsyncExitStack() as outer_stack:
+            if configured_replay_root is not None:
+                isolated_replay_root = Path(configured_replay_root)
+            else:
+                temp_dir = outer_stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="evidence_route_eval_rep_")
+                )
+                isolated_replay_root = Path(temp_dir)
+
+            for rep_num in range(1, effective_config.n_runs + 1):
+                run_index = rep_num - 1
+                async with AsyncExitStack() as rep_stack:
+                    rep_clients: dict[VariantName, _CountingLLMClient] = {}
+                    rep_v1_bridge: V1FreezeBridgeRunner | None = None
+
+                    for variant in variants:
+                        variant_replay_dir = isolated_replay_root / f"rep_{rep_num}" / variant
+                        if variant == "M_v1" and runner_factory is None:
+                            bridge = V1FreezeBridgeRunner(
+                                v1_checkout_dir=v1_checkout_dir,
+                                repo_root=_REPO_ROOT,
+                                worktree_dir=(
+                                    effective_config.v1_worktree_dir
+                                    if effective_config.v1_worktree_dir is not None
+                                    else DEFAULT_V1_WORKTREE_DIR
+                                ),
+                                receipts_dir=effective_config.receipts_dir,
+                                legal_chunks_path=_REPO_ROOT
+                                / "data"
+                                / "replay"
+                                / "legal_chunks.json",
+                                bi_demo_dir=_REPO_ROOT / "configs" / "bi_demo",
+                                mode=effective_config.mode,
+                                is_locked_test_run=is_locked_test_run,
+                                replay_dir=variant_replay_dir,
+                                record_replay=effective_config.record_replay,
+                                model=effective_config.model,
+                                prompt_version="v1",
+                                data_version=effective_config.data_version,
+                                verify_commit=v1_verify_commit,
+                                environ=environ,
+                            )
+                            rep_v1_bridge = await rep_stack.enter_async_context(bridge)
+                        elif injected_counting is not None:
+                            rep_clients[variant] = injected_counting
+                        else:
+                            variant_store = ReplayStore(base_dir=variant_replay_dir)
+                            variant_base = build_locked_llm_client(
+                                mode=effective_config.mode,
+                                is_locked_test_run=is_locked_test_run,
+                                replay_store=variant_store,
+                                pacer=shared_pacer,
+                                model=effective_config.model,
+                                prompt_version=effective_config.prompt_version,
+                                data_version=effective_config.data_version,
+                                record_replay=effective_config.record_replay,
+                                fallback_fn=fallback_fn,
+                                environ=environ,
+                            )
+                            if isinstance(variant_base, OpenAICompatLLMClient):
+                                await rep_stack.enter_async_context(variant_base)
+                            active_secrets = _merge_secrets(
+                                active_secrets,
+                                _extract_client_secrets(variant_base, environ=environ),
+                            )
+                            if not llm_client_label:
+                                llm_client_label = scrub_secrets(
+                                    repr(variant_base), secrets=active_secrets
+                                )
+                            rep_clients[variant] = _CountingLLMClient(variant_base)
+
+                    for case_idx, case in enumerate(cases):
+                        offset = (rep_num - 1 + case_idx) % len(variants)
+                        rotated = variants[offset:] + variants[:offset]
+
+                        for variant in rotated:
+                            execution_order.append((case.case_id, variant))
+                            rep_suffix = f"_rep{rep_num}" if effective_config.n_runs > 1 else ""
+                            run_id = f"eval_{variant.lower()}_{case.case_id}{rep_suffix}"
+                            trace_id = f"trace_{variant.lower()}_{case.case_id}{rep_suffix}"
+
+                            if variant == "M_v1" and runner_factory is None:
+                                assert rep_v1_bridge is not None
+                                result = await rep_v1_bridge.run(
+                                    case.query,
+                                    attached_receipt_ids=case.attached_receipt_ids,
+                                    run_id=run_id,
+                                    trace_id=trace_id,
+                                )
+                                run_cache_hits = rep_v1_bridge.last_cache_hits
+                                run_cost_usd = rep_v1_bridge.last_cost_usd
+                            else:
+                                variant_client = rep_clients[variant]
+                                if runner_factory is not None:
+                                    runner = runner_factory(variant, effective_pool, variant_client)
+                                else:
+                                    runner = _build_in_process_variant_runner(
+                                        variant, effective_pool, variant_client
+                                    )
+                                with variant_client.capture() as telemetry:
+                                    result = await runner.run(
+                                        case.query,
+                                        attached_receipt_ids=case.attached_receipt_ids,
+                                        run_id=run_id,
+                                        trace_id=trace_id,
+                                    )
+                                run_cache_hits = telemetry.cache_hits
+                                run_cost_usd = telemetry.cost_usd
+
+                            grade = grade_case(case, result.response, result.trace, result.evidence)
+                            safe_trace = _scrub_trace_steps(result.trace, secrets=active_secrets)
+                            records_by_variant[variant].append(
+                                CaseExecutionRecord(
+                                    case=case,
+                                    grade=grade,
+                                    trace=safe_trace,
+                                    run_index=run_index,
+                                    cache_hits=run_cache_hits,
+                                    estimated_cost_usd=run_cost_usd,
+                                )
+                            )
 
     resolved_split = _resolve_dataset_split(cases)
     metrics = compute_benchmark_metrics(
@@ -692,7 +981,7 @@ async def run_evaluation(
         metrics=metrics,
         markdown_report=markdown_report,
         json_report=json_report,
-        llm_client=scrub_secrets(repr(base_llm_client), secrets=active_secrets),
+        llm_client=llm_client_label,
     )
 
 
@@ -706,6 +995,8 @@ def run_evaluation_sync(
     fallback_fn: FallbackFn | None = None,
     runner_factory: VariantRunnerFactory | None = None,
     environ: Mapping[str, str] | None = None,
+    v1_checkout_dir: Path | None = None,
+    v1_verify_commit: bool = True,
 ) -> EvalRunBundle:
     """Synchronous entrypoint running ``run_evaluation`` inside ``anyio.run``."""
     return anyio.run(
@@ -719,6 +1010,8 @@ def run_evaluation_sync(
             fallback_fn=fallback_fn,
             runner_factory=runner_factory,
             environ=environ,
+            v1_checkout_dir=v1_checkout_dir,
+            v1_verify_commit=v1_verify_commit,
         )
     )
 
@@ -740,6 +1033,16 @@ def _bootstrap_arg_type(raw: str) -> int:
     return value
 
 
+def _runs_arg_type(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid integer value: {raw!r}.") from exc
+    if value < 1 or value > 10:
+        raise argparse.ArgumentTypeError("--runs must be between 1 and 10.")
+    return value
+
+
 def parse_args(
     argv: Sequence[str] | None = None,
     *,
@@ -750,8 +1053,9 @@ def parse_args(
     parser = argparse.ArgumentParser(
         prog="python -m eval.runner",
         description=(
-            "Run EvidenceRoute benchmark evaluation across interleaved M/S/K variants "
-            "with SHA-256 manifest verification and anti-leakage guards."
+            "Run EvidenceRoute benchmark evaluation across interleaved v1 (M/S/K) or "
+            "v2 (M_v2/S_v2/K_v2/M_v1) variants with SHA-256 manifest verification and "
+            "anti-leakage guards."
         ),
     )
     parser.add_argument(
@@ -780,7 +1084,16 @@ def parse_args(
         "--variants",
         type=_variants_arg_type,
         default=list(DEFAULT_VARIANTS),
-        help="Comma-separated variants subset containing both M and S (default: M,S,K).",
+        help=(
+            "Comma-separated variants subset: v1 (M,S,K requiring M,S; default: M,S,K) "
+            "or v2 (M_v2,S_v2,K_v2,M_v1 requiring M_v2 and M_v1 or S_v2)."
+        ),
+    )
+    parser.add_argument(
+        "--runs",
+        type=_runs_arg_type,
+        default=1,
+        help="Number of independent replicates per variant (1-10, default: 1).",
     )
     parser.add_argument(
         "--manifest",
@@ -810,16 +1123,25 @@ def parse_args(
         type=Path,
         default=None,
         help=(
-            "Replay store directory (default: data/replay). Locked live runs require a new, "
-            "empty directory."
+            "Replay store directory (default: data/replay for v1; isolated per rep/variant "
+            "for v2 or --runs > 1). Locked live runs require a new, empty directory."
         ),
     )
     parser.add_argument(
         "--record-replay",
         action="store_true",
         help=(
-            "Record live replies into --replay-dir. Within one run, identical requests "
-            "(for example M and K decomposer calls) then share one recorded reply."
+            "Record live replies into --replay-dir. Multi-replicate and v2 runs isolate "
+            "replays under <replay_dir>/rep_{r}/{variant}/."
+        ),
+    )
+    parser.add_argument(
+        "--v1-worktree-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Path for the detached v1-freeze git worktree used by M_v1 "
+            f"(default: {DEFAULT_V1_WORKTREE_DIR.as_posix()})."
         ),
     )
     parser.add_argument(
@@ -846,6 +1168,7 @@ def parse_args(
         receipts_dir=ns.receipts_dir,
         mode=ns.mode,
         variants=ns.variants,
+        n_runs=ns.runs,
         manifest_path=ns.manifest,
         confirm_locked_test_run=bool(ns.confirm_locked_test_run),
         bootstrap_resamples=ns.bootstrap_resamples,
@@ -854,6 +1177,7 @@ def parse_args(
         output_md=ns.output_md,
         replay_dir=ns.replay_dir,
         record_replay=bool(ns.record_replay),
+        v1_worktree_dir=ns.v1_worktree_dir,
     )
 
 
@@ -869,18 +1193,21 @@ def _configure_utf8_stdio() -> None:
 
 def _format_cli_summary(bundle: EvalRunBundle) -> str:
     metrics = bundle.metrics
-    primary = metrics.primary_m_vs_s
+    is_v2_summary = bool(metrics.confirmatory_comparisons) or metrics.n_runs > 1
+    runs_fragment = f" runs={metrics.n_runs}" if is_v2_summary else ""
     lines: list[str] = [
         (
             f"EvidenceRoute Eval: dataset={bundle.dataset_name} split={bundle.split} "
-            f"mode={metrics.mode} cases={metrics.n_cases} clusters={metrics.n_clusters}"
+            f"mode={metrics.mode} cases={metrics.n_cases}{runs_fragment} "
+            f"clusters={metrics.n_clusters}"
         ),
         f"Manifest SHA-256: {bundle.manifest_sha256 or 'none (unsealed dev run)'}",
         f"LLM client: {bundle.llm_client or 'injected/unknown'}",
     ]
     for variant, summary in metrics.systems.items():
+        denom = summary.n_cases * summary.n_runs
         lines.append(
-            f"  {variant}: task_success={summary.task_success_count}/{summary.n_cases} "
+            f"  {variant}: task_success={summary.task_success_count}/{denom} "
             f"({summary.task_success_rate_pct:.2f}%), "
             f"routing={summary.routing_exact_match_rate_pct:.2f}%, "
             f"grounded={summary.grounded_claim_rate_pct:.2f}%, "
@@ -889,12 +1216,27 @@ def _format_cli_summary(bundle: EvalRunBundle) -> str:
             f"cache_hits={summary.cache_hits_total}, "
             f"cost=${summary.estimated_cost_usd_total:.4f}"
         )
-    lines.append(
-        f"Primary M vs S: diff={primary.diff_pct_points:+.2f} pp "
-        f"(95% CI [{primary.ci_95_low_pct:+.2f}, {primary.ci_95_high_pct:+.2f}] pp, "
-        f"wins M={primary.a_wins}/S={primary.b_wins}, "
-        f"McNemar exact p={primary.mcnemar.p_value:.6g})"
-    )
+
+    if metrics.confirmatory_comparisons:
+        for comp in metrics.confirmatory_comparisons:
+            lines.append(
+                f"Confirmatory {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}): "
+                f"diff={comp.diff_pct_points:+.2f} pp "
+                f"(95% CI [{comp.ci_95_low_pct:+.2f}, {comp.ci_95_high_pct:+.2f}] pp, "
+                f"perm p={comp.permutation.p_value:.6g}, "
+                f"Holm m={comp.holm_family_size} adj p={comp.holm_adjusted_p:.6g}, "
+                f"reject={comp.holm_reject_null})"
+            )
+    else:
+        primary = metrics.primary_m_vs_s
+        lines.append(
+            f"Primary {primary.system_a} vs {primary.system_b}: "
+            f"diff={primary.diff_pct_points:+.2f} pp "
+            f"(95% CI [{primary.ci_95_low_pct:+.2f}, {primary.ci_95_high_pct:+.2f}] pp, "
+            f"wins {primary.system_a}={primary.a_wins}/{primary.system_b}={primary.b_wins}, "
+            f"McNemar exact p={primary.mcnemar.p_value:.6g})"
+        )
+
     if bundle.config.output_json is not None:
         lines.append(f"Wrote JSON report: {bundle.config.output_json}")
     if bundle.config.output_md is not None:
@@ -921,6 +1263,7 @@ __all__ = [
     "DEFAULT_DATASET_PATH",
     "DEFAULT_RECEIPTS_DIR",
     "DEFAULT_SEED",
+    "DEFAULT_V2_VARIANTS",
     "DEFAULT_VARIANTS",
     "EvalMode",
     "EvalRunBundle",

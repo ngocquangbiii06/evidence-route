@@ -1,0 +1,41 @@
+{
+  "receipt_id": "r0019",
+  "synthetic": true,
+  "scenario_note": "OCR-vs-JSON mismatch: subtotal (50M) and total (45M) swapped in JSON while both amounts appear on labeled Tạm tính and Tổng cộng OCR lines; vireceipt flat grounding sees both numbers (0 ungrounded), while line-label check catches swap.",
+  "expected_vireceipt_issues": [
+    "items_sum",
+    "total"
+  ],
+  "expected_field_mismatches": [
+    "subtotal",
+    "total"
+  ],
+  "ocr_text": "CÔNG TY TNHH MÁY TÍNH VÀ THIẾT BỊ BẮC HÀ\nĐịa chỉ: 78 Phố Giải Phóng, Hai Bà Trưng, Hà Nội\nĐT: 024 3000 0019\nMST: 0109000019\nHÓA ĐƠN BÁN HÀNG\nNgày: 16/01/2026  Giờ: 11:05\n1. Máy chiếu hội nghị độ sáng cao BH-4K\nSL: 2  Đơn giá: 25.000.000đ  Thành tiền: 50.000.000đ\nTạm tính: 50.000.000đ\nGiảm giá: 5.000.000đ\nVAT: 0đ\nTổng cộng: 45.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Máy tính và Thiết bị Bắc Hà",
+      "address": "78 Phố Giải Phóng, Hai Bà Trưng, Hà Nội",
+      "phone": "02430000019",
+      "tax_code": "0109000019"
+    },
+    "issued_at": {
+      "date": "2026-01-16",
+      "time": "11:05"
+    },
+    "items": [
+      {
+        "name": "Máy chiếu hội nghị độ sáng cao BH-4K",
+        "quantity": 2,
+        "unit_price": 25000000,
+        "amount": 50000000
+      }
+    ],
+    "subtotal": 45000000,
+    "discount": 5000000,
+    "vat": 0,
+    "total": 50000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

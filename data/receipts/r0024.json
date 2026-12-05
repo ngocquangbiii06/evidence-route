@@ -1,0 +1,36 @@
+{
+  "receipt_id": "r0024",
+  "synthetic": true,
+  "scenario_note": "OCR tampering: duplicate conflicting labeled Tổng cộng lines (80,000,000đ and 120,000,000đ) injected inside ocr_text; vireceipt sees 80M grounded (0 issues), while line-label conflict check must fail-closed to review on total.",
+  "expected_field_mismatches": [
+    "total"
+  ],
+  "ocr_text": "CÔNG TY TNHH CÔNG NGHỆ ĐÔNG DƯƠNG\nĐịa chỉ: 90 Đường Nguyễn Huệ, Quận 1, TP Hồ Chí Minh\nĐT: 028 3000 0024\nMST: 0309000024\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 14/02/2026  Giờ: 15:40\n1. Máy trạm đồ họa chuyên dụng DD-Pro\nSL: 2  Đơn giá: 40.000.000đ  Thành tiền: 80.000.000đ\nTạm tính: 80.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 80.000.000đ\nTổng cộng: 120.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Công nghệ Đông Dương",
+      "address": "90 Đường Nguyễn Huệ, Quận 1, TP Hồ Chí Minh",
+      "phone": "02830000024",
+      "tax_code": "0309000024"
+    },
+    "issued_at": {
+      "date": "2026-02-14",
+      "time": "15:40"
+    },
+    "items": [
+      {
+        "name": "Máy trạm đồ họa chuyên dụng DD-Pro",
+        "quantity": 2,
+        "unit_price": 40000000,
+        "amount": 80000000
+      }
+    ],
+    "subtotal": 80000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 80000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

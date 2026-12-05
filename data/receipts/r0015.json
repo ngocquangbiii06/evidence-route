@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0015",
+  "synthetic": true,
+  "scenario_note": "162,000,000 VND electricity (tiền điện) receipt with non-zero subtotal, discount, VAT, tax_code, and dd/mm/yyyy OCR date paid via e_wallet; tests V76 Điều 26 khoản 3 essential-service cap and multi-field extraction.",
+  "ocr_text": "CÔNG TY ĐIỆN LỰC CẦU GIẤY\nĐịa chỉ: 85 Phố Trung Kính, Cầu Giấy, Hà Nội\nĐT: 024 3000 0015\nMST: 0109000015\nHÓA ĐƠN TIỀN ĐIỆN\nNgày: 15/01/2026  Giờ: 09:30\n1. Tiền điện sản xuất kinh doanh kỳ tháng 01 năm 2026\nSL: 1  Đơn giá: 140.000.000đ  Thành tiền: 140.000.000đ\n2. Phụ phí công suất phản kháng điện năng\nSL: 1  Đơn giá: 20.000.000đ  Thành tiền: 20.000.000đ\nTạm tính: 160.000.000đ\nGiảm giá: 10.000.000đ\nVAT: 12.000.000đ\nTổng cộng: 162.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty Điện lực Cầu Giấy",
+      "address": "85 Phố Trung Kính, Cầu Giấy, Hà Nội",
+      "phone": "02430000015",
+      "tax_code": "0109000015"
+    },
+    "issued_at": {
+      "date": "2026-01-15",
+      "time": "09:30"
+    },
+    "items": [
+      {
+        "name": "Tiền điện sản xuất kinh doanh kỳ tháng 01 năm 2026",
+        "quantity": 1,
+        "unit_price": 140000000,
+        "amount": 140000000
+      },
+      {
+        "name": "Phụ phí công suất phản kháng điện năng",
+        "quantity": 1,
+        "unit_price": 20000000,
+        "amount": 20000000
+      }
+    ],
+    "subtotal": 160000000,
+    "discount": 10000000,
+    "vat": 12000000,
+    "total": 162000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

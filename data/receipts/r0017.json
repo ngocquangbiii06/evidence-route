@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0017",
+  "synthetic": true,
+  "scenario_note": "241,500,000 VND hospital fee (viện phí) receipt with non-zero subtotal, discount, VAT, tax_code, and leading-zero dd/mm/yyyy OCR date paid via card; covers V76 Điều 26 khoản 3 hospital essential service and multi-field extraction.",
+  "ocr_text": "BỆNH VIỆN QUỐC TẾ MINH ĐỨC\nĐịa chỉ: 42 Đường Bạch Đằng, Hải Châu, Đà Nẵng\nĐT: 0236 300 0017\nMST: 0409000017\nBIÊN LAI THU VIỆN PHÍ\nNgày: 07/02/2026  Giờ: 14:20\n1. Viện phí phẫu thuật nội soi tổng quát\nSL: 1  Đơn giá: 200.000.000đ  Thành tiền: 200.000.000đ\n2. Viện phí giường điều trị và chăm sóc sau mổ\nSL: 5  Đơn giá: 10.000.000đ  Thành tiền: 50.000.000đ\nTạm tính: 250.000.000đ\nGiảm giá: 20.000.000đ\nVAT: 11.500.000đ\nTổng cộng: 241.500.000đ\nHình thức thanh toán: Thẻ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Bệnh viện Quốc tế Minh Đức",
+      "address": "42 Đường Bạch Đằng, Hải Châu, Đà Nẵng",
+      "phone": "02363000017",
+      "tax_code": "0409000017"
+    },
+    "issued_at": {
+      "date": "2026-02-07",
+      "time": "14:20"
+    },
+    "items": [
+      {
+        "name": "Viện phí phẫu thuật nội soi tổng quát",
+        "quantity": 1,
+        "unit_price": 200000000,
+        "amount": 200000000
+      },
+      {
+        "name": "Viện phí giường điều trị và chăm sóc sau mổ",
+        "quantity": 5,
+        "unit_price": 10000000,
+        "amount": 50000000
+      }
+    ],
+    "subtotal": 250000000,
+    "discount": 20000000,
+    "vat": 11500000,
+    "total": 241500000,
+    "currency": "VND",
+    "payment_method": "card"
+  }
+}

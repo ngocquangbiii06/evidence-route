@@ -52,6 +52,17 @@ class HolmAdjustment(_StatsModel):
     reject_null: bool
 
 
+class ClusterPermutationResult(_StatsModel):
+    """Two-sided paired cluster sign-flip permutation test result."""
+
+    n_clusters: int = Field(ge=1)
+    n_discordant_clusters: int = Field(ge=0)
+    observed_mean_diff_pct: float
+    p_value: float = Field(ge=0.0, le=1.0)
+    exact: bool
+    n_permutations: int = Field(ge=1)
+
+
 def _clean_zero(value: float) -> float:
     return 0.0 if value == 0.0 else value
 
@@ -324,12 +335,135 @@ def holm_bonferroni(
     return results
 
 
+def _coerce_finite_float_strict(value: float, context: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{context}: expected numeric outcome, got {type(value).__name__}.")
+    converted = float(value)
+    if not math.isfinite(converted):
+        raise ValueError(f"{context}: outcome must be finite, got {value!r}.")
+    return converted
+
+
+def paired_cluster_permutation_test(
+    cluster_a: Mapping[str, float],
+    cluster_b: Mapping[str, float],
+    *,
+    max_exact_clusters: int = 18,
+    n_permutations: int = 10_000,
+    seed: int = 20261205,
+) -> ClusterPermutationResult:
+    """Two-sided paired sign-flip permutation test on coupled ``scenario_id`` cluster scores.
+
+    Computes the exact ``2**C`` sign-flip distribution when the number of discordant
+    clusters ``C <= max_exact_clusters`` (returning ``p_value = 1.0`` if ``C == 0``),
+    or a deterministic Monte Carlo sign-flip test ``(extreme + 1) / (n_permutations + 1)``
+    when ``C > max_exact_clusters``.
+    """
+    if (
+        isinstance(max_exact_clusters, bool)
+        or not isinstance(max_exact_clusters, int)
+        or max_exact_clusters < 0
+    ):
+        raise ValueError(
+            f"max_exact_clusters must be a non-negative integer, got {max_exact_clusters!r}."
+        )
+    if (
+        isinstance(n_permutations, bool)
+        or not isinstance(n_permutations, int)
+        or n_permutations < 1
+    ):
+        raise ValueError(f"n_permutations must be an integer >= 1, got {n_permutations!r}.")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}.")
+
+    if not cluster_a:
+        raise ValueError("cluster_a must contain at least one cluster.")
+
+    keys_a = set(cluster_a.keys())
+    keys_b = set(cluster_b.keys())
+    if keys_a != keys_b:
+        missing_in_b = sorted(keys_a - keys_b)
+        missing_in_a = sorted(keys_b - keys_a)
+        raise ValueError(
+            "cluster_a and cluster_b must have identical cluster keys "
+            f"(missing_in_b={missing_in_b[:5]}, missing_in_a={missing_in_a[:5]})."
+        )
+
+    cluster_ids = sorted(keys_a)
+    diffs: list[float] = []
+    for cid in cluster_ids:
+        val_a = _coerce_finite_float_strict(cluster_a[cid], f"cluster_a[{cid!r}]")
+        val_b = _coerce_finite_float_strict(cluster_b[cid], f"cluster_b[{cid!r}]")
+        diffs.append(val_a - val_b)
+
+    n_clusters = len(cluster_ids)
+    observed_mean_diff_pct = _clean_zero((math.fsum(diffs) / n_clusters) * 100.0)
+    nonzero_diffs = [d for d in diffs if abs(d) > 1e-15]
+    n_discordant = len(nonzero_diffs)
+
+    if n_discordant == 0:
+        return ClusterPermutationResult(
+            n_clusters=n_clusters,
+            n_discordant_clusters=0,
+            observed_mean_diff_pct=0.0,
+            p_value=1.0,
+            exact=True,
+            n_permutations=1,
+        )
+
+    abs_obs = abs(math.fsum(nonzero_diffs))
+    sum_abs = math.fsum(abs(d) for d in nonzero_diffs)
+    threshold = abs_obs - 1e-12 * sum_abs
+
+    if n_discordant <= max_exact_clusters:
+        # Fix the first discordant sign to +1 by two-sided symmetry (|s| == |-s|).
+        sums: list[float] = [nonzero_diffs[0]]
+        for d in nonzero_diffs[1:]:
+            sums = [s + d for s in sums] + [s - d for s in sums]
+        extreme_half = sum(1 for s in sums if abs(s) >= threshold)
+        p_value = min(1.0, extreme_half / (1 << (n_discordant - 1)))
+        return ClusterPermutationResult(
+            n_clusters=n_clusters,
+            n_discordant_clusters=n_discordant,
+            observed_mean_diff_pct=observed_mean_diff_pct,
+            p_value=p_value,
+            exact=True,
+            n_permutations=1 << n_discordant,
+        )
+
+    rng = random.Random(seed)
+    extreme = 0
+    for _ in range(n_permutations):
+        bits = rng.getrandbits(n_discordant)
+        perm_sum = 0.0
+        for d in nonzero_diffs:
+            if bits & 1:
+                perm_sum += d
+            else:
+                perm_sum -= d
+            bits >>= 1
+        if abs(perm_sum) >= threshold:
+            extreme += 1
+
+    p_value = min(1.0, (extreme + 1) / (n_permutations + 1))
+    return ClusterPermutationResult(
+        n_clusters=n_clusters,
+        n_discordant_clusters=n_discordant,
+        observed_mean_diff_pct=observed_mean_diff_pct,
+        p_value=p_value,
+        exact=False,
+        n_permutations=n_permutations,
+    )
+
+
 __all__ = [
     "BootstrapCI",
+    "ClusterPermutationResult",
     "HolmAdjustment",
     "McNemarResult",
     "cluster_bootstrap_diff_ci",
     "cluster_bootstrap_mean_ci",
     "holm_bonferroni",
     "mcnemar_exact_test",
+    "paired_cluster_permutation_test",
 ]

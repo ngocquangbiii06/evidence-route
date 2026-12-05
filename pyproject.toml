@@ -50,6 +50,8 @@ addopts = "-q"
 
 [tool.pyright]
 include = ["src", "eval", "scripts"]
+venvPath = "."
+venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
 reportMissingTypeStubs = "none"

@@ -14,7 +14,14 @@ from typing import Any, Literal
 
 from bi_analyst.contracts import AnalysisRequest, Period
 from bi_analyst.mcp_server import load_engine
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 from vireceipt.verify import verify_receipt
 
 DatasetSplit = Literal["dev", "test", "dev_tune", "dev_check", "test_v2"]
@@ -103,6 +110,17 @@ class RequiredFact(BaseModel):
     unit: str | None = Field(default=None, max_length=64)
     source_agent: FactSourceAgent
     article_ref: str | None = Field(default=None, max_length=128)
+
+    @field_validator("expected_value", mode="wrap")
+    @classmethod
+    def _preserve_leading_zero_str(
+        cls,
+        raw: Any,
+        handler: ValidatorFunctionWrapHandler,
+    ) -> bool | int | Decimal | str:
+        if isinstance(raw, str) and re.fullmatch(r"0\d+", raw.strip()):
+            return raw
+        return handler(raw)
 
 
 class EvalCase(BaseModel):

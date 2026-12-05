@@ -938,3 +938,583 @@ def test_locked_live_run_rejects_wrapped_replay_only_client(tmp_path: Path) -> N
     wrapped = _CountingLLMClient(ReplayLLMClient(replay_store=ReplayStore(tmp_path / "r")))
     with pytest.raises(ValueError, match="live"):
         _validate_injected_llm_client_for_locked_test(wrapped, mode="live")
+
+
+def test_parse_variants_v2_subsets_and_mixed_rejection() -> None:
+    assert parse_variants("M_v2,S_v2,K_v2,M_v1") == ["M_v2", "S_v2", "K_v2", "M_v1"]
+    assert parse_variants("M_v1,M_v2") == ["M_v1", "M_v2"]
+    assert parse_variants("S_v2,M_v2") == ["S_v2", "M_v2"]
+    assert parse_variants(["M_v2", "K_v2", "S_v2"]) == ["M_v2", "K_v2", "S_v2"]
+
+    with pytest.raises(ValueError, match="mix"):
+        parse_variants("M_v2,S")
+    with pytest.raises(ValueError, match="mix"):
+        parse_variants("M,M_v1")
+    with pytest.raises(ValueError, match="M_v2"):
+        parse_variants("S_v2,M_v1")
+    with pytest.raises(ValueError, match="comparator|M_v1|S_v2"):
+        parse_variants("M_v2,K_v2")
+    with pytest.raises(ValueError, match="Duplicate"):
+        parse_variants("M_v2,S_v2,M_v2")
+
+    cfg = parse_args(["--variants", "M_v2,S_v2,M_v1", "--runs", "3"], environ={})
+    assert cfg.variants == ["M_v2", "S_v2", "M_v1"]
+    assert cfg.n_runs == 3
+
+    with pytest.raises(SystemExit):
+        parse_args(["--runs", "0"], environ={})
+    with pytest.raises(SystemExit):
+        parse_args(["--runs", "11"], environ={})
+
+
+@pytest.mark.anyio
+async def test_test_v2_guards_and_multi_file_package_manifest(tmp_path: Path) -> None:
+    # 1. Pre-load path guard catches test_v2.jsonl before reading any JSONL bytes.
+    locked_v2 = tmp_path / "test_v2.jsonl"
+    locked_v2.write_text("{corrupt v2 json that must not be parsed\n", encoding="utf-8")
+    assert is_locked_test_path(locked_v2) is True
+
+    with pytest.raises(PermissionError, match="--manifest"):
+        await run_evaluation(EvalRunnerConfig(dataset_path=locked_v2, receipts_dir=RECEIPTS_DIR))
+
+    # 2. Post-load guard catches split == "test_v2" under a benign filename.
+    benign_v2 = _write_jsonl(
+        tmp_path / "renamed_eval.jsonl",
+        [_make_oos_case("test_v2_001", split="test_v2", scenario_id="v2_oos_scen_001")],
+    )
+    assert is_locked_test_path(benign_v2) is False
+    with pytest.raises(PermissionError, match="test_v2"):
+        await run_evaluation(EvalRunnerConfig(dataset_path=benign_v2, receipts_dir=RECEIPTS_DIR))
+
+    # 3. Multi-file package manifest verifies dataset + sibling rubric/fixture files.
+    pkg_dir = tmp_path / "pkg"
+    fixtures_dir = pkg_dir / "fixtures"
+    fixtures_dir.mkdir(parents=True, exist_ok=True)
+    ds_file = pkg_dir / "test_v2.jsonl"
+    ds_file.write_text('{"case": 1}\n', encoding="utf-8", newline="\n")
+    rubric_file = pkg_dir / "rubric.json"
+    rubric_file.write_text('{"version": 2}\n', encoding="utf-8", newline="\n")
+    fixture_file = fixtures_dir / "r0099.json"
+    fixture_file.write_text('{"receipt_id": "r0099"}\n', encoding="utf-8", newline="\n")
+
+    ds_sha = compute_file_sha256(ds_file)
+    rubric_sha = compute_file_sha256(rubric_file)
+    fixture_sha = compute_file_sha256(fixture_file)
+    manifest = tmp_path / "test_manifest_v2.sha256"
+    manifest.write_text(
+        f"{ds_sha}  pkg/test_v2.jsonl\n"
+        f"{rubric_sha}  pkg/rubric.json\n"
+        f"{fixture_sha}  pkg/fixtures/r0099.json\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    assert verify_manifest_sha256(ds_file, manifest) == ds_sha
+
+    # Tampering with a sibling file listed in the manifest must fail verification.
+    rubric_file.write_text('{"version": 999}\n', encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        verify_manifest_sha256(ds_file, manifest)
+
+
+def test_require_isolated_replay_dir_detects_nested_rep_llm_files(tmp_path: Path) -> None:
+    from eval.runner import _require_isolated_replay_dir
+
+    nested = tmp_path / "nested_warm"
+    nested_llm = nested / "rep_2" / "M_v2" / "llm"
+    nested_llm.mkdir(parents=True)
+    (nested_llm / ("c" * 64 + ".json")).write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="empty"):
+        _require_isolated_replay_dir(nested)
+
+    nested_flat = tmp_path / "nested_flat_warm"
+    (nested_flat / "rep_1" / "llm").mkdir(parents=True)
+    (nested_flat / "rep_1" / "llm" / ("d" * 64 + ".json")).write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        _require_isolated_replay_dir(nested_flat)
+
+    empty_root = tmp_path / "nested_empty"
+    (empty_root / "rep_1" / "M_v2" / "llm").mkdir(parents=True)
+    _require_isolated_replay_dir(empty_root)
+
+
+@pytest.mark.anyio
+async def test_v2_multi_replicate_isolated_replay_cache_and_run_index(tmp_path: Path) -> None:
+    from eval.runner import _format_cli_summary
+
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="v2_scen_001"),
+        _make_bi_case("dev_tune_002", split="dev_tune", scenario_id="v2_scen_002"),
+    ]
+    dataset_path = _write_jsonl(tmp_path / "mini_v2.jsonl", cases)
+    replay_root = tmp_path / "isolated_replays"
+
+    observed_replay_dirs: dict[tuple[int, str], Path] = {}
+    observed_run_ids: list[str] = []
+    fallback_calls = 0
+
+    def _recording_fallback(
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: Any,
+    ) -> LLMResponse:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return LLMResponse(
+            content=f"call_{fallback_calls}",
+            usage=LLMUsage(tokens_in=10, tokens_out=5, cost_usd=Decimal("0.0010")),
+            model="stub-model",
+            cache_hit=False,
+            latency_ms=2,
+        )
+
+    class _ReplayProbingRunner:
+        def __init__(self, variant: VariantName, client: LLMClient) -> None:
+            self.variant = variant
+            self.client = client
+
+        async def run(
+            self,
+            query: str,
+            *,
+            attached_receipt_ids: Sequence[str] = (),
+            run_id: str | None = None,
+            trace_id: str | None = None,
+        ) -> EngineRunResult:
+            assert run_id is not None and trace_id is not None
+            observed_run_ids.append(run_id)
+            assert isinstance(self.client, _CountingLLMClient)
+            inner = self.client.inner
+            assert isinstance(inner, ReplayLLMClient)
+            rep_num = int(run_id.rsplit("_rep", 1)[1])
+            observed_replay_dirs[(rep_num, self.variant)] = inner.replay_store.base_dir
+
+            # Send an IDENTICAL prompt across all variants and replicates so any shared
+            # ReplayStore would immediately register cache_hit=True.
+            await self.client.complete([LLMMessage(role="user", content=f"probe:{query}")])
+
+            ev = EvidenceItem(
+                evidence_id="EV_RAG_l91_d23_k1",
+                run_id=run_id,
+                agent="legal",
+                tool="legal_lookup",
+                source_ref="L91 Điều 23 khoản 1",
+                source_version="v2",
+                value=Decimal(72),
+                unit="hours",
+                quote="chậm nhất 72 giờ",
+            )
+            resp = FinalResponse(
+                status="answered",
+                reason_code="verified_facts",
+                claims=[
+                    Claim(
+                        claim_id="c1",
+                        kind="fact",
+                        text=(
+                            "Theo L91 Điều 23 khoản 1, thời hạn thông báo vi phạm "
+                            "chậm nhất là 72 giờ."
+                        ),
+                        evidence_ids=[ev.evidence_id],
+                    )
+                ],
+                clarification_question=None,
+                trace_id=trace_id,
+            )
+            trace = [
+                TraceStep(
+                    trace_id=trace_id,
+                    step=1,
+                    agent="legal",
+                    tool="legal_lookup",
+                    started_ms=0,
+                    latency_ms=3,
+                    tokens_in=10,
+                    tokens_out=5,
+                    status="ok",
+                    evidence_ids=[ev.evidence_id],
+                )
+            ]
+            return EngineRunResult(
+                run_id=run_id,
+                trace_id=trace_id,
+                response=resp,
+                trace=trace,
+                evidence=[ev],
+                plan=None,
+                states_visited=["route", "decompose", "delegate", "verify", "respond"],
+            )
+
+    def _factory(
+        variant: VariantName,
+        pool: MCPToolPool,
+        client: LLMClient,
+    ) -> _ReplayProbingRunner:
+        return _ReplayProbingRunner(variant, client)
+
+    cfg = EvalRunnerConfig(
+        dataset_path=dataset_path,
+        receipts_dir=RECEIPTS_DIR,
+        mode="offline",
+        variants=["M_v2", "S_v2", "M_v1"],
+        n_runs=3,
+        replay_dir=replay_root,
+        record_replay=True,
+        bootstrap_resamples=200,
+        seed=42,
+    )
+    bundle = await run_evaluation(
+        cfg,
+        fallback_fn=_recording_fallback,
+        runner_factory=_factory,
+    )
+
+    assert bundle.metrics.n_runs == 3
+    assert bundle.metrics.n_cases == 2
+    assert len(bundle.execution_order) == 3 * 2 * 3
+    assert {c.hypothesis_id for c in bundle.metrics.confirmatory_comparisons} == {"H1", "H2"}
+
+    # Check interleaving rotates by (rep - 1 + case_idx) % len(variants).
+    assert bundle.execution_order[:6] == [
+        ("dev_tune_001", "M_v2"),
+        ("dev_tune_001", "S_v2"),
+        ("dev_tune_001", "M_v1"),
+        ("dev_tune_002", "S_v2"),
+        ("dev_tune_002", "M_v1"),
+        ("dev_tune_002", "M_v2"),
+    ]
+    assert bundle.execution_order[6:9] == [
+        ("dev_tune_001", "S_v2"),
+        ("dev_tune_001", "M_v1"),
+        ("dev_tune_001", "M_v2"),
+    ]
+
+    # Every (rep, variant) has its own <replay_root>/rep_{r}/{variant} directory and 0 cache hits.
+    assert len(observed_replay_dirs) == 9
+    for rep_num in (1, 2, 3):
+        for variant in ("M_v2", "S_v2", "M_v1"):
+            assert observed_replay_dirs[(rep_num, variant)] == (
+                replay_root / f"rep_{rep_num}" / variant
+            )
+            assert any((replay_root / f"rep_{rep_num}" / variant / "llm").glob("*.json"))
+
+    assert fallback_calls == 18
+    for variant in ("M_v2", "S_v2", "M_v1"):
+        recs = bundle.records_by_variant[variant]
+        assert len(recs) == 6
+        assert sorted(r.run_index for r in recs) == [0, 0, 1, 1, 2, 2]
+        assert all(r.cache_hits == 0 for r in recs)
+        assert bundle.metrics.systems[variant].cache_hits_total == 0
+
+    assert all("_rep1" in rid or "_rep2" in rid or "_rep3" in rid for rid in observed_run_ids)
+
+    summary_text = _format_cli_summary(bundle)
+    assert "H1" in summary_text
+    assert "H2" in summary_text
+    assert "runs=3" in summary_text
+
+
+@pytest.mark.anyio
+async def test_v1_freeze_bridge_commit_guard_and_persistent_subprocess_roundtrip(
+    tmp_path: Path,
+) -> None:
+    from eval.v1_bridge import (
+        V1_FREEZE_COMMIT_PREFIX,
+        V1_FREEZE_TAG,
+        V1FreezeBridgeRunner,
+        verify_v1_freeze_checkout,
+    )
+
+    assert V1_FREEZE_TAG == "v1-freeze"
+    assert V1_FREEZE_COMMIT_PREFIX == "d93b628"
+
+    # Current feat/v2 checkout is NOT v1-freeze (d93b628) and must be rejected when verified.
+    with pytest.raises(ValueError, match="d93b628|v1-freeze"):
+        verify_v1_freeze_checkout(REPO_ROOT)
+
+    with pytest.raises(ValueError, match="d93b628|v1-freeze"):
+        V1FreezeBridgeRunner(
+            v1_checkout_dir=REPO_ROOT,
+            verify_commit=True,
+        )
+
+    # Real persistent subprocess roundtrip (verify_commit=False on current repo, offline mode).
+    isolated_replay = tmp_path / "rep_1" / "M_v1"
+    async with V1FreezeBridgeRunner(
+        v1_checkout_dir=REPO_ROOT,
+        receipts_dir=RECEIPTS_DIR,
+        legal_chunks_path=REPO_ROOT / "data" / "replay" / "legal_chunks.json",
+        bi_demo_dir=REPO_ROOT / "configs" / "bi_demo",
+        mode="offline",
+        replay_dir=isolated_replay,
+        record_replay=False,
+        verify_commit=False,
+    ) as bridge:
+        pid_before = bridge.worker_pid
+        assert pid_before is not None
+
+        res_legal = await bridge.run(
+            (
+                "Theo Luật Bảo vệ dữ liệu cá nhân, thời hạn chậm nhất để thông báo vi phạm "
+                "quy định về bảo vệ dữ liệu cá nhân kể từ khi phát hiện là bao lâu?"
+            ),
+            attached_receipt_ids=(),
+            run_id="eval_m_v1_bridge_001",
+            trace_id="trace_m_v1_bridge_001",
+        )
+        assert res_legal.run_id == "eval_m_v1_bridge_001"
+        assert res_legal.trace_id == "trace_m_v1_bridge_001"
+        assert res_legal.response.status == "answered"
+        assert any(ev.evidence_id.startswith("EV_RAG_") for ev in res_legal.evidence)
+        assert bridge.last_cache_hits == 0
+        assert bridge.last_cost_usd == 0.0
+
+        # Second request reuses the EXACT same persistent worker subprocess PID.
+        res_rec = await bridge.run(
+            (
+                "Trích xuất tổng tiền, ngày phát hành, tên đơn vị bán và hình thức thanh toán "
+                "của hóa đơn đính kèm r0013."
+            ),
+            attached_receipt_ids=("r0013",),
+            run_id="eval_m_v1_bridge_002",
+            trace_id="trace_m_v1_bridge_002",
+        )
+        assert bridge.worker_pid == pid_before
+        assert res_rec.response.status == "answered"
+        assert any(ev.evidence_id.startswith("EV_REC_") for ev in res_rec.evidence)
+        assert any(ev.value == Decimal("30000000") for ev in res_rec.evidence)
+
+        # Out-of-scope query abstains cleanly through the persistent worker.
+        res_oos = await bridge.run(
+            "Lãi suất tiền gửi tiết kiệm kỳ hạn 12 tháng hiện nay là bao nhiêu phần trăm?",
+            attached_receipt_ids=(),
+            run_id="eval_m_v1_bridge_003",
+            trace_id="trace_m_v1_bridge_003",
+        )
+        assert bridge.worker_pid == pid_before
+        assert res_oos.response.status == "abstained"
+
+    assert bridge.worker_pid is None
+
+
+def test_seal_test_manifest_cli_seal_check_bom_crlf_and_no_content_leak(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import scripts.seal_test_manifest as seal_cli
+
+    pkg = tmp_path / "sealed_pkg"
+    pkg.mkdir(parents=True)
+    secret_query_token = "SECRET_UNIQUE_QUERY_STRING_DO_NOT_PRINT_987654"
+    ds_path = pkg / "test_v2.jsonl"
+    ds_path.write_bytes(
+        (f'{{"query": "{secret_query_token}"}}\n{{"query": "second line"}}\n').encode()
+    )
+    rubric_path = pkg / "rubric.json"
+    rubric_path.write_bytes(b'{"rubric": "do_not_print_rubric_value"}\n')
+    manifest_path = tmp_path / "test_manifest_v2.sha256"
+
+    # 1. Seal clean UTF-8 (no BOM) + LF files.
+    rc = seal_cli.main(
+        [
+            "--seal",
+            "--manifest",
+            str(manifest_path),
+            str(ds_path),
+            str(rubric_path),
+        ]
+    )
+    assert rc == 0
+    out_seal = capsys.readouterr()
+    assert secret_query_token not in out_seal.out
+    assert secret_query_token not in out_seal.err
+    assert "do_not_print_rubric_value" not in out_seal.out
+    assert compute_file_sha256(ds_path) in out_seal.out
+    assert manifest_path.is_file()
+
+    manifest_bytes = manifest_path.read_bytes()
+    assert not manifest_bytes.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" not in manifest_bytes
+
+    # 2. Check passes and leaks zero file content.
+    rc_check = seal_cli.main(["--check", "--manifest", str(manifest_path)])
+    assert rc_check == 0
+    out_check = capsys.readouterr()
+    assert secret_query_token not in out_check.out
+    assert secret_query_token not in out_check.err
+    assert "do_not_print_rubric_value" not in out_check.out
+
+    # 3. Reject UTF-8 BOM and CRLF unless --normalize-lf is explicitly passed.
+    bom_crlf_file = pkg / "bad_encoding.jsonl"
+    bom_crlf_file.write_bytes(b'\xef\xbb\xbf{"query": "SECRET_BOM_CONTENT"}\r\n')
+    bad_manifest = tmp_path / "bad_manifest.sha256"
+
+    rc_reject = seal_cli.main(["--seal", "--manifest", str(bad_manifest), str(bom_crlf_file)])
+    assert rc_reject == 1
+    out_reject = capsys.readouterr()
+    assert "SECRET_BOM_CONTENT" not in out_reject.out
+    assert "SECRET_BOM_CONTENT" not in out_reject.err
+    assert "BOM" in out_reject.err or "CRLF" in out_reject.err
+
+    # 4. --normalize-lf strips BOM and normalizes CRLF -> LF before sealing.
+    rc_norm = seal_cli.main(
+        [
+            "--seal",
+            "--normalize-lf",
+            "--manifest",
+            str(bad_manifest),
+            str(bom_crlf_file),
+        ]
+    )
+    assert rc_norm == 0
+    out_norm = capsys.readouterr()
+    assert "SECRET_BOM_CONTENT" not in out_norm.out
+    norm_bytes = bom_crlf_file.read_bytes()
+    assert not norm_bytes.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" not in norm_bytes
+    assert seal_cli.main(["--check", "--manifest", str(bad_manifest)]) == 0
+    capsys.readouterr()
+
+    # 5. Tampering with a sealed file causes --check to fail.
+    rubric_path.write_bytes(b'{"rubric": "tampered"}\n')
+    assert seal_cli.main(["--check", "--manifest", str(manifest_path)]) == 1
+    out_tamper = capsys.readouterr()
+    assert "tampered" not in out_tamper.out
+    assert "tampered" not in out_tamper.err
+
+
+@pytest.mark.anyio
+async def test_v2_runner_with_real_v1_bridge_and_ephemeral_replay_isolation(
+    tmp_path: Path,
+) -> None:
+    replay_before = sorted(p.relative_to(REPLAY_DIR).as_posix() for p in REPLAY_DIR.rglob("*"))
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="e2e_v2_leg_001"),
+        _make_receipt_case(
+            "dev_tune_002", split="dev_tune", scenario_id="e2e_v2_rec_002", receipt_id="r0013"
+        ),
+    ]
+    dataset_path = _write_jsonl(tmp_path / "e2e_v2.jsonl", cases)
+
+    bundle = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=dataset_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "M_v1"],
+            n_runs=2,
+            replay_dir=None,
+            record_replay=False,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        v1_checkout_dir=REPO_ROOT,
+        v1_verify_commit=False,
+    )
+
+    assert bundle.metrics.n_runs == 2
+    assert bundle.metrics.n_cases == 2
+    assert [c.hypothesis_id for c in bundle.metrics.confirmatory_comparisons] == ["H1"]
+    for variant in ("M_v2", "M_v1"):
+        recs = bundle.records_by_variant[variant]
+        assert len(recs) == 4
+        assert sorted(r.run_index for r in recs) == [0, 0, 1, 1]
+        assert bundle.metrics.systems[variant].task_success_count == 4
+        assert bundle.metrics.systems[variant].cache_hits_total == 0
+
+    replay_after = sorted(p.relative_to(REPLAY_DIR).as_posix() for p in REPLAY_DIR.rglob("*"))
+    assert replay_after == replay_before
+
+
+@pytest.mark.anyio
+async def test_v1_freeze_bridge_custom_worker_module_and_worktree_guards(tmp_path: Path) -> None:
+    import os
+
+    from eval.v1_bridge import V1FreezeBridgeRunner, ensure_v1_freeze_worktree
+
+    # Guard: existing non-empty non-git dir or wrong-commit checkout is rejected cleanly.
+    non_git = tmp_path / "not_a_repo"
+    non_git.mkdir()
+    (non_git / "dummy.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a git"):
+        ensure_v1_freeze_worktree(REPO_ROOT, worktree_dir=non_git)
+
+    with pytest.raises(ValueError, match="d93b628|v1-freeze"):
+        ensure_v1_freeze_worktree(REPO_ROOT, worktree_dir=REPO_ROOT)
+
+    # Custom NDJSON mock worker module verifying telemetry + Decimal JSON deserialization.
+    worker_dir = tmp_path / "custom_workers"
+    worker_dir.mkdir()
+    (worker_dir / "mock_v1_worker.py").write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for raw in sys.stdin:",
+                "    raw = raw.strip()",
+                "    if not raw:",
+                "        continue",
+                "    req = json.loads(raw)",
+                "    run_id = req['run_id']",
+                "    trace_id = req['trace_id']",
+                "    ev = {",
+                "        'evidence_id': 'EV_RAG_mock_0001',",
+                "        'run_id': run_id,",
+                "        'agent': 'legal',",
+                "        'tool': 'legal_lookup',",
+                "        'source_ref': 'L91 Điều 23 khoản 1',",
+                "        'source_version': 'v1',",
+                "        'value': '72',",
+                "        'unit': 'hours',",
+                "        'quote': 'chậm nhất 72 giờ',",
+                "    }",
+                "    out = {",
+                "        'ok': True,",
+                "        'run_id': run_id,",
+                "        'trace_id': trace_id,",
+                "        'response': {",
+                "            'status': 'answered',",
+                "            'reason_code': 'verified_facts',",
+                "            'claims': [{",
+                "                'claim_id': 'c1',",
+                "                'kind': 'fact',",
+                "                'text': 'Thời hạn là 72 giờ.',",
+                "                'evidence_ids': ['EV_RAG_mock_0001'],",
+                "            }],",
+                "            'clarification_question': None,",
+                "            'trace_id': trace_id,",
+                "        },",
+                "        'trace': [],",
+                "        'evidence': [ev],",
+                "        'plan': None,",
+                "        'states_visited': ['route', 'verify', 'respond'],",
+                "        'cache_hits': 2,",
+                "        'cost_usd': 0.0042,",
+                "    }",
+                "    sys.stdout.write(json.dumps(out, ensure_ascii=False) + '\\n')",
+                "    sys.stdout.flush()",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{worker_dir}{os.pathsep}{existing_pp}" if existing_pp else str(worker_dir)
+
+    async with V1FreezeBridgeRunner(
+        v1_checkout_dir=REPO_ROOT,
+        verify_commit=False,
+        worker_module="mock_v1_worker",
+        environ=env,
+    ) as bridge:
+        result = await bridge.run(
+            "test query",
+            run_id="eval_m_v1_mock_001",
+            trace_id="trace_m_v1_mock_001",
+        )
+        assert result.run_id == "eval_m_v1_mock_001"
+        assert result.evidence[0].value == Decimal("72")
+        assert bridge.last_cache_hits == 2
+        assert bridge.last_cost_usd == pytest.approx(0.0042)

@@ -1,0 +1,36 @@
+{
+  "receipt_id": "r0020",
+  "synthetic": true,
+  "scenario_note": "OCR-vs-JSON mismatch: seller.tax_code swapped with seller.phone in JSON against labeled MST line; vireceipt flat contact set sees both digit strings (0 issues), while line-label comparison catches MST mismatch.",
+  "expected_field_mismatches": [
+    "seller.tax_code"
+  ],
+  "ocr_text": "CÔNG TY TNHH PHÂN PHỐI THIẾT BỊ ĐỨC MINH\nĐịa chỉ: 52 Phố Tây Sơn, Đống Đa, Hà Nội\nĐT: 024 3000 0020\nMST: 0109000020\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 21/01/2026  Giờ: 15:25\n1. Màn hình tương tác thông minh DM-75\nSL: 1  Đơn giá: 35.000.000đ  Thành tiền: 35.000.000đ\nTạm tính: 35.000.000đ\nGiảm giá: 0đ\nVAT: 2.800.000đ\nTổng cộng: 37.800.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Phân phối Thiết bị Đức Minh",
+      "address": "52 Phố Tây Sơn, Đống Đa, Hà Nội",
+      "phone": "0109000020",
+      "tax_code": "02430000020"
+    },
+    "issued_at": {
+      "date": "2026-01-21",
+      "time": "15:25"
+    },
+    "items": [
+      {
+        "name": "Màn hình tương tác thông minh DM-75",
+        "quantity": 1,
+        "unit_price": 35000000,
+        "amount": 35000000
+      }
+    ],
+    "subtotal": 35000000,
+    "discount": 0,
+    "vat": 2800000,
+    "total": 37800000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}

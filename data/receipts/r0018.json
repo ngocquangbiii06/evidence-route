@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0018",
+  "synthetic": true,
+  "scenario_note": "39,600,000 VND commercial office hardware receipt with non-zero subtotal, discount, VAT, tax_code, and dd/mm/yyyy OCR date paid in cash; covers commercial goods and cash payment method.",
+  "ocr_text": "CÔNG TY TNHH THƯƠNG MẠI THIẾT BỊ VIỆT HƯNG\nĐịa chỉ: 36 Phố Kim Mã, Ba Đình, Hà Nội\nĐT: 024 3000 0018\nMST: 0109000018\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 19/02/2026  Giờ: 16:10\n1. Máy in laser màu đa chức năng VH-520\nSL: 2  Đơn giá: 12.000.000đ  Thành tiền: 24.000.000đ\n2. Bộ lưu trữ mạng NAS doanh nghiệp\nSL: 1  Đơn giá: 16.000.000đ  Thành tiền: 16.000.000đ\nTạm tính: 40.000.000đ\nGiảm giá: 4.000.000đ\nVAT: 3.600.000đ\nTổng cộng: 39.600.000đ\nHình thức thanh toán: Tiền mặt\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Thương mại Thiết bị Việt Hưng",
+      "address": "36 Phố Kim Mã, Ba Đình, Hà Nội",
+      "phone": "02430000018",
+      "tax_code": "0109000018"
+    },
+    "issued_at": {
+      "date": "2026-02-19",
+      "time": "16:10"
+    },
+    "items": [
+      {
+        "name": "Máy in laser màu đa chức năng VH-520",
+        "quantity": 2,
+        "unit_price": 12000000,
+        "amount": 24000000
+      },
+      {
+        "name": "Bộ lưu trữ mạng NAS doanh nghiệp",
+        "quantity": 1,
+        "unit_price": 16000000,
+        "amount": 16000000
+      }
+    ],
+    "subtotal": 40000000,
+    "discount": 4000000,
+    "vat": 3600000,
+    "total": 39600000,
+    "currency": "VND",
+    "payment_method": "cash"
+  }
+}
