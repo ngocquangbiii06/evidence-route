@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0002",
+  "synthetic": true,
+  "scenario_note": "120,000,000 VND commercial electronics receipt paid via e_wallet; tests V76 Điều 26 khoản 1 100M monthly cap and Jan 2026 EWallet BI revenue ratio (4%).",
+  "ocr_text": "CÔNG TY CỔ PHẦN ĐIỆN MÁY HÒA BÌNH\nĐịa chỉ: 45 Đường Nguyễn Trãi, Thanh Xuân, Hà Nội\nĐT: 024 3000 0002\nMST: 0109000002\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-18  Giờ: 14:30\n1. Màn hình hội nghị 85 inch\nSL: 2  Đơn giá: 55.000.000đ  Thành tiền: 110.000.000đ\n2. Hệ thống âm thanh phòng họp\nSL: 1  Đơn giá: 10.000.000đ  Thành tiền: 10.000.000đ\nTạm tính: 120.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 120.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty Cổ phần Điện máy Hòa Bình",
+      "address": "45 Đường Nguyễn Trãi, Thanh Xuân, Hà Nội",
+      "phone": "02430000002",
+      "tax_code": "0109000002"
+    },
+    "issued_at": {
+      "date": "2026-01-18",
+      "time": "14:30"
+    },
+    "items": [
+      {
+        "name": "Màn hình hội nghị 85 inch",
+        "quantity": 2,
+        "unit_price": 55000000,
+        "amount": 110000000
+      },
+      {
+        "name": "Hệ thống âm thanh phòng họp",
+        "quantity": 1,
+        "unit_price": 10000000,
+        "amount": 10000000
+      }
+    ],
+    "subtotal": 120000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 120000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

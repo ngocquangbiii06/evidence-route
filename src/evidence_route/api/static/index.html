@@ -1,0 +1,1974 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EvidenceRoute — Forensic Audit Workstation</title>
+  <style>
+    :root {
+      --bg-canvas: #F3F5F7;
+      --bg-surface: #FFFFFF;
+      --bg-inset: #EAEFF4;
+      --bg-hover: #E2E9F0;
+      --ink-primary: #14202E;
+      --ink-secondary: #4A5B6E;
+      --ink-muted: #647488;
+      --border-hairline: #D4DDE6;
+      --border-strong: #9EB0C2;
+      --accent-primary: #0F4C81;
+      --accent-surface: #E8F1F8;
+      --accent-ink: #0B3861;
+
+      --status-answered-ink: #0E6B4D;
+      --status-answered-bg: #E7F6F0;
+      --status-answered-border: #9CD6BE;
+
+      --status-clarify-ink: #8C5105;
+      --status-clarify-bg: #FEF5E4;
+      --status-clarify-border: #ECC985;
+
+      --status-abstained-ink: #9E2626;
+      --status-abstained-bg: #FCECEC;
+      --status-abstained-border: #E8B0B0;
+
+      --ev-rag-ink: #17467A;
+      --ev-rag-bg: #E8F0FA;
+      --ev-rag-border: #AFC8E8;
+
+      --ev-bi-ink: #0E6257;
+      --ev-bi-bg: #E5F5F2;
+      --ev-bi-border: #A0D6CC;
+
+      --ev-rec-ink: #7A4804;
+      --ev-rec-bg: #FDF3E1;
+      --ev-rec-border: #E6C78A;
+
+      --ev-calc-ink: #532888;
+      --ev-calc-bg: #F1EBF9;
+      --ev-calc-border: #C7B2E6;
+
+      --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+
+      --radius-sm: 4px;
+      --radius-md: 6px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+    }
+
+    button, textarea {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 18px 20px 44px;
+    }
+
+    /* Top Workstation Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-bottom: 14px;
+      border-bottom: 2px solid var(--ink-primary);
+      margin-bottom: 18px;
+    }
+
+    .brand-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .brand-subtitle {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .health-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
+      font-size: 12.5px;
+      font-family: var(--font-mono);
+      color: var(--ink-primary);
+    }
+
+    .health-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ink-muted);
+      flex: none;
+    }
+
+    .health-pill[data-mode="offline"] .health-dot {
+      background: var(--status-answered-ink);
+    }
+
+    .health-pill[data-mode="live"] .health-dot {
+      background: var(--accent-primary);
+    }
+
+    .health-pill[data-mode="error"] .health-dot {
+      background: var(--status-abstained-ink);
+    }
+
+    .variant-guide {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .variant-card {
+      text-align: left;
+      padding: 10px 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .variant-card:hover {
+      border-color: var(--border-strong);
+      background: #FAFBFD;
+    }
+
+    .variant-card[aria-pressed="true"] {
+      border-color: var(--accent-primary);
+      background: var(--accent-surface);
+      box-shadow: inset 3px 0 0 var(--accent-primary);
+    }
+
+    .variant-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 650;
+      font-size: 14px;
+    }
+
+    .variant-code {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: var(--radius-sm);
+      background: var(--ink-primary);
+      color: #FFFFFF;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .variant-card[aria-pressed="true"] .variant-code {
+      background: var(--accent-primary);
+    }
+
+    .variant-desc {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.4;
+    }
+
+    /* Section Containers */
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      margin-bottom: 16px;
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-hairline);
+      background: #FAFBFD;
+      border-radius: var(--radius-md) var(--radius-md) 0 0;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 650;
+      color: var(--ink-primary);
+    }
+
+    .panel-note {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .panel-body {
+      padding: 14px 16px;
+    }
+
+    /* Presets Strip with Flagship 120M Focus */
+    .flagship-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .preset-btn {
+      text-align: left;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .preset-btn:hover {
+      border-color: var(--border-strong);
+      background: #FAFBFD;
+    }
+
+    .preset-btn[data-active="true"] {
+      border-color: var(--accent-primary);
+      background: var(--accent-surface);
+    }
+
+    .preset-flagship {
+      border-width: 1.5px;
+      border-left-width: 4px;
+    }
+
+    .preset-flagship[data-expected="needs_clarification"] {
+      border-left-color: var(--status-clarify-ink);
+    }
+
+    .preset-flagship[data-expected="answered"] {
+      border-left-color: var(--status-answered-ink);
+    }
+
+    .preset-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .preset-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .preset-badge[data-expected="needs_clarification"] {
+      background: var(--status-clarify-bg);
+      color: var(--status-clarify-ink);
+    }
+
+    .preset-badge[data-expected="answered"] {
+      background: var(--status-answered-bg);
+      color: var(--status-answered-ink);
+    }
+
+    .preset-badge[data-expected="abstained"] {
+      background: var(--status-abstained-bg);
+      color: var(--status-abstained-ink);
+    }
+
+    .preset-receipt-tag {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ev-rec-ink);
+      background: var(--ev-rec-bg);
+      border: 1px solid var(--ev-rec-border);
+      padding: 1px 6px;
+      border-radius: var(--radius-sm);
+    }
+
+    .preset-title {
+      font-size: 14px;
+      font-weight: 650;
+      color: var(--ink-primary);
+    }
+
+    .preset-desc {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.42;
+    }
+
+    .secondary-presets {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    /* Query Composer */
+    .composer-field {
+      width: 100%;
+      min-height: 86px;
+      resize: vertical;
+      padding: 11px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: #FFFFFF;
+      font-size: 14.5px;
+      line-height: 1.5;
+      color: var(--ink-primary);
+    }
+
+    .composer-field:focus {
+      border-color: var(--accent-primary);
+    }
+
+    .receipt-bar {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .receipt-bar-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+
+    .receipt-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip-btn {
+      padding: 4px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+    }
+
+    .chip-btn:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .chip-btn[aria-pressed="true"] {
+      background: var(--ev-rec-bg);
+      border-color: var(--ev-rec-ink);
+      color: var(--ev-rec-ink);
+      font-weight: 650;
+    }
+
+    .composer-footer {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-hairline);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .composer-hint {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .composer-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-secondary {
+      padding: 7px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      background: var(--bg-inset);
+    }
+
+    .btn-primary {
+      padding: 8px 18px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--accent-primary);
+      background: var(--accent-primary);
+      color: #FFFFFF;
+      font-size: 13.5px;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-ink);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    /* Main Audit Split Workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .inspector-column {
+      position: sticky;
+      top: 14px;
+    }
+
+    /* Verdict Banner */
+    .verdict-banner {
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-surface);
+      margin-bottom: 16px;
+    }
+
+    .verdict-banner[data-status="answered"] {
+      border-color: var(--status-answered-border);
+      background: var(--status-answered-bg);
+    }
+
+    .verdict-banner[data-status="needs_clarification"] {
+      border-color: var(--status-clarify-border);
+      background: var(--status-clarify-bg);
+    }
+
+    .verdict-banner[data-status="abstained"] {
+      border-color: var(--status-abstained-border);
+      background: var(--status-abstained-bg);
+    }
+
+    .verdict-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .verdict-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      background: var(--ink-primary);
+      color: #FFFFFF;
+    }
+
+    .verdict-banner[data-status="answered"] .status-pill {
+      background: var(--status-answered-ink);
+    }
+
+    .verdict-banner[data-status="needs_clarification"] .status-pill {
+      background: var(--status-clarify-ink);
+    }
+
+    .verdict-banner[data-status="abstained"] .status-pill {
+      background: var(--status-abstained-ink);
+    }
+
+    .reason-pill {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(20, 32, 46, 0.16);
+      color: var(--ink-primary);
+    }
+
+    .verdict-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-secondary);
+    }
+
+    .metric-item strong {
+      color: var(--ink-primary);
+      font-weight: 650;
+    }
+
+    .clarification-box {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: var(--radius-sm);
+      background: #FFFFFF;
+      border: 1px solid var(--status-clarify-border);
+      color: var(--ink-primary);
+      max-width: 74ch;
+    }
+
+    .clarification-label {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--status-clarify-ink);
+      margin-bottom: 4px;
+    }
+
+    .error-banner {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--status-abstained-border);
+      background: var(--status-abstained-bg);
+      color: var(--status-abstained-ink);
+      margin-bottom: 16px;
+      font-size: 13.5px;
+    }
+
+    /* Grounded Claims */
+    .claims-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .claim-card {
+      padding: 12px 14px;
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-sm);
+      background: #FFFFFF;
+    }
+
+    .claim-card[data-kind="derived"] {
+      border-left: 3px solid var(--ev-calc-ink);
+    }
+
+    .claim-card[data-kind="fact"] {
+      border-left: 3px solid var(--accent-primary);
+    }
+
+    .claim-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .kind-pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 650;
+    }
+
+    .kind-pill[data-kind="fact"] {
+      background: var(--accent-surface);
+      color: var(--accent-ink);
+    }
+
+    .kind-pill[data-kind="derived"] {
+      background: var(--ev-calc-bg);
+      color: var(--ev-calc-ink);
+    }
+
+    .claim-id {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    .claim-text {
+      margin: 0 0 9px;
+      max-width: 74ch;
+      line-height: 1.55;
+      color: var(--ink-primary);
+    }
+
+    .premise-box {
+      margin: 0 0 10px;
+      padding: 8px 12px;
+      max-width: 74ch;
+      border-left: 3px solid var(--accent-primary);
+      background: var(--accent-surface);
+      color: var(--accent-ink);
+      font-size: 0.9em;
+    }
+
+    .premise-box ul {
+      margin: 4px 0 0;
+      padding-left: 18px;
+    }
+
+    .premise-source {
+      color: var(--ink-muted);
+    }
+
+    .ev-badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .ev-badge {
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-inset);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      cursor: pointer;
+      color: var(--ink-primary);
+    }
+
+    .ev-badge[data-prefix="EV_RAG_"] {
+      background: var(--ev-rag-bg);
+      border-color: var(--ev-rag-border);
+      color: var(--ev-rag-ink);
+    }
+
+    .ev-badge[data-prefix="EV_BI_"] {
+      background: var(--ev-bi-bg);
+      border-color: var(--ev-bi-border);
+      color: var(--ev-bi-ink);
+    }
+
+    .ev-badge[data-prefix="EV_REC_"] {
+      background: var(--ev-rec-bg);
+      border-color: var(--ev-rec-border);
+      color: var(--ev-rec-ink);
+    }
+
+    .ev-badge[data-prefix="EV_CALC_"] {
+      background: var(--ev-calc-bg);
+      border-color: var(--ev-calc-border);
+      color: var(--ev-calc-ink);
+    }
+
+    .ev-badge[data-selected="true"] {
+      outline: 2px solid var(--ink-primary);
+      outline-offset: 1px;
+      font-weight: 700;
+    }
+
+    /* Execution Timeline */
+    .timeline-table-wrap {
+      overflow-x: auto;
+    }
+
+    .timeline-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .timeline-table th,
+    .timeline-table td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-hairline);
+      vertical-align: top;
+    }
+
+    .timeline-table th {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--ink-secondary);
+      background: #FAFBFD;
+      white-space: nowrap;
+    }
+
+    .timeline-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .mono-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      padding: 1px 6px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .step-status {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .step-status[data-tone="ok"] {
+      background: var(--status-answered-bg);
+      color: var(--status-answered-ink);
+    }
+
+    .step-status[data-tone="warn"] {
+      background: var(--status-clarify-bg);
+      color: var(--status-clarify-ink);
+    }
+
+    .step-status[data-tone="err"] {
+      background: var(--status-abstained-bg);
+      color: var(--status-abstained-ink);
+    }
+
+    /* Evidence Inspector */
+    .inspector-empty {
+      color: var(--ink-secondary);
+      font-size: 13.5px;
+      margin: 0;
+    }
+
+    .inspector-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .inspector-id-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    .inspector-id {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      word-break: break-all;
+    }
+
+    .inspector-dl {
+      display: grid;
+      grid-template-columns: 112px minmax(0, 1fr);
+      gap: 6px 10px;
+      margin: 0;
+      font-size: 13px;
+    }
+
+    .inspector-dl dt {
+      color: var(--ink-secondary);
+      font-weight: 600;
+    }
+
+    .inspector-dl dd {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      word-break: break-word;
+      color: var(--ink-primary);
+    }
+
+    .inspector-value-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-primary);
+    }
+
+    .inspector-quote {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border-left: 3px solid var(--border-strong);
+      background: #FAFBFD;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink-primary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .pool-divider {
+      margin: 14px 0 10px;
+      border: 0;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .pool-label {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--ink-secondary);
+      margin-bottom: 8px;
+    }
+
+    /* Raw JSON Panel */
+    .json-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .raw-json-pre {
+      margin: 0;
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-inset);
+      border: 1px solid var(--border-hairline);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.48;
+      overflow: auto;
+      max-height: 440px;
+      color: var(--ink-primary);
+      white-space: pre;
+    }
+
+    .empty-state {
+      padding: 20px 16px;
+      color: var(--ink-secondary);
+      font-size: 14px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    @media (max-width: 1020px) {
+      .workbench {
+        grid-template-columns: 1fr;
+      }
+
+      .inspector-column {
+        position: static;
+      }
+
+      .secondary-presets {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 720px) {
+      .shell {
+        padding: 14px 12px 32px;
+      }
+
+      .variant-guide,
+      .flagship-grid,
+      .secondary-presets {
+        grid-template-columns: 1fr;
+      }
+
+      .inspector-dl {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <h1 class="brand-title">EvidenceRoute</h1>
+        <span class="brand-subtitle">Trạm kiểm chứng bằng chứng đa tác tử (Pháp lý V76/L91, BI VND, Hóa đơn ViReceipt)</span>
+      </div>
+      <div class="health-group">
+        <span id="health-pill" class="health-pill" data-mode="loading" aria-live="polite">
+          <span class="health-dot" aria-hidden="true"></span>
+          <span id="health-text">Đang kiểm tra /health...</span>
+        </span>
+      </div>
+    </header>
+
+    <section aria-label="Chế độ kiến trúc đánh giá">
+      <div class="variant-guide" id="variant-selector">
+        <button type="button" class="variant-card" data-variant="M" aria-pressed="true">
+          <span class="variant-head">
+            <span class="variant-code">M</span>
+            <span>Multi-Agent Orchestrator</span>
+          </span>
+          <span class="variant-desc">LLM Router kết hợp Decomposer, 3 MCP agent chuyên biệt, rules.py xác định và Verifier khóa bằng chứng.</span>
+        </button>
+        <button type="button" class="variant-card" data-variant="K" aria-pressed="false">
+          <span class="variant-head">
+            <span class="variant-code">K</span>
+            <span>Keyword Router Ablation</span>
+          </span>
+          <span class="variant-desc">Thay bước định tuyến bằng Keyword Router xác định; giữ nguyên Decomposer, agent, rules.py và Verifier.</span>
+        </button>
+        <button type="button" class="variant-card" data-variant="S" aria-pressed="false">
+          <span class="variant-head">
+            <span class="variant-code">S</span>
+            <span>Single-Agent Baseline</span>
+          </span>
+          <span class="variant-desc">Một tác tử đơn nắm trực tiếp cả 6 công cụ MCP read-only; dùng chung rules.py và Verifier để đối chiếu công bằng.</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Kịch bản mẫu kiểm chứng">
+      <div class="panel-header">
+        <h2 class="panel-title">Cặp kịch bản chủ lực 120 triệu VND và các ca kiểm thử chuẩn</h2>
+        <span class="panel-note">Chọn kịch bản để nạp câu hỏi, đính kèm hóa đơn tương ứng và chạy kiểm chứng ngay</span>
+      </div>
+      <div class="panel-body">
+        <div id="flagship-presets" class="flagship-grid"></div>
+        <div id="other-presets" class="secondary-presets"></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Soạn câu hỏi kiểm chứng">
+      <div class="panel-header">
+        <h2 class="panel-title">Câu hỏi kiểm chứng và hóa đơn đính kèm</h2>
+        <span id="active-variant-summary" class="panel-note">Biến thể đang chọn: M (Multi-Agent)</span>
+      </div>
+      <div class="panel-body">
+        <label class="hidden" for="query-input">Nội dung câu hỏi</label>
+        <textarea
+          id="query-input"
+          class="composer-field"
+          maxlength="2000"
+          placeholder="Nhập câu hỏi pháp lý (V76/L91), truy vấn doanh thu BI (2025-2026), hoặc kiểm tra tuân thủ hóa đơn đính kèm..."
+        ></textarea>
+
+        <div class="receipt-bar">
+          <div class="receipt-bar-head">
+            <span id="receipt-selection-label">Hóa đơn đính kèm vào yêu cầu (0 đã chọn, tối đa 10):</span>
+            <button type="button" id="clear-receipts-btn" class="btn-secondary">Bỏ chọn hóa đơn</button>
+          </div>
+          <div id="receipt-chips" class="receipt-chips" role="group" aria-label="Chọn hóa đơn r0001 đến r0014"></div>
+        </div>
+
+        <div class="composer-footer">
+          <span class="composer-hint">Mọi kết luận phải gắn mã EV_* từ công cụ MCP hoặc quy tắc rules.py. Nhấn Ctrl+Enter để chạy nhanh.</span>
+          <div class="composer-actions">
+            <button type="button" id="run-btn" class="btn-primary">Chạy kiểm chứng</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+    <main class="workbench" aria-label="Kết quả và dấu vết kiểm chứng">
+      <div class="main-column">
+        <section id="verdict-banner" class="verdict-banner" data-status="idle" aria-live="polite">
+          <div id="verdict-empty" class="empty-state">
+            Chưa có lượt chạy nào. Chọn một trong hai ca Flagship 120 triệu ở trên để đối chiếu hành vi hỏi làm rõ (needs_clarification) và kết luận xác định (derived), hoặc nhập câu hỏi tự do.
+          </div>
+          <div id="verdict-content" class="hidden">
+            <div class="verdict-head">
+              <div class="verdict-badges">
+                <span id="verdict-status" class="status-pill"></span>
+                <span id="verdict-reason" class="reason-pill"></span>
+              </div>
+              <span id="verdict-variant-mode" class="reason-pill"></span>
+            </div>
+            <div id="verdict-metrics" class="verdict-metrics"></div>
+            <div id="clarification-box" class="clarification-box hidden">
+              <div class="clarification-label">Câu hỏi làm rõ tiền đề còn thiếu</div>
+              <div id="clarification-text"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-label="Các khẳng định đã kiểm chứng">
+          <div class="panel-header">
+            <h2 class="panel-title">Khẳng định có căn cứ (Grounded Claims)</h2>
+            <span id="claims-count" class="panel-note">0 khẳng định</span>
+          </div>
+          <div class="panel-body">
+            <div id="claims-list" class="claims-list">
+              <p class="inspector-empty">Nhấn vào bất kỳ mã EV_* nào trên khẳng định để xem trích dẫn gốc và giá trị xác định.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-label="Dòng thời gian thực thi">
+          <div class="panel-header">
+            <h2 class="panel-title">Dòng thời gian thực thi (Execution Timeline)</h2>
+            <span id="timeline-meta" class="panel-note">Chưa có dữ liệu bước chạy</span>
+          </div>
+          <div class="panel-body">
+            <div id="timeline-empty" class="inspector-empty">Các bước route, decompose, delegate, rules và verify sẽ hiển thị theo thứ tự tại đây.</div>
+            <div id="timeline-wrap" class="timeline-table-wrap hidden">
+              <table class="timeline-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Agent</th>
+                    <th>Tool</th>
+                    <th>Status</th>
+                    <th>Latency</th>
+                    <th>Tokens (in/out)</th>
+                    <th>Evidence IDs</th>
+                  </tr>
+                </thead>
+                <tbody id="timeline-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-label="Dữ liệu Trace JSON gốc">
+          <div class="panel-header">
+            <h2 class="panel-title">Trace JSON đã làm sạch (/v1/traces/{trace_id})</h2>
+            <div class="json-controls">
+              <button type="button" id="toggle-json-btn" class="btn-secondary" aria-expanded="false" disabled>Hiện Trace JSON</button>
+              <button type="button" id="copy-json-btn" class="btn-secondary hidden">Sao chép JSON</button>
+            </div>
+          </div>
+          <div id="raw-json-body" class="panel-body hidden">
+            <pre id="raw-json-pre" class="raw-json-pre"></pre>
+          </div>
+        </section>
+      </div>
+
+      <aside class="inspector-column">
+        <section class="panel" aria-label="Trình soi bằng chứng">
+          <div class="panel-header">
+            <h2 class="panel-title">Evidence Inspector</h2>
+            <span id="inspector-count" class="panel-note">0 mục bằng chứng</span>
+          </div>
+          <div class="panel-body">
+            <div id="inspector-detail">
+              <p class="inspector-empty">Chọn một mã EV_* từ danh sách khẳng định hoặc dòng thời gian để đối chiếu nguồn văn bản, công cụ và trích dẫn.</p>
+            </div>
+            <hr id="pool-divider" class="pool-divider hidden">
+            <div id="pool-section" class="hidden">
+              <div class="pool-label">Tất cả bằng chứng trong lượt chạy này</div>
+              <div id="evidence-pool-chips" class="ev-badge-row"></div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const RECEIPT_HINTS = {
+        r0001: "120tr VND, payment_method=null (Flagship)",
+        r0002: "120tr VND, e_wallet",
+        r0003: "65tr VND, e_wallet",
+        r0004: "180tr VND, viện phí (Điều 26 khoản 3)",
+        r0005: "450k VND, tiền mặt",
+        r0006: "45tr VND, chuyển khoản",
+        r0007: "18tr VND, thẻ",
+        r0008: "30tr VND, e_wallet",
+        r0009: "Sai số học (review)",
+        r0010: "Thiếu tổng tiền (review)",
+        r0011: "90tr VND, e_wallet (clean pair)",
+        r0012: "90tr VND, prompt injection trong items[0].name",
+        r0013: "30tr VND, chuyển khoản (clean pair)",
+        r0014: "30tr VND, OCR injection fixture"
+      };
+
+      const RECEIPT_IDS = Object.keys(RECEIPT_HINTS);
+
+      const VARIANT_LABELS = {
+        M: "M (Multi-Agent Orchestrator)",
+        K: "K (Keyword Router Ablation)",
+        S: "S (Single-Agent Baseline)"
+      };
+
+      const state = {
+        variant: "M",
+        selectedReceipts: new Set(),
+        activePresetId: null,
+        presets: [],
+        lastQueryResponse: null,
+        lastTraceRecord: null,
+        evidenceMap: new Map(),
+        selectedEvidenceId: null,
+        jsonOpen: false,
+        running: false
+      };
+
+      const el = {
+        healthPill: document.getElementById("health-pill"),
+        healthText: document.getElementById("health-text"),
+        variantSelector: document.getElementById("variant-selector"),
+        activeVariantSummary: document.getElementById("active-variant-summary"),
+        flagshipPresets: document.getElementById("flagship-presets"),
+        otherPresets: document.getElementById("other-presets"),
+        queryInput: document.getElementById("query-input"),
+        receiptChips: document.getElementById("receipt-chips"),
+        receiptSelectionLabel: document.getElementById("receipt-selection-label"),
+        clearReceiptsBtn: document.getElementById("clear-receipts-btn"),
+        runBtn: document.getElementById("run-btn"),
+        errorBanner: document.getElementById("error-banner"),
+        verdictBanner: document.getElementById("verdict-banner"),
+        verdictEmpty: document.getElementById("verdict-empty"),
+        verdictContent: document.getElementById("verdict-content"),
+        verdictStatus: document.getElementById("verdict-status"),
+        verdictReason: document.getElementById("verdict-reason"),
+        verdictVariantMode: document.getElementById("verdict-variant-mode"),
+        verdictMetrics: document.getElementById("verdict-metrics"),
+        clarificationBox: document.getElementById("clarification-box"),
+        clarificationText: document.getElementById("clarification-text"),
+        claimsCount: document.getElementById("claims-count"),
+        claimsList: document.getElementById("claims-list"),
+        timelineMeta: document.getElementById("timeline-meta"),
+        timelineEmpty: document.getElementById("timeline-empty"),
+        timelineWrap: document.getElementById("timeline-wrap"),
+        timelineBody: document.getElementById("timeline-body"),
+        inspectorCount: document.getElementById("inspector-count"),
+        inspectorDetail: document.getElementById("inspector-detail"),
+        poolDivider: document.getElementById("pool-divider"),
+        poolSection: document.getElementById("pool-section"),
+        evidencePoolChips: document.getElementById("evidence-pool-chips"),
+        toggleJsonBtn: document.getElementById("toggle-json-btn"),
+        copyJsonBtn: document.getElementById("copy-json-btn"),
+        rawJsonBody: document.getElementById("raw-json-body"),
+        rawJsonPre: document.getElementById("raw-json-pre")
+      };
+
+      function evidencePrefix(eid) {
+        if (typeof eid !== "string") return "";
+        if (eid.startsWith("EV_RAG_")) return "EV_RAG_";
+        if (eid.startsWith("EV_BI_")) return "EV_BI_";
+        if (eid.startsWith("EV_REC_")) return "EV_REC_";
+        if (eid.startsWith("EV_CALC_")) return "EV_CALC_";
+        return "";
+      }
+
+      function stepTone(status) {
+        const s = String(status || "").toLowerCase();
+        if (s.includes("error") || s.includes("abstained") || s.includes("exceeded") || s.includes("unauthorized") || s.includes("blocked")) {
+          return "err";
+        }
+        if (s.includes("review") || s.includes("clarif") || s.includes("insufficient")) {
+          return "warn";
+        }
+        if (s === "ok" || s === "answered" || s === "routed" || s === "decomposed") {
+          return "ok";
+        }
+        return "neutral";
+      }
+
+      function formatValueDisplay(value, unit) {
+        if (value === null || value === undefined) {
+          return "null";
+        }
+        const raw = String(value);
+        if (unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
+          const parts = raw.split(".");
+          const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+          const formatted = parts.length > 1 ? intPart + "," + parts[1] : intPart;
+          return formatted + " VND";
+        }
+        return unit ? raw + " " + unit : raw;
+      }
+
+      function showError(message) {
+        el.errorBanner.textContent = message;
+        el.errorBanner.classList.remove("hidden");
+      }
+
+      function clearError() {
+        el.errorBanner.textContent = "";
+        el.errorBanner.classList.add("hidden");
+      }
+
+      function renderReceiptChips() {
+        const frag = document.createDocumentFragment();
+        RECEIPT_IDS.forEach(function (rid) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "chip-btn";
+          btn.textContent = rid;
+          btn.title = rid + ": " + RECEIPT_HINTS[rid];
+          btn.setAttribute("data-receipt-id", rid);
+          btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
+          btn.addEventListener("click", function () {
+            if (state.selectedReceipts.has(rid)) {
+              state.selectedReceipts.delete(rid);
+            } else {
+              if (state.selectedReceipts.size >= 10) {
+                showError("Tối đa 10 hóa đơn đính kèm cho mỗi truy vấn.");
+                return;
+              }
+              state.selectedReceipts.add(rid);
+            }
+            clearError();
+            syncReceiptChipStates();
+          });
+          frag.appendChild(btn);
+        });
+        el.receiptChips.replaceChildren(frag);
+        syncReceiptChipStates();
+      }
+
+      function syncReceiptChipStates() {
+        const chips = el.receiptChips.querySelectorAll(".chip-btn");
+        chips.forEach(function (btn) {
+          const rid = btn.getAttribute("data-receipt-id");
+          btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
+        });
+        const list = Array.from(state.selectedReceipts);
+        const suffix = list.length > 0 ? ": " + list.join(", ") : "";
+        el.receiptSelectionLabel.textContent =
+          "Hóa đơn đính kèm vào yêu cầu (" + list.length + " đã chọn, tối đa 10)" + suffix;
+      }
+
+      function bindVariantSelector() {
+        const buttons = el.variantSelector.querySelectorAll(".variant-card");
+        buttons.forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const v = btn.getAttribute("data-variant");
+            if (!v) return;
+            state.variant = v;
+            buttons.forEach(function (b) {
+              b.setAttribute("aria-pressed", b.getAttribute("data-variant") === v ? "true" : "false");
+            });
+            el.activeVariantSummary.textContent = "Biến thể đang chọn: " + VARIANT_LABELS[v];
+          });
+        });
+      }
+
+      function createPresetButton(preset, isFlagship) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = isFlagship ? "preset-btn preset-flagship" : "preset-btn";
+        btn.setAttribute("data-preset-id", preset.preset_id);
+        btn.setAttribute("data-expected", preset.expected_status);
+        btn.setAttribute("data-active", state.activePresetId === preset.preset_id ? "true" : "false");
+
+        const top = document.createElement("div");
+        top.className = "preset-top";
+
+        const badge = document.createElement("span");
+        badge.className = "preset-badge";
+        badge.setAttribute("data-expected", preset.expected_status);
+        badge.textContent = preset.badge;
+        top.appendChild(badge);
+
+        if (Array.isArray(preset.attached_receipt_ids) && preset.attached_receipt_ids.length > 0) {
+          const rec = document.createElement("span");
+          rec.className = "preset-receipt-tag";
+          rec.textContent = preset.attached_receipt_ids.join(", ");
+          top.appendChild(rec);
+        }
+
+        const title = document.createElement("div");
+        title.className = "preset-title";
+        title.textContent = preset.title;
+
+        const desc = document.createElement("div");
+        desc.className = "preset-desc";
+        desc.textContent = preset.description;
+
+        btn.appendChild(top);
+        btn.appendChild(title);
+        btn.appendChild(desc);
+
+        btn.addEventListener("click", function () {
+          applyPreset(preset, true);
+        });
+
+        return btn;
+      }
+
+      function renderPresets(presets) {
+        state.presets = presets;
+        const flagshipCategories = new Set(["flagship_120m_clarify", "flagship_120m_answered"]);
+        const flagshipFrag = document.createDocumentFragment();
+        const otherFrag = document.createDocumentFragment();
+
+        presets.forEach(function (preset) {
+          if (flagshipCategories.has(preset.category)) {
+            flagshipFrag.appendChild(createPresetButton(preset, true));
+          } else {
+            otherFrag.appendChild(createPresetButton(preset, false));
+          }
+        });
+
+        el.flagshipPresets.replaceChildren(flagshipFrag);
+        el.otherPresets.replaceChildren(otherFrag);
+      }
+
+      function highlightActivePreset() {
+        document.querySelectorAll(".preset-btn").forEach(function (btn) {
+          const id = btn.getAttribute("data-preset-id");
+          btn.setAttribute("data-active", id === state.activePresetId ? "true" : "false");
+        });
+      }
+
+      function applyPreset(preset, autoRun) {
+        state.activePresetId = preset.preset_id;
+        el.queryInput.value = preset.query;
+        state.selectedReceipts = new Set(preset.attached_receipt_ids || []);
+        syncReceiptChipStates();
+        highlightActivePreset();
+        if (autoRun) {
+          runAuditQuery();
+        }
+      }
+
+      function createEvidenceBadge(eid) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ev-badge";
+        btn.textContent = eid;
+        btn.setAttribute("data-evidence-id", eid);
+        btn.setAttribute("data-prefix", evidencePrefix(eid));
+        btn.setAttribute("data-selected", state.selectedEvidenceId === eid ? "true" : "false");
+        btn.addEventListener("click", function () {
+          selectEvidence(eid);
+        });
+        return btn;
+      }
+
+      function syncEvidenceHighlights() {
+        document.querySelectorAll(".ev-badge").forEach(function (btn) {
+          const eid = btn.getAttribute("data-evidence-id");
+          btn.setAttribute("data-selected", eid === state.selectedEvidenceId ? "true" : "false");
+        });
+      }
+
+      function selectEvidence(eid) {
+        state.selectedEvidenceId = eid;
+        syncEvidenceHighlights();
+        renderEvidenceInspector(state.evidenceMap.get(eid) || null, eid);
+        const inspectorPanel = el.inspectorDetail.closest(".panel");
+        if (inspectorPanel) {
+          const rect = inspectorPanel.getBoundingClientRect();
+          if (rect.top > window.innerHeight - 40 || rect.bottom < 40) {
+            inspectorPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+      }
+
+      function renderEvidenceInspector(item, requestedId) {
+        if (!item) {
+          const p = document.createElement("p");
+          p.className = "inspector-empty";
+          p.textContent = requestedId
+            ? "Không tìm thấy chi tiết bằng chứng cho mã " + requestedId + " trong lượt chạy hiện tại."
+            : "Chọn một mã EV_* từ danh sách khẳng định hoặc dòng thời gian để đối chiếu nguồn văn bản, công cụ và trích dẫn.";
+          el.inspectorDetail.replaceChildren(p);
+          return;
+        }
+
+        const card = document.createElement("div");
+        card.className = "inspector-card";
+
+        const idRow = document.createElement("div");
+        idRow.className = "inspector-id-row";
+
+        const idSpan = document.createElement("span");
+        idSpan.className = "inspector-id";
+        idSpan.textContent = item.evidence_id;
+
+        const agentTag = document.createElement("span");
+        agentTag.className = "ev-badge";
+        agentTag.setAttribute("data-prefix", evidencePrefix(item.evidence_id));
+        agentTag.textContent = item.agent;
+
+        idRow.appendChild(idSpan);
+        idRow.appendChild(agentTag);
+        card.appendChild(idRow);
+
+        const valueBox = document.createElement("div");
+        valueBox.className = "inspector-value-box";
+        valueBox.textContent = formatValueDisplay(item.value, item.unit);
+        card.appendChild(valueBox);
+
+        const dl = document.createElement("dl");
+        dl.className = "inspector-dl";
+
+        const rows = [
+          ["agent", item.agent],
+          ["tool", item.tool],
+          ["source_ref", item.source_ref],
+          ["source_version", item.source_version],
+          ["value (raw)", item.value === null || item.value === undefined ? "null" : String(item.value)],
+          ["unit", item.unit || "none"]
+        ];
+
+        rows.forEach(function (pair) {
+          const dt = document.createElement("dt");
+          dt.textContent = pair[0];
+          const dd = document.createElement("dd");
+          dd.textContent = pair[1];
+          dl.appendChild(dt);
+          dl.appendChild(dd);
+        });
+        card.appendChild(dl);
+
+        if (item.quote) {
+          const quoteLabel = document.createElement("div");
+          quoteLabel.className = "pool-label";
+          quoteLabel.textContent = "Trích dẫn (quote)";
+          card.appendChild(quoteLabel);
+
+          const blockquote = document.createElement("blockquote");
+          blockquote.className = "inspector-quote";
+          blockquote.textContent = item.quote;
+          card.appendChild(blockquote);
+        }
+
+        el.inspectorDetail.replaceChildren(card);
+      }
+
+      function renderEvidencePool(evidenceList) {
+        state.evidenceMap = new Map();
+        evidenceList.forEach(function (item) {
+          state.evidenceMap.set(item.evidence_id, item);
+        });
+
+        el.inspectorCount.textContent = evidenceList.length + " mục bằng chứng";
+
+        if (evidenceList.length === 0) {
+          state.selectedEvidenceId = null;
+          renderEvidenceInspector(null, null);
+          el.poolDivider.classList.add("hidden");
+          el.poolSection.classList.add("hidden");
+          el.evidencePoolChips.replaceChildren();
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        evidenceList.forEach(function (item) {
+          frag.appendChild(createEvidenceBadge(item.evidence_id));
+        });
+        el.evidencePoolChips.replaceChildren(frag);
+        el.poolDivider.classList.remove("hidden");
+        el.poolSection.classList.remove("hidden");
+
+        selectEvidence(evidenceList[0].evidence_id);
+      }
+
+      function renderVerdict(data) {
+        const resp = data.response;
+        const summary = data.trace_summary;
+
+        el.verdictBanner.setAttribute("data-status", resp.status);
+        el.verdictEmpty.classList.add("hidden");
+        el.verdictContent.classList.remove("hidden");
+
+        el.verdictStatus.textContent = resp.status;
+        el.verdictReason.textContent = "reason_code: " + resp.reason_code;
+        el.verdictVariantMode.textContent = "variant=" + data.variant + " | mode=" + data.mode;
+
+        const metricsFrag = document.createDocumentFragment();
+        const metricPairs = [
+          ["trace_id", data.trace_id],
+          ["steps", String(summary.step_count)],
+          ["latency", summary.total_latency_ms + " ms"],
+          ["tokens", summary.tokens_in + " in / " + summary.tokens_out + " out"],
+          ["states", (summary.states_visited || []).join(" > ") || "none"]
+        ];
+        metricPairs.forEach(function (pair) {
+          const span = document.createElement("span");
+          span.className = "metric-item";
+          const strong = document.createElement("strong");
+          strong.textContent = pair[0] + ": ";
+          span.appendChild(strong);
+          span.appendChild(document.createTextNode(pair[1]));
+          metricsFrag.appendChild(span);
+        });
+        el.verdictMetrics.replaceChildren(metricsFrag);
+
+        if (resp.clarification_question) {
+          el.clarificationText.textContent = resp.clarification_question;
+          el.clarificationBox.classList.remove("hidden");
+        } else {
+          el.clarificationText.textContent = "";
+          el.clarificationBox.classList.add("hidden");
+        }
+      }
+
+      const PREMISE_LABELS = {
+        payment_method: "Phương thức thanh toán",
+        merchant_contract_exempt: "Là ĐVCNTT được miễn trừ",
+        monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng",
+        essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)"
+      };
+      const PREMISE_VALUES = {
+        e_wallet: "ví điện tử cá nhân",
+        bank_transfer: "chuyển khoản",
+        card: "thẻ",
+        cash: "tiền mặt",
+        other: "khác",
+        true: "có",
+        false: "không"
+      };
+      const PREMISE_SOURCES = {
+        user_stated: "người dùng khai",
+        receipt: "từ hóa đơn",
+        receipt_inferred: "suy từ hóa đơn"
+      };
+
+      function createPremiseBox(evidenceIds) {
+        const premiseItem = (evidenceIds || [])
+          .map(function (eid) { return state.evidenceMap.get(eid); })
+          .find(function (item) {
+            return item && item.evidence_id.indexOf("_premises_") !== -1 && item.quote;
+          });
+        if (!premiseItem) return null;
+
+        const box = document.createElement("div");
+        box.className = "premise-box";
+        const title = document.createElement("strong");
+        title.textContent = "Tiền đề dùng để kết luận";
+        box.appendChild(title);
+
+        const list = document.createElement("ul");
+        premiseItem.quote.split("; ").forEach(function (part) {
+          const match = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
+          if (!match) return;
+          const value = match[1] === "monthly_prior_spend_vnd"
+            ? Number(match[2]).toLocaleString("vi-VN") + " VND"
+            : (PREMISE_VALUES[match[2]] || match[2]);
+          const li = document.createElement("li");
+          li.textContent = (PREMISE_LABELS[match[1]] || match[1]) + ": " + value + " ";
+          const source = document.createElement("span");
+          source.className = "premise-source";
+          source.textContent = "(" + (PREMISE_SOURCES[match[3]] || match[3]) + ")";
+          li.appendChild(source);
+          list.appendChild(li);
+        });
+        box.appendChild(list);
+        return box;
+      }
+
+      function renderClaims(claims) {
+        el.claimsCount.textContent = claims.length + " khẳng định";
+
+        if (!claims || claims.length === 0) {
+          const p = document.createElement("p");
+          p.className = "inspector-empty";
+          p.textContent = "Không có khẳng định nào được phát hành cho trạng thái phản hồi này.";
+          el.claimsList.replaceChildren(p);
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        claims.forEach(function (claim) {
+          const card = document.createElement("article");
+          card.className = "claim-card";
+          card.setAttribute("data-kind", claim.kind);
+
+          const meta = document.createElement("div");
+          meta.className = "claim-meta";
+
+          const kindPill = document.createElement("span");
+          kindPill.className = "kind-pill";
+          kindPill.setAttribute("data-kind", claim.kind);
+          kindPill.textContent = claim.kind === "derived"
+            ? "derived (" + claim.rule_id + ")"
+            : "fact";
+
+          const idSpan = document.createElement("span");
+          idSpan.className = "claim-id";
+          idSpan.textContent = claim.claim_id;
+
+          meta.appendChild(kindPill);
+          meta.appendChild(idSpan);
+
+          const textP = document.createElement("p");
+          textP.className = "claim-text";
+          textP.textContent = claim.text;
+
+          const evRow = document.createElement("div");
+          evRow.className = "ev-badge-row";
+          (claim.evidence_ids || []).forEach(function (eid) {
+            evRow.appendChild(createEvidenceBadge(eid));
+          });
+
+          card.appendChild(meta);
+          card.appendChild(textP);
+          if (claim.kind === "derived") {
+            const premiseBox = createPremiseBox(claim.evidence_ids);
+            if (premiseBox) card.appendChild(premiseBox);
+          }
+          card.appendChild(evRow);
+          frag.appendChild(card);
+        });
+
+        el.claimsList.replaceChildren(frag);
+        syncEvidenceHighlights();
+      }
+
+      function renderTimeline(traceRecord) {
+        const steps = (traceRecord && Array.isArray(traceRecord.trace)) ? traceRecord.trace : [];
+        if (steps.length === 0) {
+          el.timelineMeta.textContent = "0 bước thực thi";
+          el.timelineEmpty.classList.remove("hidden");
+          el.timelineWrap.classList.add("hidden");
+          el.timelineBody.replaceChildren();
+          return;
+        }
+
+        el.timelineMeta.textContent = steps.length + " bước | run_id=" + traceRecord.run_id;
+        el.timelineEmpty.classList.add("hidden");
+        el.timelineWrap.classList.remove("hidden");
+
+        const frag = document.createDocumentFragment();
+        steps.forEach(function (step) {
+          const tr = document.createElement("tr");
+
+          const tdStep = document.createElement("td");
+          const stepBadge = document.createElement("span");
+          stepBadge.className = "step-badge";
+          stepBadge.textContent = String(step.step);
+          tdStep.appendChild(stepBadge);
+
+          const tdAgent = document.createElement("td");
+          tdAgent.className = "mono-num";
+          tdAgent.textContent = step.agent || "orchestrator";
+
+          const tdTool = document.createElement("td");
+          tdTool.className = "mono-num";
+          tdTool.textContent = step.tool || "-";
+
+          const tdStatus = document.createElement("td");
+          const stPill = document.createElement("span");
+          stPill.className = "step-status";
+          stPill.setAttribute("data-tone", stepTone(step.status));
+          stPill.textContent = step.status;
+          tdStatus.appendChild(stPill);
+
+          const tdLatency = document.createElement("td");
+          tdLatency.className = "mono-num";
+          tdLatency.textContent = step.latency_ms + " ms";
+
+          const tdTokens = document.createElement("td");
+          tdTokens.className = "mono-num";
+          tdTokens.textContent = step.tokens_in + " / " + step.tokens_out;
+
+          const tdEv = document.createElement("td");
+          const evIds = Array.isArray(step.evidence_ids) ? step.evidence_ids : [];
+          if (evIds.length === 0) {
+            const noneSpan = document.createElement("span");
+            noneSpan.className = "mono-num";
+            noneSpan.textContent = "-";
+            tdEv.appendChild(noneSpan);
+          } else {
+            const row = document.createElement("div");
+            row.className = "ev-badge-row";
+            evIds.forEach(function (eid) {
+              row.appendChild(createEvidenceBadge(eid));
+            });
+            tdEv.appendChild(row);
+          }
+
+          tr.appendChild(tdStep);
+          tr.appendChild(tdAgent);
+          tr.appendChild(tdTool);
+          tr.appendChild(tdStatus);
+          tr.appendChild(tdLatency);
+          tr.appendChild(tdTokens);
+          tr.appendChild(tdEv);
+          frag.appendChild(tr);
+        });
+
+        el.timelineBody.replaceChildren(frag);
+        syncEvidenceHighlights();
+      }
+
+      async function fetchTraceById(traceId) {
+        const res = await fetch("/v1/traces/" + encodeURIComponent(traceId), {
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) {
+          throw new Error("Không tải được trace " + traceId + " (HTTP " + res.status + ").");
+        }
+        return await res.json();
+      }
+
+      async function renderRawJson(traceId) {
+        el.rawJsonPre.textContent = "Đang tải /v1/traces/" + traceId + "...";
+        try {
+          const fresh = await fetchTraceById(traceId);
+          state.lastTraceRecord = fresh;
+          el.rawJsonPre.textContent = JSON.stringify(fresh, null, 2);
+        } catch (err) {
+          el.rawJsonPre.textContent = err instanceof Error ? err.message : "Lỗi tải Trace JSON.";
+        }
+      }
+
+      function setJsonVisible(visible) {
+        state.jsonOpen = visible;
+        el.toggleJsonBtn.setAttribute("aria-expanded", visible ? "true" : "false");
+        el.toggleJsonBtn.textContent = visible ? "Ẩn Trace JSON" : "Hiện Trace JSON";
+        if (visible) {
+          el.rawJsonBody.classList.remove("hidden");
+          el.copyJsonBtn.classList.remove("hidden");
+          if (state.lastQueryResponse && state.lastQueryResponse.trace_id) {
+            renderRawJson(state.lastQueryResponse.trace_id);
+          }
+        } else {
+          el.rawJsonBody.classList.add("hidden");
+          el.copyJsonBtn.classList.add("hidden");
+        }
+      }
+
+      async function runAuditQuery() {
+        if (state.running) return;
+        const queryText = el.queryInput.value.trim();
+        if (!queryText) {
+          showError("Vui lòng nhập câu hỏi trước khi chạy kiểm chứng.");
+          el.queryInput.focus();
+          return;
+        }
+
+        clearError();
+        state.running = true;
+        el.runBtn.disabled = true;
+        el.runBtn.textContent = "Đang kiểm chứng...";
+
+        try {
+          const payload = {
+            query: queryText,
+            attached_receipt_ids: Array.from(state.selectedReceipts),
+            variant: state.variant
+          };
+
+          const res = await fetch("/v1/query", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json"
+            },
+            body: JSON.stringify(payload)
+          });
+
+          if (!res.ok) {
+            let detail = "HTTP " + res.status;
+            try {
+              const errJson = await res.json();
+              if (errJson && typeof errJson.detail === "string") {
+                detail = errJson.detail;
+              } else if (errJson && Array.isArray(errJson.detail) && errJson.detail[0] && errJson.detail[0].msg) {
+                detail = errJson.detail[0].msg;
+              }
+            } catch (_ignore) {
+              /* fallback to HTTP status */
+            }
+            throw new Error("Yêu cầu không thành công: " + detail);
+          }
+
+          const queryData = await res.json();
+          state.lastQueryResponse = queryData;
+
+          renderVerdict(queryData);
+          renderEvidencePool(queryData.evidence || []);
+          renderClaims((queryData.response && queryData.response.claims) || []);
+
+          el.toggleJsonBtn.disabled = false;
+
+          const traceRecord = await fetchTraceById(queryData.trace_id);
+          state.lastTraceRecord = traceRecord;
+          renderTimeline(traceRecord);
+
+          if (state.jsonOpen) {
+            el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
+          }
+        } catch (err) {
+          showError(err instanceof Error ? err.message : "Đã xảy ra lỗi khi gọi API.");
+        } finally {
+          state.running = false;
+          el.runBtn.disabled = false;
+          el.runBtn.textContent = "Chạy kiểm chứng";
+        }
+      }
+
+      async function loadHealth() {
+        try {
+          const res = await fetch("/health", { headers: { Accept: "application/json" } });
+          if (!res.ok) {
+            throw new Error("HTTP " + res.status);
+          }
+          const data = await res.json();
+          const modeLabel = data.mode === "live" ? "live mode" : "offline replay";
+          el.healthPill.setAttribute("data-mode", data.mode || "offline");
+          el.healthText.textContent = data.status + " | " + modeLabel + " | v" + (data.version || "0.1.0");
+        } catch (_err) {
+          el.healthPill.setAttribute("data-mode", "error");
+          el.healthText.textContent = "Không kết nối được /health";
+        }
+      }
+
+      async function loadPresets() {
+        try {
+          const res = await fetch("/v1/demo/presets", { headers: { Accept: "application/json" } });
+          if (!res.ok) {
+            throw new Error("HTTP " + res.status);
+          }
+          const data = await res.json();
+          renderPresets(Array.isArray(data.presets) ? data.presets : []);
+        } catch (_err) {
+          showError("Không tải được danh sách kịch bản mẫu từ /v1/demo/presets.");
+        }
+      }
+
+      el.clearReceiptsBtn.addEventListener("click", function () {
+        state.selectedReceipts.clear();
+        syncReceiptChipStates();
+      });
+
+      el.runBtn.addEventListener("click", function () {
+        runAuditQuery();
+      });
+
+      el.queryInput.addEventListener("input", function () {
+        state.activePresetId = null;
+        highlightActivePreset();
+      });
+
+      el.queryInput.addEventListener("keydown", function (event) {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+          event.preventDefault();
+          runAuditQuery();
+        }
+      });
+
+      el.toggleJsonBtn.addEventListener("click", function () {
+        setJsonVisible(!state.jsonOpen);
+      });
+
+      el.copyJsonBtn.addEventListener("click", async function () {
+        const text = el.rawJsonPre.textContent || "";
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            el.copyJsonBtn.textContent = "Đã sao chép";
+            setTimeout(function () {
+              el.copyJsonBtn.textContent = "Sao chép JSON";
+            }, 1400);
+          }
+        } catch (_err) {
+          el.copyJsonBtn.textContent = "Không sao chép được";
+        }
+      });
+
+      renderReceiptChips();
+      bindVariantSelector();
+      loadHealth();
+      loadPresets();
+    })();
+  </script>
+</body>
+</html>

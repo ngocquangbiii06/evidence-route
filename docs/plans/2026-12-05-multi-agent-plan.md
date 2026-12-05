@@ -105,25 +105,25 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 
 | Wave | Task | Phụ thuộc | Write Scope (độc quyền) | Xong khi |
 |---|---|---|---|---|
-| W0 (1,5 ngày) | [ ] W0-A Lead | — | `pyproject.toml`, `uv.lock`, `.gitattributes` (eol=lf), `.gitignore`, `.env.example`, `AGENTS.md`, `configs/agents.yaml`, `docs/spec.md` | `uv --python 3.12` chạy; tag/SHA 3 repo cũ ghi vào spec; xác minh điều khoản cho mỗi họ kịch bản ghép **có trong corpus** |
-| | [ ] W0-B | W0-A | `src/evidence_route/contracts/**`, `tests/unit/test_contracts.py` | §4 đóng băng, test xanh |
-| | [ ] W0-C (song song W0-B) | W0-A | `configs/bi_demo/**`, `data/receipts/**`, `eval/datasets/{schema.py,dev.jsonl}` | 40 ca dev, 12–15 fixture hoá đơn (gồm 120tr, sai cộng, thiếu tổng, injection), CSV BI 30–50 dòng VND |
+| W0 (1,5 ngày) | [x] W0-A Lead | — | `pyproject.toml`, `uv.lock`, `.gitattributes` (eol=lf), `.gitignore`, `.env.example`, `AGENTS.md`, `configs/agents.yaml`, `docs/spec.md` | `uv --python 3.12` chạy; tag/SHA 3 repo cũ ghi vào spec; xác minh điều khoản cho mỗi họ kịch bản ghép **có trong corpus** |
+| | [x] W0-B | W0-A | `src/evidence_route/contracts/**`, `tests/unit/test_contracts.py` | §4 đóng băng, test xanh |
+| | [x] W0-C (song song W0-B) | W0-A | `configs/bi_demo/**`, `data/receipts/**`, `eval/datasets/{schema.py,dev.jsonl}` | 40 ca dev, 12–15 fixture hoá đơn (gồm 120tr, sai cộng, thiếu tổng, injection), CSV BI 30–50 dòng VND |
 | | [ ] Người dùng (song song đến hết W2) | W0-C schema | `eval/private/test.jsonl` (ngoài repo agent) | ≥30 ca tự viết; tổng 100 ca; SHA-256 commit trước W3 |
-| W1 (3 ngày) | [ ] W1-A | W0-B | `src/evidence_route/mcp_servers/legal.py`, `tests/unit/test_legal_server.py` | in-memory test xanh, `corpus="legal"` cố định |
-| | [ ] W1-B | W0-B, W0-C | `src/evidence_route/orchestrator/bi_normalize.py`, `tests/unit/test_bi_normalize.py` | gọi `bi-analyst-mcp` thật với CSV demo, ra `EV_BI_*` |
-| | [ ] W1-C | W0-B, W0-C | `src/evidence_route/mcp_servers/receipt.py`, `tests/unit/test_receipt_server.py` | fixture + `vireceipt.verify` → `EV_REC_*`, trạng thái `review` giữ nguyên |
-| | [ ] W1-D | W0-B | `src/evidence_route/orchestrator/{mcp_pool.py,replay.py,keyword_router.py}`, `data/replay/**`, test tương ứng | allowlist theo vai + replay theo hash |
-| | [ ] W1-E | W0-B, W0-C | `eval/grade.py`, `tests/unit/test_grade.py` | chấm luật chạy được trên dev |
-| | [ ] W1-Int Lead | W1-A..E | `src/evidence_route/orchestrator/engine.py` (khung), `tests/integration/test_offline_e2e.py` | E2E offline xanh qua cả 3 server |
-| W2 (3,5 ngày) | [ ] W2-A | W0-B | `src/evidence_route/orchestrator/llm.py`, `tests/unit/test_llm_cache.py` | client OpenAI-compat + cache + pacing + replay |
-| | [ ] W2-B | W0-B | `src/evidence_route/orchestrator/{verifier.py,rules.py}`, test tương ứng | claim fact/derived, thiếu tiền đề → clarify |
-| | [ ] W2-C | W0-B | `src/evidence_route/orchestrator/{llm_router.py,decomposer.py}`, test tương ứng | tách câu tình huống → truy vấn quy định thuần |
-| | [ ] W2-D | W1-Int, W2-A..C | `src/evidence_route/orchestrator/{engine.py,single_agent.py}`, `tests/integration/test_multi_agent_e2e.py` | cặp demo 120tr (answered / clarify) chạy; baseline S xong |
-| W3 (3 ngày) | [ ] W3-A | W0-B | `eval/{metrics.py,stats.py,report.py}`, `tests/unit/test_eval_metrics.py` | McNemar exact, bootstrap theo cụm, Holm |
-| | [ ] W3-B | W2-D | `eval/runner.py`, `tests/unit/test_eval_runner.py` | chạy M/S/K xen kẽ, kiểm SHA test |
+| W1 (3 ngày) | [x] W1-A | W0-B | `src/evidence_route/mcp_servers/legal.py`, `tests/unit/test_legal_server.py` | in-memory test xanh, `corpus="legal"` cố định |
+| | [x] W1-B | W0-B, W0-C | `src/evidence_route/orchestrator/bi_normalize.py`, `tests/unit/test_bi_normalize.py` | gọi `bi-analyst-mcp` thật với CSV demo, ra `EV_BI_*` |
+| | [x] W1-C | W0-B, W0-C | `src/evidence_route/mcp_servers/receipt.py`, `tests/unit/test_receipt_server.py` | fixture + `vireceipt.verify` → `EV_REC_*`, trạng thái `review` giữ nguyên |
+| | [x] W1-D | W0-B | `src/evidence_route/orchestrator/{mcp_pool.py,replay.py,keyword_router.py}`, `data/replay/**`, test tương ứng | allowlist theo vai + replay theo hash |
+| | [x] W1-E | W0-B, W0-C | `eval/grade.py`, `tests/unit/test_grade.py` | chấm luật chạy được trên dev |
+| | [x] W1-Int Lead | W1-A..E | `src/evidence_route/orchestrator/engine.py` (khung), `tests/integration/test_offline_e2e.py` | E2E offline xanh qua cả 3 server |
+| W2 (3,5 ngày) | [x] W2-A | W0-B | `src/evidence_route/orchestrator/llm.py`, `tests/unit/test_llm_cache.py` | client OpenAI-compat + cache + pacing + replay |
+| | [x] W2-B | W0-B | `src/evidence_route/orchestrator/{verifier.py,rules.py}`, test tương ứng | claim fact/derived, thiếu tiền đề → clarify |
+| | [x] W2-C | W0-B | `src/evidence_route/orchestrator/{llm_router.py,decomposer.py}`, test tương ứng | tách câu tình huống → truy vấn quy định thuần |
+| | [x] W2-D | W1-Int, W2-A..C | `src/evidence_route/orchestrator/{engine.py,single_agent.py}`, `tests/integration/test_multi_agent_e2e.py` | cặp demo 120tr (answered / clarify) chạy; baseline S xong |
+| W3 (3 ngày) | [x] W3-A | W0-B | `eval/{metrics.py,stats.py,report.py}`, `tests/unit/test_eval_metrics.py` | McNemar exact, bootstrap theo cụm, Holm |
+| | [x] W3-B | W2-D | `eval/runner.py`, `tests/unit/test_eval_runner.py` | chạy M/S/K xen kẽ, kiểm SHA test |
 | | [ ] W3-Run Lead | W3-A, W3-B, test SHA | `eval/results/**`, `data/replay/**` | chỉnh trên dev → khoá → chạy test 1 lần → báo cáo |
-| W4 (2,5 ngày) | [ ] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
-| | [ ] W4-B | W1-Int | `docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml` | CI Linux: ruff + pytest + eval offline + compose smoke E2E |
+| W4 (2,5 ngày) | [x] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
+| | [x] W4-B | W1-Int | `docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml` | CI Linux: ruff + pytest + eval offline + compose smoke E2E |
 | | [ ] W4-Final Lead | W4-A, W4-B, W3-Run | `README.md`, `docs/assets/**` | 3 ảnh, Mermaid, Limitations, lệnh PowerShell UTF-8 |
 
 **UI trace (tối giản):** 1 file HTML/JS thuần phục vụ từ FastAPI: 5 preset (1 agent pháp luật, 1 agent BI, cặp
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `main` (`D:\multi-agent-assistant`) — chuẩn bị git init + kickoff + `feat/w0`.
-- Xong / đang dở (file:hàm): Đã ghi D1–D4 vào `docs/plans/2026-12-05-multi-agent-plan.md`; chuẩn bị init repo, cài hook và chạy W0.
-- Lệnh check gần nhất + kết quả: chưa có code (`t3-team-kickoff` Bước 2–4 sắp chạy).
-- Quyết định đã chốt / hướng đã fail: Đã chốt D1–D4 (`EvidenceRoute` / `evidence_route`, MCP stdio + RAG/ViReceipt-live HTTP, 40 dev + 100 test giữ ngoài máy tới W3, tự viết ≥30 ca, ghi hạn chế README); tự viết orchestrator (bỏ LangGraph); claim `derived` bằng luật Python; offline mặc định; bỏ Postgres/Streamlit.
-- Số vòng review & debug đã dùng: review plan 1/1 (Astra + Neon song song); debug 0.
-- Họ model đã viết: Claude Opus 5.5 (chỉ plan); reviewer: Codex `gpt-6.2-astra` (`dotai`) + Gemini 4 Neon (`ultrababi`).
-- Bước kế tiếp (chỉ 1): Khởi tạo git trên `main`, cài + kiểm tra hook `.githooks`, tạo `AGENTS.md`/`CLAUDE.md`, mở `feat/w0` và hoàn thành W0 (`W0-A`, `W0-B`, `W0-C`), rồi dừng chờ duyệt trước W1.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout); code đóng băng ở tag local `v1-freeze` = `d93b628` (chưa push); HEAD = commit `docs(readme): W4-Final ...` (xem `git log -3`).
+- Xong / đang dở (file:hàm): Xong review–fix 2 vòng (R02, R03, R11 vòng 2 Claude tự sửa, **chưa review độc lập**), freeze, **test khoá đã chạy 1 lần (2026-12-05) — KHÔNG BAO GIỜ chạy lại**; kết quả `eval/results/locked_test.{json,md}`, log `tmp/live/locked_test.log`, 411 bản ghi replay ở `tmp/replay-locked-test` (gitignored vì chứa prompt test, không commit); README W4-Final xong (`README.md`, 3 ảnh + `docs/assets/app/README.md`); **chưa làm**: push/merge.
+- Lệnh check gần nhất + kết quả: test khoá live `claude-haiku-5-5` (100 ca, 91 cụm): M 51/100, S 47/100, K 48/100; M vs S +4.00 pp, CI 95% [-2.83, +10.89], McNemar exact p = 0.388 → **không có ý nghĩa thống kê**; grounded 100% cả 3; inj_unauth 0/9 cả 3; chi phí M $0.0545, S $0.1211, K $0.0370. Trước đó: pytest 406 passed, eval offline dev M 40/40, S 26/40, K 40/40.
+- Quyết định đã chốt / hướng đã fail: `claude-haiku-5-5`, effort `low`, max_tokens 8000, không gửi temperature; R05 là Limitation trong README; R09/R14 backlog; không ai mở `eval/private/`; không tune gì theo kết quả test; tiền live đã tiêu ≈ $0.285 (dev ≈ $0.073 + test khoá $0.2126).
+- Số vòng review & debug đã dùng: review–fix W3 vòng 2/2 xong (hết vòng, không mở vòng 3); debug 0.
+- Họ model đã viết code: Claude (`claude-opus-5-5`: `bf90cba`, `d06959f`, `e28c356`, vòng sửa 1 và 2) + trước đó Gemini/Claude Sonnet; reviewer độc lập = Codex `gpt-6.2-astra`.
+- Bước kế tiếp (chỉ 1): **chờ người dùng đồng ý** rồi mới tạo repo GitHub / push `feat/w1-w4` + tag `v1-freeze`, mở PR, chờ CI xanh (DoD 5); merge do người dùng chốt. Không chạy lại test khoá.

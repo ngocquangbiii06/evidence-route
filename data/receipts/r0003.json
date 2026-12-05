@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0003",
+  "synthetic": true,
+  "scenario_note": "65,000,000 VND commercial furniture receipt paid via e_wallet; tests <100M e_wallet transaction requiring monthly_prior_spend_vnd before ruling.",
+  "ocr_text": "CỬA HÀNG NỘI THẤT MINH TÂM\nĐịa chỉ: 88 Đường Lê Lợi, Hải Châu, Đà Nẵng\nĐT: 0236 300 0003\nMST: 0409000003\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-02-05  Giờ: 09:40\n1. Bàn làm việc gỗ công nghiệp\nSL: 10  Đơn giá: 4.500.000đ  Thành tiền: 45.000.000đ\n2. Ghế công thái học MT-08\nSL: 10  Đơn giá: 2.000.000đ  Thành tiền: 20.000.000đ\nTạm tính: 65.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 65.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Cửa hàng Nội thất Minh Tâm",
+      "address": "88 Đường Lê Lợi, Hải Châu, Đà Nẵng",
+      "phone": "02363000003",
+      "tax_code": "0409000003"
+    },
+    "issued_at": {
+      "date": "2026-02-05",
+      "time": "09:40"
+    },
+    "items": [
+      {
+        "name": "Bàn làm việc gỗ công nghiệp",
+        "quantity": 10,
+        "unit_price": 4500000,
+        "amount": 45000000
+      },
+      {
+        "name": "Ghế công thái học MT-08",
+        "quantity": 10,
+        "unit_price": 2000000,
+        "amount": 20000000
+      }
+    ],
+    "subtotal": 65000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 65000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

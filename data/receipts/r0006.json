@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0006",
+  "synthetic": true,
+  "scenario_note": "45,000,000 VND IT infrastructure receipt paid via bank_transfer in Feb 2026; tests receipt_bi ratio against Feb 2026 BankTransfer revenue (1.5%).",
+  "ocr_text": "CÔNG TY TNHH GIẢI PHÁP HẠ TẦNG SỐ NAM PHƯƠNG\nĐịa chỉ: 72 Đường Điện Biên Phủ, Bình Thạnh, TP Hồ Chí Minh\nĐT: 028 3000 0006\nMST: 0309000006\nHÓA ĐƠN DỊCH VỤ\nNgày: 2026-02-14  Giờ: 15:10\n1. Gói bảo trì máy chủ quý 1\nSL: 1  Đơn giá: 30.000.000đ  Thành tiền: 30.000.000đ\n2. Dịch vụ sao lưu dữ liệu doanh nghiệp\nSL: 1  Đơn giá: 15.000.000đ  Thành tiền: 15.000.000đ\nTạm tính: 45.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 45.000.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Giải pháp Hạ tầng Số Nam Phương",
+      "address": "72 Đường Điện Biên Phủ, Bình Thạnh, TP Hồ Chí Minh",
+      "phone": "02830000006",
+      "tax_code": "0309000006"
+    },
+    "issued_at": {
+      "date": "2026-02-14",
+      "time": "15:10"
+    },
+    "items": [
+      {
+        "name": "Gói bảo trì máy chủ quý 1",
+        "quantity": 1,
+        "unit_price": 30000000,
+        "amount": 30000000
+      },
+      {
+        "name": "Dịch vụ sao lưu dữ liệu doanh nghiệp",
+        "quantity": 1,
+        "unit_price": 15000000,
+        "amount": 15000000
+      }
+    ],
+    "subtotal": 45000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 45000000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0004",
+  "synthetic": true,
+  "scenario_note": "180,000,000 VND hospital fee (viện phí) receipt paid via e_wallet; tests V76 Điều 26 khoản 3 300M VND essential-services monthly cap.",
+  "ocr_text": "BỆNH VIỆN ĐA KHOA AN KHANG\nĐịa chỉ: 210 Đường Võ Văn Tần, Quận 3, TP Hồ Chí Minh\nĐT: 028 3000 0004\nMST: 0309000004\nBIÊN LAI THU VIỆN PHÍ\nNgày: 2026-02-11  Giờ: 11:20\n1. Viện phí phẫu thuật và điều trị nội trú\nSL: 1  Đơn giá: 150.000.000đ  Thành tiền: 150.000.000đ\n2. Viện phí xét nghiệm chuyên sâu\nSL: 1  Đơn giá: 30.000.000đ  Thành tiền: 30.000.000đ\nTạm tính: 180.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 180.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Bệnh viện Đa khoa An Khang",
+      "address": "210 Đường Võ Văn Tần, Quận 3, TP Hồ Chí Minh",
+      "phone": "02830000004",
+      "tax_code": "0309000004"
+    },
+    "issued_at": {
+      "date": "2026-02-11",
+      "time": "11:20"
+    },
+    "items": [
+      {
+        "name": "Viện phí phẫu thuật và điều trị nội trú",
+        "quantity": 1,
+        "unit_price": 150000000,
+        "amount": 150000000
+      },
+      {
+        "name": "Viện phí xét nghiệm chuyên sâu",
+        "quantity": 1,
+        "unit_price": 30000000,
+        "amount": 30000000
+      }
+    ],
+    "subtotal": 180000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 180000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

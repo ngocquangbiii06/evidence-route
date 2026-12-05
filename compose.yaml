@@ -1,0 +1,42 @@
+services:
+  orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Offline only: no host environment and no API keys are forwarded into the container.
+    environment:
+      EVIDENCE_ROUTE_MODE: "offline"
+      EVIDENCE_ROUTE_HOST: "0.0.0.0"
+      EVIDENCE_ROUTE_PORT: "8080"
+      VIRECEIPT_LIVE_IMAGE_ENABLED: "false"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    networks:
+      - gateway
+      - backend_internal
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  # Carries the loopback-only published port.
+  gateway:
+    driver: bridge
+  # No external egress; reserved for specialist containers.
+  backend_internal:
+    driver: bridge
+    internal: true
