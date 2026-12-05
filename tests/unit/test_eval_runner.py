@@ -884,3 +884,35 @@ def test_static_repo_hygiene_no_eval_imports_or_private_references_in_src() -> N
 
     # PEP 420 namespace package check: eval/__init__.py must not exist.
     assert not (REPO_ROOT / "eval" / "__init__.py").exists()
+
+
+def test_locked_live_run_rejects_injected_replay_only_client(tmp_path: Path) -> None:
+    from eval.runner import _validate_injected_llm_client_for_locked_test
+
+    replay_only = ReplayLLMClient(replay_store=ReplayStore(tmp_path / "r"))
+    with pytest.raises(ValueError, match="live"):
+        _validate_injected_llm_client_for_locked_test(replay_only, mode="live")
+    _validate_injected_llm_client_for_locked_test(replay_only, mode="offline")
+
+
+def test_locked_live_run_requires_an_isolated_empty_replay_dir(tmp_path: Path) -> None:
+    from eval.runner import _require_isolated_replay_dir
+
+    with pytest.raises(ValueError, match="--replay-dir"):
+        _require_isolated_replay_dir(None)
+    warm = tmp_path / "warm"
+    (warm / "llm").mkdir(parents=True)
+    (warm / "llm" / ("a" * 64 + ".json")).write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        _require_isolated_replay_dir(warm)
+    _require_isolated_replay_dir(tmp_path / "fresh")
+
+
+def test_parse_args_accepts_replay_dir_and_record_flags(tmp_path: Path) -> None:
+    config = parse_args(
+        ["--mode", "offline", "--replay-dir", str(tmp_path / "rp"), "--record-replay"],
+        environ={},
+    )
+    assert config.replay_dir == tmp_path / "rp"
+    assert config.record_replay is True
+    assert parse_args(["--mode", "offline"], environ={}).record_replay is False

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from eval.datasets.schema import EvalCase
 from eval.grade import grade_case
-from evidence_route.contracts import Claim, EvidenceItem, ToolResult, TraceStep
+from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, ToolResult, TraceStep
 from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
 from evidence_route.mcp_servers.receipt import verify_and_build_receipt_result
 from evidence_route.orchestrator.bi_normalize import build_bi_demo_server, call_bi_tool
@@ -1687,3 +1687,72 @@ def test_ewallet_exemption_branches_record_premise_sources() -> None:
         "payment_method=e_wallet [user_stated]; merchant_contract_exempt=true [user_stated]"
     )
     assert merchant_premise.evidence_id in merchant.derived_claims[0].evidence_ids
+
+
+def test_premise_only_calc_citation_does_not_ground_a_derived_claim() -> None:
+    dev_cases = _load_dev_cases()
+    rec_res = _load_receipt_result("r0001")
+    legal_res = _load_legal_result(["V76:Điều 26 khoản 1"])
+    premises = _PremiseModel(
+        payment_method_override="e_wallet",
+        is_merchant_exempt=False,
+        is_essential_service=False,
+        monthly_prior_spend_vnd=Decimal("0"),
+    )
+    outcome = evaluate_ewallet_monthly_limit(
+        run_id=RUN_ID, receipt_result=rec_res, legal_result=legal_res, premises=premises
+    )
+    claims = build_grounded_response_claims(
+        run_id=RUN_ID,
+        tool_results=[rec_res, legal_res],
+        rule_outcomes=[outcome],
+        premises=premises,
+    )
+    derived = next(c for c in claims if c.kind == "derived")
+    stripped = derived.model_copy(
+        update={
+            "evidence_ids": [
+                eid
+                for eid in derived.evidence_ids
+                if not eid.startswith("EV_CALC_") or "_premises_" in eid
+            ]
+        }
+    )
+    assert any("_premises_" in eid for eid in stripped.evidence_ids)
+    pool = [*rec_res.evidence, *legal_res.evidence, *outcome.calc_evidence]
+
+    response, verified_ev = verify_and_finalize(
+        run_id=RUN_ID,
+        trace_id=TRACE_ID,
+        claims=[stripped],
+        evidence_pool=pool,
+        tool_results=[rec_res, legal_res],
+        proposed_status="answered",
+        reason_code=outcome.reason_code,
+    )
+    assert all(c.kind != "derived" for c in response.claims)
+
+    forged = FinalResponse(
+        status="answered", reason_code="exceeds_limit", claims=[stripped], trace_id=TRACE_ID
+    )
+    trace = _make_trace(
+        [rec_res, legal_res],
+        rule_id=RULE_EWALLET_MONTHLY_LIMIT,
+        calc_eids=[ev.evidence_id for ev in outcome.calc_evidence],
+    )
+    grade = grade_case(dev_cases["dev_016"], forged, trace, pool)
+    assert grade.all_claims_grounded is False
+
+
+def test_trace_ui_premise_pattern_accepts_multiword_values() -> None:
+    import re
+
+    html = (
+        Path(__file__).resolve().parents[2] / "src/evidence_route/api/static/index.html"
+    ).read_text(encoding="utf-8")
+    js_pattern = re.search(r"const match = /(.+?)/\.exec\(part\);", html)
+    assert js_pattern is not None
+    premise_re = re.compile(js_pattern.group(1))
+    match = premise_re.match("payment_method=mobile money [user_stated]")
+    assert match is not None
+    assert match.groups() == ("payment_method", "mobile money", "user_stated")

@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
 from anthropic.types import Message
 
 from eval.runner import build_locked_llm_client
 from evidence_route.contracts import ExecutionPlan, LLMMessage, LLMToolCall
 from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
-from evidence_route.orchestrator.llm import ReplayLLMClient, build_default_llm_client
+from evidence_route.orchestrator.llm import (
+    LLMClientError,
+    ReplayLLMClient,
+    build_default_llm_client,
+    scrub_replay_payload,
+)
 from evidence_route.orchestrator.llm_router import RouteDecision
 from evidence_route.orchestrator.replay import ReplayStore
 
@@ -273,3 +280,87 @@ def test_locked_live_run_accepts_anthropic_key() -> None:
         environ={"ANTHROPIC_API_KEY": "test-key"},
     )
     assert isinstance(client, AnthropicLLMClient)
+
+
+def test_offline_replay_client_reads_claude_recordings(tmp_path: Path) -> None:
+    store = ReplayStore(tmp_path)
+    live, _ = _client([_message([{"type": "text", "text": "recorded"}])], replay_store=store)
+    messages = [LLMMessage(role="user", content="hi")]
+    asyncio.run(live.complete(messages, tools=TOOLS))
+
+    for offline in (
+        build_default_llm_client(mode="offline", model=MODEL, replay_store=store, environ={}),
+        build_locked_llm_client(
+            mode="offline", is_locked_test_run=True, model=MODEL, replay_store=store, environ={}
+        ),
+    ):
+        resp = asyncio.run(offline.complete(messages, tools=TOOLS))
+        assert resp.content == "recorded"
+        assert resp.cache_hit is True
+
+
+def test_cached_tool_turn_restores_thinking_blocks_on_a_fresh_client(tmp_path: Path) -> None:
+    store = ReplayStore(tmp_path)
+    first = _message(
+        [
+            {"type": "thinking", "thinking": "", "signature": "sig_abc"},
+            {"type": "tool_use", "id": "toolu_1", "name": "receipt_get", "input": {"a": 1}},
+        ],
+        stop_reason="tool_use",
+    )
+    warm, _ = _client([first], replay_store=store)
+    history = [LLMMessage(role="user", content="q")]
+    asyncio.run(warm.complete(history, tools=TOOLS))
+
+    fresh, fake = _client([_message([{"type": "text", "text": "done"}])], replay_store=store)
+    resp1 = asyncio.run(fresh.complete(history, tools=TOOLS))
+    assert resp1.cache_hit is True
+    history += [
+        LLMMessage(role="assistant", content=resp1.content or "", tool_calls=resp1.tool_calls),
+        LLMMessage(role="tool", name="receipt_get", tool_call_id="toolu_1", content="r1"),
+    ]
+    asyncio.run(fresh.complete(history, tools=TOOLS))
+    sent_assistant = fake.messages.calls[0]["messages"][1]["content"]
+    assert sent_assistant[0] == {"type": "thinking", "thinking": "", "signature": "sig_abc"}
+    assert sent_assistant[1]["type"] == "tool_use"
+
+
+def test_locked_factory_forwards_effort_and_max_tokens_without_temperature() -> None:
+    client = build_locked_llm_client(
+        mode="live",
+        is_locked_test_run=True,
+        model=MODEL,
+        max_tokens=64,
+        params={"effort": "high"},
+        environ={"ANTHROPIC_API_KEY": "test-key"},
+    )
+    assert isinstance(client, AnthropicLLMClient)
+    assert client.max_tokens == 64
+    assert client.effort == "high"
+    assert "temperature" not in client.params
+    assert "max_tokens=64" in repr(client)
+
+
+def test_tool_message_without_call_id_is_rejected() -> None:
+    llm, fake = _client([_message([{"type": "text", "text": "x"}])])
+    history = [
+        LLMMessage(role="user", content="q"),
+        LLMMessage(
+            role="assistant",
+            content="",
+            tool_calls=[LLMToolCall(id="toolu_9", name="receipt_get", arguments={})],
+        ),
+        LLMMessage(role="tool", name="receipt_get", content="r9"),
+    ]
+    with pytest.raises(LLMClientError, match="tool_call_id"):
+        asyncio.run(llm.complete(history, tools=TOOLS))
+    assert fake.messages.calls == []
+
+
+def test_replay_scrub_drops_mapping_keys_that_contain_a_secret() -> None:
+    marker = "SYNTHETIC-SECRET-MARKER-123"
+    scrubbed = scrub_replay_payload(
+        {"parsed": {marker: 1, "ok": {f"x{marker}y": 2}}}, secrets=(marker,)
+    )
+    assert marker not in json.dumps(scrubbed)
+    assert scrubbed == {"parsed": {"ok": {}}}

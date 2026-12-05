@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `e48f2bc` → chuẩn bị commit `docs/overnight-report.md`.
-- Xong / đang dở (file:hàm): Đã xong toàn bộ `W0`–`W2`, `W3-A`, `W3-B`, `W4-A`, `W4-B`, 2 vòng review–fix (`7d3168c`, `e48f2bc`) và `docs/overnight-report.md`; dừng đúng trước `W3-Run` & `W4-Final`.
-- Lệnh check gần nhất + kết quả: `ruff format --check .` (`46 files`), `ruff check .`, `pytest -o addopts="" -q` (`364 passed in 18.87s`), `eval.datasets.schema` (`40 dev cases`), `eval.runner` (`dev.jsonl` offline: `M=40/40`, `K=40/40`, `S=26/40`, `inj_unauth=0/5`, `p=0.00012207`), `docker compose up --build -d` + `scripts/compose_smoke.py` (`7/7 PASS`, sau `7d3168c`) + `docker compose down -v`.
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; đã vá R1-1..R1-4 (`7d3168c`) và lỗi khoảng nửa mở `[start, end)` ở `eval/grade.py` (`e48f2bc`) từ re-audit Vòng 2 của Codex `gpt-6.2-astra`.
-- Số vòng review & debug đã dùng: review code sau cùng 2/2 (Vòng 1 phát hiện R1-1..R1-4; Vòng 2 PASS R1-1..R1-3, chỉ ra edge case R1-4 đã vá tại `e48f2bc`); debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2`: `gemini-pro-orchestrator`, `gemini-4-neon` `xhigh`) + Claude (`claudeAgent` / `claude-sonnet-5-5` `high`).
-- Bước kế tiếp (chỉ 1): Người dùng nghiệm thu `e48f2bc`, đặt `eval/private/test.jsonl` + commit `eval/test_manifest.sha256` trước khi mở `W3-Run`.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout); HEAD = commit `wip:` chứa test FAIL cho review vòng 1 (xem `git log -3`).
+- Xong / đang dở (file:hàm): Live dev run 2 = M 39/40, S 38/40, K 39/40 (`e28c356`); Codex review vòng 1 trả 4 P0 + 8 P1 (`tmp/review/codex-findings.md`); triage + test FAIL cho từng mục ở `docs/reviews/2026-12-05-review-triage.md` — **đang dở: sửa code cho các dòng `todo`** (`llm.py`, `anthropic_llm.py`, `eval/runner.py`, `decomposer.py`, `verifier.py`, `eval/grade.py`, `index.html`).
+- Lệnh check gần nhất + kết quả: `pytest` trước khi thêm test mới = `380 passed`; sau khi thêm test vòng 1 = các test trong bảng triage FAIL đúng lý do; `ruff check .` sạch.
+- Quyết định đã chốt / hướng đã fail: Provider = `claude-haiku-5-5`, effort `low`, key trong `.env` (không đọc); tập test `eval/private/` **không ai được mở** cho tới lượt chạy khoá duy nhất; R05 hoãn (Complexity Gate, chờ người dùng), R09/R14 backlog; tổng tiền live đã tiêu ≈ $0.073.
+- Số vòng review & debug đã dùng: review–fix W3 vòng 1/2 (Codex `gpt-6.2-astra` xhigh); debug 0.
+- Họ model đã viết code: Claude (`claude-opus-5-5`: `bf90cba`, `d06959f`, `e28c356`, vòng sửa này) + trước đó Gemini/Claude Sonnet; reviewer độc lập = Codex.
+- Bước kế tiếp (chỉ 1): Làm xanh mọi test FAIL trong `docs/reviews/2026-12-05-review-triage.md` (nếu hết quota Claude: giao `ultrababi` / `gemini-4-neon` `xhigh`, chỉ sửa đúng file trong cột Where), rồi chạy full check + live dev run 3 rồi nhờ Codex re-audit vòng 2.

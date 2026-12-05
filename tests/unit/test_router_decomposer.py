@@ -973,3 +973,119 @@ def test_decomposer_prompt_states_exact_bi_arg_contract() -> None:
     system_prompt = client.calls[0]["messages"][0].content
     for token in ("'start'", "'end'", "'filters'", "'previous_start'", "'dimension'", "EWallet"):
         assert token in system_prompt
+
+
+def _card_feb_restored(plan: ExecutionPlan) -> bool:
+    return any(
+        t.tool == "aggregate_metric"
+        and t.args
+        == {
+            "metric_id": "Revenue",
+            "start": "2026-02-01",
+            "end": "2026-03-01",
+            "filters": {"Region": ["Central"], "Channel": ["Card"]},
+        }
+        for t in plan.subtasks
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        {
+            "metric_id": "Revenue",
+            "start": "2026-02-01",
+            "end": "2026-03-01",
+            "filters": {"Channel": ["EWallet"]},
+            "channel": "Card",
+        },
+        {
+            "metric_id": "Revenue",
+            "start": "2026-02-01",
+            "start_date": "2026-01-01",
+            "end": "2026-03-01",
+        },
+        {
+            "metric_id": "Revenue",
+            "start_date": "2026-01-01",
+            "start": "2026-02-01",
+            "end": "2026-03-01",
+        },
+    ],
+)
+def test_decomposer_rejects_conflicting_bi_arg_spellings(bad_args: dict[str, Any]) -> None:
+    plan = _decompose_with_draft(
+        "dev_010",
+        ["bi"],
+        [SubTask(subtask_id="bi_bad", agent="bi", tool="aggregate_metric", args=bad_args)],
+    )
+    assert all(t.subtask_id != "bi_bad" for t in plan.subtasks)
+    assert _card_feb_restored(plan)
+
+
+def test_decomposer_accepts_duplicate_bi_spellings_with_equal_values() -> None:
+    plan = _decompose_with_draft(
+        "dev_010",
+        ["bi"],
+        [
+            SubTask(
+                subtask_id="bi_dup",
+                agent="bi",
+                tool="aggregate_metric",
+                args={
+                    "metric_id": "Revenue",
+                    "start": "2026-02-01",
+                    "start_date": "2026-02-01",
+                    "end": "2026-03-01",
+                    "filters": {"Channel": ["Card"], "Region": ["Central"]},
+                    "channel": "card",
+                },
+            )
+        ],
+    )
+    dup = next(t for t in plan.subtasks if t.subtask_id == "bi_dup")
+    assert dup.args["start"] == "2026-02-01"
+    assert dup.args["filters"] == {"Channel": ["Card"], "Region": ["Central"]}
+
+
+def test_decomposer_rejects_scoped_describe_dataset_and_restores_aggregate() -> None:
+    plan = _decompose_with_draft(
+        "dev_010",
+        ["bi"],
+        [
+            SubTask(
+                subtask_id="bi_scoped_desc",
+                agent="bi",
+                tool="describe_dataset",
+                args={"channel": "Card", "start": "2026-02-01"},
+            )
+        ],
+    )
+    assert all(t.subtask_id != "bi_scoped_desc" for t in plan.subtasks)
+    assert _card_feb_restored(plan)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I do not know whether it was paid by card.",
+        "Tôi không biết hóa đơn r0001 có thanh toán bằng thẻ không.",
+        "Tôi không nhớ đã trả bằng thẻ hay ví điện tử.",
+        "Không rõ hóa đơn r0001 trả bằng tiền mặt hay chuyển khoản.",
+    ],
+)
+def test_extract_premises_ignores_uncertain_payment_method(query: str) -> None:
+    assert extract_premises(query).payment_method_override is None
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Hóa đơn r0001 tôi trả bằng thẻ, không biết có vượt hạn mức không?", "card"),
+        ("Tôi đã thanh toán r0001 bằng ví điện tử. Liệu có vượt hạn mức tháng không?", "e_wallet"),
+    ],
+)
+def test_extract_premises_keeps_asserted_payment_method_next_to_a_question(
+    query: str, expected: str
+) -> None:
+    assert extract_premises(query).payment_method_override == expected
