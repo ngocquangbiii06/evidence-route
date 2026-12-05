@@ -41,9 +41,11 @@ Soi từ góc người sẽ code:
 Xuất: bảng P0/P1/P2 (mục, vấn đề, file/dòng nếu có, đề xuất cụ thể), bảng Wave/Write Scope đề xuất, bảng D1–D8
 (lựa chọn + lý do ≤ 2 dòng). Không viết code.
 
-## Thread 3 — Chốt (Claude `claudeAgent`, model `claude-opus-5-5`, effort `high`; hoặc dán vào session Claude đang mở)
+## Thread 3 — Chốt (Claude `claudeAgent`, model `claude-opus-5-5`, effort `high`)
 
-Đọc `docs/plans/2026-12-05-v2-direction-draft.md` và hai bản review dưới đây (dán nguyên văn).
+Repo `D:\multi-agent-assistant`, nhánh `feat/v2-plan` (không tạo worktree mới, không push). Đọc `AGENTS.md`,
+`docs/plans/2026-12-05-v2-direction-draft.md` (kể cả khối `## Handoff`) và hai bản review dưới đây (dán nguyên văn).
+CẤM mở: `eval/private/**`, `tmp/replay-locked-test/**`, `tmp/live/**`, `.env*` (trừ `.env.example`).
 Gộp ý: với mỗi P0/P1, ghi rõ chấp nhận / bác bỏ + lý do; tổng hợp ý kiến 3 bên cho D1–D8 thành khuyến nghị và đưa người
 dùng chốt. Sau khi người dùng chốt, viết `docs/plans/2026-12-XX-v2-plan.md` (mục tiêu, kiến trúc thay đổi, bộ đánh giá,
 Wave + Write Scope, Definition of Done, ngoài phạm vi, bảng tổng hợp review, quyết định đã chốt, `## Handoff`).
