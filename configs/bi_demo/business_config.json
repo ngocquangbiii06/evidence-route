@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "contract_id": "evidence_route_bi_demo",
+  "revision": 1,
+  "confirmed": true,
+  "grain_description": "One synthetic VND revenue order line per row across Vietnam regions, payment channels, and products.",
+  "row_key_columns": [
+    "LineID"
+  ],
+  "duplicate_policy": "reject",
+  "date_column": "OrderDate",
+  "date_format": "%Y-%m-%d",
+  "metrics": [
+    {
+      "id": "Revenue",
+      "column": "Revenue",
+      "type": "additive",
+      "aggregation": "sum",
+      "unit": "VND",
+      "scale": 0,
+      "null_policy": "reject",
+      "negative_policy": "reject",
+      "grain": "row"
+    }
+  ],
+  "dimensions": {
+    "Region": "Region",
+    "Channel": "Channel",
+    "Product": "Product"
+  },
+  "currency_column": null,
+  "coverage": {
+    "start": "2025-01-01",
+    "end": "2026-04-01"
+  },
+  "coverage_confirmed": true,
+  "null_tokens": [
+    ""
+  ]
+}

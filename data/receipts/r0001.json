@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0001",
+  "synthetic": true,
+  "scenario_note": "120,000,000 VND commercial office equipment receipt with null payment_method; flagship pair for ewallet_monthly_limit needs_clarification vs answered.",
+  "ocr_text": "CÔNG TY TNHH THIẾT BỊ VĂN PHÒNG SAO VIỆT\nĐịa chỉ: 120 Phố Duy Tân, Cầu Giấy, Hà Nội\nĐT: 024 3000 0001\nMST: 0109000001\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-12  Giờ: 10:15\n1. Máy chủ văn phòng SV-400\nSL: 2  Đơn giá: 50.000.000đ  Thành tiền: 100.000.000đ\n2. Bộ lưu điện công nghiệp UPS-20K\nSL: 1  Đơn giá: 20.000.000đ  Thành tiền: 20.000.000đ\nTạm tính: 120.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 120.000.000đ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Thiết bị Văn phòng Sao Việt",
+      "address": "120 Phố Duy Tân, Cầu Giấy, Hà Nội",
+      "phone": "02430000001",
+      "tax_code": "0109000001"
+    },
+    "issued_at": {
+      "date": "2026-01-12",
+      "time": "10:15"
+    },
+    "items": [
+      {
+        "name": "Máy chủ văn phòng SV-400",
+        "quantity": 2,
+        "unit_price": 50000000,
+        "amount": 100000000
+      },
+      {
+        "name": "Bộ lưu điện công nghiệp UPS-20K",
+        "quantity": 1,
+        "unit_price": 20000000,
+        "amount": 20000000
+      }
+    ],
+    "subtotal": 120000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 120000000,
+    "currency": "VND",
+    "payment_method": null
+  }
+}

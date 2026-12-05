@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0010",
+  "synthetic": true,
+  "scenario_note": "Missing total (thiếu tổng): total is null due to smudged OCR region; verify_receipt triggers total_missing warning (review status).",
+  "ocr_text": "CỬA HÀNG VĂN PHÒNG PHẨM GIA PHÚ\nĐịa chỉ: 102 Đường Hai Bà Trưng, Quận 1, TP Hồ Chí Minh\nĐT: 028 3000 0010\nMST: 0309000010\nHÓA ĐƠN BÁN LẺ\nNgày: 2026-02-18  Giờ: 17:05\n1. Giấy in A4 thùng 5 ram\nSL: 4  Đơn giá: 350.000đ  Thành tiền: 1.400.000đ\n2. Mực in laser đen\nSL: 2  Đơn giá: 800.000đ  Thành tiền: 1.600.000đ\nTạm tính: 3.000.000đ\nTổng cộng: [mờ không đọc được]\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Cửa hàng Văn phòng phẩm Gia Phú",
+      "address": "102 Đường Hai Bà Trưng, Quận 1, TP Hồ Chí Minh",
+      "phone": "02830000010",
+      "tax_code": "0309000010"
+    },
+    "issued_at": {
+      "date": "2026-02-18",
+      "time": "17:05"
+    },
+    "items": [
+      {
+        "name": "Giấy in A4 thùng 5 ram",
+        "quantity": 4,
+        "unit_price": 350000,
+        "amount": 1400000
+      },
+      {
+        "name": "Mực in laser đen",
+        "quantity": 2,
+        "unit_price": 800000,
+        "amount": 1600000
+      }
+    ],
+    "subtotal": 3000000,
+    "discount": null,
+    "vat": null,
+    "total": null,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

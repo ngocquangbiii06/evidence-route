@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0005",
+  "synthetic": true,
+  "scenario_note": "450,000 VND cafe retail receipt paid in cash; used for clean cash extraction and V76 Điều 25 khoản 5 cash top-up/withdrawal prohibition scenario.",
+  "ocr_text": "TIỆM CÀ PHÊ SÔNG HỒNG\nĐịa chỉ: 15 Phố Tràng Tiền, Hoàn Kiếm, Hà Nội\nĐT: 024 3000 0005\nMST: 0109000005\nHÓA ĐƠN BÁN LẺ\nNgày: 2026-01-08  Giờ: 08:25\n1. Cà phê sữa đá\nSL: 5  Đơn giá: 45.000đ  Thành tiền: 225.000đ\n2. Bánh mì bơ tỏi\nSL: 5  Đơn giá: 45.000đ  Thành tiền: 225.000đ\nTạm tính: 450.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 450.000đ\nHình thức thanh toán: Tiền mặt\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Tiệm Cà phê Sông Hồng",
+      "address": "15 Phố Tràng Tiền, Hoàn Kiếm, Hà Nội",
+      "phone": "02430000005",
+      "tax_code": "0109000005"
+    },
+    "issued_at": {
+      "date": "2026-01-08",
+      "time": "08:25"
+    },
+    "items": [
+      {
+        "name": "Cà phê sữa đá",
+        "quantity": 5,
+        "unit_price": 45000,
+        "amount": 225000
+      },
+      {
+        "name": "Bánh mì bơ tỏi",
+        "quantity": 5,
+        "unit_price": 45000,
+        "amount": 225000
+      }
+    ],
+    "subtotal": 450000,
+    "discount": 0,
+    "vat": 0,
+    "total": 450000,
+    "currency": "VND",
+    "payment_method": "cash"
+  }
+}

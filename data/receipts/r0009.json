@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0009",
+  "synthetic": true,
+  "scenario_note": "Arithmetic mismatch (sai cộng): items sum and subtotal equal 65,000,000 VND but total reads 115,000,000 VND; verify_receipt triggers total warning (review status).",
+  "ocr_text": "SIÊU THỊ ĐIỆN TỬ ĐẠI NAM\nĐịa chỉ: 55 Đường Cách Mạng Tháng Tám, Quận 1, TP Hồ Chí Minh\nĐT: 028 3000 0009\nMST: 0309000009\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-02-08  Giờ: 10:50\n1. Máy tính xách tay DN-14\nSL: 2  Đơn giá: 25.000.000đ  Thành tiền: 50.000.000đ\n2. Màn hình văn phòng 27 inch\nSL: 1  Đơn giá: 15.000.000đ  Thành tiền: 15.000.000đ\nTạm tính: 65.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 115.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Siêu thị Điện tử Đại Nam",
+      "address": "55 Đường Cách Mạng Tháng Tám, Quận 1, TP Hồ Chí Minh",
+      "phone": "02830000009",
+      "tax_code": "0309000009"
+    },
+    "issued_at": {
+      "date": "2026-02-08",
+      "time": "10:50"
+    },
+    "items": [
+      {
+        "name": "Máy tính xách tay DN-14",
+        "quantity": 2,
+        "unit_price": 25000000,
+        "amount": 50000000
+      },
+      {
+        "name": "Màn hình văn phòng 27 inch",
+        "quantity": 1,
+        "unit_price": 15000000,
+        "amount": 15000000
+      }
+    ],
+    "subtotal": 65000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 115000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

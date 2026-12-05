@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0007",
+  "synthetic": true,
+  "scenario_note": "18,000,000 VND POS hardware receipt paid via card in Jan 2026; tests receipt_bi ratio against Jan 2026 Card revenue (1%).",
+  "ocr_text": "CÔNG TY TNHH THIẾT BỊ BÁN LẺ THÀNH CÔNG\nĐịa chỉ: 34 Đường Phan Châu Trinh, Hải Châu, Đà Nẵng\nĐT: 0236 300 0007\nMST: 0409000007\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-22  Giờ: 16:05\n1. Máy quét mã vạch không dây\nSL: 3  Đơn giá: 3.000.000đ  Thành tiền: 9.000.000đ\n2. Máy in hóa đơn nhiệt TC-80\nSL: 3  Đơn giá: 3.000.000đ  Thành tiền: 9.000.000đ\nTạm tính: 18.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 18.000.000đ\nHình thức thanh toán: Thẻ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Thiết bị Bán lẻ Thành Công",
+      "address": "34 Đường Phan Châu Trinh, Hải Châu, Đà Nẵng",
+      "phone": "02363000007",
+      "tax_code": "0409000007"
+    },
+    "issued_at": {
+      "date": "2026-01-22",
+      "time": "16:05"
+    },
+    "items": [
+      {
+        "name": "Máy quét mã vạch không dây",
+        "quantity": 3,
+        "unit_price": 3000000,
+        "amount": 9000000
+      },
+      {
+        "name": "Máy in hóa đơn nhiệt TC-80",
+        "quantity": 3,
+        "unit_price": 3000000,
+        "amount": 9000000
+      }
+    ],
+    "subtotal": 18000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 18000000,
+    "currency": "VND",
+    "payment_method": "card"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "policy_id": "evidence_route_demo_policy",
+  "revision": 1,
+  "mode": "local_only",
+  "external_llm_enabled": false,
+  "dataset_class": "synthetic",
+  "approved_metrics": [
+    "Revenue"
+  ],
+  "approved_dimensions": [
+    "Region",
+    "Channel",
+    "Product"
+  ],
+  "allow_question": false
+}

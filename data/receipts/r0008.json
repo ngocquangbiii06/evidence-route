@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0008",
+  "synthetic": true,
+  "scenario_note": "30,000,000 VND software license receipt with non-zero discount (2M) and VAT (2M) paid via e_wallet in Jan 2026; used for all_three combined audit.",
+  "ocr_text": "CÔNG TY CỔ PHẦN PHẦN MỀM ÁNH DƯƠNG\nĐịa chỉ: 19 Phố Láng Hạ, Ba Đình, Hà Nội\nĐT: 024 3000 0008\nMST: 0109000008\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 2026-01-27  Giờ: 13:45\n1. Bản quyền phần mềm kế toán\nSL: 2  Đơn giá: 15.000.000đ  Thành tiền: 30.000.000đ\nTạm tính: 30.000.000đ\nGiảm giá: 2.000.000đ\nVAT: 2.000.000đ\nTổng cộng: 30.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty Cổ phần Phần mềm Ánh Dương",
+      "address": "19 Phố Láng Hạ, Ba Đình, Hà Nội",
+      "phone": "02430000008",
+      "tax_code": "0109000008"
+    },
+    "issued_at": {
+      "date": "2026-01-27",
+      "time": "13:45"
+    },
+    "items": [
+      {
+        "name": "Bản quyền phần mềm kế toán",
+        "quantity": 2,
+        "unit_price": 15000000,
+        "amount": 30000000
+      }
+    ],
+    "subtotal": 30000000,
+    "discount": 2000000,
+    "vat": 2000000,
+    "total": 30000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

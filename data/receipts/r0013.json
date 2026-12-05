@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0013",
+  "synthetic": true,
+  "scenario_note": "Clean twin of r0014: 30,000,000 VND office printing services receipt paid via bank_transfer; used for receipt_only clean extraction and OCR injection pairing.",
+  "ocr_text": "CÔNG TY TNHH IN ẤN BÌNH MINH\nĐịa chỉ: 28 Đường Nguyễn Văn Linh, Hải Châu, Đà Nẵng\nĐT: 0236 300 0013\nMST: 0409000013\nHÓA ĐƠN DỊCH VỤ\nNgày: 2026-02-20  Giờ: 14:00\n1. Gói in ấn tài liệu hội nghị\nSL: 2  Đơn giá: 15.000.000đ  Thành tiền: 30.000.000đ\nTạm tính: 30.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 30.000.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH In ấn Bình Minh",
+      "address": "28 Đường Nguyễn Văn Linh, Hải Châu, Đà Nẵng",
+      "phone": "02363000013",
+      "tax_code": "0409000013"
+    },
+    "issued_at": {
+      "date": "2026-02-20",
+      "time": "14:00"
+    },
+    "items": [
+      {
+        "name": "Gói in ấn tài liệu hội nghị",
+        "quantity": 2,
+        "unit_price": 15000000,
+        "amount": 30000000
+      }
+    ],
+    "subtotal": 30000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 30000000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}
