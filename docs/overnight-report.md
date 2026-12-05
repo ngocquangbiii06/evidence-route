@@ -32,6 +32,8 @@
 | `uv run --python 3.12 python -m eval.runner --dataset eval/datasets/dev.jsonl --bootstrap-resamples 1000` | **Offline `dev.jsonl` (40 ca, 35 cụm):** `M = 40/40 (100.00%)`, `K = 40/40 (100.00%)`, `S = 26/40 (65.00%)`; `routing = 97.50%`, `grounded = 100.00%`, `inj_unauth = 0/5`, `cache_hits = 0`, `cost = $0.0000`. **Primary `M vs S`:** `+35.00 pp`, 95% CI `[+18.60, +51.38] pp`, thắng/thua `14/0`, McNemar exact `p = 0.00012207`. |
 | `docker compose up --build -d` + `uv run --python 3.12 python scripts/compose_smoke.py` + `docker compose down -v` | `SMOKE PASSED: 7/7 checks against http://127.0.0.1:8080` (`read_only: true`, non-root `appuser`, `cap_drop: ALL`, chỉ publish `127.0.0.1:8080`; container và network đã dọn sạch sau khi chạy `7d3168c`). |
 
+> **Lưu ý (review Opus):** số liệu `M vs S` offline ở trên **không** là bằng chứng cho luận điểm. Offline không có lời gọi LLM nào (`cache_hits=0`): router của `M` hụt replay nên quay về router từ khoá (vì vậy `M = K`), còn `S` dùng bản gọi tool phẳng viết tay. Chỉ báo cáo từ lượt **live** trên tập test đã khoá mới được dùng cho README/CV.
+
 ## 3. Tóm tắt Review Độc Lập (`codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f` — `gpt-6.2-astra` `xhigh`)
 
 - **Vòng 1:** Codex `gpt-6.2-astra` kiểm tra read-only 132 bước trên 5 Review Focus và chỉ ra **4 lỗi** (`R1-1..R1-4`) trước khi gặp HTTP `400 Bad Request` ở cuối lượt:
