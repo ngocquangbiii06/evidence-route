@@ -1,0 +1,96 @@
+project:
+  name: EvidenceRoute
+  package: evidence_route
+  mode_default: offline
+  bind_host: "127.0.0.1"
+  bind_port: 8080
+
+budgets:
+  temperature: 0.0
+  max_steps: 6
+  tool_timeout_ms: 10000
+  max_tokens_in: 12000
+  max_tokens_out: 2000
+  max_llm_calls_per_run: 5
+
+upstream_repos:
+  trust_layer_rag:
+    repo: "https://github.com/ngocquangbiii06/trust-layer-rag.git"
+    commit_sha: "c1d162c675dc02faad87147549777a11f3e5dc70"
+    transport: "http_internal_plus_stdio_mcp_adapter"
+    locked_corpus: "legal"
+    legal_docs:
+      V76:
+        so_hieu: "76/VBHN-NHNN"
+        sha256_raw: "0cf5991e9871e876313b719dfa75eb7d1bbfe496ea956849722a7ee79b51b4b6"
+      L91:
+        so_hieu: "91/2025/QH15"
+        sha256_raw: "226dd6da66a6eea348e04db0f8c496d884021b730298991c6f6683720a0dfa2e"
+  evidence_bi_analyst:
+    repo: "https://github.com/ngocquangbiii06/evidence-bi-analyst.git"
+    commit_sha: "e8044a8bcdcffd1d5d4fa8e0ab42400515727afc"
+    transport: "stdio_mcp_in_process"
+    server_entry: "bi_analyst.mcp_server"
+    demo_csv: "configs/bi_demo/sales_vnd.csv"
+    demo_contract: "configs/bi_demo/business_config.json"
+    demo_policy: "configs/bi_demo/data_policy.json"
+  vireceipt:
+    repo: "https://github.com/ngocquangbiii06/vireceipt.git"
+    commit_sha: "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
+    transport: "stdio_mcp_fixture_plus_optin_http_live"
+    live_image_enabled_default: false
+    database_persistence: false
+
+agents:
+  legal:
+    mcp_transport: "stdio"
+    module: "evidence_route.mcp_servers.legal"
+    allowed_tools:
+      - "legal_lookup"
+    parameter_locks:
+      corpus: "legal"
+      query_min_length: 3
+      query_max_length: 300
+      max_top_k: 5
+    evidence_prefix: "EV_RAG_"
+
+  bi:
+    mcp_transport: "stdio"
+    module: "bi_analyst.mcp_server"
+    allowed_tools:
+      - "describe_dataset"
+      - "aggregate_metric"
+      - "compare_periods"
+      - "breakdown_change"
+    dataset_class_lock:
+      - "synthetic"
+      - "public"
+    evidence_prefix: "EV_BI_"
+
+  receipt:
+    mcp_transport: "stdio"
+    module: "evidence_route.mcp_servers.receipt"
+    allowed_tools:
+      - "receipt_get"
+    opt_in_live_tools:
+      - "receipt_extract_image"
+    parameter_locks:
+      receipt_id_regex: "^r[0-9]{4}$"
+      require_attached_to_request: true
+      preserve_review_status: true
+    evidence_prefix: "EV_REC_"
+
+rules:
+  ewallet_monthly_limit:
+    evidence_prefix: "EV_CALC_"
+    legal_source: "V76 Điều 26 khoản 1 & khoản 3"
+    standard_monthly_cap_vnd: 100000000
+    essential_services_monthly_cap_vnd: 300000000
+  dpl_cross_border_penalty_cap:
+    evidence_prefix: "EV_CALC_"
+    legal_source: "L91 Điều 8 khoản 4 & khoản 5"
+    revenue_pct: 5
+    statutory_floor_vnd: 3000000000
+  receipt_to_segment_revenue_ratio:
+    evidence_prefix: "EV_CALC_"
+    legal_source: "Vireceipt verified total vs bi-analyst-mcp Revenue"
