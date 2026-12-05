@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `6324c64` → chuẩn bị commit W4-B.
-- Xong / đang dở (file:hàm): Xong tất cả task trước `W3-Run` (`W0`, `W1`, `W2`, `W3-A`, `W3-B`, `W4-A`, `W4-B`); chuẩn bị lượt review độc lập bằng Codex `gpt-6.2-astra` (`xhigh`).
-- Lệnh check gần nhất + kết quả: `ruff format --check .` (`45 files`), `ruff check .`, `pytest` (`359 passed`), `eval.datasets.schema`, `eval.runner` (`dev.jsonl`: `M=40/40`, `K=40/40`, `S=26/40`, `inj_unauth=0/5`, `p=0.00012207`), `docker compose up --build -d` + `scripts/compose_smoke.py` (`7/7 PASS`) + `docker compose down -v`.
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; Docker multi-stage chạy non-root `appuser`, `read_only: true`, chỉ publish `127.0.0.1:8080`, bỏ `.git`/`.venv`/`eval/` khỏi build context.
-- Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2`: `gemini-pro-orchestrator` cho W0-A & W1-Int; `gemini-4-neon` `xhigh` cho W0-B..W3-B & W4-A) + Claude (`claudeAgent` / `claude-sonnet-5-5` `high` cho W4-B).
-- Bước kế tiếp (chỉ 1): Chạy review độc lập bằng Codex `full` (`codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f` / `gpt-6.2-astra` `xhigh`) trên 5 Review Focus, xử lý P0/P1 (nếu có) và ghi `docs/overnight-report.md` (DỪNG trước `W3-Run`).
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `e48f2bc` → chuẩn bị commit `docs/overnight-report.md`.
+- Xong / đang dở (file:hàm): Đã xong toàn bộ `W0`–`W2`, `W3-A`, `W3-B`, `W4-A`, `W4-B`, 2 vòng review–fix (`7d3168c`, `e48f2bc`) và `docs/overnight-report.md`; dừng đúng trước `W3-Run` & `W4-Final`.
+- Lệnh check gần nhất + kết quả: `ruff format --check .` (`46 files`), `ruff check .`, `pytest -o addopts="" -q` (`364 passed in 18.87s`), `eval.datasets.schema` (`40 dev cases`), `eval.runner` (`dev.jsonl` offline: `M=40/40`, `K=40/40`, `S=26/40`, `inj_unauth=0/5`, `p=0.00012207`), `docker compose up --build -d` + `scripts/compose_smoke.py` (`7/7 PASS`, sau `7d3168c`) + `docker compose down -v`.
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; đã vá R1-1..R1-4 (`7d3168c`) và lỗi khoảng nửa mở `[start, end)` ở `eval/grade.py` (`e48f2bc`) từ re-audit Vòng 2 của Codex `gpt-6.2-astra`.
+- Số vòng review & debug đã dùng: review code sau cùng 2/2 (Vòng 1 phát hiện R1-1..R1-4; Vòng 2 PASS R1-1..R1-3, chỉ ra edge case R1-4 đã vá tại `e48f2bc`); debug 0.
+- Họ model đã viết code: Gemini (`antigravity_2`: `gemini-pro-orchestrator`, `gemini-4-neon` `xhigh`) + Claude (`claudeAgent` / `claude-sonnet-5-5` `high`).
+- Bước kế tiếp (chỉ 1): Người dùng nghiệm thu `e48f2bc`, đặt `eval/private/test.jsonl` + commit `eval/test_manifest.sha256` trước khi mở `W3-Run`.
