@@ -131,7 +131,9 @@ def _inject_missing_run_ids(payload: dict[str, Any], run_id: str) -> dict[str, A
     patched: list[Any] = []
     for item in evidence:
         if isinstance(item, dict) and (
-            not isinstance(item.get("run_id"), str) or not item["run_id"].strip()
+            "run_id" not in item
+            or item.get("run_id") is None
+            or (isinstance(item.get("run_id"), str) and not item["run_id"].strip())
         ):
             patched.append({**item, "run_id": run_id})
         else:

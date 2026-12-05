@@ -38,7 +38,7 @@ _CONFIRMATORY_SPECS: tuple[tuple[str, str, str], ...] = (
     ("H1", "M_v2", "M_v1"),
     ("H2", "M_v2", "S_v2"),
 )
-_RESIDUAL_EV_CALC_RE = re.compile(r"(?<!\w)EV_CALC_[0-9a-fA-F]+(?!\w)")
+_RESIDUAL_EVIDENCE_ID_RE = re.compile(r"(?<!\w)EV_(?:CALC|RAG|BI|REC)_[A-Za-z0-9_.-]+(?!\w)")
 _BLIND_TRACE_OR_EVAL_ID_RE = re.compile(r"(?<!\w)(?:trace|eval)_[A-Za-z0-9_.-]+(?!\w)")
 _BLIND_VARIANT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
@@ -928,7 +928,10 @@ def _scrub_blind_text(
         if ordered_eids:
             ev_pattern = re.compile("|".join(re.escape(eid) for eid in ordered_eids))
             scrubbed = ev_pattern.sub(lambda m: ev_aliases[m.group(0)], scrubbed)
-    scrubbed = _RESIDUAL_EV_CALC_RE.sub("EV_CALC_REDACTED", scrubbed)
+    scrubbed = _RESIDUAL_EVIDENCE_ID_RE.sub(
+        lambda m: "EV_CALC_REDACTED" if m.group(0).startswith("EV_CALC_") else "EV_REDACTED",
+        scrubbed,
+    )
     cleaned_exact_ids = sorted(
         {val.strip() for val in exact_ids if isinstance(val, str) and val.strip()},
         key=len,
@@ -1451,10 +1454,19 @@ def apply_human_adjudications(
                 )
 
             ordered_all_cids = sorted(all_case_ids)
-            key_map_auto_exec: dict[tuple[str, int, str], bool] = {
+            known_auto_exec: dict[tuple[str, int, str], bool] = {
                 (entry.variant, entry.run_index, entry.case_id): entry.auto_task_success
                 for entry in effective_key_map.values()
             }
+            for variant, r_idx, cid, _sid, _fam, auto_ts, _human_ts in resolved:
+                tkey = (variant, r_idx, cid)
+                if tkey in known_auto_exec and known_auto_exec[tkey] != auto_ts:
+                    raise ValueError(
+                        f"Conflicting auto_task_success for {tkey!r}: "
+                        f"key_map={known_auto_exec[tkey]!r} != adjudication={auto_ts!r}."
+                    )
+                known_auto_exec[tkey] = auto_ts
+
             exec_outcomes: dict[str, dict[tuple[int, str], bool]] = {}
             for sys_name, auto_sys in auto_metrics_model.systems.items():
                 sys_n_runs = int(auto_sys.n_runs)
@@ -1476,25 +1488,41 @@ def apply_human_adjudications(
                         for r_idx in range(sys_n_runs):
                             sys_exec[(r_idx, cid)] = False
                     else:
-                        if all(
-                            (sys_name, r_idx, cid) in key_map_auto_exec
-                            for r_idx in range(sys_n_runs)
+                        expected_passes = round(auto_rate * sys_n_runs)
+                        if not (0 <= expected_passes <= sys_n_runs) or not math.isclose(
+                            expected_passes / sys_n_runs, auto_rate, rel_tol=0.0, abs_tol=1e-6
                         ):
-                            run_vals = [
-                                key_map_auto_exec[(sys_name, r_idx, cid)]
-                                for r_idx in range(sys_n_runs)
-                            ]
-                            reconstructed_rate = sum(1 for v in run_vals if v) / sys_n_runs
-                            if math.isclose(
-                                reconstructed_rate, auto_rate, rel_tol=0.0, abs_tol=1e-9
-                            ):
-                                for r_idx, val in enumerate(run_vals):
-                                    sys_exec[(r_idx, cid)] = val
-                                continue
-                        raise ValueError(
-                            "Cannot recompute exact multi-run paired win counts without "
-                            "execution_records when auto per_case_success_rate is fractional."
-                        )
+                            raise ValueError(
+                                f"Invalid per_case_success_rate={auto_rate!r} for "
+                                f"n_runs={sys_n_runs} on {cid!r}."
+                            )
+                        known_for_case: dict[int, bool] = {
+                            r_idx: known_auto_exec[(sys_name, r_idx, cid)]
+                            for r_idx in range(sys_n_runs)
+                            if (sys_name, r_idx, cid) in known_auto_exec
+                        }
+                        known_passes = sum(1 for v in known_for_case.values() if v)
+                        unknown_runs = [
+                            r_idx for r_idx in range(sys_n_runs) if r_idx not in known_for_case
+                        ]
+                        remaining_passes = expected_passes - known_passes
+                        if remaining_passes < 0 or remaining_passes > len(unknown_runs):
+                            raise ValueError(
+                                f"Inconsistent known auto_task_success for {sys_name!r}/{cid!r}."
+                            )
+                        if remaining_passes == 0:
+                            for r_idx in unknown_runs:
+                                known_for_case[r_idx] = False
+                        elif remaining_passes == len(unknown_runs):
+                            for r_idx in unknown_runs:
+                                known_for_case[r_idx] = True
+                        else:
+                            raise ValueError(
+                                "Cannot recompute exact multi-run paired win counts without "
+                                "execution_records when auto per_case_success_rate is fractional."
+                            )
+                        for r_idx in range(sys_n_runs):
+                            sys_exec[(r_idx, cid)] = known_for_case[r_idx]
                 exec_outcomes[sys_name] = sys_exec
 
             for variant, r_idx, cid, _sid, _fam, _auto_ts, human_ts in resolved:
@@ -1824,39 +1852,45 @@ def _validate_report_cli_paths(args: argparse.Namespace) -> None:
             "--export-adjudication-sheet and --export-key-map must be provided together."
         )
 
-    all_named: list[tuple[str, Path | None]] = [
+    outputs: list[tuple[str, Path | None]] = [
         ("--export-adjudication-sheet", args.export_adjudication_sheet),
         ("--export-key-map", args.export_key_map),
-        ("--report-json", args.report_json),
-        ("--adjudications", args.adjudications),
-        ("--key-map", args.key_map),
         ("--output-json", args.output_json),
         ("--output-md", args.output_md),
     ]
-    for flag_a, path_a in (
-        ("--export-adjudication-sheet", args.export_adjudication_sheet),
-        ("--export-key-map", args.export_key_map),
-    ):
-        if path_a is None:
+    inputs: list[tuple[str, Path | None]] = [
+        ("--report-json", args.report_json),
+        ("--adjudications", args.adjudications),
+        ("--key-map", args.key_map),
+    ]
+    seen_outputs: dict[Path, str] = {}
+    for flag, path in outputs:
+        if path is None:
             continue
-        resolved_a = path_a.resolve()
-        for flag_b, path_b in all_named:
-            if flag_b == flag_a or path_b is None:
-                continue
-            if resolved_a == path_b.resolve():
-                raise ValueError(
-                    f"{flag_a} and {flag_b} must be distinct paths (both resolve to {resolved_a})."
-                )
+        resolved = path.resolve()
+        if resolved in seen_outputs:
+            raise ValueError(
+                f"{seen_outputs[resolved]} and {flag} must be distinct paths "
+                f"(both resolve to {resolved})."
+            )
+        seen_outputs[resolved] = flag
 
-    if (
-        args.output_json is not None
-        and args.output_md is not None
-        and args.output_json.resolve() == args.output_md.resolve()
-    ):
-        raise ValueError(
-            f"--output-json and --output-md must be distinct paths "
-            f"(both resolve to {args.output_json.resolve()})."
-        )
+    seen_inputs: dict[Path, str] = {}
+    for in_flag, in_path in inputs:
+        if in_path is None:
+            continue
+        resolved_in = in_path.resolve()
+        if resolved_in in seen_inputs:
+            raise ValueError(
+                f"{seen_inputs[resolved_in]} and {in_flag} must be distinct paths "
+                f"(both resolve to {resolved_in})."
+            )
+        seen_inputs[resolved_in] = in_flag
+        if resolved_in in seen_outputs:
+            raise ValueError(
+                f"{seen_outputs[resolved_in]} and {in_flag} must be distinct paths "
+                f"(both resolve to {resolved_in})."
+            )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

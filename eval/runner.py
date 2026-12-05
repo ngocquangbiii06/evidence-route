@@ -217,6 +217,10 @@ def _validate_runner_paths(
     ):
         if path is not None:
             named_outputs.append((flag, path))
+    if output_json is not None:
+        named_outputs.append(
+            ("--output-json checkpoint", output_json.with_name(f"{output_json.name}.partial.json"))
+        )
 
     seen_outputs: dict[Path, str] = {}
     for flag, path in named_outputs:
@@ -785,17 +789,47 @@ def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
             "Locked live test runs need --replay-dir pointing at a new, empty directory."
         )
     base = Path(replay_dir)
-    if base.exists() and not base.is_dir():
+    if base.is_symlink():
+        raise ValueError(
+            f"Locked live test runs need an ordinary empty replay dir; symlink rejected at {base}."
+        )
+    if not base.exists():
+        return
+    if not base.is_dir():
         raise ValueError(
             f"Locked live test runs need --replay-dir to be a directory, got file {base}."
         )
-    if base.is_dir():
-        existing_file = next((p for p in base.rglob("*") if p.is_file()), None)
-        if existing_file is not None:
+    stack: list[Path] = [base]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                items = list(entries)
+        except OSError as exc:
             raise ValueError(
-                f"Locked live test runs need an empty replay dir; "
-                f"{existing_file} already exists under {base}."
-            )
+                f"Locked live test runs need an empty readable replay dir; "
+                f"{current} is unreadable ({exc})."
+            ) from exc
+        for entry in items:
+            try:
+                if entry.is_symlink():
+                    raise ValueError(
+                        f"Locked live test runs need an empty replay dir without symlinks; "
+                        f"found symlink {entry.path}."
+                    )
+                is_subdir = entry.is_dir(follow_symlinks=False)
+            except OSError as exc:
+                raise ValueError(
+                    f"Locked live test runs need an empty readable replay dir; "
+                    f"failed inspecting {entry.path} ({exc})."
+                ) from exc
+            if is_subdir:
+                stack.append(Path(entry.path))
+            else:
+                raise ValueError(
+                    f"Locked live test runs need an empty replay dir; "
+                    f"{entry.path} already exists under {base}."
+                )
 
 
 def _require_locked_live_replay_policy(*, record_replay: bool, replay_dir: Path | None) -> None:
@@ -904,18 +938,27 @@ async def _clone_isolated_injected_client(
     """Clone an injected LLM client onto a per-(rep, variant, case) isolated replay store."""
     from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
 
-    if isinstance(llm_client, _CountingLLMClient):
+    inner_client = getattr(llm_client, "inner", None)
+    if inner_client is not None and inner_client is not llm_client:
         cloned_inner, uses_store = await _clone_isolated_injected_client(
-            llm_client.inner,
+            cast(LLMClient, inner_client),
             variant_store=variant_store,
             mode=mode,
             record_replay=record_replay,
             shared_pacer=shared_pacer,
             rep_stack=rep_stack,
         )
-        if uses_store:
+        if not uses_store:
+            return llm_client, False
+        if isinstance(llm_client, _CountingLLMClient):
             return _CountingLLMClient(cloned_inner), True
-        return llm_client, False
+        cloned_wrapper: Any = copy.copy(llm_client)
+        cloned_wrapper.inner = cloned_inner
+        if hasattr(cloned_wrapper, "_active"):
+            cloned_wrapper._active = None
+        if hasattr(cloned_wrapper, "_active_run"):
+            cloned_wrapper._active_run = None
+        return cast(LLMClient, cloned_wrapper), True
 
     if isinstance(llm_client, ReplayLLMClient):
         cloned_replay = ReplayLLMClient(

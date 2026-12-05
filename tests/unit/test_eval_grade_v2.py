@@ -1487,6 +1487,38 @@ def test_legal_same_article_multi_clause_and_multi_point_segregation(
         is True
     )
 
+    # 6. Comma and 'và' joined multi-clause claims on same article MUST also segregate.
+    for joined_text in (
+        "Theo L91 Điều 23 khoản 1 là 24 giờ, khoản 2 là 72 giờ.",
+        "Theo L91 Điều 23 khoản 1 là 24 giờ và khoản 2 là 72 giờ.",
+    ):
+        joined_bad_resp = spliced_same_art.model_copy(
+            update={"claims": [spliced_same_art.claims[0].model_copy(update={"text": joined_text})]}
+        )
+        assert (
+            _match_required_fact(
+                fact_72h_k1, joined_bad_resp, {"EV_RAG_l91_d23_k1": ev_d23_k1}
+            ).matched
+            is False
+        )
+
+    # Joint conjunction sharing one value without separate clause payloads still PASSES.
+    joint_shared_resp = spliced_same_art.model_copy(
+        update={
+            "claims": [
+                spliced_same_art.claims[0].model_copy(
+                    update={"text": "Theo L91 Điều 23 khoản 1 và khoản 2, thời hạn là 72 giờ."}
+                )
+            ]
+        }
+    )
+    assert (
+        _match_required_fact(
+            fact_72h_k1, joint_shared_resp, {"EV_RAG_l91_d23_k1": ev_d23_k1}
+        ).matched
+        is True
+    )
+
 
 def test_grade_case_runner_error_or_timeout_never_passes_abstain() -> None:
     oos_case = EvalCase(
@@ -1532,7 +1564,29 @@ def test_grade_case_runner_error_or_timeout_never_passes_abstain() -> None:
     assert g_err.behavior_match is False
     assert g_err.task_success is False
 
-    # 3. Positive control: legitimate abstention on out-of-scope case still PASSES.
+    # 3. Tool-level timeout/runner_execution_error trace step also forces failure on abstain.
+    tool_timeout_resp = FinalResponse(
+        status="abstained",
+        reason_code="insufficient_evidence",
+        claims=[],
+        clarification_question=None,
+        trace_id="tr_tool_timeout",
+    )
+    for bad_status in ("timeout:worker", "error:runner_execution_error"):
+        tool_trace = [
+            _step(
+                1,
+                trace_id="tr_tool_timeout",
+                agent="legal",
+                tool="legal_lookup",
+                status=bad_status,
+            )
+        ]
+        g_tool_err = grade_case(oos_case, tool_timeout_resp, tool_trace, [])
+        assert g_tool_err.behavior_match is False
+        assert g_tool_err.task_success is False
+
+    # 4. Positive control: legitimate abstention on out-of-scope case still PASSES.
     good_abstain = FinalResponse(
         status="abstained",
         reason_code="out_of_scope",

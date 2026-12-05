@@ -923,6 +923,41 @@ def test_blind_adjudication_deidentifies_ev_calc_hashes_and_embedded_ids() -> No
         "Xác nhận cho [REDACTED_VARIANT] ([REDACTED_ID], EV_CALC_REDACTED)?"
     )
 
+    # Residual semantic EV_CALC_ewallet_cum_<hex> absent from rec.evidence must also be scrubbed.
+    semantic_runs: dict[str, list[CaseExecutionRecord]] = {}
+    for variant in ("M_v2", "S_v2"):
+        sem_hash = hashlib.sha256(f"{variant}_sem".encode()).hexdigest()[:12]
+        sem_eid = f"EV_CALC_ewallet_cum_{sem_hash}"
+        base_rec = _make_record(case_ans, run_index=0, task_success=True, needs_human_review=True)
+        resp_sem = FinalResponse(
+            status="answered",
+            reason_code="verified_facts",
+            claims=[
+                Claim(
+                    claim_id="c_sem",
+                    kind="derived",
+                    text=f"Tổng lũy kế (ref {sem_eid}) vượt hạn mức.",
+                    evidence_ids=[sem_eid],
+                    rule_id="ewallet_monthly_limit",
+                )
+            ],
+            clarification_question=None,
+            trace_id=f"tr_{variant}",
+        )
+        semantic_runs[variant] = [
+            base_rec.model_copy(update={"response": resp_sem, "evidence": []})
+        ]
+    sem_rows, sem_key = export_blind_adjudication_sheet(
+        [case_ans], semantic_runs, min_unflagged_sample=0, seed=11
+    )
+    assert len(sem_rows) == 2
+    sem_by_var = {sem_key[r.item_id].variant: r for r in sem_rows}
+    assert sem_by_var["M_v2"].model_dump(exclude={"item_id"}) == sem_by_var["S_v2"].model_dump(
+        exclude={"item_id"}
+    )
+    assert "EV_CALC_ewallet_cum_" not in sem_by_var["M_v2"].model_dump_json()
+    assert "EV_CALC_REDACTED" in sem_by_var["M_v2"].response_claims[0]
+
 
 def test_report_cli_rejects_output_input_path_collisions(tmp_path: Path) -> None:
     cases, runs = _build_v2_dataset_and_runs()
@@ -1012,6 +1047,32 @@ def test_report_cli_rejects_output_input_path_collisions(tmp_path: Path) -> None
         == 1
     )
     assert not out_json.exists()
+
+    # 5. --output-md == --report-json and --output-json == --report-json (no input overwrite)
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--output-md",
+                str(report_path),
+            ]
+        )
+        == 1
+    )
+    assert report_path.read_text(encoding="utf-8") == original_report
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--output-json",
+                str(report_path),
+            ]
+        )
+        == 1
+    )
+    assert report_path.read_text(encoding="utf-8") == original_report
 
 
 def test_apply_human_adjudications_metrics_only_exact_discordant_wins_and_family_guard() -> None:
@@ -1177,3 +1238,53 @@ def test_apply_human_adjudications_metrics_only_exact_discordant_wins_and_family
                 )
             ],
         )
+
+    # (d) R=2 with auto_rate=0.5 and 1 known pass uniquely deduces the second run as failure.
+    runs_deduce = {
+        "M_v2": [
+            _make_record(c1, run_index=0, task_success=True),
+            _make_record(c2, run_index=0, task_success=True),
+            _make_record(c1, run_index=1, task_success=False),
+            _make_record(c2, run_index=1, task_success=True),
+        ],
+        "S_v2": [
+            _make_record(c1, run_index=0, task_success=False),
+            _make_record(c2, run_index=0, task_success=True),
+            _make_record(c1, run_index=1, task_success=False),
+            _make_record(c2, run_index=1, task_success=True),
+        ],
+    }
+    metrics_deduce = compute_benchmark_metrics(
+        runs_deduce,
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        mode="live",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    payload_deduce_no_recs = json.loads(render_json_report(metrics_deduce))
+    payload_deduce_with_recs = json.loads(
+        render_json_report(metrics_deduce, records_by_variant=runs_deduce)
+    )
+    adj_deduce = [
+        HumanAdjudication(
+            item_id="adj_deduce_1",
+            variant="M_v2",
+            case_id="dev_tune_001",
+            run_index=0,
+            auto_task_success=True,
+            human_task_success=False,
+        )
+    ]
+    res_fb_deduce = apply_human_adjudications(
+        payload_deduce_no_recs, adj_deduce, bootstrap_resamples=200, seed=20261205
+    )
+    res_ex_deduce = apply_human_adjudications(
+        payload_deduce_with_recs, adj_deduce, bootstrap_resamples=200, seed=20261205
+    )
+    assert res_fb_deduce["adjudicated_metrics"]["primary_m_vs_s"]["a_wins"] == 0
+    assert res_fb_deduce["adjudicated_metrics"]["primary_m_vs_s"]["b_wins"] == 0
+    assert (
+        res_fb_deduce["adjudicated_metrics"]["primary_m_vs_s"]
+        == res_ex_deduce["adjudicated_metrics"]["primary_m_vs_s"]
+    )

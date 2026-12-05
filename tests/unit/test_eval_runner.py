@@ -2088,6 +2088,18 @@ def test_runner_rejects_output_and_input_path_collisions(tmp_path: Path) -> None
     with pytest.raises(ValidationError):
         EvalRunnerConfig(dataset_path=ds_path, output_json=ds_path)
 
+    # Derived checkpoint (.partial.json) == --dataset or --manifest
+    derived_partial = out_json.with_name(f"{out_json.name}.partial.json")
+    with pytest.raises(SystemExit):
+        parse_args(
+            ["--dataset", str(derived_partial), "--output-json", str(out_json)],
+            environ={},
+        )
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(dataset_path=derived_partial, output_json=out_json)
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(manifest_path=derived_partial, output_json=out_json)
+
     # --adjudication-key-out == --manifest
     with pytest.raises(SystemExit):
         parse_args(
@@ -2326,3 +2338,167 @@ async def test_v1_bridge_malformed_worker_payload_raises_runtime_error(tmp_path:
             await bridge.run("MISSING_RESPONSE", run_id="r_missing", trace_id="t_missing")
         with pytest.raises(RuntimeError, match="EngineRunResult"):
             await bridge.run("INVALID_SCHEMA", run_id="r_invalid", trace_id="t_invalid")
+
+
+@pytest.mark.anyio
+async def test_injected_worker_counting_wrapper_is_isolated_per_rep_variant_and_case(
+    tmp_path: Path,
+) -> None:
+    from eval.v1_bridge import _WorkerCountingLLMClient
+
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="wrk_iso_001"),
+        _make_legal_case("dev_tune_002", split="dev_tune", scenario_id="wrk_iso_002"),
+    ]
+    dataset_path = _write_jsonl(tmp_path / "wrk_iso.jsonl", cases)
+    replay_root = tmp_path / "wrk_iso_replays"
+    unused_shared_store = tmp_path / "wrk_shared_unused"
+
+    fallback_calls = 0
+
+    def _fallback(
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: Any,
+    ) -> LLMResponse:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return LLMResponse(
+            content=f"wrk_reply_{fallback_calls}",
+            usage=LLMUsage(tokens_in=8, tokens_out=4, cost_usd=Decimal("0.0002")),
+            model="stub-model",
+            cache_hit=False,
+            latency_ms=1,
+        )
+
+    wrapped_client = _WorkerCountingLLMClient(
+        ReplayLLMClient(
+            replay_store=ReplayStore(unused_shared_store),
+            record_replay=True,
+            fallback_fn=_fallback,
+        )
+    )
+
+    class _WrappedPromptRunner:
+        def __init__(self, client: LLMClient) -> None:
+            self.client = client
+
+        async def run(
+            self,
+            query: str,
+            *,
+            attached_receipt_ids: Sequence[str] = (),
+            run_id: str | None = None,
+            trace_id: str | None = None,
+        ) -> EngineRunResult:
+            assert run_id is not None and trace_id is not None
+            await self.client.complete([LLMMessage(role="user", content="WRAPPED_PROMPT")])
+            ev = EvidenceItem(
+                evidence_id="EV_RAG_l91_d23_k1",
+                run_id=run_id,
+                agent="legal",
+                tool="legal_lookup",
+                source_ref="L91:Điều 23 khoản 1",
+                source_version="v2",
+                value=Decimal(72),
+                unit="hours",
+                quote="chậm nhất 72 giờ",
+            )
+            return EngineRunResult(
+                run_id=run_id,
+                trace_id=trace_id,
+                response=FinalResponse(
+                    status="answered",
+                    reason_code="verified_facts",
+                    claims=[
+                        Claim(
+                            claim_id="c1",
+                            kind="fact",
+                            text="Theo L91 Điều 23 khoản 1, thời hạn là 72 giờ.",
+                            evidence_ids=["EV_RAG_l91_d23_k1"],
+                        )
+                    ],
+                    trace_id=trace_id,
+                ),
+                trace=[],
+                evidence=[ev],
+                plan=None,
+                states_visited=["respond"],
+            )
+
+    bundle = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=dataset_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "S_v2"],
+            n_runs=2,
+            replay_dir=replay_root,
+            record_replay=True,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        llm_client=wrapped_client,  # type: ignore[arg-type]
+        runner_factory=lambda _v, _p, c: _WrappedPromptRunner(c),
+    )
+
+    assert fallback_calls == 8
+    assert not unused_shared_store.exists()
+    for variant in ("M_v2", "S_v2"):
+        assert bundle.metrics.systems[variant].cache_hits_total == 0
+
+
+def test_require_isolated_replay_dir_rejects_symlinks_and_unreadable_dirs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    from eval.runner import _require_isolated_replay_dir
+
+    # 1. Fail-closed on PermissionError during directory traversal.
+    locked_dir = tmp_path / "locked_replay"
+    (locked_dir / "nested").mkdir(parents=True)
+
+    real_scandir = os.scandir
+
+    def _deny_nested_scandir(path: Path | str = ".") -> Any:
+        if Path(path) == locked_dir / "nested":
+            raise PermissionError("access denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _deny_nested_scandir)
+    with pytest.raises(ValueError, match="unreadable|empty"):
+        _require_isolated_replay_dir(locked_dir)
+    monkeypatch.undo()
+
+    # 2. Fail-closed on directory symlink entry.
+    sym_root = tmp_path / "sym_replay"
+    (sym_root / "sub").mkdir(parents=True)
+
+    class _FakeDirEntry:
+        def __init__(self, path: Path) -> None:
+            self.path = str(path)
+            self.name = path.name
+
+        def is_symlink(self) -> bool:
+            return True
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return False if not follow_symlinks else True
+
+    class _FakeScandirCtx:
+        def __init__(self, entries: list[Any]) -> None:
+            self._entries = entries
+
+        def __enter__(self) -> list[Any]:
+            return self._entries
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(
+        os, "scandir", lambda _p: _FakeScandirCtx([_FakeDirEntry(sym_root / "sub")])
+    )
+    with pytest.raises(ValueError, match="symlink|empty"):
+        _require_isolated_replay_dir(sym_root)

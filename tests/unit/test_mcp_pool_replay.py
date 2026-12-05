@@ -737,6 +737,53 @@ class TestMCPToolPool:
 
         anyio.run(_run)
 
+    def test_non_string_integer_run_id_rejected_and_not_cached(self, tmp_path: Path) -> None:
+        async def bad_int_run_id_invoker(
+            tool: str, args: dict[str, Any], *, run_id: str
+        ) -> dict[str, Any]:
+            return {
+                "status": "ok",
+                "evidence": [
+                    {
+                        "evidence_id": "EV_RAG_int_run",
+                        "run_id": 17,
+                        "agent": "legal",
+                        "tool": "legal_lookup",
+                        "source_ref": "L91:Điều 23 khoản 1",
+                        "source_version": "c1d162c675dc02faad87147549777a11f3e5dc70",
+                        "value": "72",
+                        "unit": "hours",
+                        "quote": "Chậm nhất 72 giờ.",
+                    }
+                ],
+                "data": {"query": args.get("query", "")},
+                "warnings": [],
+            }
+
+        store = ReplayStore(tmp_path)
+        pool = MCPToolPool(
+            invokers={"legal": bad_int_run_id_invoker},
+            replay_store=store,
+            record_replay=True,
+        )
+
+        async def _run() -> None:
+            res = await pool.call_tool(
+                role="legal",
+                agent="legal",
+                tool="legal_lookup",
+                args={"query": "72 giờ"},
+                run_id="run_new",
+            )
+            assert res.status == "error"
+            assert res.warnings == ["INVALID_TOOL_RESULT"]
+            assert res.evidence == []
+            assert not (tmp_path / "tools").exists() or not list(
+                (tmp_path / "tools").glob("*.json")
+            )
+
+        anyio.run(_run)
+
 
 class TestKeywordRouter:
     @pytest.mark.parametrize(

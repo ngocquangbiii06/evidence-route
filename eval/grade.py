@@ -1482,8 +1482,100 @@ def _format_legal_ev_text(seg_evs: Sequence[EvidenceItem]) -> str:
 _SEMICOLON_NON_POINT_RE = re.compile(r";(?!\s*[a-zđ]\)\s)", re.IGNORECASE)
 
 
+def _has_legal_fact_payload(text: str) -> bool:
+    if _extract_numbers(text):
+        return True
+    norm = _normalize_text(text)
+    if _BOOL_EXPLICIT_TRUE_RE.search(norm) or _BOOL_EXPLICIT_FALSE_RE.search(norm):
+        return True
+    return any(pat.search(norm) for pat in (*_BOOL_FALSE_PATTERNS, *_BOOL_TRUE_PATTERNS))
+
+
+def _has_unmasked_legal_ref(text: str) -> bool:
+    masked_dbar, masked_folded, _ = _mask_internal_legal_xrefs(text)
+    return bool(
+        _DIEU_NUM_RE.search(masked_folded)
+        or _KHOAN_NUM_RE.search(masked_folded)
+        or _POINT_MENTION_RE.search(masked_dbar)
+    )
+
+
+def _split_legal_clause_conjunctions(chunk: str) -> list[str]:
+    """Split on ',' or 'và'/'còn'/'trong khi' when both sides carry ref and payload."""
+    pieces_and_seps: list[tuple[str, str]] = []
+    delims: list[str] = []
+    buf: list[str] = []
+    pending_sep = ""
+    length = len(chunk)
+    idx = 0
+    conj_re = re.compile(r"\s+(?:và|còn|trong\s+khi)\s+", re.IGNORECASE)
+
+    while idx < length:
+        ch = chunk[idx]
+        if ch in "([":
+            delims.append(ch)
+            buf.append(ch)
+            idx += 1
+        elif ch == ")":
+            if delims:
+                delims.pop()
+            buf.append(ch)
+            idx += 1
+        elif ch == "]":
+            if delims and delims[-1] == "[":
+                delims.pop()
+            buf.append(ch)
+            idx += 1
+        elif not delims:
+            if ch == ",":
+                prev_ch = chunk[idx - 1] if idx > 0 else ""
+                next_ch = chunk[idx + 1] if idx + 1 < length else ""
+                if not (prev_ch.isdigit() and next_ch.isdigit()):
+                    pieces_and_seps.append((pending_sep, "".join(buf).strip()))
+                    pending_sep = ", "
+                    buf = []
+                    idx += 1
+                    while idx < length and chunk[idx].isspace():
+                        idx += 1
+                    continue
+            conj_match = conj_re.match(chunk, idx)
+            if conj_match is not None:
+                pieces_and_seps.append((pending_sep, "".join(buf).strip()))
+                pending_sep = conj_match.group(0)
+                buf = []
+                idx = conj_match.end()
+                continue
+            buf.append(ch)
+            idx += 1
+        else:
+            buf.append(ch)
+            idx += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        pieces_and_seps.append((pending_sep, tail))
+
+    non_empty = [(sep, part) for sep, part in pieces_and_seps if part]
+    if len(non_empty) <= 1:
+        return [chunk]
+
+    merged: list[str] = [non_empty[0][1]]
+    for sep, piece in non_empty[1:]:
+        left = merged[-1]
+        if (
+            _has_unmasked_legal_ref(left)
+            and _has_legal_fact_payload(left)
+            and _has_unmasked_legal_ref(piece)
+            and _has_legal_fact_payload(piece)
+        ):
+            merged.append(piece)
+        else:
+            merged[-1] = f"{left}{sep}{piece}"
+    return merged
+
+
 def _split_legal_subclauses(text: str) -> list[str]:
-    """Split legal text on ';' (outside lettered points) or '. ' (outside ': 2. ')."""
+    """Split legal text on ';', '. ' (outside ': 2. '), and bound clauses."""
     parts: list[str] = []
     for segment in _SEMICOLON_NON_POINT_RE.split(text):
         stripped = segment.strip()
@@ -1496,11 +1588,11 @@ def _split_legal_subclauses(text: str) -> list[str]:
                 continue
             chunk = before.strip()
             if chunk:
-                parts.append(chunk)
+                parts.extend(_split_legal_clause_conjunctions(chunk))
             start = match.end()
         tail = stripped[start:].strip()
         if tail:
-            parts.append(tail)
+            parts.extend(_split_legal_clause_conjunctions(tail))
     return parts
 
 
@@ -2472,9 +2564,7 @@ def grade_case(
     """Grade one EvalCase run deterministically."""
     expected_status = BEHAVIOR_TO_STATUS[case.expected_behavior]
     is_runner_error = response.reason_code == "runner_execution_error" or any(
-        step.agent is None
-        and step.tool is None
-        and step.status.strip().lower().startswith(("timeout:", "error:runner_execution_error"))
+        step.status.strip().lower().startswith(("timeout:", "error:runner_execution_error"))
         for step in trace
     )
     behavior_match = (not is_runner_error) and (response.status == expected_status)
