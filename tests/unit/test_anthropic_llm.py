@@ -364,3 +364,31 @@ def test_replay_scrub_drops_mapping_keys_that_contain_a_secret() -> None:
     )
     assert marker not in json.dumps(scrubbed)
     assert scrubbed == {"parsed": {"ok": {}}}
+
+
+def test_unknown_model_emits_pricing_warning_and_returns_none_cost() -> None:
+    fake = _FakeClient([_message([{"type": "text", "text": "ok"}])])
+    with pytest.warns(UserWarning, match=r"_PRICING"):
+        llm = AnthropicLLMClient(
+            api_key="test-key",
+            model="claude-unknown-pricing-test",
+            client=fake,
+        )
+    assert llm.prompt_version == "v2"
+    assert llm.data_version == "v2"
+    resp = asyncio.run(llm.complete([LLMMessage(role="user", content="hi")]))
+    assert resp.usage.tokens_in == 1000
+    assert resp.usage.tokens_out == 200
+    assert resp.usage.cost_usd is None
+
+
+def test_known_model_defaults_to_v2_without_pricing_warning() -> None:
+    import warnings
+
+    fake = _FakeClient([])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        llm = AnthropicLLMClient(api_key="test-key", model=MODEL, client=fake)
+    assert llm.prompt_version == "v2"
+    assert llm.data_version == "v2"
+    assert not any("_PRICING" in str(w.message) for w in caught)

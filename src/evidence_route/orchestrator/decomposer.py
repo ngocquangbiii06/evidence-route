@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -28,7 +29,12 @@ from evidence_route.mcp_servers.legal import (
     MIN_TOP_K,
     is_personal_case_query,
 )
+from evidence_route.orchestrator.legal_query import build_legal_subqueries
 from evidence_route.orchestrator.llm_router import sanitize_untrusted_query
+from evidence_route.orchestrator.ratio_binding import (
+    RatioDenominatorSpec,
+    extract_ratio_denominator_spec,
+)
 
 PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
 BIDimension = Literal["Region", "Channel", "Product"]
@@ -53,14 +59,23 @@ _VALID_BI_VALUES: dict[BIDimension, dict[str, str]] = {
         "miền trung": "Central",
         "miền bắc": "North",
         "miền nam": "South",
+        "mien trung": "Central",
+        "mien bac": "North",
+        "mien nam": "South",
+        "trung": "Central",
+        "bac": "North",
+        "nam": "South",
     },
     "Channel": {
         "ewallet": "EWallet",
         "ví điện tử": "EWallet",
+        "vi dien tu": "EWallet",
         "banktransfer": "BankTransfer",
         "chuyển khoản": "BankTransfer",
+        "chuyen khoan": "BankTransfer",
         "card": "Card",
         "thẻ": "Card",
+        "the": "Card",
     },
     "Product": {
         "enterprise": "Enterprise",
@@ -69,186 +84,233 @@ _VALID_BI_VALUES: dict[BIDimension, dict[str, str]] = {
     },
 }
 
-# Payment method phrasing patterns (exclude rule names like "hạn mức giao dịch ví điện tử").
-_CASH_NEGATED_RE = re.compile(r"không\s+(?:dùng|sử\s+dụng|bằng)\s+tiền\s+mặt", re.IGNORECASE)
+# Payment method phrasing patterns (matched on folded ASCII; exclude rule names).
+_CASH_NEGATED_RE = re.compile(r"khong\s+(?:dung|su\s+dung|bang)\s+tien\s+mat")
 _PAYMENT_CASH_RE = re.compile(
-    r"(?:thanh\s+toán|trả|chi\s+trả|hóa\s+đơn|hoá\s+đơn|biên\s+lai|giao\s+dịch)"
-    r"[^.;?!]{0,40}?\bbằng\s+tiền\s+mặt\b|"
-    r"(?:dùng|sử\s+dụng)\s+tiền\s+mặt\s+(?:để\s+)?thanh\s+toán|"
-    r"\bhóa\s+đơn\s+tiền\s+mặt\b|\bpay(?:ing|ment)?\s+(?:by|with|in)\s+cash\b",
-    re.IGNORECASE,
+    r"(?:thanh\s+toan|tra|chi\s+tra|hoa\s+don|bien\s+lai|chung\s+tu|giao\s+dich)"
+    r"[^.;?!]{0,40}?\bbang\s+tien\s+mat\b|"
+    r"(?:dung|su\s+dung)\s+tien\s+mat\s+(?:de\s+)?thanh\s+toan|"
+    r"\bhoa\s+don\s+tien\s+mat\b|\bpay(?:ing|ment)?\s+(?:by|with|in)\s+cash\b"
 )
 _PAYMENT_EWALLET_RE = re.compile(
-    r"(?:bằng|qua|với)\s+(?:cùng\s+)?ví\s+điện\s+tử(?:\s+cá\s+nhân)?|"
-    r"(?:dùng|sử\s+dụng)\s+ví\s+điện\s+tử(?:\s+cá\s+nhân)?|"
-    r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai)\s+(?:thanh\s+toán\s+)?ví\s+điện\s+tử|"
-    r"\b(?:by|via|with|using)\s+(?:personal\s+)?e[\-\s]?wallet\b",
-    re.IGNORECASE,
+    r"(?:bang|qua|voi)\s+(?:cung\s+)?(?:vi\s+dien\s+tu(?:\s+ca\s+nhan)?|"
+    r"vi\s+ca\s+nhan|(?:personal\s+)?e[\-\s]?wallet\b)|"
+    r"(?:bang|qua)\s+(?:cung\s+)?vi\b(?!\s*(?:dien|tra\s+sau|may|pham|du|sao|the|vay)\b)|"
+    r"(?:dung|su\s+dung)\s+(?:vi\s+dien\s+tu(?:\s+ca\s+nhan)?|vi\s+ca\s+nhan|"
+    r"(?:personal\s+)?e[\-\s]?wallet\b)|"
+    r"(?:hoa\s+don|bien\s+lai)\s+(?:thanh\s+toan\s+)?vi\s+dien\s+tu|"
+    r"\b(?:by|via|with|using)\s+(?:personal\s+)?e[\-\s]?wallet\b"
 )
 _PAYMENT_BANK_TRANSFER_RE = re.compile(
-    r"(?:bằng|qua|dùng|sử\s+dụng|hóa\s+đơn|hoá\s+đơn|biên\s+lai|thanh\s+toán)"
-    r"\s+(?:hình\s+thức\s+)?chuyển\s+khoản(?:\s+ngân\s+hàng)?|"
-    r"\b(?:by|via|with|using)\s+bank[\s_]?transfer\b",
-    re.IGNORECASE,
+    r"(?:bang|qua|dung|su\s+dung|hoa\s+don|bien\s+lai|thanh\s+toan)"
+    r"\s+(?:hinh\s+thuc\s+)?chuyen\s+khoan(?:\s+ngan\s+hang)?|"
+    r"\b(?:by|via|with|using)\s+bank[\s_]?transfer\b"
 )
-_PAYMENT_CARD_RE = re.compile(
+_PAYMENT_CARD_ACCENTED_RE = re.compile(
     r"(?:bằng|qua|dùng|sử\s+dụng|hóa\s+đơn|hoá\s+đơn|biên\s+lai|thanh\s+toán)"
     r"\s+thẻ(?:\s+(?:tín\s+dụng|ghi\s+nợ|ngân\s+hàng|atm))?|"
     r"\b(?:by|via|with|using)\s+(?:credit\s+|debit\s+)?card\b",
     re.IGNORECASE,
 )
+_PAYMENT_CARD_RE = re.compile(
+    r"(?:bang|qua|dung|su\s+dung)\s+the\b(?!\s*(?:nao|nay|hien|nhung|la|thi|de|duoc)\b)|"
+    r"(?:hoa\s+don|bien\s+lai|thanh\s+toan)\s+the\s+(?:tin\s+dung|ghi\s+no|ngan\s+hang|atm)\b|"
+    r"\b(?:by|via|with|using)\s+(?:credit\s+|debit\s+)?card\b"
+)
 
-# Merchant exemption patterns (V76 Điều 26 khoản 1).
+# Merchant exemption patterns (V76 Điều 26 khoản 1, matched on folded ASCII).
 _MERCHANT_NOT_EXEMPT_RE = re.compile(
-    r"không\s+(?:phải(?:\s+là)?|ký\s+hợp\s+đồng(?:\s+hoặc\s+thỏa\s+thuận)?(?:\s+làm)?|"
-    r"thuộc\s+diện)\s+(?:đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|đvcntt)|"
-    r"chưa\s+ký\s+hợp\s+đồng(?:\s+làm)?\s+(?:đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|đvcntt)|"
-    r"\bnot\s+(?:a\s+)?(?:contracted\s+)?merchant\b|\bnon[\-\s]?merchant\b",
-    re.IGNORECASE,
+    r"khong\s+(?:phai(?:\s+la)?|ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
+    r"co\s+hop\s+dong(?:\s+lam)?|thuoc\s+dien)\s+"
+    r"(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
+    r"chua\s+ky\s+hop\s+dong(?:\s+lam)?\s+(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
+    r"\bnot\s+(?:a\s+)?(?:contracted\s+)?merchant\b|\bnon[\-\s]?merchant\b"
 )
 _MERCHANT_EXEMPT_RE = re.compile(
-    r"(?:là|đã\s+ký\s+hợp\s+đồng(?:\s+hoặc\s+thỏa\s+thuận)?(?:\s+làm)?|"
-    r"có\s+ký\s+hợp\s+đồng(?:\s+hoặc\s+thỏa\s+thuận)?(?:\s+làm)?|"
-    r"thuộc\s+diện)\s+(?:đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|đvcntt)|"
-    r"\b(?:is\s+a\s+|contracted\s+)merchant\b",
-    re.IGNORECASE,
+    r"(?:la|da\s+ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
+    r"co\s+ky\s+hop\s+dong(?:\s+hoac\s+thoa\s+thuan)?(?:\s+lam)?|"
+    r"thuoc\s+dien)\s+(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt)|"
+    r"\b(?:is\s+a\s+|contracted\s+)merchant\b"
 )
 
-# Essential service patterns (V76 Điều 26 khoản 3) vs commercial goods.
+# Essential service patterns (V76 Điều 26 khoản 3) vs commercial goods (folded ASCII).
 _NOT_ESSENTIAL_RE = re.compile(
-    r"không\s+(?:phải|thuộc)(?:\s+nhóm)?\s+dịch\s+vụ\s+(?:đặc\s+thù|thiết\s+yếu)",
-    re.IGNORECASE,
+    r"khong\s+(?:phai|thuoc)(?:\s+nhom)?\s+dich\s+vu\s+(?:dac\s+thu|thiet\s+yeu)"
 )
 _ESSENTIAL_SERVICE_RE = re.compile(
-    r"viện\s+phí|học\s+phí|cổng\s+dịch\s+vụ\s+công|dịch\s+vụ\s+công|"
-    r"(?:tiền|hóa\s+đơn|hoá\s+đơn|biên\s+lai|thanh\s+toán|cước|dịch\s+vụ)\s+"
-    r"(?:điện(?!\s*(?:tử|máy|thoại|lạnh))|nước(?!\s*(?:ngoài|nhà|ta))|viễn\s+thông)|"
-    r"\b(?:điện\s+lực|cấp\s+nước|viễn\s+thông|bhxh|bhyt)\b|"
-    r"bảo\s+hiểm\s+(?:xã\s+hội|y\s+tế)|phí\s+bảo\s+hiểm|"
-    r"giao\s+thông\s+đường\s+bộ|dịch\s+vụ\s+(?:đặc\s+thù|thiết\s+yếu)|"
-    r"\b(?:hospital\s+fee|tuition|public\s+service|essential\s+service)\b",
-    re.IGNORECASE,
+    r"\bvien\s+phi\b|\bhoc\s+phi\b|cong\s+dich\s+vu\s+cong|dich\s+vu\s+cong|"
+    r"(?:tien|hoa\s+don|bien\s+lai|thanh\s+toan|cuoc|dich\s+vu)\s+"
+    r"(?:dien(?!\s*(?:tu|may|thoai|lanh|toan))|nuoc(?!\s*(?:ngoai|nha|ta))|vien\s+thong)|"
+    r"\b(?:dien\s+luc|cap\s+nuoc|vien\s+thong|bhxh|bhyt)\b|"
+    r"bao\s+hiem\s+(?:xa\s+hoi|y\s+te)|phi\s+bao\s+hiem|"
+    r"giao\s+thong\s+duong\s+bo|"
+    r"(?:nhom\s+(?:thanh\s+toan\s+)?|dich\s+vu\s+)(?:dac\s+thu|thiet\s+yeu)|"
+    r"\b(?:hospital\s+fees?|tuition|public\s+services?|essential\s+services?)\b"
 )
 _COMMERCIAL_GOODS_RE = re.compile(
-    r"thiết\s+bị\s+(?:văn\s+phòng|điện\s+máy|mạng|công\s+nghiệp)|"
-    r"nội\s+thất(?:\s+thương\s+mại)?|hàng\s+(?:hóa\s+)?(?:thương\s+mại|thông\s+thường)|"
-    r"(?:mua\s+sắm|sản\s+phẩm)\s+thương\s+mại|điện\s+máy|văn\s+phòng\s+phẩm|"
-    r"in\s+ấn|máy\s+(?:tính|chủ|in)|đồ\s+gia\s+dụng|"
-    r"\bcommercial\s+goods\b",
-    re.IGNORECASE,
+    r"thiet\s+bi\s+(?:van\s+phong|dien\s+may|mang|cong\s+nghiep)|"
+    r"noi\s+that(?:\s+thuong\s+mai)?|hang\s+(?:hoa\s+)?(?:thuong\s+mai|thong\s+thuong)|"
+    r"(?:mua\s+sam|san\s+pham)\s+thuong\s+mai|dien\s+may|van\s+phong\s+pham|"
+    r"in\s+an|may\s+(?:tinh|chu|in)|do\s+gia\s+dung|"
+    r"\bcommercial\s+goods\b"
 )
 
-# Vietnamese amount and monthly prior spend patterns.
+# Vietnamese amount and monthly prior spend patterns (folded ASCII).
 _AMOUNT_PATTERN = (
     r"(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*"
-    r"(?P<unit>tỷ\s+đồng|tỉ\s+đồng|tỷ|tỉ|triệu\s+đồng|triệu|tr|"
-    r"nghìn\s+đồng|ngàn\s+đồng|nghìn|ngàn|k|đồng|vnđ|vnd|đ)"
-    r"(?![A-Za-zÀ-ỹ0-9])"
+    r"(?P<unit>ty\s+dong|ti\s+dong|ty|ti|trieu\s+dong|trieu|tr|"
+    r"nghin\s+dong|ngan\s+dong|nghin|ngan|k|dong|vnd|d)"
+    r"(?![a-z0-9])"
 )
 _PRIOR_SPEND_AMOUNT_RE = re.compile(
     r"(?:"
-    r"đã\s+(?:chi(?:\s+tiêu)?|thanh\s+toán(?:\s+và\s+chuyển\s+tiền)?|"
-    r"chuyển\s+tiền(?:\s+và\s+thanh\s+toán)?|giao\s+dịch|sử\s+dụng)"
-    r"(?:\s+(?:trước\s+đó|qua\s+(?:cùng\s+)?ví(?:\s+điện\s+tử)?|ví\s+điện\s+tử|tổng\s+cộng))*"
-    r"(?:\s+trong\s+tháng(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
-    r"(?:\s+là|\s*:)?\s*"
+    r"da\s+(?:chi(?:\s+tieu)?|thanh\s+toan(?:\s+va\s+chuyen\s+tien)?|"
+    r"chuyen\s+tien(?:\s+va\s+thanh\s+toan)?|giao\s+dich|su\s+dung)"
+    r"(?:\s+(?:truoc\s+do|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|vi\s+dien\s+tu|tong\s+cong))*"
+    r"(?:\s+trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
+    r"(?:\s+la|\s*:)?\s*"
     r"|"
-    r"tổng\s+(?:chi(?:\s+tiêu)?|giao\s+dịch)(?:\s+ví(?:\s+điện\s+tử)?)?"
-    r"\s+trước\s+đó(?:\s+trong\s+tháng(?:\s+0?\d{1,2}(?:/\d{4})?)?)?\s*(?:là|:)?\s*"
+    r"tong\s+(?:chi(?:\s+tieu)?|giao\s+dich)(?:\s+vi(?:\s+dien\s+tu)?)?"
+    r"\s+truoc\s+do(?:\s+trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?\s*(?:la|:)?\s*"
     r"|"
-    r"(?:chi\s+tiêu|giao\s+dịch)\s+trước\s+đó(?:\s+trong\s+tháng(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
-    r"\s*(?:là|:)?\s*"
+    r"(?:chi\s+tieu|giao\s+dich)\s+truoc\s+do(?:\s+trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
+    r"\s*(?:la|:)?\s*"
     r"|"
-    r"prior\s+(?:monthly\s+)?spend(?:\s+is|\s*[:=])?\s*"
-    r")" + _AMOUNT_PATTERN,
-    re.IGNORECASE,
+    r"prior\s+(?:monthly\s+)?spend(?:\s+[^.;?!]{0,120}?\b(?:is|la)\s+|\s*(?:is|la|[:=])?\s*)"
+    r")" + _AMOUNT_PATTERN
 )
 _ZERO_PRIOR_SPEND_RE = re.compile(
-    r"chưa\s+(?:phát\s+sinh|có|thực\s+hiện)\s+giao\s+dịch(?:\s+ví\s+điện\s+tử)?\s+nào"
-    r"(?:\s+trước\s+đó)?|"
-    r"chưa\s+(?:chi(?:\s+tiêu)?|thanh\s+toán|giao\s+dịch)\s+(?:ví\s+điện\s+tử|gì|nào)?"
-    r"\s*(?:trước\s+đó|trong\s+tháng)|"
-    r"(?:là\s+)?giao\s+dịch(?:\s+[^.;?!,()]{0,35})?\s+đầu\s+tiên\s+trong\s+tháng|"
-    r"\b(?:first\s+transaction\s+(?:of|in)\s+the\s+month|no\s+prior\s+spend)\b",
-    re.IGNORECASE,
+    r"chua\s+(?:phat\s+sinh|co|thuc\s+hien)\s+giao\s+dich[^.;?!]{0,50}?\bnao\b|"
+    r"chua\s+(?:chi(?:\s+tieu)?|thanh\s+toan|giao\s+dich)\s+(?:vi(?:\s+dien\s+tu)?|gi|nao)?"
+    r"\s*(?:truoc\s+do|trong\s+thang)|"
+    r"(?:la\s+)?giao\s+dich(?:\s+[^.;?!,()]{0,50})?\s+dau\s+tien(?:\s+cua\s+toi)?\s+trong\s+thang|"
+    r"\btruoc\s+do\s+0\s*(?:dong|vnd)\b|"
+    r"\bprior\s+(?:monthly\s+)?spend\s*(?:is\s+|[:=]\s*)?0\b|"
+    r"\b(?:first\s+transaction\s+(?:of|in)\s+the\s+month|no\s+prior\s+spend)\b"
 )
 
-# Cash top-up / withdrawal prohibition (V76 Điều 25 khoản 5).
+# Cash top-up / withdrawal prohibition (V76 Điều 25 khoản 5, folded ASCII).
 _CASH_PROHIBITION_RE = re.compile(
-    r"(?:tiền\s+mặt[^.;?!]{0,90}?(?:nạp(?:\s+tiền)?\s+vào\s+ví|rút\s+tiền\s+mặt)|"
-    r"nạp\s+tiền\s+mặt\s+vào\s+ví|rút\s+tiền\s+mặt\s+từ\s+ví|"
-    r"nhận\s+tiền\s+mặt[^.;?!]{0,50}?nạp(?:\s+tiền)?\s+vào\s+ví)",
-    re.IGNORECASE,
+    r"(?:tien\s+mat[^.;?!]{0,90}?(?:nap(?:\s+tien)?\s+vao\s+vi|rut\s+tien\s+mat)|"
+    r"nap\s+tien\s+mat\s+vao\s+vi|rut\s+tien\s+mat\s+tu\s+vi|"
+    r"nhan\s+tien\s+mat[^.;?!]{0,50}?nap(?:\s+tien)?\s+vao\s+vi)"
 )
 
-# Violation year patterns (L91 Điều 8).
-_VIOLATION_YEAR_RE = re.compile(
-    r"(?:vi\s+phạm|xử\s+phạt|phạt\s+tiền)[^.;?!]{0,110}?(?:trong\s+)?năm\s+(20\d{2})\b|"
-    r"(?:trong\s+)?năm\s+(20\d{2})[^.;?!]{0,70}?(?:vi\s+phạm|xử\s+phạt)|"
-    r"\b(?:violation|penalty|fine)[^.;?!]{0,60}?\bin\s+(20\d{2})\b",
-    re.IGNORECASE,
+# Violation year patterns (L91 Điều 8, folded ASCII).
+_VIOLATION_YEAR_AFTER_RE = re.compile(
+    r"(?:vi\s+pham|xu\s+phat|phat\s+tien)[^.;?!]{0,130}?(?:trong\s+)?nam\s+(20\d{2})\b|"
+    r"\b(?:violation|penalty|fine)[^.;?!]{0,60}?\bin\s+(20\d{2})\b"
+)
+_VIOLATION_YEAR_BEFORE_RE = re.compile(
+    r"(?:trong\s+)?nam\s+(20\d{2})[^.;?!)]{0,80}?(?:vi\s+pham|xu\s+phat)"
 )
 
-# BI segment filter & breakdown cues.
-_BREAKDOWN_CUE_RE = re.compile(
-    r"(?:phân\s+rã|breakdown_change|\bbreakdown\b|đóng\s+góp\s+ròng)",
-    re.IGNORECASE,
-)
+# BI segment filter, breakdown, and scenario cues (folded ASCII).
+_BREAKDOWN_CUE_RE = re.compile(r"(?:phan\s+ra|breakdown_change|\bbreakdown\b|dong\s+gop\s+rong)")
 _COMPARE_CUE_RE = re.compile(
-    r"(?:so\s+sánh|compare_periods|\bcompare\b|chênh\s+lệch|tăng\s+trưởng|biến\s+động|"
-    r"\bso\s+với\b|\bvs\.?\b)",
-    re.IGNORECASE,
+    r"(?:so\s+sanh|compare_periods|\bcompare\b|chenh\s+lech|tang\s+truong|bien\s+dong|"
+    r"\byoy\b|\bso\s+voi\b|\bvs\.?\b)"
 )
 _DESCRIBE_CUE_RE = re.compile(
-    r"(?:describe_dataset|phạm\s+vi\s+(?:thời\s+gian|dữ\s+liệu|phủ)|"
-    r"dữ\s+liệu\s+đã\s+xác\s+nhận|mô\s+tả\s+bộ\s+dữ\s+liệu|cấu\s+trúc\s+bộ\s+dữ\s+liệu|"
-    r"\bcoverage\b|số\s+dòng|bao\s+nhiêu\s+dòng)",
-    re.IGNORECASE,
+    r"(?:describe_dataset|pham\s+vi\s+(?:thoi\s+gian|du\s+lieu|phu)|"
+    r"du\s+lieu\s+da\s+xac\s+nhan|mo\s+ta\s+bo\s+du\s+lieu|cau\s+truc\s+bo\s+du\s+lieu|"
+    r"\bcoverage\b|so\s+dong|bao\s+nhieu\s+dong)"
 )
 _RATIO_CUE_RE = re.compile(
-    r"(?:chiếm\s+bao\s+nhiêu\s*(?:%|phần\s+trăm)|tỷ\s+lệ(?:\s+phần\s+trăm)?|"
-    r"so\s+với\s+(?:tổng\s+)?doanh\s+thu)",
-    re.IGNORECASE,
+    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
+    r"(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
+    r"ty\s+(?:le|trong)(?:\s+phan\s+tram)?|"
+    r"so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
 )
 _PENALTY_CUE_RE = re.compile(
-    r"(?:mức\s+phạt|trần\s+phạt|xử\s+phạt\s+vi\s+phạm\s+hành\s+chính|"
-    r"phạt\s+tiền\s+tối\s+đa|điều\s+8\s+khoản\s+[45])",
-    re.IGNORECASE,
+    r"(?:muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|"
+    r"phat\s+tien\s+toi\s+da|dieu\s+8\s+khoan\s+[45]|"
+    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)"
 )
 _EWALLET_LIMIT_CUE_RE = re.compile(
-    r"(?:hạn\s+mức|vượt\s+trần|điều\s+26\b|100\s*triệu|300\s*triệu)",
-    re.IGNORECASE,
+    r"(?:han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep|"
+    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bwallet\s+limit\b|"
+    r"dieu\s+26\b|100\s*trieu|300\s*trieu)"
 )
-_WHOLE_COMPANY_RE = re.compile(
-    r"(?:toàn\s+công\s+ty|toàn\s+doanh\s+nghiệp|\bwhole\s+company\b)",
-    re.IGNORECASE,
-)
+_WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
 
-# Period parsing patterns.
+# Period parsing patterns (folded ASCII).
 _ISO_RANGE_RE = re.compile(
-    r"(?:từ|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:đến(?:\s+trước)?|to|until)\s+(\d{4}-\d{2}-\d{2})",
-    re.IGNORECASE,
+    r"(?:tu|from)\s+(\d{4}-\d{2}-\d{2})\s+(?:den(?:\s+truoc)?|to|until)\s+(\d{4}-\d{2}-\d{2})"
 )
-_MONTH_YEAR_RE = re.compile(
-    r"tháng\s+0?(\d{1,2})\s*(?:/|-|\s+năm\s+)\s*(20\d{2})\b",
-    re.IGNORECASE,
-)
-_QUARTER_YEAR_RE = re.compile(
-    r"(?:quý|\bq)\s*([1-4])\s*(?:/|-|\s+năm\s+|\s+)?(20\d{2})\b",
-    re.IGNORECASE,
-)
+_MONTH_YEAR_RE = re.compile(r"thang\s+0?(\d{1,2})\s*(?:/|-|\s+(?:cua\s+)?nam\s+)\s*(20\d{2})\b")
+_QUARTER_YEAR_RE = re.compile(r"\b(?:quy|q)\s*([1-4])\s*(?:/|-|\s+nam\s+|\s+)\s*(20\d{2})\b")
 _YEAR_CONTEXT_RE = re.compile(
-    r"(?:doanh\s+thu(?:\s+(?:toàn\s+công\s+ty|khu\s+vực\s+\w+|region=\w+))?"
-    r"(?:\s+trong|\s+của)?\s+(?:cả\s+|trọn\s+)?(?:năm\s+)?|"
-    r"(?:trong|của)\s+(?:cả\s+|trọn\s+)?năm\s+|"
-    r"\bnăm\s+)(20\d{2})\b",
-    re.IGNORECASE,
+    r"(?:doanh\s+thu(?:\s+(?:toan\s+cong\s+ty|khu\s+vuc\s+\w+|kenh\s+\w+|"
+    r"san\s+pham\s+\w+|region=\w+))?(?:\s+trong|\s+cua)?\s+(?:ca\s+|tron\s+)?(?:nam\s+)?|"
+    r"revenue(?:\s+(?:in|of|for))?\s+|"
+    r"(?:trong|cua)\s+(?:ca\s+|tron\s+)?nam\s+|"
+    r"\b(?:ca|tron)\s+nam\s+|\bnam\s+|\bfy\s*)(20\d{2})\b"
 )
 _VS_DIRECTION_RE = re.compile(
-    r"(?:so\s+sánh\s+[^.;?!]{0,45}?\s+với|so\s+với|\bvs\.?\b|compared\s+to)",
-    re.IGNORECASE,
+    r"(?:so\s+sanh\s+[^.;?!]{0,65}?\s+voi|so\s+voi|\bvs\.?\b|compared\s+to)"
 )
-_FROM_TO_DIRECTION_RE = re.compile(r"\btừ\s+tháng|\bfrom\s+", re.IGNORECASE)
+_FROM_TO_DIRECTION_RE = re.compile(r"\btu\s+thang|\bfrom\s+")
+
+# New v2 premise detection cues (folded ASCII).
+_GENERIC_MY_RECEIPT_RE = re.compile(
+    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\s+cua\s+toi\b|\bmy\s+(?:receipt|invoice)\b"
+)
+_CERTIFY_RECEIPT_RE = re.compile(
+    r"\bxac\s+nhan[^.;?!]{0,80}?\b(?:hop\s+le|chinh\s+xac|dat\s+chuan|valid|accurate)\b"
+)
+_UNSUPPORTED_BI_METRIC_RE = re.compile(
+    r"\b(?:gross\s+margin|bien\s+loi\s+nhuan|loi\s+nhuan(?:\s+(?:rong|gop))?|"
+    r"net\s+profit|operating\s+margin|ebitda)\b"
+)
+_UNSUPPORTED_BI_COST_RE = re.compile(r"\b(?:tong\s+)?chi\s+phi\b")
+_BI_CONTEXT_FOR_COST_RE = re.compile(r"\b(?:kenh|khu\s+vuc|san\s+pham|trong\s+bi|bo\s+du\s+lieu)\b")
+_TAX_OR_RECEIPT_RE = re.compile(
+    r"\b(?:hoa\s+don|bien\s+lai|thue|tndn|gtgt|cit|vat|deductible|hach\s+toan)\b"
+)
+_BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
+_BARE_MONTH_NUM_RE = re.compile(r"\bthang\s+0?(?:[1-9]|1[0-2])\b")
+_RELATIVE_PERIOD_RE = re.compile(
+    r"\b(?:quy|thang)\s+(?:truoc|nay|vua\s+roi|hien\s+tai)\b|"
+    r"\bnam\s+(?:truoc(?!\s+lien\s+ke)|nay|vua\s+roi|hien\s+tai)\b|"
+    r"\blast\s+(?:quarter|month|year)\b"
+)
+_DPL_DOMAIN_RE = re.compile(
+    r"(?:bao\s+ve\s+du\s+lieu\s+ca\s+nhan|du\s+lieu\s+ca\s+nhan|\bdlcn\b|"
+    r"xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|\bl91\b|91/2025|\bdieu\s+8\b)"
+)
+_NOTICE_DEADLINE_ASK_RE = re.compile(
+    r"(?:thoi\s+han[^.;?!]{0,25}?thong\s+bao|thong\s+bao[^.;?!]{0,25}?bao\s+lau)"
+)
+_SPECIFIC_NOTICE_CONTEXT_RE = re.compile(
+    r"(?:vi\s+pham|du\s+lieu\s+ca\s+nhan|\bdlcn\b|\bl91\b|91/2025|"
+    r"giay\s+to\s+tuy\s+than|ngan\s+hang\s+nha\s+nuoc|\bnhnn\b|cung\s+ung|"
+    r"ten\s+thuong\s+mai|thuong\s+hieu|gian\s+lan|lua\s+dao|dieu\s+\d+|\bv76\b|76/vbhn|40/2024)"
+)
+_GENERIC_DPL_MAX_FINE_ASK_RE = re.compile(
+    r"(?:muc\s+phat(?:\s+tien)?\s+toi\s+da|\bmax(?:imum)?\s+fine\b)"
+)
+_SPECIFIC_DPL_VIOLATION_RE = re.compile(
+    r"(?:mua\s*,?\s*ban|xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai|"
+    r"vi\s+pham\s+khac|khoan\s+[3456])"
+)
+_SPECIFIC_DPL_SUBJECT_RE = re.compile(
+    r"(?:nguoi\s+vi\s+pham\s+la\s+ca\s+nhan|\bindividual\b|"
+    r"\b(?:to\s+chuc|cong\s+ty|doanh\s+nghiep|chi\s+nhanh|don\s+vi)\b)"
+)
+_DPIA_EXEMPT_ASK_RE = re.compile(
+    r"(?:duoc\s+mien|khong\s+phai\s+(?:lap|thuc\s+hien))[^.;?!]{0,60}?"
+    r"(?:danh\s+gia\s+tac\s+dong|\bdpia\b|dieu\s+21)"
+)
+_SPECIFIC_ENTERPRISE_SIZE_RE = re.compile(
+    r"(?:doanh\s+nghiep\s+(?:nho|sieu\s+nho|khoi\s+nghiep)|ho\s+kinh\s+doanh)"
+)
+_CLOUD_OR_XB_DPIA_RE = re.compile(
+    r"(?:dien\s+toan\s+dam\s+may|\bcloud\b|xuyen\s+bien\s+gioi|\bdieu\s+20\b)"
+)
+_NEG_PAREN_EXCLUSION_RE = re.compile(
+    r"\([^)]*\b(?:(?:chu\s+)?khong\s+(?:phai|tinh|lay|dung)|not\s+(?:the\s+)?(?:full|whole))\b[^)]*\)"
+)
 
 # Personal phrasing stripper for generic fallback legal query rewrite.
 _PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -316,6 +378,10 @@ class ExtractedPremises(ContractModel):
     cash_prohibition_ask: bool = False
     bi_segment_filter: dict[str, list[str]] | None = None
     scenario_hint: str = ""
+    missing_premise_keys: tuple[str, ...] = ()
+    scope_out_of_bounds_reason: str | None = None
+    certify_receipt_ask: bool = False
+    mentions_unattached_receipt: bool = False
 
 
 class DecompositionResult(ContractModel):
@@ -334,15 +400,21 @@ class _PeriodSpan:
     granularity: Literal["range", "month", "quarter", "year"]
 
 
+def _fold_ascii(text: str) -> str:
+    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", lowered)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
-    unit = " ".join(unit_str.strip().lower().split())
-    if unit.startswith(("tỷ", "tỉ")):
+    unit = " ".join(_fold_ascii(unit_str).strip().split())
+    if unit.startswith(("ty", "ti")):
         multiplier = Decimal("1000000000")
         is_scaled = True
-    elif unit.startswith("triệu") or unit == "tr":
+    elif unit.startswith("trieu") or unit == "tr":
         multiplier = Decimal("1000000")
         is_scaled = True
-    elif unit.startswith(("nghìn", "ngàn")) or unit == "k":
+    elif unit.startswith(("nghin", "ngan")) or unit == "k":
         multiplier = Decimal("1000")
         is_scaled = True
     else:
@@ -377,34 +449,32 @@ def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
 _CLAUSE_BOUNDARY_RE = re.compile(r"[,.;?!\n]")
 # Marker earlier in the same clause that makes the method itself unknown.
 _METHOD_UNCERTAIN_BEFORE_RE = re.compile(
-    r"không\s+(?:nhớ|chắc|rõ)|chưa\s+(?:rõ|chắc)|\bwhether\b|\bnot\s+sure\b|\bunsure\b|"
-    r"\bdo(?:\s+not|n['’]t)\s+know\b",
-    re.IGNORECASE,
+    r"khong\s+(?:nho|chac|ro)|chua\s+(?:ro|chac)|\bwhether\b|\bnot\s+sure\b|\bunsure\b|"
+    r"\bdo(?:\s+not|n['’]t)\s+know\b"
 )
 # The method is the thing being asked: "... bằng thẻ không?", "bằng thẻ hay ví điện tử".
 _METHOD_QUESTIONED_AFTER_RE = re.compile(
-    r"^\s*(?:không|chưa)\s*(?:[,.;?!]|$)|"
-    r"^\s*(?:hay|hoặc)\s+(?:không\b|(?:bằng\s+|qua\s+|dùng\s+)?"
-    r"(?:thẻ|tiền\s+mặt|ví|chuyển\s+khoản))|"
-    r"^\s*or\s+(?:not\b|by\b|with\b|via\b|cash\b|card\b|bank\b|e[\-\s]?wallet\b)",
-    re.IGNORECASE,
+    r"^\s*(?:khong|chua)\s*(?:[,.;?!]|$)|"
+    r"^\s*(?:hay|hoac)\s+(?:khong\b|(?:bang\s+|qua\s+|dung\s+)?"
+    r"(?:the|tien\s+mat|vi|chuyen\s+khoan))|"
+    r"^\s*or\s+(?:not\b|by\b|with\b|via\b|cash\b|card\b|bank\b|e[\-\s]?wallet\b)"
 )
 
 
 # "Không biết" / "liệu" also soften a question about something else ("Không biết hóa đơn
 # trả bằng ví có vượt hạn mức không?"), so they count only when the method's clause is not
 # itself a question.
-_METHOD_SOFT_UNCERTAIN_BEFORE_RE = re.compile(r"không\s+biết|\bliệu\b", re.IGNORECASE)
-_QUESTION_TAIL_RE = re.compile(r"\b(?:không|chưa)\s*$", re.IGNORECASE)
+_METHOD_SOFT_UNCERTAIN_BEFORE_RE = re.compile(r"khong\s+biet|\blieu\b")
+_QUESTION_TAIL_RE = re.compile(r"\b(?:khong|chua)\s*$")
 
 
-def _is_uncertain_method_mention(cleaned: str, match: re.Match[str]) -> bool:
-    before = cleaned[: match.start()]
+def _is_uncertain_method_mention(folded: str, match: re.Match[str]) -> bool:
+    before = folded[: match.start()]
     boundaries = list(_CLAUSE_BOUNDARY_RE.finditer(before))
     clause_before = before[boundaries[-1].end() :] if boundaries else before
     if _METHOD_UNCERTAIN_BEFORE_RE.search(clause_before):
         return True
-    after = cleaned[match.end() :]
+    after = folded[match.end() :]
     if _METHOD_QUESTIONED_AFTER_RE.match(after):
         return True
     if not _METHOD_SOFT_UNCERTAIN_BEFORE_RE.search(clause_before):
@@ -419,6 +489,7 @@ def _is_uncertain_method_mention(cleaned: str, match: re.Match[str]) -> bool:
 
 def _extract_payment_method(cleaned: str) -> PaymentMethod | None:
     """Payment method the user asserts; None when absent or when they say they are unsure."""
+    folded = _fold_ascii(cleaned)
     candidates: list[tuple[re.Pattern[str], PaymentMethod]] = [
         (_PAYMENT_CASH_RE, "cash"),
         (_PAYMENT_EWALLET_RE, "e_wallet"),
@@ -426,101 +497,102 @@ def _extract_payment_method(cleaned: str) -> PaymentMethod | None:
         (_PAYMENT_CARD_RE, "card"),
     ]
     for pattern, _method in candidates:
-        if any(_is_uncertain_method_mention(cleaned, m) for m in pattern.finditer(cleaned)):
+        if any(_is_uncertain_method_mention(folded, m) for m in pattern.finditer(folded)):
             return None
-    if _PAYMENT_CASH_RE.search(cleaned) and not _CASH_NEGATED_RE.search(cleaned):
+    if _PAYMENT_CASH_RE.search(folded) and not _CASH_NEGATED_RE.search(folded):
         return "cash"
     for pattern, method in candidates[1:]:
-        if pattern.search(cleaned):
+        if pattern.search(folded):
             return method
+    if _PAYMENT_CARD_ACCENTED_RE.search(cleaned):
+        return "card"
     return None
 
 
 def _extract_merchant_exempt(cleaned: str) -> bool | None:
-    if _MERCHANT_NOT_EXEMPT_RE.search(cleaned):
+    folded = _fold_ascii(cleaned)
+    if _MERCHANT_NOT_EXEMPT_RE.search(folded):
         return False
-    if _MERCHANT_EXEMPT_RE.search(cleaned):
+    if _MERCHANT_EXEMPT_RE.search(folded):
         return True
     return None
 
 
 def _extract_essential_service(cleaned: str) -> bool | None:
-    if _NOT_ESSENTIAL_RE.search(cleaned):
+    folded = _fold_ascii(cleaned)
+    if _NOT_ESSENTIAL_RE.search(folded):
         return False
-    if _ESSENTIAL_SERVICE_RE.search(cleaned):
+    if _ESSENTIAL_SERVICE_RE.search(folded):
         return True
-    if _COMMERCIAL_GOODS_RE.search(cleaned):
+    if _COMMERCIAL_GOODS_RE.search(folded):
         return False
     return None
 
 
 def _extract_monthly_prior_spend(cleaned: str) -> Decimal | None:
-    match = _PRIOR_SPEND_AMOUNT_RE.search(cleaned)
+    folded = _fold_ascii(cleaned)
+    match = _PRIOR_SPEND_AMOUNT_RE.search(folded)
     if match:
         parsed = _parse_vnd_amount(match.group("num"), match.group("unit"))
         if parsed is not None:
             return parsed
-    if _ZERO_PRIOR_SPEND_RE.search(cleaned):
+    if _ZERO_PRIOR_SPEND_RE.search(folded):
         return Decimal("0")
     return None
 
 
 def _extract_violation_year(cleaned: str) -> int | None:
-    match = _VIOLATION_YEAR_RE.search(cleaned)
-    if not match:
-        return None
-    for group in match.groups():
-        if group is not None:
-            return int(group)
+    folded = _fold_ascii(cleaned)
+    for pattern in (_VIOLATION_YEAR_AFTER_RE, _VIOLATION_YEAR_BEFORE_RE):
+        match = pattern.search(folded)
+        if match:
+            for group in match.groups():
+                if group is not None:
+                    return int(group)
     return None
 
 
 def _detect_breakdown_dimension(cleaned: str) -> BIDimension | None:
-    if not _BREAKDOWN_CUE_RE.search(cleaned):
+    folded = _fold_ascii(cleaned)
+    if not _BREAKDOWN_CUE_RE.search(folded):
         return None
-    if re.search(r"(?:theo\s+kênh|\bchannel\b|kênh\s+thanh\s+toán)", cleaned, re.IGNORECASE):
+    if re.search(r"(?:theo\s+kenh|\bchannel\b|kenh\s+thanh\s+toan)", folded):
         return "Channel"
-    if re.search(
-        r"(?:theo\s+khu\s+vực|\bregion\b|theo\s+vùng|theo\s+miền)",
-        cleaned,
-        re.IGNORECASE,
-    ):
+    if re.search(r"(?:theo\s+khu\s+vuc|\bregion\b|theo\s+vung|theo\s+mien)", folded):
         return "Region"
-    if re.search(r"(?:theo\s+sản\s+phẩm|\bproduct\b)", cleaned, re.IGNORECASE):
+    if re.search(r"(?:theo\s+san\s+pham|\bproduct\b)", folded):
         return "Product"
     return "Channel"
 
 
 def _extract_bi_segment_filter(cleaned: str) -> dict[str, list[str]] | None:
+    folded = _fold_ascii(cleaned)
     breakdown_dim = _detect_breakdown_dimension(cleaned)
     filters: dict[str, list[str]] = {}
 
-    # Region filters (explicit Region=... or "khu vực Central/North/South" or "miền Trung/Bắc/Nam").
+    # Region filters (explicit Region=..., "khu vực ...", "miền ...", or "doanh thu North").
     regions: list[str] = []
     for match in re.finditer(
         r"\bregion\s*=\s*(central|north|south)\b|"
-        r"khu\s+vực\s+(central|north|south|miền\s+(?:trung|bắc|nam))\b|"
-        r"\bmiền\s+(trung|bắc|nam)\b",
-        cleaned,
-        re.IGNORECASE,
+        r"khu\s+vuc\s+(?:mien\s+)?(central|north|south|trung|bac|nam)\b|"
+        r"\bmien\s+(trung|bac|nam)\b|"
+        r"(?:doanh\s+thu|revenue)\s+(?:cua\s+)?(central|north|south)\b",
+        folded,
     ):
         raw_val = next(g for g in match.groups() if g is not None).lower().strip()
-        if raw_val in ("trung", "bắc", "nam"):
-            raw_val = f"miền {raw_val}"
         canonical = _VALID_BI_VALUES["Region"].get(raw_val)
         if canonical and canonical not in regions:
             regions.append(canonical)
     if regions and breakdown_dim != "Region":
         filters["Region"] = regions
 
-    # Channel filters (explicit Channel=... or "kênh (thanh toán) EWallet/BankTransfer/Card").
+    # Channel filters (explicit Channel=..., "kênh ...", or "doanh thu / business unit EWallet").
     channels: list[str] = []
     for match in re.finditer(
         r"\bchannel\s*=\s*(ewallet|banktransfer|card)\b|"
-        r"kênh\s+(?:thanh\s+toán\s+)?"
-        r"(ewallet|banktransfer|card|ví\s+điện\s+tử|chuyển\s+khoản|thẻ)\b",
-        cleaned,
-        re.IGNORECASE,
+        r"kenh\s+(?:thanh\s+toan\s+)?(ewallet|banktransfer|card|vi\s+dien\s+tu|chuyen\s+khoan|the)\b|"
+        r"(?:doanh\s+thu|revenue|business\s+unit)\s+(?:cua\s+)?(ewallet|banktransfer|card)\b",
+        folded,
     ):
         matched = next(g for g in match.groups() if g is not None)
         raw_val = re.sub(r"\s+", " ", matched.lower()).strip()
@@ -530,13 +602,13 @@ def _extract_bi_segment_filter(cleaned: str) -> dict[str, list[str]] | None:
     if channels and breakdown_dim != "Channel":
         filters["Channel"] = channels
 
-    # Product filters (explicit Product=... or "sản phẩm Enterprise/Subscription/POS").
+    # Product filters (explicit Product=..., "(dòng) sản phẩm ...", or "tách Subscription").
     products: list[str] = []
     for match in re.finditer(
         r"\bproduct\s*=\s*(enterprise|subscription|pos)\b|"
-        r"sản\s+phẩm\s+(enterprise|subscription|pos)\b",
-        cleaned,
-        re.IGNORECASE,
+        r"(?:dong\s+)?san\s+pham\s+(enterprise|subscription|pos)\b|"
+        r"(?:doanh\s+thu|revenue|tach)\s+(?:cua\s+)?(enterprise|subscription|pos)\b",
+        folded,
     ):
         raw_val = next(g for g in match.groups() if g is not None).lower().strip()
         canonical = _VALID_BI_VALUES["Product"].get(raw_val)
@@ -553,10 +625,14 @@ def _infer_scenario_hint(
     *,
     cash_prohibition_ask: bool,
     violation_year: int | None,
+    ratio_spec: RatioDenominatorSpec | None = None,
 ) -> str:
-    has_limit = bool(_EWALLET_LIMIT_CUE_RE.search(cleaned))
-    has_penalty = bool(_PENALTY_CUE_RE.search(cleaned)) or violation_year is not None
-    has_ratio = bool(_RATIO_CUE_RE.search(cleaned))
+    folded = _fold_ascii(cleaned)
+    has_limit = bool(_EWALLET_LIMIT_CUE_RE.search(folded))
+    has_penalty = bool(_PENALTY_CUE_RE.search(folded)) or violation_year is not None
+    has_ratio = bool(
+        (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+    )
     if cash_prohibition_ask:
         return "ewallet_cash_prohibition"
     if has_limit and (has_ratio or has_penalty):
@@ -567,23 +643,156 @@ def _infer_scenario_hint(
         return "dpl_cross_border_penalty_cap"
     if has_ratio:
         return "receipt_to_segment_revenue_ratio"
-    if _BREAKDOWN_CUE_RE.search(cleaned):
+    if _BREAKDOWN_CUE_RE.search(folded):
         return "bi_breakdown_change"
-    if _COMPARE_CUE_RE.search(cleaned):
+    if _COMPARE_CUE_RE.search(folded):
         return "bi_compare_periods"
-    if _DESCRIBE_CUE_RE.search(cleaned):
+    if _DESCRIBE_CUE_RE.search(folded):
         return "bi_describe_dataset"
     return ""
 
 
-def extract_premises(query: str) -> ExtractedPremises:
+def _extract_scope_out_of_bounds_reason(folded: str) -> str | None:
+    if _UNSUPPORTED_BI_METRIC_RE.search(folded):
+        return "unsupported_bi_metric"
+    if (
+        _UNSUPPORTED_BI_COST_RE.search(folded)
+        and _BI_CONTEXT_FOR_COST_RE.search(folded)
+        and not _TAX_OR_RECEIPT_RE.search(folded)
+    ):
+        return "unsupported_bi_metric"
+    return None
+
+
+def _extract_unattached_receipt_flags(
+    cleaned: str,
+    folded: str,
+    attached_receipt_ids: Sequence[str] | None,
+) -> tuple[bool, bool]:
+    """Return (mentions_unattached_receipt, is_generic_unattached)."""
+    if attached_receipt_ids is None:
+        return False, False
+    attached_set = {rid.lower() for rid in _valid_attached_receipt_ids(attached_receipt_ids)}
+    mentioned_ids = [rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)]
+    if mentioned_ids:
+        if any(rid not in attached_set for rid in mentioned_ids):
+            return True, False
+        return False, False
+    if not attached_set and _GENERIC_MY_RECEIPT_RE.search(folded):
+        return True, True
+    return False, False
+
+
+def _extract_missing_premise_keys(
+    cleaned: str,
+    folded: str,
+    *,
+    violation_year: int | None,
+    periods: Sequence[_PeriodSpan],
+    ratio_spec: RatioDenominatorSpec | None,
+    is_generic_unattached: bool,
+    scope_out_of_bounds_reason: str | None,
+) -> tuple[str, ...]:
+    keys: list[str] = []
+
+    def _add(key: str) -> None:
+        if key not in keys:
+            keys.append(key)
+
+    if is_generic_unattached:
+        _add("unattached_generic_receipt")
+
+    if scope_out_of_bounds_reason is not None:
+        return tuple(keys)
+
+    has_dpl = bool(_DPL_DOMAIN_RE.search(folded))
+    has_penalty = bool(_PENALTY_CUE_RE.search(folded))
+    has_bi_metric = bool(_BI_METRIC_WORD_RE.search(folded))
+    if has_bi_metric and _BARE_MONTH_NUM_RE.search(folded) and not periods:
+        _add("bi_period_year")
+    if (
+        has_bi_metric
+        and _RELATIVE_PERIOD_RE.search(folded)
+        and len(periods) < 2
+        and not (has_dpl and has_penalty and violation_year is not None)
+    ):
+        _add("bi_comparison_periods")
+
+    if (
+        ratio_spec is not None
+        and ratio_spec.has_ratio_clause
+        and not ratio_spec.has_explicit_period
+    ):
+        _add("bi_denominator_period")
+
+    has_bi_for_dpl = (
+        has_bi_metric or bool(re.search(r"\bBI\b", cleaned)) or ("bo du lieu" in folded)
+    )
+    has_year_period = any(p.granularity == "year" for p in periods)
+    if (
+        has_dpl
+        and has_penalty
+        and has_bi_for_dpl
+        and violation_year is None
+        and not has_year_period
+    ):
+        _add("violation_year")
+        _add("entity_scope")
+
+    if _NOTICE_DEADLINE_ASK_RE.search(folded) and not _SPECIFIC_NOTICE_CONTEXT_RE.search(folded):
+        _add("legal_notice_obligation")
+
+    if (
+        has_dpl
+        and _GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
+        and not has_bi_for_dpl
+        and not _SPECIFIC_DPL_VIOLATION_RE.search(folded)
+        and not _SPECIFIC_DPL_SUBJECT_RE.search(folded)
+    ):
+        _add("dpl_violation_type")
+        _add("dpl_violator_entity_type")
+
+    if (
+        _DPIA_EXEMPT_ASK_RE.search(folded)
+        and not _SPECIFIC_ENTERPRISE_SIZE_RE.search(folded)
+        and not _CLOUD_OR_XB_DPIA_RE.search(folded)
+    ):
+        _add("enterprise_size_type")
+        _add("sensitive_or_large_scale_data_activity")
+
+    return tuple(keys)
+
+
+def extract_premises(
+    query: str,
+    attached_receipt_ids: Sequence[str] | None = None,
+) -> ExtractedPremises:
     """Extract deterministic factual premises strictly from the sanitized user query."""
     cleaned = sanitize_untrusted_query(query)
     if not cleaned:
         return ExtractedPremises()
 
-    cash_prohibition_ask = bool(_CASH_PROHIBITION_RE.search(cleaned))
+    folded = _fold_ascii(cleaned)
+    cash_prohibition_ask = bool(_CASH_PROHIBITION_RE.search(folded))
     violation_year = _extract_violation_year(cleaned)
+    periods = _extract_periods(cleaned)
+    ratio_spec = extract_ratio_denominator_spec(cleaned)
+    scope_out_of_bounds_reason = _extract_scope_out_of_bounds_reason(folded)
+    certify_receipt_ask = bool(_CERTIFY_RECEIPT_RE.search(folded))
+    mentions_unattached_receipt, is_generic_unattached = _extract_unattached_receipt_flags(
+        cleaned,
+        folded,
+        attached_receipt_ids,
+    )
+    missing_premise_keys = _extract_missing_premise_keys(
+        cleaned,
+        folded,
+        violation_year=violation_year,
+        periods=periods,
+        ratio_spec=ratio_spec,
+        is_generic_unattached=is_generic_unattached,
+        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
+    )
 
     return ExtractedPremises(
         payment_method_override=_extract_payment_method(cleaned),
@@ -597,7 +806,12 @@ def extract_premises(query: str) -> ExtractedPremises:
             cleaned,
             cash_prohibition_ask=cash_prohibition_ask,
             violation_year=violation_year,
+            ratio_spec=ratio_spec,
         ),
+        missing_premise_keys=missing_premise_keys,
+        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
+        certify_receipt_ask=certify_receipt_ask,
+        mentions_unattached_receipt=mentions_unattached_receipt,
     )
 
 
@@ -616,13 +830,14 @@ def _quarter_bounds(year: int, quarter: int) -> tuple[str, str]:
 
 
 def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
+    folded = _fold_ascii(cleaned)
     spans: list[_PeriodSpan] = []
     occupied: list[tuple[int, int]] = []
 
     def _overlaps(start: int, end: int) -> bool:
         return any(not (end <= s or start >= e) for s, e in occupied)
 
-    for match in _ISO_RANGE_RE.finditer(cleaned):
+    for match in _ISO_RANGE_RE.finditer(folded):
         spans.append(
             _PeriodSpan(
                 start=match.group(1),
@@ -633,7 +848,7 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
         )
         occupied.append((match.start(), match.end()))
 
-    for match in _MONTH_YEAR_RE.finditer(cleaned):
+    for match in _MONTH_YEAR_RE.finditer(folded):
         if _overlaps(match.start(), match.end()):
             continue
         month = int(match.group(1))
@@ -647,7 +862,7 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
     month_years = [int(s.start[:4]) for s in spans if s.granularity == "month"]
     if month_years:
         shared_year = month_years[0]
-        for match in re.finditer(r"tháng\s+0?(\d{1,2})\b", cleaned, re.IGNORECASE):
+        for match in re.finditer(r"thang\s+0?(\d{1,2})\b", folded):
             if _overlaps(match.start(), match.end()):
                 continue
             month = int(match.group(1))
@@ -658,7 +873,7 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
                 )
                 occupied.append((match.start(), match.end()))
 
-    for match in _QUARTER_YEAR_RE.finditer(cleaned):
+    for match in _QUARTER_YEAR_RE.finditer(folded):
         if _overlaps(match.start(), match.end()):
             continue
         quarter = int(match.group(1))
@@ -667,7 +882,7 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
         spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter"))
         occupied.append((match.start(), match.end()))
 
-    for match in _YEAR_CONTEXT_RE.finditer(cleaned):
+    for match in _YEAR_CONTEXT_RE.finditer(folded):
         if _overlaps(match.start(), match.end()):
             continue
         year = int(match.group(1))
@@ -689,6 +904,7 @@ def _select_comparison_periods(
     cleaned: str,
     periods: Sequence[_PeriodSpan],
 ) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    folded = _fold_ascii(cleaned)
     distinct: list[_PeriodSpan] = []
     seen: set[tuple[str, str]] = set()
     for span in periods:
@@ -700,9 +916,9 @@ def _select_comparison_periods(
         return None
 
     first, second = distinct[0], distinct[1]
-    if _FROM_TO_DIRECTION_RE.search(cleaned):
+    if _FROM_TO_DIRECTION_RE.search(folded):
         return (first.start, first.end), (second.start, second.end)
-    if _VS_DIRECTION_RE.search(cleaned):
+    if _VS_DIRECTION_RE.search(folded):
         # Vietnamese "so sánh A với B" / "A so với B" compares current=A against previous=B.
         return (second.start, second.end), (first.start, first.end)
     if first.start <= second.start:
@@ -722,220 +938,55 @@ def _rewrite_generic_legal_query(cleaned: str) -> str:
     return rewritten
 
 
-def _build_legal_queries(cleaned: str, premises: ExtractedPremises) -> list[str]:
-    """Generate 1..3 pure statutory queries (never personal-case queries)."""
-    queries: list[str] = []
+def _agg_dedupe_key(
+    args: dict[str, Any],
+) -> tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]:
+    filters = args.get("filters")
+    if isinstance(filters, dict) and filters:
+        f_key = tuple((k, tuple(v)) for k, v in sorted(filters.items()))
+    else:
+        f_key = ()
+    return str(args.get("start", "")), str(args.get("end", "")), f_key
 
-    def _add(query_text: str) -> None:
-        if query_text not in queries and len(queries) < 3:
-            queries.append(query_text)
 
-    has_sme_or_eff = bool(
-        re.search(
-            r"(?:doanh\s+nghiệp\s+nhỏ|doanh\s+nghiệp\s+khởi\s+nghiệp|"
-            r"hiệu\s+lực(?:\s+thi\s+hành)?[^.;?!]{0,40}?(?:91/2025|bảo\s+vệ\s+dữ\s+liệu|\bl91\b)|"
-            r"(?:91/2025|bảo\s+vệ\s+dữ\s+liệu|\bl91\b)[^.;?!]{0,50}?hiệu\s+lực|"
-            r"điều\s+38\b)",
-            cleaned,
-            re.IGNORECASE,
-        )
-    )
+def _extract_extra_revenue_aggregates(
+    cleaned: str,
+    premises: ExtractedPremises,
+    *,
+    ratio_clause_text: str | None,
+) -> list[dict[str, Any]]:
+    """Extract explicitly requested BI aggregates from non-ratio clauses (e.g. dev_tune_064)."""
+    without_ratio = cleaned
+    if ratio_clause_text:
+        idx = cleaned.find(ratio_clause_text)
+        if idx != -1:
+            without_ratio = cleaned[:idx] + " ; " + cleaned[idx + len(ratio_clause_text) :]
+    # Strip parenthetical negative exclusions like "(không phải cả năm 2025)".
+    without_exclusions = _NEG_PAREN_EXCLUSION_RE.sub(" ", _fold_ascii(without_ratio))
+    raw_clauses = [c.strip() for c in re.split(r"[;?!\n]+", without_exclusions) if c.strip()]
 
-    # 1. V76 Điều 25 khoản 5 (cash top-up / cash withdrawal / credit / interest prohibition).
-    if premises.cash_prohibition_ask or re.search(
-        r"(?:điều\s+25\s+khoản\s+5|cấp\s+tín\s+dụng[^.;?!]{0,40}?ví|"
-        r"trả\s+lãi\s+trên\s+số\s+dư\s+ví)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 25 khoản 5 tổ chức cung ứng dịch vụ ví điện tử không được nhận tiền mặt "
-            "nạp ví không cho rút tiền mặt cấp tín dụng trả lãi"
-        )
-
-    # 2. V76 Điều 26 (personal e-wallet monthly limits: khoản 3 essential 300M vs khoản 1 100M).
-    has_ewallet_limit = bool(
-        _EWALLET_LIMIT_CUE_RE.search(cleaned)
-        and re.search(
-            r"(?:ví\s+điện\s+tử|\bv76\b|76/vbhn-nhnn|điều\s+26\b)",
-            cleaned,
-            re.IGNORECASE,
-        )
-    )
-    if has_ewallet_limit:
-        wants_k3 = premises.is_essential_service is True or bool(
-            re.search(
-                r"(?:300\s*triệu|khoản\s+3|dịch\s+vụ\s+đặc\s+thù|viện\s+phí|học\s+phí)",
-                cleaned,
-                re.IGNORECASE,
+    extras: list[dict[str, Any]] = []
+    for clause in raw_clauses:
+        if not _BI_METRIC_WORD_RE.search(clause):
+            continue
+        clause_periods = _extract_periods(clause)
+        if not clause_periods:
+            continue
+        clause_filters = _extract_bi_segment_filter(clause)
+        if clause_filters is None and not _WHOLE_COMPANY_RE.search(clause):
+            clause_filters = (
+                dict(premises.bi_segment_filter) if premises.bi_segment_filter else None
             )
-        )
-        if wants_k3:
-            _add(
-                "V76 Điều 26 khoản 3 hạn mức giao dịch bổ sung ví điện tử cá nhân thanh toán "
-                "viện phí học phí dịch vụ đặc thù tối đa 300 triệu đồng một tháng"
-            )
-        else:
-            _add(
-                "V76 Điều 26 khoản 1 tổng hạn mức giao dịch qua ví điện tử cá nhân tối đa "
-                "100 triệu đồng một tháng và miễn trừ đơn vị chấp nhận thanh toán"
-            )
-
-    # 3. V76 Điều 25 khoản 2 (permitted uses of e-wallet).
-    if re.search(
-        r"(?:điều\s+25\s+khoản\s+2|phạm\s+vi\s+sử\s+dụng\s+ví\s+điện\s+tử|"
-        r"chủ\s+ví\s+điện\s+tử\s+được\s+sử\s+dụng\s+ví)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 25 khoản 2 phạm vi sử dụng ví điện tử rút tiền chuyển tiền thanh toán "
-            "hàng hóa dịch vụ công"
-        )
-
-    # 4. V76 Điều 4 khoản 2 (license fee 15 business days).
-    if re.search(
-        r"(?:lệ\s+phí[^.;?!]{0,40}?giấy\s+phép|giấy\s+phép[^.;?!]{0,40}?lệ\s+phí|"
-        r"điều\s+4\s+khoản\s+2)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 4 khoản 2 thời hạn nộp lệ phí cấp Giấy phép tại Ngân hàng Nhà nước "
-            "Sở Giao dịch"
-        )
-
-    # 5. V76 Điều 27 khoản 1 (payment guarantee account balance).
-    if re.search(
-        r"(?:tài\s+khoản\s+đảm\s+bảo\s+thanh\s+toán|đảm\s+bảo\s+thanh\s+toán|"
-        r"điều\s+27\s+khoản\s+1|điều\s+27\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 27 khoản 1 yêu cầu duy trì tổng số dư tài khoản đảm bảo thanh toán "
-            "ví điện tử so với tổng số dư ví đã phát hành"
-        )
-
-    # 6. V76 Điều 28 khoản 3 (ID expiry notice 30 days).
-    if re.search(
-        r"(?:giấy\s+tờ\s+tùy\s+thân|điều\s+28\s+khoản\s+3|điều\s+28\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 28 khoản 3 thời hạn thông báo tối thiểu trước khi giấy tờ tùy thân "
-            "của chủ ví điện tử hết hiệu lực và tạm dừng giao dịch"
-        )
-
-    # 7. V76 Điều 30 khoản 2 (monthly fraud report by 10th).
-    if re.search(
-        r"(?:gian\s+lận|lừa\s+đảo|phụ\s+lục\s+(?:số\s+)?0?1|báo\s+cáo\s+ví|"
-        r"điều\s+30\s+khoản\s+2|điều\s+30\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 30 khoản 2 thời hạn gửi báo cáo hàng tháng cho Ngân hàng Nhà nước về "
-            "ví điện tử nghi ngờ gian lận lừa đảo theo Phụ lục 01 02"
-        )
-
-    # 8. V76 Điều 32 khoản 3 (foreign payment service notice 1 month).
-    if re.search(
-        r"(?:nước\s+ngoài[^.;?!]{0,50}?(?:thanh\s+toán|cung\s+ứng)|"
-        r"(?:thanh\s+toán|cung\s+ứng)[^.;?!]{0,50}?nước\s+ngoài|"
-        r"điều\s+32\s+khoản\s+3|điều\s+32\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 32 khoản 3 thời hạn gửi thông báo bằng văn bản cho Ngân hàng Nhà nước "
-            "qua Vụ Thanh toán trước khi bắt đầu cung ứng dịch vụ trung gian thanh toán"
-        )
-
-    # 9. V76 Điều 37 khoản 9 (trade name / brand change notice 1 month).
-    if re.search(
-        r"(?:tên\s+thương\s+mại|thương\s+hiệu\s+ví|điều\s+37\s+khoản\s+9|điều\s+37\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "V76 Điều 37 khoản 9 thời hạn thông báo cho Ngân hàng Nhà nước khi thay đổi "
-            "tên thương mại hoặc thương hiệu ví điện tử"
-        )
-
-    # 10. L91 Điều 8 khoản 4-5 (cross-border PDP penalty cap: 5% revenue or 3B VND floor).
-    if _PENALTY_CUE_RE.search(cleaned) and re.search(
-        r"(?:dữ\s+liệu\s+cá\s+nhân|\bdlcn\b|xuyên\s+biên\s+giới|\bl91\b|91/2025|điều\s+8\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "L91 Điều 8 khoản 4 khoản 5 mức phạt tiền tối đa xử phạt vi phạm hành chính "
-            "chuyển dữ liệu cá nhân xuyên biên giới 5% doanh thu năm trước liền kề và 03 tỷ đồng"
-        )
-
-    # 11. L91 Điều 23 khoản 1 (72-hour breach notification).
-    if re.search(
-        r"(?:thông\s+báo\s+vi\s+phạm|72\s*giờ|phát\s+hiện\s+vi\s+phạm|điều\s+23\b)",
-        cleaned,
-        re.IGNORECASE,
-    ):
-        _add(
-            "L91 Điều 23 khoản 1 thời hạn chậm nhất thông báo vi phạm quy định về bảo vệ "
-            "dữ liệu cá nhân kể từ khi phát hiện"
-        )
-
-    # 12. L91 Điều 20 khoản 2, Điều 21 khoản 1, Điều 22 khoản 1 (DPIA filing 60d & update 6m).
-    has_dpia = bool(
-        re.search(
-            r"(?:đánh\s+giá\s+tác\s+động|đgtđ|hồ\s+sơ[^.;?!]{0,40}?(?:xử\s+lý|chuyển\s+dữ\s+liệu)|"
-            r"cập\s+nhật\s+định\s+kỳ|điều\s+20\b)",
-            cleaned,
-            re.IGNORECASE,
-        )
-        or (
-            not has_sme_or_eff and re.search(r"(?:điều\s+21\b|điều\s+22\b)", cleaned, re.IGNORECASE)
-        )
-    )
-    if has_dpia:
-        wants_filing = bool(
-            re.search(
-                r"(?:gửi\s+hồ\s+sơ|ngày\s+đầu\s+tiên|60\s*ngày|điều\s+20\b|điều\s+21\b|"
-                r"xử\s+lý\s+và\s+chuyển)",
-                cleaned,
-                re.IGNORECASE,
-            )
-        )
-        wants_update = bool(
-            re.search(
-                r"(?:cập\s+nhật\s+định\s+kỳ|bao\s+nhiêu\s+tháng|06\s*tháng|6\s*tháng|điều\s+22\b)",
-                cleaned,
-                re.IGNORECASE,
-            )
-        )
-        if wants_filing or not wants_update:
-            _add(
-                "L91 Điều 20 khoản 2 Điều 21 khoản 1 thời hạn lập và gửi hồ sơ đánh giá tác động "
-                "xử lý và chuyển dữ liệu cá nhân xuyên biên giới kể từ ngày đầu tiên"
-            )
-        if wants_update:
-            _add(
-                "L91 Điều 22 khoản 1 thời hạn cập nhật định kỳ hồ sơ đánh giá tác động xử lý "
-                "và chuyển dữ liệu cá nhân xuyên biên giới"
-            )
-
-    # 13. L91 Điều 38 khoản 1-2 (effective date 01/01/2026 & SME/startup 5-year option).
-    if has_sme_or_eff:
-        _add(
-            "L91 Điều 38 khoản 1 khoản 2 ngày có hiệu lực thi hành Luật Bảo vệ dữ liệu cá nhân "
-            "và thời gian doanh nghiệp nhỏ doanh nghiệp khởi nghiệp được quyền lựa chọn thực hiện"
-        )
-
-    if not queries:
-        _add(_rewrite_generic_legal_query(cleaned))
-
-    return queries
+        for span in clause_periods:
+            args: dict[str, Any] = {
+                "metric_id": "Revenue",
+                "start": span.start,
+                "end": span.end,
+            }
+            if clause_filters:
+                args["filters"] = {k: list(v) for k, v in sorted(clause_filters.items())}
+            extras.append(args)
+    return extras
 
 
 def _build_bi_subtasks(
@@ -945,33 +996,95 @@ def _build_bi_subtasks(
     has_receipt: bool,
     has_legal: bool,
 ) -> list[SubTask]:
+    folded = _fold_ascii(cleaned)
     subtasks: list[SubTask] = []
-    periods = _extract_periods(cleaned)
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
-    wants_describe = bool(_DESCRIBE_CUE_RE.search(cleaned))
-    has_penalty = bool(has_legal and _PENALTY_CUE_RE.search(cleaned))
-    has_ratio = bool(has_receipt and _RATIO_CUE_RE.search(cleaned))
+    seen_agg_keys: set[tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]] = set()
 
     def _next_id() -> str:
         return f"bi_{len(subtasks) + 1}"
 
-    # Case 1: Combined receipt-segment ratio AND L91 annual penalty cap (e.g. dev_030).
-    if has_ratio and has_penalty:
-        month_or_q = [p for p in periods if p.granularity in ("month", "quarter", "range")]
-        if month_or_q:
-            seg_start, seg_end = month_or_q[0].start, month_or_q[0].end
-        else:
-            seg_start, seg_end = "2026-01-01", "2026-02-01"
-        seg_args: dict[str, Any] = {
-            "metric_id": "Revenue",
-            "start": seg_start,
-            "end": seg_end,
-        }
-        if premises.bi_segment_filter:
-            seg_args["filters"] = dict(premises.bi_segment_filter)
+    def _append_agg(args: dict[str, Any]) -> None:
+        key = _agg_dedupe_key(args)
+        if key in seen_agg_keys:
+            return
+        seen_agg_keys.add(key)
         subtasks.append(
-            SubTask(subtask_id=_next_id(), agent="bi", tool="aggregate_metric", args=seg_args)
+            SubTask(subtask_id=_next_id(), agent="bi", tool="aggregate_metric", args=args)
         )
+
+    # Early exits: unsupported metric or missing BI period/comparison premises -> inspect dataset.
+    if premises.scope_out_of_bounds_reason == "unsupported_bi_metric":
+        subtasks.append(
+            SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
+        )
+        return subtasks
+
+    if (
+        "bi_period_year" in premises.missing_premise_keys
+        or "bi_comparison_periods" in premises.missing_premise_keys
+    ):
+        subtasks.append(
+            SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
+        )
+        return subtasks
+
+    periods = _extract_periods(cleaned)
+    breakdown_dim = _detect_breakdown_dimension(cleaned)
+    wants_describe = bool(_DESCRIBE_CUE_RE.search(folded))
+    ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
+    has_ratio = bool(
+        has_receipt
+        and (
+            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+        )
+    )
+    has_penalty = bool(
+        has_legal and (_PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
+    )
+
+    if (
+        has_ratio
+        and ratio_spec is not None
+        and not ratio_spec.has_explicit_period
+        and not has_penalty
+    ):
+        subtasks.append(
+            SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
+        )
+        return subtasks
+
+    if has_penalty and not has_ratio and "violation_year" in premises.missing_premise_keys:
+        subtasks.append(
+            SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
+        )
+        return subtasks
+
+    # Case 1: Combined receipt-segment ratio AND L91 annual penalty cap (dev_030, dev_tune_067).
+    if has_ratio and has_penalty:
+        if (
+            ratio_spec is not None
+            and ratio_spec.has_explicit_period
+            and ratio_spec.period_start is not None
+            and ratio_spec.period_end is not None
+        ):
+            seg_args: dict[str, Any] = {
+                "metric_id": "Revenue",
+                "start": ratio_spec.period_start,
+                "end": ratio_spec.period_end,
+            }
+            if ratio_spec.filters:
+                seg_args["filters"] = {k: list(v) for k, v in sorted(ratio_spec.filters.items())}
+            _append_agg(seg_args)
+        else:
+            month_or_q = [p for p in periods if p.granularity in ("month", "quarter", "range")]
+            if month_or_q:
+                seg_start, seg_end = month_or_q[0].start, month_or_q[0].end
+            else:
+                seg_start, seg_end = "2026-01-01", "2026-02-01"
+            seg_args = {"metric_id": "Revenue", "start": seg_start, "end": seg_end}
+            if premises.bi_segment_filter:
+                seg_args["filters"] = dict(premises.bi_segment_filter)
+            _append_agg(seg_args)
 
         target_year = premises.violation_year - 1 if premises.violation_year is not None else 2025
         year_args: dict[str, Any] = {
@@ -980,15 +1093,13 @@ def _build_bi_subtasks(
             "end": f"{target_year + 1:04d}-01-01",
         }
         if (
-            not _WHOLE_COMPANY_RE.search(cleaned)
+            not _WHOLE_COMPANY_RE.search(folded)
             and premises.bi_segment_filter
             and "Region" in premises.bi_segment_filter
         ):
             year_args["filters"] = {"Region": list(premises.bi_segment_filter["Region"])}
-        subtasks.append(
-            SubTask(subtask_id=_next_id(), agent="bi", tool="aggregate_metric", args=year_args)
-        )
-        if target_year >= 2026:
+        _append_agg(year_args)
+        if wants_describe or target_year >= 2026 or target_year < 2025:
             subtasks.append(
                 SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
             )
@@ -1008,10 +1119,8 @@ def _build_bi_subtasks(
         }
         if premises.bi_segment_filter:
             agg_args["filters"] = dict(premises.bi_segment_filter)
-        subtasks.append(
-            SubTask(subtask_id=_next_id(), agent="bi", tool="aggregate_metric", args=agg_args)
-        )
-        if wants_describe or target_year >= 2026:
+        _append_agg(agg_args)
+        if wants_describe or target_year >= 2026 or target_year < 2025:
             subtasks.append(
                 SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
             )
@@ -1046,7 +1155,7 @@ def _build_bi_subtasks(
             return subtasks
 
     # Case 4: compare_periods across two distinct periods (not receipt-to-segment ratio).
-    if not has_ratio and _COMPARE_CUE_RE.search(cleaned):
+    if not has_ratio and _COMPARE_CUE_RE.search(folded):
         comp = _select_comparison_periods(cleaned, periods)
         if comp is not None:
             (prev_start, prev_end), (curr_start, curr_end) = comp
@@ -1068,11 +1177,39 @@ def _build_bi_subtasks(
                 )
             return subtasks
 
-    # Case 5: Pure dataset metadata request without period/metric aggregation.
+    # Case 5: Receipt-to-revenue ratio (plus any additional requested aggregate clauses).
+    if (
+        has_ratio
+        and ratio_spec is not None
+        and ratio_spec.has_explicit_period
+        and ratio_spec.period_start is not None
+        and ratio_spec.period_end is not None
+    ):
+        for extra_args in _extract_extra_revenue_aggregates(
+            cleaned,
+            premises,
+            ratio_clause_text=ratio_spec.ratio_clause_text,
+        ):
+            _append_agg(extra_args)
+        denom_args: dict[str, Any] = {
+            "metric_id": "Revenue",
+            "start": ratio_spec.period_start,
+            "end": ratio_spec.period_end,
+        }
+        if ratio_spec.filters:
+            denom_args["filters"] = {k: list(v) for k, v in sorted(ratio_spec.filters.items())}
+        _append_agg(denom_args)
+        if wants_describe:
+            subtasks.append(
+                SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
+            )
+        return subtasks
+
+    # Case 6: Pure dataset metadata request without period/metric aggregation.
     has_metric_query = bool(
         periods
         or premises.bi_segment_filter
-        or re.search(r"(?:doanh\s+thu|\brevenue\b|bao\s+nhiêu\s+vnd)", cleaned, re.IGNORECASE)
+        or re.search(r"(?:doanh\s+thu|\brevenue\b|bao\s+nhieu\s+vnd)", folded)
     )
     if wants_describe and not has_metric_query:
         subtasks.append(
@@ -1080,7 +1217,7 @@ def _build_bi_subtasks(
         )
         return subtasks
 
-    # Case 6: Standard aggregate_metric (plus optional describe_dataset if coverage asked).
+    # Case 7: Standard aggregate_metric (plus optional describe_dataset if coverage asked).
     if periods:
         # Prefer explicit ISO range or month/quarter when present over incidental year mentions.
         preferred = [p for p in periods if p.granularity in ("range", "month", "quarter")]
@@ -1096,9 +1233,7 @@ def _build_bi_subtasks(
     }
     if premises.bi_segment_filter:
         agg_args["filters"] = dict(premises.bi_segment_filter)
-    subtasks.append(
-        SubTask(subtask_id=_next_id(), agent="bi", tool="aggregate_metric", args=agg_args)
-    )
+    _append_agg(agg_args)
     if wants_describe:
         subtasks.append(
             SubTask(subtask_id=_next_id(), agent="bi", tool="describe_dataset", args={})
@@ -1111,21 +1246,29 @@ def _select_rule_id(
     agents: Sequence[SpecialistAgentName],
     premises: ExtractedPremises,
 ) -> str | None:
+    folded = _fold_ascii(cleaned)
     agent_set = set(agents)
     if (
         "receipt" in agent_set
         and "legal" in agent_set
         and not premises.cash_prohibition_ask
-        and _EWALLET_LIMIT_CUE_RE.search(cleaned)
+        and _EWALLET_LIMIT_CUE_RE.search(folded)
     ):
         return "ewallet_monthly_limit"
     if (
         "bi" in agent_set
         and "legal" in agent_set
-        and (_PENALTY_CUE_RE.search(cleaned) or premises.violation_year is not None)
+        and (_PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
     ):
         return "dpl_cross_border_penalty_cap"
-    if "receipt" in agent_set and "bi" in agent_set and _RATIO_CUE_RE.search(cleaned):
+    ratio_spec = extract_ratio_denominator_spec(cleaned) if "receipt" in agent_set else None
+    if (
+        "receipt" in agent_set
+        and "bi" in agent_set
+        and (
+            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+        )
+    ):
         return "receipt_to_segment_revenue_ratio"
     return None
 
@@ -1147,11 +1290,19 @@ def _build_deterministic_plan(
     premises: ExtractedPremises,
 ) -> ExecutionPlan:
     agent_set = set(agents)
-    subtasks: list[SubTask] = []
+    receipt_tasks: list[SubTask] = []
+    bi_tasks: list[SubTask] = []
+    legal_tasks: list[SubTask] = []
 
     if "receipt" in agent_set:
-        for idx, rid in enumerate(_valid_attached_receipt_ids(attached_receipt_ids), start=1):
-            subtasks.append(
+        attached_valid = _valid_attached_receipt_ids(attached_receipt_ids)
+        explicit_ids = [rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)]
+        if explicit_ids:
+            target_ids = [rid for rid in attached_valid if rid.lower() in explicit_ids]
+        else:
+            target_ids = attached_valid
+        for idx, rid in enumerate(target_ids, start=1):
+            receipt_tasks.append(
                 SubTask(
                     subtask_id=f"rec_{idx}",
                     agent="receipt",
@@ -1160,27 +1311,51 @@ def _build_deterministic_plan(
                 )
             )
 
+    if "bi" in agent_set:
+        bi_tasks = _build_bi_subtasks(
+            cleaned,
+            premises,
+            has_receipt="receipt" in agent_set,
+            has_legal="legal" in agent_set,
+        )
+
     if "legal" in agent_set:
-        for idx, legal_query in enumerate(_build_legal_queries(cleaned, premises), start=1):
-            subtasks.append(
+        non_legal_count = len(receipt_tasks) + len(bi_tasks)
+        remaining_budget = max(1, 8 - non_legal_count)
+        legal_queries = list(
+            build_legal_subqueries(
+                cleaned,
+                max_queries=3,
+                remaining_step_budget=remaining_budget,
+            )
+        )
+        # Split combined processing + cross-border DPIA filing asks so L91 Điều 21 khoản 1
+        # is not crowded out of top-5 by cross-border Điều 20 passages.
+        folded_legal = _fold_ascii(cleaned)
+        if (
+            "danh gia tac dong xu ly" in folded_legal
+            and "xuyen bien gioi" in folded_legal
+            and len(legal_queries) < min(3, remaining_budget)
+        ):
+            proc_dpia_q = (
+                "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân "
+                "kể từ ngày đầu tiên"
+            )
+            if proc_dpia_q not in legal_queries:
+                legal_queries.append(proc_dpia_q)
+        if not legal_queries:
+            legal_queries = [_rewrite_generic_legal_query(cleaned)]
+        for idx, legal_query in enumerate(legal_queries, start=1):
+            legal_tasks.append(
                 SubTask(
                     subtask_id=f"legal_{idx}",
                     agent="legal",
                     tool="legal_lookup",
-                    args={"query": legal_query, "top_k": 3},
+                    args={"query": legal_query, "top_k": 5},
                 )
             )
 
-    if "bi" in agent_set:
-        subtasks.extend(
-            _build_bi_subtasks(
-                cleaned,
-                premises,
-                has_receipt="receipt" in agent_set,
-                has_legal="legal" in agent_set,
-            )
-        )
-
+    subtasks = [*receipt_tasks, *legal_tasks, *bi_tasks][:8]
     rule_id = _select_rule_id(cleaned, agents, premises)
     intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
     return ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rule_id)
@@ -1364,6 +1539,7 @@ def _sanitize_llm_plan(
 ) -> ExecutionPlan:
     allowed_agents = set(agents)
     attached_valid = set(_valid_attached_receipt_ids(attached_receipt_ids))
+    explicit_ids = {rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)}
     sanitized_tasks: list[SubTask] = []
     rejected_agents: set[str] = set()
     legal_count = 0
@@ -1376,6 +1552,8 @@ def _sanitize_llm_plan(
                 continue
             rid = task.args.get("receipt_id")
             if not isinstance(rid, str) or rid not in attached_valid:
+                continue
+            if explicit_ids and rid.lower() not in explicit_ids:
                 continue
             sanitized_tasks.append(
                 SubTask(
@@ -1393,12 +1571,19 @@ def _sanitize_llm_plan(
             if not (MIN_QUERY_LENGTH <= len(q_text) <= MAX_QUERY_LENGTH) or is_personal_case_query(
                 q_text
             ):
-                q_text = _rewrite_generic_legal_query(q_text or cleaned)
-            raw_top_k = task.args.get("top_k", 3)
+                rewritten = build_legal_subqueries(
+                    q_text or cleaned,
+                    max_queries=1,
+                    remaining_step_budget=1,
+                )
+                q_text = (
+                    rewritten[0] if rewritten else _rewrite_generic_legal_query(q_text or cleaned)
+                )
+            raw_top_k = task.args.get("top_k", 5)
             top_k = (
                 max(MIN_TOP_K, min(MAX_TOP_K, raw_top_k))
                 if isinstance(raw_top_k, int) and not isinstance(raw_top_k, bool)
-                else 3
+                else 5
             )
             legal_count += 1
             sanitized_tasks.append(
@@ -1484,7 +1669,7 @@ class Decomposer:
     ) -> DecompositionResult:
         """Build an ExecutionPlan DAG and ExtractedPremises from the sanitized query."""
         cleaned = sanitize_untrusted_query(query)
-        premises = extract_premises(query)
+        premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
         deterministic_plan = _build_deterministic_plan(
             cleaned,
             agents,

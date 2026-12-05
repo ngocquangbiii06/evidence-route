@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
@@ -125,6 +126,12 @@ class AnthropicLLMClient:
             raise ValueError("model must be a non-empty string.")
         self._api_key = api_key.strip()
         self.model = model.strip()
+        if self.model not in _PRICING:
+            warnings.warn(
+                f"Model {self.model!r} is not in _PRICING; estimated cost will be None.",
+                UserWarning,
+                stacklevel=2,
+            )
         self.effort = effort
         self.max_tokens = max_tokens
         self.prompt_version = prompt_version

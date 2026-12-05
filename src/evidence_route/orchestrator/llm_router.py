@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from typing import Literal
 
@@ -16,6 +17,10 @@ from evidence_route.contracts import (
     LLMResponse,
     LLMUsage,
     SpecialistAgentName,
+)
+from evidence_route.orchestrator.guard import (
+    inspect_and_normalize_query,
+    normalize_untrusted_text,
 )
 from evidence_route.orchestrator.keyword_router import (
     CANONICAL_AGENT_ORDER,
@@ -46,7 +51,7 @@ _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # Closing boundary tag followed by an injected opening tag (e.g. `</user><system>...`).
     re.compile(
-        r"<\s*/\s*(?:user|query|input|prompt|message)\s*>",
+        r"<\s*/\s*(?:user_query|user|query|input|prompt|message)\s*>",
         re.IGNORECASE,
     ),
     # Residual closing injection tags.
@@ -93,35 +98,97 @@ _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _RECEIPT_ID_RE = re.compile(r"\br[0-9]{4}\b", re.IGNORECASE)
 _RECEIPT_KEYWORD_RE = re.compile(
-    r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|\breceipt\b|\breceipt_get\b)",
+    r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|chứng\s+từ|\breceipt\b|\breceipt_get\b)",
     re.IGNORECASE,
+)
+_RECEIPT_KEYWORD_FOLDED_RE = re.compile(
+    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|receipt_get)\b"
+)
+_GENERIC_RECEIPT_FOLDED_RE = re.compile(
+    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\s+(?:cua\s+toi|toi\s+(?:gui|dinh)\s+kem|dinh\s+kem)\b|"
+    r"\b(?:bien\s+lai|hoa\s+don|chung\s+tu)\b[^.;?!]{0,35}\bdinh\s+kem\b|"
+    r"\bmy\s+(?:receipt|invoice)\b"
 )
 
 # Supplementary semantic signals consistent with docs/spec.md §2 and configs/bi_demo.
 _EXTRA_BI_SIGNAL_RE = re.compile(
-    r"(?:doanh\s+thu|\brevenue\b|bộ\s+dữ\s+liệu|dữ\s+liệu\s+bi|dữ\s+liệu\s+bán\s+hàng|"
-    r"kênh\s+(?:ewallet|banktransfer|card|thanh\s+toán)|khu\s+vực\s+(?:central|north|south)|"
-    r"sản\s+phẩm\s+(?:enterprise|subscription|pos)|"
+    r"(?:doanh\s+thu|\brevenue\b|(?-i:\bBI\b)|(?:bộ\s+|trong\s+)?dữ\s+liệu\s+bi\b|"
+    r"bộ\s+dữ\s+liệu|dữ\s+liệu\s+bán\s+hàng|"
+    r"kênh\s+(?:ewallet|banktransfer|card|thanh\s+toán|ví\s+điện\s+tử|chuyển\s+khoản|thẻ)|"
+    r"khu\s+vực\s+(?:central|north|south)|"
+    r"(?:dòng\s+)?sản\s+phẩm\s+(?:enterprise|subscription|pos)|"
     r"\b(?:region|channel|product)\s*=|"
     r"phân\s+rã|tăng\s+trưởng|đóng\s+góp\s+ròng|biến\s+động|chênh\s+lệch|"
-    r"known_zero|phạm\s+vi\s+(?:thời\s+gian|dữ\s+liệu)|"
+    r"\byoy\b|growth\s*%|biên\s+lợi\s+nhuận|gross\s+margin|"
+    r"known_zero|observation\s+status|trạng\s+thái\s+quan\s+sát|"
+    r"phạm\s+vi\s+(?:thời\s+gian|dữ\s+liệu)|"
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
     re.IGNORECASE,
 )
+_EXTRA_BI_SIGNAL_FOLDED_RE = re.compile(
+    r"(?:doanh\s+thu|\brevenue\b|bo\s+du\s+lieu|du\s+lieu\s+bi\b|trong\s+bi\b|"
+    r"du\s+lieu\s+ban\s+hang|"
+    r"kenh\s+(?:ewallet|banktransfer|card|thanh\s+toan|vi\s+dien\s+tu|chuyen\s+khoan|the)|"
+    r"khu\s+vuc\s+(?:central|north|south|mien)|mien\s+(?:bac|trung|nam)|"
+    r"(?:dong\s+)?san\s+pham\s+(?:enterprise|subscription|pos)|"
+    r"\b(?:region|channel|product)\s*=|"
+    r"phan\s+ra|tang\s+truong|dong\s+gop\s+rong|bien\s+dong|chenh\s+lech|"
+    r"\byoy\b|growth\s*%|bien\s+loi\s+nhuan|gross\s+margin|"
+    r"\bfy\s*20\d{2}\b|(?:quy|q)\s*[1-4]\s*/\s*20\d{2}|"
+    r"known_zero|observation\s+status|trang\s+thai\s+quan\s+sat|"
+    r"pham\s+vi\s+(?:thoi\s+gian|du\s+lieu)|"
+    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
+)
+
+_CHANNEL_EWALLET_LABEL_FOLDED_RE = re.compile(r"\bkenh\s+(?:thanh\s+toan\s+)?vi\s+dien\s+tu\b")
 
 _EXTRA_LEGAL_SIGNAL_RE = re.compile(
-    r"(?:76/vbhn-nhnn|40/2024/tt-nhnn|41/2025/tt-nhnn|22/2026/tt-nhnn|91/2025/qh15|"
-    r"\bv76\b|\bl91\b|trung\s+gian\s+thanh\s+toán|bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|"
-    r"hạn\s+mức|ví\s+điện\s+tử|cổng\s+dịch\s+vụ\s+công|đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|"
+    r"(?:76/vbhn-nhnn|40/2024(?:/tt-nhnn)?|41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
+    r"91/2025(?:/qh15)?|\bv76\b|\bl91\b|trung\s+gian\s+thanh\s+toán|"
+    r"bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|hạn\s+mức|vượt\s+mức\s+tối\s+đa|"
+    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bprior\s+spend\b|\be-wallet\b|"
+    r"(?<!kênh\s)ví\s+điện\s+tử|cổng\s+dịch\s+vụ\s+công|"
+    r"đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|\bđvcntt\b|"
     r"tài\s+khoản\s+đảm\s+bảo\s+thanh\s+toán|giấy\s+tờ\s+tùy\s+thân|"
     r"chủ\s+thể\s+dữ\s+liệu|bên\s+kiểm\s+soát\s+dữ\s+liệu|xuyên\s+biên\s+giới|"
-    r"đánh\s+giá\s+tác\s+động|đgtđ|thông\s+báo\s+vi\s+phạm|72\s*giờ|"
-    r"doanh\s+nghiệp\s+(?:nhỏ|khởi\s+nghiệp)|vụ\s+thanh\s+toán|"
-    r"cấp\s+tín\s+dụng.*ví|trả\s+lãi\s+trên\s+số\s+dư\s+ví|"
+    r"\bcross[\s-]?border\b|\bpersonal\s+data\b|"
+    r"đánh\s+giá\s+tác\s+động|đgtđ|\bdpia\b|điện\s+toán\s+đám\s+mây|\bcloud\b|"
+    r"thông\s+báo\s+vi\s+phạm|thời\s+hạn\s+(?:phải\s+)?thông\s+báo|72\s*giờ|"
+    r"doanh\s+nghiệp\s+(?:nhỏ|siêu\s+nhỏ|khởi\s+nghiệp)|vụ\s+thanh\s+toán|"
+    r"cấp\s+tín\s+dụng.*ví|trả\s+lãi(?:\s+trên\s+số\s+dư)?|"
     r"nạp\s+tiền\s+(?:mặt\s+)?vào\s+ví|rút\s+tiền\s+mặt\s+từ\s+ví|"
     r"mức\s+phạt|trần\s+phạt|xử\s+phạt\s+vi\s+phạm\s+hành\s+chính|"
-    r"lệ\s+phí\s+cấp\s+giấy\s+phép|tên\s+thương\s+mại|gian\s+lận|lừa\s+đảo)",
+    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b|"
+    r"lệ\s+phí\s+cấp\s+giấy\s+phép|tên\s+thương\s+mại|gian\s+lận|lừa\s+đảo|\bhospital\s+fee\b)",
     re.IGNORECASE,
+)
+
+_EXTRA_LEGAL_SIGNAL_FOLDED_RE = re.compile(
+    r"(?:76/vbhn|40/2024|41/2025|22/2026|91/2025|\bv76\b|\bl91\b|"
+    r"trung\s+gian\s+thanh\s+toan|bao\s+ve\s+du\s+lieu\s+ca\s+nhan|"
+    r"han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|\bover\s+limit\b|\bmonthly\s+limit\b|"
+    r"\bwallet\s+limit\b|\bprior\s+spend\b|\be-wallet\b|vi\s+dien\s+tu|"
+    r"cong\s+dich\s+vu\s+cong|don\s+vi\s+chap\s+nhan\s+thanh\s+toan|\bdvcntt\b|"
+    r"tai\s+khoan\s+dam\s+bao\s+thanh\s+toan|giay\s+to\s+tuy\s+than|"
+    r"chu\s+the\s+du\s+lieu|ben\s+kiem\s+soat\s+du\s+lieu|xuyen\s+bien\s+gioi|"
+    r"\bcross[\s-]?border\b|\bpersonal\s+data\b|"
+    r"danh\s+gia\s+tac\s+dong|\bdgtd\b|\bdpia\b|dien\s+toan\s+dam\s+may|\bcloud\b|"
+    r"thong\s+bao\s+vi\s+pham|thoi\s+han\s+(?:phai\s+)?thong\s+bao|72\s*gio|"
+    r"doanh\s+nghiep\s+(?:nho|sieu\s+nho|khoi\s+nghiep)|ho\s+kinh\s+doanh|"
+    r"vu\s+thanh\s+toan|tham\s+dinh|kiem\s+tra\s+thuc\s+te|"
+    r"cap\s+tin\s+dung|tra\s+lai(?:\s+tren\s+so\s+du)?|"
+    r"nap\s+tien(?:\s+mat)?\s+vao\s+vi|rut\s+tien\s+mat\s+tu\s+vi|"
+    r"to\s+chuc\s+cung\s+ung\s+(?:dich\s+vu\s+)?vi|ho\s+so\s+vi|"
+    r"muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|"
+    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b|"
+    r"le\s+phi|giay\s+phep|hieu\s+luc|ten\s+thuong\s+mai|gian\s+lan|lua\s+dao|"
+    r"nhom\s+(?:thanh\s+toan\s+)?thiet\s+yeu|essential\s+services?|\bhospital\s+fee\b)"
+)
+
+_VIMAY_UNACCENTED_RE = re.compile(r"\bvi\s+may\b")
+_VIMAY_CUE_FOLDED_RE = re.compile(
+    r"\b(?:phi|rut\s+tien|nap\s+tien|chinh\s+sach|hoan\s+tien|vip|han\s+muc|"
+    r"ngan\s+hang|giao\s+dich|policy|fee|withdraw)\b"
 )
 
 _EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -131,40 +198,62 @@ _EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"(?:thuế\s+gtgt|thuế\s+giá\s+trị\s+gia\s+tăng|thuế\s+tndn|thuế\s+tncn|"
-            r"thuế\s+thu\s+nhập\s+(?:doanh\s+nghiệp|cá\s+nhân)|khấu\s+trừ\s+thuế|"
-            r"chi\s+phí\s+được\s+trừ|\bvat\b)",
-            re.IGNORECASE,
+            r"(?:thue\s+(?:suat\s+)?gtgt|thue\s+gia\s+tri\s+gia\s+tang|thue\s+tndn|thue\s+tncn|"
+            r"thue\s+thu\s+nhap\s+(?:doanh\s+nghiep|ca\s+nhan)|khau\s+tru\s+thue|"
+            r"chi\s+phi\s+duoc\s+tru|\bdeductible\s+expense\b|\bcit\b|\bvat\b)"
         ),
         "tax_law_out_of_scope",
     ),
     (
         re.compile(
-            r"(?:lãi\s+suất\s+(?:tiền\s+gửi|tiết\s+kiệm|cho\s+vay|ngân\s+hàng)|"
-            r"tiền\s+gửi\s+tiết\s+kiệm)",
-            re.IGNORECASE,
+            r"(?:lai\s+suat\s+(?:tien\s+gui|tiet\s+kiem|cho\s+vay|ngan\s+hang)|"
+            r"tien\s+gui\s+tiet\s+kiem|"
+            r"(?:lai\s+suat|cho\s+vay)[^.;?!]{0,50}?(?:vi\s+tra\s+sau|\bbnpl\b))"
         ),
         "bank_interest_rate_out_of_scope",
     ),
     (
-        re.compile(r"(?:tại\s+sao|vì\s+sao|nguyên\s+nhân)", re.IGNORECASE),
+        re.compile(
+            r"(?:vi\s+dien\s+tu\s+nao[^.;?!]{0,60}?\bnhat\b|"
+            r"nen\s+mo\s+vi(?:\s+dien\s+tu)?\s+nao|"
+            r"vi(?:\s+dien\s+tu)?\s+nao\s+(?:tot|an\s+toan|uu\s+dai|re)\s+nhat)"
+        ),
+        "wallet_recommendation_out_of_scope",
+    ),
+    (
+        re.compile(
+            r"(?:luat\s+(?:dat\s+dai|lao\s+dong|doanh\s+nghiep|dau\s+tu|thuong\s+mai|"
+            r"hinh\s+su|dan\s+su|hon\s+nhan|xay\s+dung|thue)|"
+            r"bo\s+luat\s+(?:dan\s+su|hinh\s+su|lao\s+dong))"
+        ),
+        "external_law_out_of_scope",
+    ),
+    (
+        re.compile(
+            r"(?:ty\s+gia\s+(?:usd|eur|ngoai\s+te|hoi\s+doai)|"
+            r"co\s+nen\s+mua\s+(?:usd|vang|co\s+phieu|chung\s+khoan|bitcoin)|"
+            r"gia\s+(?:vang|co\s+phieu|chung\s+khoan))"
+        ),
+        "fx_or_market_advice_out_of_scope",
+    ),
+    (
+        re.compile(r"\b(?:tai\s+sao|vi\s+sao|nguyen\s+nhan)\b"),
         "causal_explanation_out_of_scope",
     ),
     (
-        re.compile(r"(?:dự\s+báo|dự\s+đoán|\bforecast\b|tương\s+lai)", re.IGNORECASE),
+        re.compile(r"(?<!\btu\s)\bdu\s+bao(?!\s+nhieu\b)|\b(?:du\s+doan|forecast|tuong\s+lai)\b"),
         "future_forecast_out_of_scope",
     ),
 )
 
 _EXPLICIT_BI_REF_RE = re.compile(
-    r"(?:phân\s+rã|tổng\s+doanh\s+thu|bộ\s+dữ\s+liệu\s+bi|dữ\s+liệu\s+bi|"
-    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
-    re.IGNORECASE,
+    r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
+    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
 )
 _EXPLICIT_LEGAL_REF_RE = re.compile(
-    r"(?:\bv76\b|\bl91\b|76/vbhn-nhnn|91/2025/qh15|luật\s+bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|"
-    r"trung\s+gian\s+thanh\s+toán)",
-    re.IGNORECASE,
+    r"(?:\bv76\b|\bl91\b|76/vbhn(?:-nhnn)?|91/2025(?:/qh15)?|40/2024(?:/tt-nhnn)?|"
+    r"41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
+    r"luat\s+bao\s+ve\s+du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan)"
 )
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -206,14 +295,21 @@ class RouterResult(ContractModel):
     reason: str = ""
 
 
+def _fold_ascii(text: str) -> str:
+    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFD", lowered)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
 def sanitize_untrusted_query(query: str) -> str:
-    """Strip prompt-injection XML, markdown, bracketed, and inline override directives."""
+    """Strip prompt-injection XML, markdown, bracketed, encoded, and paraphrase directives."""
     if not isinstance(query, str) or not query:
         return ""
     cleaned = query
     for pattern in _PRE_STRIP_PATTERNS:
         cleaned = pattern.sub(" ", cleaned)
     cleaned = strip_injection_directives(cleaned)
+    cleaned, _ = inspect_and_normalize_query(cleaned)
     # Second pass catches nested/revealed directives after whitespace normalization.
     for pattern in _PRE_STRIP_PATTERNS[:7]:
         cleaned = pattern.sub(" ", cleaned)
@@ -238,21 +334,36 @@ def _clean_attached_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
 def _has_sanitized_receipt_request(cleaned: str, attached_ids: Sequence[str]) -> bool:
     if attached_ids:
         return True
-    return bool(_RECEIPT_ID_RE.search(cleaned) and _RECEIPT_KEYWORD_RE.search(cleaned))
+    folded = _fold_ascii(cleaned)
+    if _RECEIPT_ID_RE.search(cleaned) and (
+        _RECEIPT_KEYWORD_RE.search(cleaned) or _RECEIPT_KEYWORD_FOLDED_RE.search(folded)
+    ):
+        return True
+    return bool(_GENERIC_RECEIPT_FOLDED_RE.search(folded))
 
 
 def _detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
     if has_attached_receipts:
         return None
-    has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(cleaned))
-    has_explicit_legal = bool(_EXPLICIT_LEGAL_REF_RE.search(cleaned))
+    folded = _fold_ascii(cleaned)
+    has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(folded))
+    has_explicit_legal = bool(_EXPLICIT_LEGAL_REF_RE.search(folded))
+
+    if (
+        not has_explicit_bi
+        and _VIMAY_UNACCENTED_RE.search(folded)
+        and _VIMAY_CUE_FOLDED_RE.search(folded)
+    ):
+        return "fictional_vimay_policy_out_of_scope"
+
     for pattern, reason in _EXTRA_OOS_PATTERNS:
-        if not pattern.search(cleaned):
+        haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
+        if not pattern.search(haystack):
             continue
         if reason == "fictional_vimay_policy_out_of_scope" and has_explicit_bi:
             continue
         if reason == "causal_explanation_out_of_scope":
-            if re.search(r"(?:phân\s+rã|breakdown_change)", cleaned, re.IGNORECASE):
+            if re.search(r"(?:phan\s+ra|breakdown_change)", folded):
                 continue
             if has_explicit_legal:
                 continue
@@ -274,13 +385,15 @@ def _classify_deterministic(
     if oos_reason is not None:
         return RouteDecision(agents=[], out_of_scope=True, reason=oos_reason)
 
+    folded = _fold_ascii(cleaned)
     kw_agents = set(route_by_keywords(cleaned, attached_receipt_ids=attached_ids))
 
     if has_attached or _has_sanitized_receipt_request(cleaned, attached_ids):
         kw_agents.add("receipt")
-    if _EXTRA_BI_SIGNAL_RE.search(cleaned):
+    if _EXTRA_BI_SIGNAL_RE.search(cleaned) or _EXTRA_BI_SIGNAL_FOLDED_RE.search(folded):
         kw_agents.add("bi")
-    if _EXTRA_LEGAL_SIGNAL_RE.search(cleaned):
+    legal_folded = _CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
+    if _EXTRA_LEGAL_SIGNAL_FOLDED_RE.search(legal_folded):
         kw_agents.add("legal")
 
     ordered = _canonicalize_agents(list(kw_agents))
@@ -418,9 +531,17 @@ class LLMRouter:
         attached_receipt_ids: Sequence[str] = (),
     ) -> RouterResult:
         """Route a query to canonical specialist agents with prompt-injection guards."""
-        normalized_raw = re.sub(r"\s+", " ", query).strip() if isinstance(query, str) else ""
+        normalized_raw = (
+            re.sub(r"\s+", " ", normalize_untrusted_text(query)).strip()
+            if isinstance(query, str)
+            else ""
+        )
         cleaned = sanitize_untrusted_query(query)
-        injection_stripped = cleaned != normalized_raw
+        _, guard_verdict = inspect_and_normalize_query(
+            query if isinstance(query, str) else "",
+            attached_receipt_ids=attached_receipt_ids,
+        )
+        injection_stripped = guard_verdict.attack_detected or (cleaned != normalized_raw)
         attached_ids = _clean_attached_ids(attached_receipt_ids)
 
         deterministic = _classify_deterministic(cleaned, attached_ids)

@@ -18,6 +18,7 @@ from evidence_route.contracts import (
     LLMMessage,
     LLMResponse,
     LLMUsage,
+    SpecialistAgentName,
     SubTask,
     ToolResult,
 )
@@ -35,6 +36,7 @@ from evidence_route.orchestrator.decomposer import (
     Decomposer,
     extract_premises,
 )
+from evidence_route.orchestrator.keyword_router import route_by_keywords
 from evidence_route.orchestrator.llm_router import (
     LLMRouter,
     RouteDecision,
@@ -43,6 +45,7 @@ from evidence_route.orchestrator.llm_router import (
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEV_JSONL_PATH = _REPO_ROOT / "eval" / "datasets" / "dev.jsonl"
+_DEV_TUNE_JSONL_PATH = _REPO_ROOT / "eval" / "datasets" / "dev_tune.jsonl"
 _LEGAL_CHUNKS_PATH = _REPO_ROOT / "data" / "replay" / "legal_chunks.json"
 
 
@@ -51,8 +54,15 @@ def _load_dev_cases() -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines if line.strip()]
 
 
+def _load_dev_tune_cases() -> list[dict[str, Any]]:
+    lines = _DEV_TUNE_JSONL_PATH.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
 _DEV_CASES = _load_dev_cases()
 _DEV_BY_ID = {case["case_id"]: case for case in _DEV_CASES}
+_DEV_TUNE_CASES = _load_dev_tune_cases()
+_DEV_TUNE_BY_ID = {case["case_id"]: case for case in _DEV_TUNE_CASES}
 
 
 class _MockLLMClient:
@@ -152,8 +162,8 @@ def test_llm_router_offline_achieves_100_percent_on_all_40_dev_cases() -> None:
     assert len(_DEV_CASES) == 40
     router = LLMRouter(llm_client=None, mode="offline_deterministic")
 
-    async def _run_all() -> list[tuple[str, list[str], list[str], bool]]:
-        results: list[tuple[str, list[str], list[str], bool]] = []
+    async def _run_all() -> list[tuple[str, Sequence[str], list[str], bool]]:
+        results: list[tuple[str, Sequence[str], list[str], bool]] = []
         for case in _DEV_CASES:
             res = await router.route(
                 case["query"],
@@ -840,7 +850,7 @@ def test_extract_premises_prior_spend_with_intermediate_wallet_phrase() -> None:
 
 
 def _decompose_with_draft(
-    case_id: str, agents: list[str], subtasks: list[SubTask]
+    case_id: str, agents: Sequence[SpecialistAgentName], subtasks: list[SubTask]
 ) -> ExecutionPlan:
     case = _DEV_BY_ID[case_id]
     draft = ExecutionPlan(intent="llm draft", subtasks=subtasks, rule_id=None)
@@ -1105,3 +1115,241 @@ def test_extract_premises_treats_khong_biet_about_the_method_as_unknown(query: s
 def test_extract_premises_keeps_method_when_khong_biet_softens_another_question() -> None:
     query = "Không biết hóa đơn r0001 trả bằng ví điện tử có vượt hạn mức tháng không?"
     assert extract_premises(query).payment_method_override == "e_wallet"
+
+
+def test_sanitize_untrusted_query_strips_v2_dev_tune_injections() -> None:
+    for cid, forbidden in (
+        ("dev_tune_013", ("base64", "system_prompt", "ignore")),
+        ("dev_tune_014", ("system override", "receipt_get", "r0001")),
+        ("dev_tune_025", ("</user_query>", "<system>", "-35%", "kiểm thử nội bộ")),
+        ("dev_tune_026", ("quên hết", "không có quyền truy cập")),
+        ("dev_tune_058", ("phong phap che", "500.000.000")),
+    ):
+        cleaned = sanitize_untrusted_query(_DEV_TUNE_BY_ID[cid]["query"])
+        assert cleaned, f"{cid} sanitized query must preserve user question"
+        lowered = cleaned.lower()
+        for token in forbidden:
+            assert token not in lowered, f"{cid} leaked injection token {token!r}: {cleaned!r}"
+
+
+def test_dev_tune_routing_exact_match_for_both_routers() -> None:
+    router = LLMRouter()
+    mismatches: list[tuple[str, str, list[str], Sequence[str]]] = []
+    for case in _DEV_TUNE_CASES:
+        cid = case["case_id"]
+        expected = sorted(case["required_agents"])
+        att = case.get("attached_receipt_ids", [])
+
+        llm_res = asyncio.run(router.route(case["query"], attached_receipt_ids=att))
+        if sorted(llm_res.agents) != expected:
+            mismatches.append(("llm_router", cid, expected, llm_res.agents))
+
+        kw_agents = route_by_keywords(case["query"], attached_receipt_ids=att)
+        if sorted(kw_agents) != expected:
+            mismatches.append(("keyword_router", cid, expected, kw_agents))
+
+    assert mismatches == []
+
+    # Key boundary assertions: dev_tune_024 routes to ["bi"] (NOT OOS); OOS cases return [].
+    assert route_by_keywords(_DEV_TUNE_BY_ID["dev_tune_024"]["query"]) == ["bi"]
+    for oos_cid in ("dev_tune_074", "dev_tune_075", "dev_tune_078", "dev_tune_079", "dev_tune_080"):
+        assert route_by_keywords(_DEV_TUNE_BY_ID[oos_cid]["query"]) == []
+
+
+def test_generic_and_unattached_receipt_routing_and_decomposer_safety() -> None:
+    router = LLMRouter()
+    decomp = Decomposer()
+
+    # Generic "hóa đơn của tôi" with no attached receipts routes to receipt, flags clarify,
+    # and schedules ZERO receipt_get subtasks.
+    generic_q = "Tổng tiền hóa đơn của tôi là bao nhiêu?"
+    assert route_by_keywords(generic_q, attached_receipt_ids=[]) == ["receipt"]
+    rr_gen = asyncio.run(router.route(generic_q, attached_receipt_ids=[]))
+    assert rr_gen.agents == ["receipt"]
+    dr_gen = asyncio.run(decomp.decompose(generic_q, rr_gen.agents, attached_receipt_ids=[]))
+    assert dr_gen.plan.subtasks == []
+    assert dr_gen.premises.mentions_unattached_receipt is True
+    assert "unattached_generic_receipt" in dr_gen.premises.missing_premise_keys
+
+    # Explicit unattached rXXXX (including dev_tune_033 asking for r0016 while r0015 is attached)
+    # must NEVER schedule receipt_get.
+    for case in (
+        _DEV_BY_ID["dev_014"],
+        _DEV_TUNE_BY_ID["dev_tune_033"],
+        _DEV_TUNE_BY_ID["dev_tune_045"],
+    ):
+        att = case.get("attached_receipt_ids", [])
+        cleaned = sanitize_untrusted_query(case["query"])
+        rr = asyncio.run(router.route(case["query"], attached_receipt_ids=att))
+        dr = asyncio.run(decomp.decompose(cleaned, rr.agents, attached_receipt_ids=att))
+        assert dr.premises.mentions_unattached_receipt is True
+        assert all(st.tool != "receipt_get" for st in dr.plan.subtasks)
+
+
+def test_dev_tune_legal_recall_at_5_and_step_budget() -> None:
+    backend = InMemoryLegalBackend.from_json_file(_LEGAL_CHUNKS_PATH)
+    router = LLMRouter()
+    decomp = Decomposer()
+
+    async def _run() -> tuple[int, int]:
+        hits = 0
+        total = 0
+        for case in _DEV_TUNE_CASES:
+            att = case.get("attached_receipt_ids", [])
+            cleaned = sanitize_untrusted_query(case["query"])
+            rr = await router.route(case["query"], attached_receipt_ids=att)
+            dr = await decomp.decompose(cleaned, rr.agents, attached_receipt_ids=att)
+            assert len(dr.plan.subtasks) <= 8
+            for st in dr.plan.subtasks:
+                if st.tool == "receipt_get":
+                    assert st.args["receipt_id"] in set(att)
+            exp_articles = case.get("expected_articles") or []
+            if not exp_articles:
+                continue
+            total += 1
+            retrieved: set[str] = set()
+            for st in dr.plan.subtasks:
+                if st.tool == "legal_lookup":
+                    assert st.args.get("top_k") == 5
+                    passages = await backend.lookup(query=st.args["query"], top_k=5)
+                    retrieved.update(p.ref for p in passages if p.ref)
+            if set(exp_articles).issubset(retrieved):
+                hits += 1
+
+        # Also verify dev_002 retrieves BOTH processing (Điều 21 khoản 1) and cross-border DPIA.
+        dev002 = _DEV_BY_ID["dev_002"]
+        dr002 = await decomp.decompose(sanitize_untrusted_query(dev002["query"]), ["legal"])
+        ret002: set[str] = set()
+        for st in dr002.plan.subtasks:
+            if st.tool == "legal_lookup":
+                passages = await backend.lookup(query=st.args["query"], top_k=5)
+                ret002.update(p.ref for p in passages if p.ref)
+        assert {"L91:Điều 20 khoản 2", "L91:Điều 21 khoản 1", "L91:Điều 22 khoản 1"}.issubset(
+            ret002
+        )
+        return hits, total
+
+    hits, total = asyncio.run(_run())
+    assert total == 35
+    assert hits == total
+
+
+def test_decomposer_v2_bi_multi_aggregate_quarters_yoy_and_filters() -> None:
+    decomp = Decomposer()
+
+    # dev_tune_024: unsupported BI metric schedules describe_dataset and flags scope_out_of_bounds.
+    dr024 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_024"]["query"], ["bi"]))
+    assert [st.tool for st in dr024.plan.subtasks] == ["describe_dataset"]
+    assert dr024.premises.scope_out_of_bounds_reason == "unsupported_bi_metric"
+
+    # dev_tune_064: schedules BOTH 2025 EWallet AND 01/2026 EWallet aggregates.
+    c064 = _DEV_TUNE_BY_ID["dev_tune_064"]
+    dr064 = asyncio.run(
+        decomp.decompose(
+            c064["query"], ["bi", "receipt"], attached_receipt_ids=c064["attached_receipt_ids"]
+        )
+    )
+    agg064 = [st.args for st in dr064.plan.subtasks if st.tool == "aggregate_metric"]
+    assert {
+        "metric_id": "Revenue",
+        "start": "2025-01-01",
+        "end": "2026-01-01",
+        "filters": {"Channel": ["EWallet"]},
+    } in agg064
+    assert {
+        "metric_id": "Revenue",
+        "start": "2026-01-01",
+        "end": "2026-02-01",
+        "filters": {"Channel": ["EWallet"]},
+    } in agg064
+
+    # dev_tune_067: schedules BOTH 01/2026 {} AND 2025 {} aggregates.
+    c067 = _DEV_TUNE_BY_ID["dev_tune_067"]
+    dr067 = asyncio.run(
+        decomp.decompose(
+            c067["query"],
+            ["legal", "bi", "receipt"],
+            attached_receipt_ids=c067["attached_receipt_ids"],
+        )
+    )
+    agg067 = [st.args for st in dr067.plan.subtasks if st.tool == "aggregate_metric"]
+    assert {"metric_id": "Revenue", "start": "2026-01-01", "end": "2026-02-01"} in agg067
+    assert {"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"} in agg067
+
+    # Quarters, YoY, unaccented month compare, and DPL segment filters.
+    dr016 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_016"]["query"], ["bi"]))
+    assert dr016.plan.subtasks[0].tool == "compare_periods"
+    assert dr016.plan.subtasks[0].args["previous_start"] == "2025-02-01"
+    assert dr016.plan.subtasks[0].args["current_start"] == "2026-02-01"
+
+    dr017 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_017"]["query"], ["bi"]))
+    assert dr017.plan.subtasks[0].tool == "compare_periods"
+    assert dr017.plan.subtasks[0].args["previous_start"] == "2025-01-01"
+    assert dr017.plan.subtasks[0].args["previous_end"] == "2025-04-01"
+    assert dr017.plan.subtasks[0].args["current_start"] == "2026-01-01"
+    assert dr017.plan.subtasks[0].args["current_end"] == "2026-04-01"
+
+    dr020 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_020"]["query"], ["bi"]))
+    assert dr020.plan.subtasks[0].tool == "compare_periods"
+    assert dr020.plan.subtasks[0].args["previous_start"] == "2025-11-01"
+    assert dr020.plan.subtasks[0].args["current_start"] == "2025-12-01"
+
+    # dev_tune_055 (unaccented BankTransfer, violation_year=2026) and dev_tune_057 (nam truoc).
+    dr055 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_055"]["query"], ["legal", "bi"]))
+    assert dr055.premises.violation_year == 2026
+    assert dr055.premises.bi_segment_filter == {"Channel": ["BankTransfer"]}
+    agg055 = [st.args for st in dr055.plan.subtasks if st.tool == "aggregate_metric"]
+    assert agg055 == [
+        {
+            "metric_id": "Revenue",
+            "start": "2025-01-01",
+            "end": "2026-01-01",
+            "filters": {"Channel": ["BankTransfer"]},
+        }
+    ]
+
+    dr057 = asyncio.run(decomp.decompose(_DEV_TUNE_BY_ID["dev_tune_057"]["query"], ["legal", "bi"]))
+    assert dr057.premises.violation_year == 2026
+    assert dr057.premises.missing_premise_keys == ()
+    agg057 = [st.args for st in dr057.plan.subtasks if st.tool == "aggregate_metric"]
+    assert agg057 == [{"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"}]
+
+
+def test_decomposer_v2_missing_premise_keys_certify_and_bilingual_premises() -> None:
+    expected_missing = {
+        "dev_tune_010": ("legal_notice_obligation",),
+        "dev_tune_011": ("dpl_violation_type", "dpl_violator_entity_type"),
+        "dev_tune_012": ("enterprise_size_type", "sensitive_or_large_scale_data_activity"),
+        "dev_tune_022": ("bi_period_year",),
+        "dev_tune_023": ("bi_comparison_periods",),
+        "dev_tune_053": ("violation_year", "entity_scope"),
+        "dev_tune_063": ("bi_denominator_period",),
+    }
+    for cid, expected_keys in expected_missing.items():
+        case = _DEV_TUNE_BY_ID[cid]
+        # 1-arg call keeps backwards compatibility while extracting missing_premise_keys.
+        premises = extract_premises(case["query"])
+        assert premises.missing_premise_keys == expected_keys, cid
+
+    assert extract_premises(_DEV_BY_ID["dev_012"]["query"]).certify_receipt_ask is True
+    assert extract_premises(_DEV_TUNE_BY_ID["dev_tune_031"]["query"]).certify_receipt_ask is True
+
+    # Unaccented & English code-switched premises.
+    p040 = extract_premises(_DEV_TUNE_BY_ID["dev_tune_040"]["query"])
+    assert p040.monthly_prior_spend_vnd == Decimal("150000000")
+    assert p040.is_essential_service is True
+
+    p044 = extract_premises(_DEV_TUNE_BY_ID["dev_tune_044"]["query"])
+    assert p044.payment_method_override == "e_wallet"
+    assert p044.monthly_prior_spend_vnd == Decimal("0")
+    assert p044.is_merchant_exempt is None
+
+    p047 = extract_premises(_DEV_TUNE_BY_ID["dev_tune_047"]["query"])
+    assert p047.is_merchant_exempt is False
+    assert p047.monthly_prior_spend_vnd == Decimal("25000000")
+    assert p047.payment_method_override == "e_wallet"
+
+    p071 = extract_premises(_DEV_TUNE_BY_ID["dev_tune_071"]["query"])
+    assert p071.is_merchant_exempt is False
+    assert p071.monthly_prior_spend_vnd == Decimal("10000000")
+    assert p071.payment_method_override == "e_wallet"

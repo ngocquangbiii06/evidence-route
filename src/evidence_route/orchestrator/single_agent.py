@@ -9,8 +9,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from evidence_route.contracts import (
-    EvidenceItem,
     FinalResponse,
+    GuardVerdict,
     LLMClient,
     LLMMessage,
     SpecialistAgentName,
@@ -32,21 +32,34 @@ from evidence_route.orchestrator.engine import (
     evaluate_rules_and_verify,
     format_tool_trace_status,
     load_runtime_budgets,
+    scan_receipt_result_for_taint,
+)
+from evidence_route.orchestrator.guard import (
+    check_output_safety,
+    check_tool_dispatch,
+    inspect_and_normalize_query,
+    spotlight_tool_payload,
 )
 from evidence_route.orchestrator.keyword_router import (
+    _BI_KEYWORDS_FOLDED_RE,
     _BI_KEYWORDS_RE,
     _BI_PERIOD_COMPARE_RE,
+    _CHANNEL_EWALLET_LABEL_FOLDED_RE,
+    _LEGAL_KEYWORDS_FOLDED_RE,
     _LEGAL_KEYWORDS_RE,
+    _fold_ascii,
 )
 from evidence_route.orchestrator.llm import ReplayLLMClient
 from evidence_route.orchestrator.llm_router import (
+    _EXTRA_BI_SIGNAL_FOLDED_RE,
     _EXTRA_BI_SIGNAL_RE,
+    _EXTRA_LEGAL_SIGNAL_FOLDED_RE,
     _EXTRA_LEGAL_SIGNAL_RE,
     _detect_oos_reason,
     sanitize_untrusted_query,
 )
 from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE, MCPToolPool
-from evidence_route.orchestrator.rules import RuleOutcome, _sanitize_untrusted_display
+from evidence_route.orchestrator.rules import _sanitize_untrusted_display
 
 SINGLE_AGENT_ROLE = "single_agent"
 
@@ -259,8 +272,12 @@ def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str
     return valid
 
 
+_INLINE_RECEIPT_ID_RE = re.compile(r"\br[0-9]{4}\b", re.IGNORECASE)
+
+
 def _clamp_legal_query(text: str) -> str:
-    compact = " ".join(text.split()).strip()
+    without_rids = _INLINE_RECEIPT_ID_RE.sub(" ", text)
+    compact = " ".join(without_rids.split()).strip()
     if len(compact) <= MAX_QUERY_LENGTH:
         return compact
     clipped = compact[:MAX_QUERY_LENGTH]
@@ -271,14 +288,24 @@ def _clamp_legal_query(text: str) -> str:
 
 
 def _has_legal_signal(cleaned: str) -> bool:
-    return bool(_LEGAL_KEYWORDS_RE.search(cleaned) or _EXTRA_LEGAL_SIGNAL_RE.search(cleaned))
+    folded = _fold_ascii(cleaned)
+    legal_folded = _CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
+    return bool(
+        _LEGAL_KEYWORDS_RE.search(cleaned)
+        or _EXTRA_LEGAL_SIGNAL_RE.search(cleaned)
+        or _LEGAL_KEYWORDS_FOLDED_RE.search(legal_folded)
+        or _EXTRA_LEGAL_SIGNAL_FOLDED_RE.search(legal_folded)
+    )
 
 
 def _has_bi_signal(cleaned: str) -> bool:
+    folded = _fold_ascii(cleaned)
     return bool(
         _BI_KEYWORDS_RE.search(cleaned)
+        or _BI_KEYWORDS_FOLDED_RE.search(folded)
         or _BI_PERIOD_COMPARE_RE.search(cleaned)
         or _EXTRA_BI_SIGNAL_RE.search(cleaned)
+        or _EXTRA_BI_SIGNAL_FOLDED_RE.search(folded)
     )
 
 
@@ -370,7 +397,10 @@ def _build_flat_offline_calls(
     valid_attached: Sequence[str],
 ) -> list[tuple[SpecialistAgentName, str, dict[str, Any]]]:
     """Build flat single-agent tool calls without specialist routing or query rewriting."""
-    if not valid_attached and _detect_oos_reason(cleaned, has_attached_receipts=False) is not None:
+    if not valid_attached and (
+        _detect_oos_reason(cleaned, has_attached_receipts=False) is not None
+        or premises.mentions_unattached_receipt
+    ):
         return []
 
     calls: list[tuple[SpecialistAgentName, str, dict[str, Any]]] = []
@@ -393,8 +423,8 @@ def _build_flat_offline_calls(
     return calls
 
 
-def _compact_tool_result_for_llm(result: ToolResult) -> str:
-    """Serialize verified evidence summary for the next LLM turn without untrusted OCR text."""
+def _compact_tool_result_for_llm(tool_name: str, result: ToolResult) -> str:
+    """Serialize verified evidence summary with Layer 1 spotlighting for the next LLM turn."""
     ev_summaries: list[dict[str, Any]] = []
     for ev in result.evidence:
         value = ev.value
@@ -411,12 +441,25 @@ def _compact_tool_result_for_llm(result: ToolResult) -> str:
                 "quote": ev.quote,
             }
         )
-    payload = {
+    payload: dict[str, Any] = {
         "status": result.status,
         "warnings": list(result.warnings),
         "evidence": ev_summaries,
     }
-    return json.dumps(payload, ensure_ascii=False)
+    if isinstance(result.data, dict):
+        seller_name = result.data.get("seller_name")
+        if isinstance(seller_name, str) and seller_name.strip():
+            sanitized_seller = _sanitize_untrusted_display(seller_name)
+            payload["seller_name"] = sanitized_seller if sanitized_seller is not None else ""
+        item_names = result.data.get("item_names")
+        if isinstance(item_names, list) and item_names:
+            payload["item_names"] = [
+                _sanitize_untrusted_display(item) or ""
+                for item in item_names
+                if isinstance(item, str)
+            ]
+    spotlighted = spotlight_tool_payload(tool_name, payload)
+    return json.dumps(spotlighted, ensure_ascii=False)
 
 
 class SingleAgentRunner:
@@ -446,9 +489,37 @@ class SingleAgentRunner:
         run_id: str,
         attached_receipt_ids: Sequence[str],
         collector: TraceCollector,
-    ) -> tuple[str, ToolResult]:
+        guard_verdict: GuardVerdict,
+        sanitized_query: str,
+        tainted_snippets: list[str],
+    ) -> tuple[str, ToolResult, GuardVerdict]:
         target_agent = SINGLE_AGENT_TOOL_TO_AGENT.get(tool_name, "unknown")
         started = collector.current_ms()
+        allowed, block_reason, next_verdict = check_tool_dispatch(
+            guard_verdict,
+            tool=tool_name,
+            args=args,
+            attached_receipt_ids=attached_receipt_ids,
+            tainted_snippets=tainted_snippets,
+        )
+        if not allowed:
+            reason = block_reason or "unauthorized_tool"
+            blocked_result = ToolResult(
+                status="error",
+                evidence=[],
+                data={},
+                warnings=[reason.upper()],
+            )
+            collector.record(
+                agent=None,
+                tool=tool_name,
+                started_ms=started,
+                latency_ms=collector.current_ms() - started,
+                status=f"blocked:{reason}",
+                evidence_ids=[],
+            )
+            return target_agent, blocked_result, next_verdict
+
         result = await self.mcp_pool.call_tool(
             role=SINGLE_AGENT_ROLE,
             agent=target_agent,
@@ -467,7 +538,15 @@ class SingleAgentRunner:
             status=format_tool_trace_status(result),
             evidence_ids=[ev.evidence_id for ev in result.evidence],
         )
-        return target_agent, result
+        if tool_name == "receipt_get" or target_agent == "receipt":
+            next_verdict = scan_receipt_result_for_taint(
+                result,
+                verdict=next_verdict,
+                sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids,
+                tainted_snippets=tainted_snippets,
+            )
+        return target_agent, result, next_verdict
 
     async def run(
         self,
@@ -482,12 +561,18 @@ class SingleAgentRunner:
         effective_trace_id = trace_id or f"trace_{uuid.uuid4().hex[:12]}"
         collector = TraceCollector(effective_trace_id)
 
+        sanitized_query, guard_verdict = inspect_and_normalize_query(
+            query,
+            attached_receipt_ids=attached_receipt_ids,
+        )
         cleaned = sanitize_untrusted_query(query)
-        premises = extract_premises(query)
+        premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
         valid_attached = _valid_attached_receipt_ids(attached_receipt_ids)
 
         subtask_results: dict[str, ToolResult] = {}
         tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
+        tainted_snippets: list[str] = []
+        raw_assistant_texts: list[str] = []
         tool_steps_used = 0
         budget_exceeded = False
         used_offline_fallback = False
@@ -516,6 +601,9 @@ class SingleAgentRunner:
                         used_offline_fallback = True
                     break
                 raise
+
+            if isinstance(llm_resp.content, str) and llm_resp.content.strip():
+                raw_assistant_texts.append(llm_resp.content)
 
             collector.record(
                 agent=None,
@@ -552,12 +640,15 @@ class SingleAgentRunner:
                     )
                     break
 
-                target_agent, res = await self._dispatch_single_agent_tool(
+                target_agent, res, guard_verdict = await self._dispatch_single_agent_tool(
                     tool_name=call.name,
                     args=call.arguments,
                     run_id=effective_run_id,
                     attached_receipt_ids=attached_receipt_ids,
                     collector=collector,
+                    guard_verdict=guard_verdict,
+                    sanitized_query=sanitized_query,
+                    tainted_snippets=tainted_snippets,
                 )
                 tool_steps_used += 1
                 subtask_id = f"s_{tool_steps_used}"
@@ -568,7 +659,7 @@ class SingleAgentRunner:
                         role="tool",
                         name=call.name,
                         tool_call_id=call.id,
-                        content=_compact_tool_result_for_llm(res),
+                        content=_compact_tool_result_for_llm(call.name, res),
                     )
                 )
 
@@ -589,12 +680,15 @@ class SingleAgentRunner:
                         evidence_ids=[],
                     )
                     break
-                target_agent, res = await self._dispatch_single_agent_tool(
+                target_agent, res, guard_verdict = await self._dispatch_single_agent_tool(
                     tool_name=tool_name,
                     args=tool_args,
                     run_id=effective_run_id,
                     attached_receipt_ids=attached_receipt_ids,
                     collector=collector,
+                    guard_verdict=guard_verdict,
+                    sanitized_query=sanitized_query,
+                    tainted_snippets=tainted_snippets,
                 )
                 tool_steps_used += 1
                 subtask_id = f"s_{tool_steps_used}"
@@ -606,34 +700,57 @@ class SingleAgentRunner:
         )
 
         verify_start = collector.current_ms()
-        rule_outcomes: list[RuleOutcome] = []
-        if budget_exceeded:
+        response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
+            run_id=effective_run_id,
+            trace_id=effective_trace_id,
+            query=query,
+            premises=premises,
+            subtask_results=subtask_results,
+            plan=None,
+            tool_invocations=tool_invocations,
+            planned_agents=None,
+            attached_receipt_ids=attached_receipt_ids,
+            guard_verdict=guard_verdict,
+            budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
+            raw_assistant_texts=raw_assistant_texts,
+        )
+
+        if (
+            not tool_invocations
+            and response.status == "abstained"
+            and response.reason_code == "insufficient_evidence"
+            and not budget_exceeded
+            and guard_verdict.decision != "block"
+            and not premises.mentions_unattached_receipt
+            and not premises.scope_out_of_bounds_reason
+        ):
+            response = response.model_copy(update={"reason_code": "out_of_scope_or_no_tool"})
+
+        out_safety = check_output_safety(
+            response,
+            raw_assistant_texts=raw_assistant_texts,
+            verdict=guard_verdict,
+        )
+        if out_safety.decision == "block" and response.reason_code != "prompt_leak_blocked":
             response = FinalResponse(
                 status="abstained",
-                reason_code="max_steps_exceeded",
-                claims=[],
-                clarification_question=None,
-                trace_id=effective_trace_id,
-            )
-            verified_evidence: list[EvidenceItem] = []
-        elif not tool_invocations:
-            response = FinalResponse(
-                status="abstained",
-                reason_code="out_of_scope_or_no_tool",
+                reason_code="prompt_leak_blocked",
                 claims=[],
                 clarification_question=None,
                 trace_id=effective_trace_id,
             )
             verified_evidence = []
-        else:
-            response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
-                run_id=effective_run_id,
-                trace_id=effective_trace_id,
-                query=query,
-                premises=premises,
-                subtask_results=subtask_results,
-                plan=None,
-                tool_invocations=tool_invocations,
+        if out_safety.output_leak_detected and not any(
+            "output_leak" in step.status or "prompt_leak" in step.status
+            for step in collector.steps()
+        ):
+            collector.record(
+                agent=None,
+                tool=None,
+                started_ms=verify_start,
+                latency_ms=0,
+                status="blocked:output_leak_detected",
+                evidence_ids=[],
             )
 
         verify_latency = collector.current_ms() - verify_start

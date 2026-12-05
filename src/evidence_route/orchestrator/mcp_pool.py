@@ -26,6 +26,7 @@ from evidence_route.orchestrator.replay import (
 
 DEFAULT_AGENTS_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "agents.yaml"
 DEFAULT_TOOL_TIMEOUT_MS = 10_000
+DEFAULT_REPLAY_VERSION = "v2"
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 RECEIPT_ATTACHMENT_TOOLS: frozenset[str] = frozenset({"receipt_get", "receipt_extract_image"})
 _TOOL_RESULT_FIELDS: frozenset[str] = frozenset({"status", "evidence", "data", "warnings"})
@@ -152,7 +153,7 @@ class MCPToolPool:
         replay_store: ReplayStore | None = None,
         replay_only: bool = False,
         record_replay: bool = False,
-        replay_version: str = "v1",
+        replay_version: str = DEFAULT_REPLAY_VERSION,
         default_timeout_ms: int | None = None,
     ) -> None:
         if allowlists is None:

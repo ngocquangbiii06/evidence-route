@@ -20,6 +20,8 @@ from evidence_route.contracts import (
     LLMUsage,
 )
 from evidence_route.orchestrator.llm import (
+    DEFAULT_DATA_VERSION,
+    DEFAULT_PROMPT_VERSION,
     LLMClientError,
     LLMRateLimitError,
     OpenAICompatLLMClient,
@@ -32,7 +34,8 @@ from evidence_route.orchestrator.llm import (
     scrub_replay_payload,
     scrub_secrets,
 )
-from evidence_route.orchestrator.replay import ReplayStore
+from evidence_route.orchestrator.mcp_pool import DEFAULT_REPLAY_VERSION, MCPToolPool
+from evidence_route.orchestrator.replay import ReplayStore, compute_replay_key
 
 
 class RouteDecision(BaseModel):
@@ -1122,3 +1125,55 @@ def test_single_agent_live_openai_compat_preserves_assistant_tool_calls_and_cach
         messages=[*base_msgs, LLMMessage(role="assistant", content="", tool_calls=[tc_b])],
     )
     assert key_tc_a != key_tc_b
+
+
+def test_v2_default_prompt_data_and_replay_versions(tmp_path: Path) -> None:
+    assert DEFAULT_PROMPT_VERSION == "v2"
+    assert DEFAULT_DATA_VERSION == "v2"
+    assert DEFAULT_REPLAY_VERSION == "v2"
+
+    store = ReplayStore(tmp_path / "replay")
+    replay_client = ReplayLLMClient(replay_store=store)
+    live_client = OpenAICompatLLMClient(api_key="sk-test-v2-defaults", replay_store=store)
+    assert replay_client.prompt_version == "v2"
+    assert replay_client.data_version == "v2"
+    assert live_client.prompt_version == "v2"
+    assert live_client.data_version == "v2"
+
+    pool_default = MCPToolPool()
+    pool_v1 = MCPToolPool(replay_version="v1")
+    assert pool_default.replay_version == "v2"
+    assert pool_v1.replay_version == "v1"
+
+    key_v2 = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version=DEFAULT_PROMPT_VERSION,
+        tools=None,
+        schema=None,
+        messages=_sample_messages(),
+    )
+    key_v1 = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version="v1",
+        tools=None,
+        schema=None,
+        messages=_sample_messages(),
+        data_version="v1",
+    )
+    assert key_v2 != key_v1
+
+    tool_key_v2 = compute_replay_key(
+        "legal",
+        "legal_lookup",
+        {"query": "L91", "top_k": 5},
+        version=pool_default.replay_version,
+    )
+    tool_key_v1 = compute_replay_key(
+        "legal",
+        "legal_lookup",
+        {"query": "L91", "top_k": 5},
+        version=pool_v1.replay_version,
+    )
+    assert tool_key_v2 != tool_key_v1

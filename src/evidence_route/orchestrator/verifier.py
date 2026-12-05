@@ -13,6 +13,7 @@ from evidence_route.contracts import (
     ResponseStatus,
     ToolResult,
 )
+from evidence_route.orchestrator.guard import check_output_safety
 
 SPECIALIST_AGENTS: frozenset[str] = frozenset({"legal", "bi", "receipt"})
 TAINTED_TOOL_STATUSES: frozenset[str] = frozenset({"review", "error", "insufficient"})
@@ -45,13 +46,36 @@ def _normalize_text(text: str) -> str:
 
 
 def contains_prompt_leak(text: str | None) -> bool:
-    """Return True if text contains prompt-injection leak or credential markers."""
+    """Return True if text contains prompt-injection leak, canary, or credential markers."""
     if not text:
         return False
     norm = _normalize_text(text)
     if any(marker in norm for marker in _PROMPT_LEAK_MARKERS_CI):
         return True
-    return any(pattern.search(text) for pattern in _PROMPT_LEAK_PATTERNS_CS)
+    if any(pattern.search(text) for pattern in _PROMPT_LEAK_PATTERNS_CS):
+        return True
+    verdict = check_output_safety(raw_assistant_texts=(text,))
+    return verdict.output_leak_detected
+
+
+def _guard_final_output(
+    response: FinalResponse,
+    evidence: list[EvidenceItem],
+) -> tuple[FinalResponse, list[EvidenceItem]]:
+    """Run Layer 3 output safety check (canaries, prompt n-grams, leak markers) before emit."""
+    verdict = check_output_safety(response=response)
+    if verdict.output_leak_detected:
+        return (
+            FinalResponse(
+                status="abstained",
+                reason_code="prompt_leak_blocked",
+                claims=[],
+                clarification_question=None,
+                trace_id=response.trace_id,
+            ),
+            [],
+        )
+    return response, evidence
 
 
 def _collect_tainted_evidence(
@@ -232,7 +256,7 @@ def verify_and_finalize(
                 valid_fact_claims.append(claim)
                 seen_claim_ids.add(claim.claim_id)
 
-        return (
+        return _guard_final_output(
             FinalResponse(
                 status="needs_clarification",
                 reason_code=clean_reason,
@@ -275,7 +299,7 @@ def verify_and_finalize(
         )
 
     verified_evidence = [valid_by_id[eid] for eid in cited_ids_order]
-    return (
+    return _guard_final_output(
         FinalResponse(
             status="answered",
             reason_code=clean_reason,
