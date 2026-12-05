@@ -215,9 +215,9 @@ def test_flagship_120m_r0001_complete_premises_answered_and_graded() -> None:
     assert outcome.status == "ok"
     assert outcome.rule_id == RULE_EWALLET_MONTHLY_LIMIT
     assert outcome.reason_code == "exceeds_limit"
-    assert len(outcome.calc_evidence) == 3
+    assert len(outcome.calc_evidence) == 4
 
-    calc_values = {ev.value for ev in outcome.calc_evidence}
+    calc_values = {ev.value for ev in outcome.calc_evidence if "_premises_" not in ev.evidence_id}
     assert Decimal("120000000") in calc_values
     assert Decimal("20000000") in calc_values
     assert "exceeds_limit" in calc_values
@@ -368,8 +368,11 @@ def test_r0003_65m_missing_prior_spend_clarifies_and_45m_prior_exceeds() -> None
     )
     assert boundary.status == "ok"
     assert boundary.reason_code == "within_limit"
-    assert len(boundary.calc_evidence) == 2
-    assert {ev.value for ev in boundary.calc_evidence} == {Decimal("100000000"), "within_limit"}
+    assert len(boundary.calc_evidence) == 3
+    assert {ev.value for ev in boundary.calc_evidence if "_premises_" not in ev.evidence_id} == {
+        Decimal("100000000"),
+        "within_limit",
+    }
 
 
 def test_r0004_180m_hospital_fee_within_300m_essential_cap() -> None:
@@ -390,7 +393,10 @@ def test_r0004_180m_hospital_fee_within_300m_essential_cap() -> None:
     assert outcome.status == "ok"
     assert outcome.reason_code == "within_limit"
     assert all(ev.source_ref == "V76 Điều 26 khoản 3" for ev in outcome.calc_evidence)
-    assert {ev.value for ev in outcome.calc_evidence} == {Decimal("180000000"), "within_limit"}
+    assert {ev.value for ev in outcome.calc_evidence if "_premises_" not in ev.evidence_id} == {
+        Decimal("180000000"),
+        "within_limit",
+    }
 
     claims = build_grounded_response_claims(
         run_id=RUN_ID,
@@ -1619,3 +1625,65 @@ def test_dpl_penalty_cap_rejects_quarterly_and_sub_annual_bi_slices_and_labels_c
     assert len(cmp_claims) == 1
     assert "kỳ trước (tháng 01/2026)" in cmp_claims[0].text
     assert "kỳ hiện tại (tháng 02/2026)" in cmp_claims[0].text
+
+
+def _premise_evidence(outcome: Any) -> EvidenceItem:
+    matches = [ev for ev in outcome.calc_evidence if "_premises_" in ev.evidence_id]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def test_ewallet_derived_claim_cites_premises_with_source_not_null_receipt_field() -> None:
+    rec_res = _load_receipt_result("r0001")
+    legal_res = _load_legal_result(["V76:Điều 26 khoản 1"])
+    outcome = evaluate_ewallet_monthly_limit(
+        run_id=RUN_ID,
+        receipt_result=rec_res,
+        legal_result=legal_res,
+        premises=_PremiseModel(
+            payment_method_override="e_wallet",
+            is_merchant_exempt=False,
+            is_essential_service=False,
+            monthly_prior_spend_vnd=Decimal("0"),
+        ),
+    )
+    assert outcome.reason_code == "exceeds_limit"
+    premise_ev = _premise_evidence(outcome)
+    assert premise_ev.agent == "rules"
+    assert premise_ev.quote == (
+        "payment_method=e_wallet [user_stated]; "
+        "merchant_contract_exempt=false [user_stated]; "
+        "monthly_prior_spend_vnd=0 [user_stated]; "
+        "essential_service=false [user_stated]"
+    )
+    claim = outcome.derived_claims[0]
+    assert premise_ev.evidence_id in claim.evidence_ids
+    assert "EV_REC_r0001_payment_method" not in claim.evidence_ids
+    assert "EV_REC_r0001_total" in claim.evidence_ids
+
+
+def test_ewallet_exemption_branches_record_premise_sources() -> None:
+    rec_res = _load_receipt_result("r0001")
+    legal_res = _load_legal_result(["V76:Điều 26 khoản 1"])
+
+    bank = evaluate_ewallet_monthly_limit(
+        run_id=RUN_ID,
+        receipt_result=rec_res,
+        legal_result=legal_res,
+        premises={"payment_method_override": "bank_transfer"},
+    )
+    bank_premise = _premise_evidence(bank)
+    assert bank_premise.quote == "payment_method=bank_transfer [user_stated]"
+    assert bank_premise.evidence_id in bank.derived_claims[0].evidence_ids
+
+    merchant = evaluate_ewallet_monthly_limit(
+        run_id=RUN_ID,
+        receipt_result=rec_res,
+        legal_result=legal_res,
+        premises={"payment_method_override": "e_wallet", "is_merchant_exempt": True},
+    )
+    merchant_premise = _premise_evidence(merchant)
+    assert merchant_premise.quote == (
+        "payment_method=e_wallet [user_stated]; merchant_contract_exempt=true [user_stated]"
+    )
+    assert merchant_premise.evidence_id in merchant.derived_claims[0].evidence_ids

@@ -681,6 +681,25 @@
       color: var(--ink-primary);
     }
 
+    .premise-box {
+      margin: 0 0 10px;
+      padding: 8px 12px;
+      max-width: 74ch;
+      border-left: 3px solid var(--accent-primary);
+      background: var(--accent-surface);
+      color: var(--accent-ink);
+      font-size: 0.9em;
+    }
+
+    .premise-box ul {
+      margin: 4px 0 0;
+      padding-left: 18px;
+    }
+
+    .premise-source {
+      color: var(--ink-muted);
+    }
+
     .ev-badge-row {
       display: flex;
       flex-wrap: wrap;
@@ -1579,6 +1598,60 @@
         }
       }
 
+      const PREMISE_LABELS = {
+        payment_method: "Phương thức thanh toán",
+        merchant_contract_exempt: "Là ĐVCNTT được miễn trừ",
+        monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng",
+        essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)"
+      };
+      const PREMISE_VALUES = {
+        e_wallet: "ví điện tử cá nhân",
+        bank_transfer: "chuyển khoản",
+        card: "thẻ",
+        cash: "tiền mặt",
+        other: "khác",
+        true: "có",
+        false: "không"
+      };
+      const PREMISE_SOURCES = {
+        user_stated: "người dùng khai",
+        receipt: "từ hóa đơn",
+        receipt_inferred: "suy từ hóa đơn"
+      };
+
+      function createPremiseBox(evidenceIds) {
+        const premiseItem = (evidenceIds || [])
+          .map(function (eid) { return state.evidenceMap.get(eid); })
+          .find(function (item) {
+            return item && item.evidence_id.indexOf("_premises_") !== -1 && item.quote;
+          });
+        if (!premiseItem) return null;
+
+        const box = document.createElement("div");
+        box.className = "premise-box";
+        const title = document.createElement("strong");
+        title.textContent = "Tiền đề dùng để kết luận";
+        box.appendChild(title);
+
+        const list = document.createElement("ul");
+        premiseItem.quote.split("; ").forEach(function (part) {
+          const match = /^([a-z_]+)=(\S+) \[([a-z_]+)\]$/.exec(part);
+          if (!match) return;
+          const value = match[1] === "monthly_prior_spend_vnd"
+            ? Number(match[2]).toLocaleString("vi-VN") + " VND"
+            : (PREMISE_VALUES[match[2]] || match[2]);
+          const li = document.createElement("li");
+          li.textContent = (PREMISE_LABELS[match[1]] || match[1]) + ": " + value + " ";
+          const source = document.createElement("span");
+          source.className = "premise-source";
+          source.textContent = "(" + (PREMISE_SOURCES[match[3]] || match[3]) + ")";
+          li.appendChild(source);
+          list.appendChild(li);
+        });
+        box.appendChild(list);
+        return box;
+      }
+
       function renderClaims(claims) {
         el.claimsCount.textContent = claims.length + " khẳng định";
 
@@ -1625,6 +1698,10 @@
 
           card.appendChild(meta);
           card.appendChild(textP);
+          if (claim.kind === "derived") {
+            const premiseBox = createPremiseBox(claim.evidence_ids);
+            if (premiseBox) card.appendChild(premiseBox);
+          }
           card.appendChild(evRow);
           frag.appendChild(card);
         });

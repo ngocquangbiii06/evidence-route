@@ -349,7 +349,9 @@ def _extract_receipt_fields(
 def _select_receipt_premise_eids(receipt_result: ToolResult) -> list[str]:
     selected: list[str] = []
     for ev in receipt_result.evidence:
-        if ev.evidence_id.endswith("_total") or ev.evidence_id.endswith("_payment_method"):
+        if ev.evidence_id.endswith("_total") or (
+            ev.evidence_id.endswith("_payment_method") and ev.value is not None
+        ):
             selected.append(ev.evidence_id)
     if selected:
         return selected
@@ -643,6 +645,28 @@ def build_receipt_review_outcome(
     )
 
 
+def _build_ewallet_premise_evidence(
+    *,
+    run_id: str,
+    digest_input: str,
+    clause_ref: str,
+    premises: list[tuple[str, str, str]],
+) -> EvidenceItem:
+    """Record which premises a derived e-wallet verdict used and where each one came from."""
+    quote = "; ".join(f"{name}={value} [{source}]" for name, value, source in premises)
+    return EvidenceItem(
+        evidence_id=_make_calc_evidence_id("ewallet", "premises", digest_input),
+        run_id=run_id,
+        agent="rules",
+        tool="rules.ewallet_monthly_limit",
+        source_ref=clause_ref,
+        source_version=RULES_SOURCE_VERSION,
+        value=None,
+        unit=None,
+        quote=quote,
+    )
+
+
 def evaluate_ewallet_monthly_limit(
     *,
     run_id: str,
@@ -684,6 +708,11 @@ def evaluate_ewallet_monthly_limit(
     month_suffix = f" {month_str}" if month_str else ""
 
     effective_method = parsed.payment_method_override or rec_method
+    method_premise = (
+        "payment_method",
+        str(effective_method),
+        "user_stated" if parsed.payment_method_override else "receipt",
+    )
     rec_eids = _select_receipt_premise_eids(receipt_result)
     resolved_essential = (
         parsed.is_essential_service
@@ -755,6 +784,12 @@ def evaluate_ewallet_monthly_limit(
             unit=None,
             quote=f"payment_method={effective_method} exempt from personal e-wallet cap",
         )
+        premise_ev = _build_ewallet_premise_evidence(
+            run_id=run_id,
+            digest_input=f"{run_id}:{rid_text}:non_ewallet:{effective_method}",
+            clause_ref=clause_ref,
+            premises=[method_premise],
+        )
         method_label = _PAYMENT_METHOD_LABELS.get(effective_method, effective_method)
         claim = Claim(
             claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
@@ -764,14 +799,19 @@ def evaluate_ewallet_monthly_limit(
                 "không qua ví điện tử cá nhân nên không thuộc phạm vi hạn mức giao dịch ví điện tử "
                 f"hàng tháng theo {clause_ref} (within_limit)."
             ),
-            evidence_ids=[verdict_ev.evidence_id, *rec_eids, *(ev.evidence_id for ev in legal_evs)],
+            evidence_ids=[
+                verdict_ev.evidence_id,
+                premise_ev.evidence_id,
+                *rec_eids,
+                *(ev.evidence_id for ev in legal_evs),
+            ],
             rule_id=RULE_EWALLET_MONTHLY_LIMIT,
         )
         return RuleOutcome(
             status="ok",
             rule_id=RULE_EWALLET_MONTHLY_LIMIT,
             reason_code="non_ewallet_payment_exempt",
-            calc_evidence=[verdict_ev],
+            calc_evidence=[verdict_ev, premise_ev],
             derived_claims=[claim],
         )
 
@@ -796,6 +836,12 @@ def evaluate_ewallet_monthly_limit(
             unit=None,
             quote="merchant_contract_exempt=True under V76 Điều 26 khoản 1",
         )
+        premise_ev = _build_ewallet_premise_evidence(
+            run_id=run_id,
+            digest_input=f"{run_id}:{rid_text}:merchant_exempt",
+            clause_ref=clause_ref,
+            premises=[method_premise, ("merchant_contract_exempt", "true", "user_stated")],
+        )
         claim = Claim(
             claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
             kind="derived",
@@ -805,14 +851,19 @@ def evaluate_ewallet_monthly_limit(
                 f"giao dịch hóa đơn {rid_text} ({total_fmt}) không bị giới hạn hạn mức "
                 "(within_limit)."
             ),
-            evidence_ids=[verdict_ev.evidence_id, *rec_eids, *(ev.evidence_id for ev in legal_evs)],
+            evidence_ids=[
+                verdict_ev.evidence_id,
+                premise_ev.evidence_id,
+                *rec_eids,
+                *(ev.evidence_id for ev in legal_evs),
+            ],
             rule_id=RULE_EWALLET_MONTHLY_LIMIT,
         )
         return RuleOutcome(
             status="ok",
             rule_id=RULE_EWALLET_MONTHLY_LIMIT,
             reason_code="merchant_contract_exempt",
-            calc_evidence=[verdict_ev],
+            calc_evidence=[verdict_ev, premise_ev],
             derived_claims=[claim],
         )
 
@@ -976,6 +1027,26 @@ def evaluate_ewallet_monthly_limit(
             value=verdict,
             unit=None,
             quote=f"limit_verdict = {verdict} (cap={cap} VND)",
+        )
+    )
+
+    calc_items.append(
+        _build_ewallet_premise_evidence(
+            run_id=run_id,
+            digest_input=digest_base,
+            clause_ref=clause_ref,
+            premises=[
+                method_premise,
+                ("merchant_contract_exempt", "false", "user_stated"),
+                ("monthly_prior_spend_vnd", _format_decimal_plain(prior_spend), "user_stated"),
+                (
+                    "essential_service",
+                    "true" if is_essential else "false",
+                    "user_stated"
+                    if parsed.is_essential_service is not None
+                    else "receipt_inferred",
+                ),
+            ],
         )
     )
 
