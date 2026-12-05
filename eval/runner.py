@@ -457,10 +457,28 @@ def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
         )
 
 
+def _require_locked_live_replay_policy(*, record_replay: bool, replay_dir: Path | None) -> None:
+    """Identical M/K requests must share one recorded reply, so recording is mandatory."""
+    if not record_replay:
+        raise ValueError(
+            "Locked live test runs need --record-replay so identical requests share one reply."
+        )
+    _require_isolated_replay_dir(replay_dir)
+
+
+def _innermost_llm_client(llm_client: LLMClient) -> LLMClient:
+    seen: set[int] = set()
+    client: Any = llm_client
+    while id(client) not in seen and getattr(client, "inner", None) is not None:
+        seen.add(id(client))
+        client = client.inner
+    return client
+
+
 def _validate_injected_llm_client_for_locked_test(
     llm_client: LLMClient, *, mode: str = "offline"
 ) -> None:
-    if mode == "live" and isinstance(llm_client, ReplayLLMClient):
+    if mode == "live" and isinstance(_innermost_llm_client(llm_client), ReplayLLMClient):
         raise ValueError(
             "Locked live test runs cannot use an injected replay-only client; "
             "it would label replayed answers as live."
@@ -565,8 +583,15 @@ async def run_evaluation(
             _validate_injected_llm_client_for_locked_test(llm_client, mode=effective_config.mode)
         base_llm_client = llm_client
     else:
-        if is_locked_test_run and effective_config.mode == "live" and replay_store is None:
-            _require_isolated_replay_dir(effective_config.replay_dir)
+        if is_locked_test_run and effective_config.mode == "live":
+            _require_locked_live_replay_policy(
+                record_replay=effective_config.record_replay,
+                replay_dir=(
+                    replay_store.base_dir
+                    if replay_store is not None
+                    else effective_config.replay_dir
+                ),
+            )
         effective_replay_store = (
             replay_store
             if replay_store is not None

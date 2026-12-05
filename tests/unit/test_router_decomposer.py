@@ -1089,3 +1089,19 @@ def test_extract_premises_keeps_asserted_payment_method_next_to_a_question(
     query: str, expected: str
 ) -> None:
     assert extract_premises(query).payment_method_override == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Tôi không biết liệu mình đã trả bằng thẻ.",
+        "Tôi không biết mình đã trả bằng thẻ.",
+    ],
+)
+def test_extract_premises_treats_khong_biet_about_the_method_as_unknown(query: str) -> None:
+    assert extract_premises(query).payment_method_override is None
+
+
+def test_extract_premises_keeps_method_when_khong_biet_softens_another_question() -> None:
+    query = "Không biết hóa đơn r0001 trả bằng ví điện tử có vượt hạn mức tháng không?"
+    assert extract_premises(query).payment_method_override == "e_wallet"

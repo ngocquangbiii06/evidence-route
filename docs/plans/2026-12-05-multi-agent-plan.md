@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout); HEAD = commit `fix(review): ...` vòng 1 (xem `git log -3`).
-- Xong / đang dở (file:hàm): Xong review–fix vòng 1: 12 mục `done` trong `docs/reviews/2026-12-05-review-triage.md`; **chưa làm**: Codex re-audit vòng 2, freeze tag, chạy test khoá, README (W4-Final).
-- Lệnh check gần nhất + kết quả: `ruff format --check .` + `ruff check .` sạch; `pytest -o addopts="" -q` = 401 passed; eval offline dev M 40/40, S 26/40, K 40/40; live dev run 3 (CLI, `--replay-dir tmp/replay-live-dev --record-replay`) = M 39/40, S 38/40, K 39/40, 0 lời gọi API mới; replay offline từ bản ghi cho đúng số đó.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout); HEAD = commit `fix(review): round-2 ...` (xem `git log -3`).
+- Xong / đang dở (file:hàm): Xong review–fix vòng 1 và vòng 2 (Codex re-audit 9/12 PASS; R02, R03, R11 Claude tự sửa — **chưa review độc lập**, xem mục "Round 2 result" trong `docs/reviews/2026-12-05-review-triage.md`); **chưa làm**: freeze tag, chạy test khoá, README (W4-Final).
+- Lệnh check gần nhất + kết quả: `ruff format --check .` + `ruff check .` sạch; `pytest -o addopts="" -q` = 406 passed; eval offline dev M 40/40, S 26/40, K 40/40; premise của 40 câu dev không đổi; live dev run 3 (trước vòng 2) = M 39/40, S 38/40, K 39/40.
 - Quyết định đã chốt / hướng đã fail: `claude-haiku-5-5`, effort `low`, max_tokens 8000, không gửi temperature; chạy khoá phải dùng `--replay-dir` mới, rỗng + `--record-replay` + `$env:LLM_MODEL="claude-haiku-5-5"`; R05 chốt là Limitation trong README (người dùng duyệt 2026-12-05), không sửa code; R09/R14 backlog; không ai mở `eval/private/`; tiền live đã tiêu ≈ $0.073.
-- Số vòng review & debug đã dùng: review–fix W3 vòng 1/2 xong; debug 0.
-- Họ model đã viết code: Claude (`claude-opus-5-5`: `bf90cba`, `d06959f`, `e28c356`, vòng sửa 1) + trước đó Gemini/Claude Sonnet; reviewer độc lập = Codex `gpt-6.2-astra`.
-- Bước kế tiếp (chỉ 1): Codex `full` / `gpt-6.2-astra` xhigh re-audit vòng 2 — chỉ xác nhận các mục `done` trong `docs/reviews/2026-12-05-review-triage.md` đã hết, ghi `tmp/review/codex-reaudit-2.md`; nếu hết quota Claude thì `ultrababi` / `gemini-4-neon` `xhigh` sửa phần còn lại theo bảng đó.
+- Số vòng review & debug đã dùng: review–fix W3 vòng 2/2 xong (hết vòng, không mở vòng 3); debug 0.
+- Họ model đã viết code: Claude (`claude-opus-5-5`: `bf90cba`, `d06959f`, `e28c356`, vòng sửa 1 và 2) + trước đó Gemini/Claude Sonnet; reviewer độc lập = Codex `gpt-6.2-astra`.
+- Bước kế tiếp (chỉ 1): **chờ người dùng duyệt**, rồi mới freeze (tag local `v1-freeze`, không push) và chạy test khoá đúng 1 lần: `$env:LLM_MODEL = "claude-haiku-5-5"; uv run --env-file .env python -m eval.runner --dataset eval/private/test.jsonl --manifest eval/test_manifest.sha256 --confirm-locked-test-run --mode live --replay-dir tmp/replay-locked-test --record-replay --output-json eval/results/locked_test.json --output-md eval/results/locked_test.md` (nếu hết quota Claude thì `ultrababi` / `gemini-4-neon` `xhigh` làm tiếp; không ai mở `eval/private/`).

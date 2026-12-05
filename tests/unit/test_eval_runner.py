@@ -916,3 +916,24 @@ def test_parse_args_accepts_replay_dir_and_record_flags(tmp_path: Path) -> None:
     assert config.replay_dir == tmp_path / "rp"
     assert config.record_replay is True
     assert parse_args(["--mode", "offline"], environ={}).record_replay is False
+
+
+def test_locked_live_replay_policy_requires_recording_and_an_empty_dir(tmp_path: Path) -> None:
+    from eval.runner import _require_locked_live_replay_policy
+
+    with pytest.raises(ValueError, match="--record-replay"):
+        _require_locked_live_replay_policy(record_replay=False, replay_dir=tmp_path / "fresh")
+    warm = tmp_path / "warm"
+    (warm / "llm").mkdir(parents=True)
+    (warm / "llm" / ("b" * 64 + ".json")).write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        _require_locked_live_replay_policy(record_replay=True, replay_dir=warm)
+    _require_locked_live_replay_policy(record_replay=True, replay_dir=tmp_path / "fresh")
+
+
+def test_locked_live_run_rejects_wrapped_replay_only_client(tmp_path: Path) -> None:
+    from eval.runner import _validate_injected_llm_client_for_locked_test
+
+    wrapped = _CountingLLMClient(ReplayLLMClient(replay_store=ReplayStore(tmp_path / "r")))
+    with pytest.raises(ValueError, match="live"):
+        _validate_injected_llm_client_for_locked_test(wrapped, mode="live")

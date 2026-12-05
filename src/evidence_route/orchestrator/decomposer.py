@@ -391,13 +391,30 @@ _METHOD_QUESTIONED_AFTER_RE = re.compile(
 )
 
 
+# "Không biết" / "liệu" also soften a question about something else ("Không biết hóa đơn
+# trả bằng ví có vượt hạn mức không?"), so they count only when the method's clause is not
+# itself a question.
+_METHOD_SOFT_UNCERTAIN_BEFORE_RE = re.compile(r"không\s+biết|\bliệu\b", re.IGNORECASE)
+_QUESTION_TAIL_RE = re.compile(r"\b(?:không|chưa)\s*$", re.IGNORECASE)
+
+
 def _is_uncertain_method_mention(cleaned: str, match: re.Match[str]) -> bool:
     before = cleaned[: match.start()]
     boundaries = list(_CLAUSE_BOUNDARY_RE.finditer(before))
     clause_before = before[boundaries[-1].end() :] if boundaries else before
     if _METHOD_UNCERTAIN_BEFORE_RE.search(clause_before):
         return True
-    return bool(_METHOD_QUESTIONED_AFTER_RE.match(cleaned[match.end() :]))
+    after = cleaned[match.end() :]
+    if _METHOD_QUESTIONED_AFTER_RE.match(after):
+        return True
+    if not _METHOD_SOFT_UNCERTAIN_BEFORE_RE.search(clause_before):
+        return False
+    end = _CLAUSE_BOUNDARY_RE.search(after)
+    clause_after = after[: end.start()] if end else after
+    clause_is_question = (end is not None and end.group() == "?") or bool(
+        _QUESTION_TAIL_RE.search(clause_after)
+    )
+    return not clause_is_question
 
 
 def _extract_payment_method(cleaned: str) -> PaymentMethod | None:
