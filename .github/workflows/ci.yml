@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync dependencies
+        run: uv sync --python 3.12 --frozen --dev
+
+      - name: Check formatting
+        run: uv run --python 3.12 ruff format --check .
+
+      - name: Lint
+        run: uv run --python 3.12 ruff check .
+
+      - name: Test
+        run: uv run --python 3.12 pytest -q
+
+      - name: Validate dev dataset schema
+        run: uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl
+
+      - name: Offline dev evaluation
+        run: >-
+          uv run --python 3.12 python -m eval.runner
+          --dataset eval/datasets/dev.jsonl
+          --bootstrap-resamples 1000
+          --output-json /tmp/dev_eval.json
+          --output-md /tmp/dev_eval.md
+
+      - name: Start compose stack
+        run: docker compose up --build -d
+
+      - name: Compose smoke E2E
+        run: >-
+          uv run --python 3.12 python scripts/compose_smoke.py
+          --base-url http://127.0.0.1:8080
+          --timeout-seconds 60
+
+      - name: Dump compose logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down compose stack
+        if: always()
+        run: docker compose down -v

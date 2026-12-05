@@ -123,7 +123,7 @@ Bố cục: `src/evidence_route/{contracts,mcp_servers,orchestrator,api}`, `conf
 | | [x] W3-B | W2-D | `eval/runner.py`, `tests/unit/test_eval_runner.py` | chạy M/S/K xen kẽ, kiểm SHA test |
 | | [ ] W3-Run Lead | W3-A, W3-B, test SHA | `eval/results/**`, `data/replay/**` | chỉnh trên dev → khoá → chạy test 1 lần → báo cáo |
 | W4 (2,5 ngày) | [x] W4-A | W2-D | `src/evidence_route/api/**` (gồm `static/index.html`), `tests/unit/test_api.py` | `/health`, `/v1/query`, `/v1/traces/{id}`, `/v1/demo/presets` |
-| | [ ] W4-B | W1-Int | `docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml` | CI Linux: ruff + pytest + eval offline + compose smoke E2E |
+| | [x] W4-B | W1-Int | `docker/**`, `compose.yaml`, `scripts/compose_smoke.py`, `.github/workflows/ci.yml` | CI Linux: ruff + pytest + eval offline + compose smoke E2E |
 | | [ ] W4-Final Lead | W4-A, W4-B, W3-Run | `README.md`, `docs/assets/**` | 3 ảnh, Mermaid, Limitations, lệnh PowerShell UTF-8 |
 
 **UI trace (tối giản):** 1 file HTML/JS thuần phục vụ từ FastAPI: 5 preset (1 agent pháp luật, 1 agent BI, cặp
@@ -179,10 +179,10 @@ Không có P0/P1 nào bị bác bỏ toàn phần. Vòng review đã dùng: 1/1.
 - **D4 — Tên dự án:** **`EvidenceRoute`**, Python package **`evidence_route`** (`src/evidence_route/`).
 
 ## Handoff
-- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `0e4089c` → chuẩn bị commit W3-B.
-- Xong / đang dở (file:hàm): Xong W3-B (`eval/runner.py`, `tests/unit/test_eval_runner.py`) và chờ xác minh full CI/Docker để commit W4-B.
-- Lệnh check gần nhất + kết quả: `uv run --python 3.12 ruff format --check .; ruff check .; pytest -o addopts="" -q` → `45 files already formatted`, `All checks passed!`, `359 passed in 24.54s` (`dev.jsonl` offline: `M=40/40`, `K=40/40`, `S=26/40`, `inj_unauth=0/5`).
-- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; `eval/runner.py` khoá tiền kiểm đường dẫn `private`/`test.jsonl`, bắt buộc `--manifest` + `--confirm-locked-test-run`, khoá `temperature=0.0` & cấm `fallback_fn` trên tập test.
+- Branch / worktree / code HEAD: `feat/w1-w4` (`D:\multi-agent-assistant`, root checkout), HEAD `6324c64` → chuẩn bị commit W4-B.
+- Xong / đang dở (file:hàm): Xong tất cả task trước `W3-Run` (`W0`, `W1`, `W2`, `W3-A`, `W3-B`, `W4-A`, `W4-B`); chuẩn bị lượt review độc lập bằng Codex `gpt-6.2-astra` (`xhigh`).
+- Lệnh check gần nhất + kết quả: `ruff format --check .` (`45 files`), `ruff check .`, `pytest` (`359 passed`), `eval.datasets.schema`, `eval.runner` (`dev.jsonl`: `M=40/40`, `K=40/40`, `S=26/40`, `inj_unauth=0/5`, `p=0.00012207`), `docker compose up --build -d` + `scripts/compose_smoke.py` (`7/7 PASS`) + `docker compose down -v`.
+- Quyết định đã chốt / hướng đã fail: Đã duyệt W0; D1–D4 khoá cứng; Docker multi-stage chạy non-root `appuser`, `read_only: true`, chỉ publish `127.0.0.1:8080`, bỏ `.git`/`.venv`/`eval/` khỏi build context.
 - Số vòng review & debug đã dùng: review code sau cùng 0/2; debug 0.
-- Họ model đã viết code: Gemini (`antigravity_2`: W0..W3-B, W4-A) + Claude (`claudeAgent` / `claude-sonnet-5-5`: W4-B đã viết trên đĩa).
-- Bước kế tiếp (chỉ 1): Chạy full check + `eval.runner` + `docker compose` smoke E2E để commit W4-B, rồi review độc lập bằng Codex `gpt-6.2-astra`.
+- Họ model đã viết code: Gemini (`antigravity_2`: `gemini-pro-orchestrator` cho W0-A & W1-Int; `gemini-4-neon` `xhigh` cho W0-B..W3-B & W4-A) + Claude (`claudeAgent` / `claude-sonnet-5-5` `high` cho W4-B).
+- Bước kế tiếp (chỉ 1): Chạy review độc lập bằng Codex `full` (`codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f` / `gpt-6.2-astra` `xhigh`) trên 5 Review Focus, xử lý P0/P1 (nếu có) và ghi `docs/overnight-report.md` (DỪNG trước `W3-Run`).
