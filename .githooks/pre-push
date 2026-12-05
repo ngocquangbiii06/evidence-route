@@ -1,0 +1,18 @@
+#!/bin/sh
+# Cross-model Git pre-push guard: prevents autonomous agents from pushing directly to main/master
+
+if [ "${ALLOW_MAIN_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      printf "[BLOCKED by pre-push] Direct push to %s is blocked by safety hook.\n" "$remote_ref" >&2
+      printf "Push to a feature branch (feat/...) and open a PR instead.\n" >&2
+      exit 1
+      ;;
+  esac
+done
+
+exit 0

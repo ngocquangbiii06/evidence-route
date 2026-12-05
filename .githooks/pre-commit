@@ -1,0 +1,51 @@
+#!/bin/sh
+# Cross-model Git pre-commit guard (applies to Claude, Gemini, Codex, and human commits)
+
+if [ "${ALLOW_SECRET_COMMIT:-0}" = "1" ]; then
+  exit 0
+fi
+
+git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR | {
+  blocked=0
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    base=$(basename "$f")
+    lower=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    case "$lower" in
+      *.example|*.sample|*.template)
+        continue
+        ;;
+      .env|.env.*|*.env|credentials.json|auth.json|*.pem|*.key|*.p12|*.pfx|id_rsa|id_ed25519|id_ecdsa)
+        printf "[BLOCKED by pre-commit] Secret/credential file staged: %s\n" "$f" >&2
+        blocked=1
+        ;;
+    esac
+  done
+  if [ "$blocked" -ne 0 ]; then
+    printf "Unstage with: git reset HEAD <file> (use .env.example for templates).\n" >&2
+    exit 1
+  fi
+} || exit 1
+
+# Scan staged added lines for hardcoded API keys, tokens, private keys and DB URLs with passwords
+added_lines=$(
+  git diff --cached -U0 -- . ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml' ':(exclude)yarn.lock' ':(exclude)uv.lock' |
+    awk '/^\+\+\+ /{next} /^\+/{print substr($0, 2)}'
+)
+
+key_pattern='sk-ant-(api03|oat01|ort01)-[A-Za-z0-9_-]{16,}|sk-(proj|live|test)-[A-Za-z0-9_-]{16,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{32,}|hf_[A-Za-z0-9]{30,}|(sk|rk)_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{25,}|ya29\.[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'
+
+# user:password@host URLs, except local/compose hosts and obvious placeholders
+db_url_pattern='[a-z][a-z0-9+.-]*://[^:/@[:space:]]+:[^@/[:space:]]{4,}@[^/[:space:]]+'
+db_url_allowed='@(localhost|127\.0\.0\.1|0\.0\.0\.0|db|postgres|postgresql|mysql|redis|mongo|host\.docker\.internal)([:/]|$)|\$\{|\$[A-Z_]+|<[^>]+>|@([a-z0-9-]+\.)*example\.(com|org|net)([:/]|$)|changeme|placeholder|:password@|:pass@|:secret@|:xxx'
+
+secret_hits=$(printf '%s\n' "$added_lines" | grep -nE "($key_pattern)" || true)
+db_hits=$(printf '%s\n' "$added_lines" | grep -oE "$db_url_pattern" | grep -viE "$db_url_allowed" || true)
+
+if [ -n "$secret_hits" ] || [ -n "$db_hits" ]; then
+  printf "[BLOCKED by pre-commit] Potential hardcoded secret detected in staged diff.\n" >&2
+  printf "Remove real credentials before committing.\n" >&2
+  exit 1
+fi
+
+exit 0
