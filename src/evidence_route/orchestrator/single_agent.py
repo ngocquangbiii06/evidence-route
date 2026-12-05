@@ -531,14 +531,11 @@ class SingleAgentRunner:
             if not llm_resp.tool_calls:
                 break
 
-            call_summary = ", ".join(
-                f"{call.name}({json.dumps(call.arguments, ensure_ascii=False, sort_keys=True)})"
-                for call in llm_resp.tool_calls
-            )
             messages.append(
                 LLMMessage(
                     role="assistant",
-                    content=llm_resp.content or f"Tool calls: {call_summary}",
+                    content=llm_resp.content or "",
+                    tool_calls=list(llm_resp.tool_calls),
                 )
             )
 

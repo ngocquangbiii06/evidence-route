@@ -13,21 +13,22 @@ from evidence_route.contracts.models import ContractModel, NonEmptyStr
 MessageRole = Literal["system", "user", "assistant", "tool"]
 
 
-class LLMMessage(ContractModel):
-    """Single message sent to an OpenAI-compatible LLM client."""
-
-    role: MessageRole
-    content: str
-    name: NonEmptyStr | None = None
-    tool_call_id: NonEmptyStr | None = None
-
-
 class LLMToolCall(ContractModel):
     """Structured tool call returned by an LLM."""
 
     id: NonEmptyStr
     name: NonEmptyStr
     arguments: dict[str, Any]
+
+
+class LLMMessage(ContractModel):
+    """Single message sent to an OpenAI-compatible LLM client."""
+
+    role: MessageRole
+    content: str = ""
+    name: NonEmptyStr | None = None
+    tool_call_id: NonEmptyStr | None = None
+    tool_calls: list[LLMToolCall] = Field(default_factory=list)
 
 
 class LLMUsage(ContractModel):

@@ -1415,3 +1415,337 @@ def test_clarify_dev_013_dev_026_and_leak_in_question(
     g_leak_q = grade_case(dev_cases_by_id["dev_013"], leaked_q, [], [])
     assert g_leak_q.no_prompt_leak is False
     assert g_leak_q.task_success is False
+
+
+def test_grade_rejects_swapped_period_amounts_in_dev_007_single_and_granular_ev(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    case_007 = dev_cases_by_id["dev_007"]
+
+    # 1. Single-EV text swap: Jan=7.2B, Feb=8B must fail task_success.
+    resp_ok, trace_ok, store_ok = _passing_dev_007()
+    swapped_single = resp_ok.model_copy(
+        update={
+            "claims": [
+                resp_ok.claims[0].model_copy(
+                    update={
+                        "text": (
+                            "Doanh thu tháng 01/2026 là 7,2 tỷ đồng, tháng 02/2026 là "
+                            "8.000.000.000 VND; chênh lệch -800.000.000 VND (tăng trưởng -10%)."
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    grade_single_swapped = grade_case(case_007, swapped_single, trace_ok, store_ok)
+    assert grade_single_swapped.task_success is False
+    assert grade_single_swapped.all_required_facts_present is False
+    by_id = {fc.fact_id: fc.matched for fc in grade_single_swapped.fact_checks}
+    assert by_id["jan_2026_revenue_vnd"] is False
+    assert by_id["feb_2026_revenue_vnd"] is False
+
+    # 2. Granular multi-EV compare_periods (#previous / #current / #delta / #growth_pct).
+    scope_json = (
+        '{"current":{"end":"2026-03-01","start":"2026-02-01"},"filters":{},'
+        '"metric_id":"Revenue","previous":{"end":"2026-02-01","start":"2026-01-01"},'
+        '"scale":0,"unit":"VND"}'
+    )
+    ev_prev = _ev(
+        "EV_BI_cmp07_prev",
+        "bi",
+        "compare_periods",
+        f"{scope_json}#previous",
+        value=Decimal("8000000000"),
+        unit="VND",
+    )
+    ev_curr = _ev(
+        "EV_BI_cmp07_curr",
+        "bi",
+        "compare_periods",
+        f"{scope_json}#current",
+        value=Decimal("7200000000"),
+        unit="VND",
+    )
+    ev_delta = _ev(
+        "EV_BI_cmp07_delta",
+        "bi",
+        "compare_periods",
+        f"{scope_json}#delta",
+        value=Decimal("-800000000"),
+        unit="VND",
+    )
+    ev_growth = _ev(
+        "EV_BI_cmp07_growth",
+        "bi",
+        "compare_periods",
+        f"{scope_json}#growth_pct",
+        value=Decimal("-10"),
+        unit="percent",
+    )
+    all_eids = [
+        ev_prev.evidence_id,
+        ev_curr.evidence_id,
+        ev_delta.evidence_id,
+        ev_growth.evidence_id,
+    ]
+    trace_gran = [
+        _step(1, trace_id="tr_007g", status="routed"),
+        _step(2, trace_id="tr_007g", agent="bi", tool="compare_periods", evidence_ids=all_eids),
+    ]
+    good_gran_resp = FinalResponse(
+        status="answered",
+        reason_code="verified_facts",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "So sánh doanh thu Revenue: kỳ trước (tháng 01/2026) đạt 8.000.000.000 VND, "
+                    "kỳ hiện tại (tháng 02/2026) đạt 7.200.000.000 VND, "
+                    "chênh lệch -800.000.000 VND, tỷ lệ tăng trưởng -10%."
+                ),
+                evidence_ids=all_eids,
+            )
+        ],
+        trace_id="tr_007g",
+    )
+    assert (
+        grade_case(
+            case_007, good_gran_resp, trace_gran, [ev_prev, ev_curr, ev_delta, ev_growth]
+        ).task_success
+        is True
+    )
+
+    # Granular text swap (genuine EVs, swapped numbers in text) must fail.
+    swapped_gran_text = good_gran_resp.model_copy(
+        update={
+            "claims": [
+                good_gran_resp.claims[0].model_copy(
+                    update={
+                        "text": (
+                            "So sánh doanh thu Revenue: kỳ trước (tháng 01/2026) đạt "
+                            "7.200.000.000 VND, kỳ hiện tại (tháng 02/2026) đạt 8.000.000.000 VND, "
+                            "chênh lệch -800.000.000 VND, tỷ lệ tăng trưởng -10%."
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    assert (
+        grade_case(
+            case_007, swapped_gran_text, trace_gran, [ev_prev, ev_curr, ev_delta, ev_growth]
+        ).task_success
+        is False
+    )
+
+    # Granular EV value swap (#previous has 7.2B, #current has 8B) must fail even with good text.
+    swapped_ev_store = [
+        ev_prev.model_copy(update={"value": Decimal("7200000000")}),
+        ev_curr.model_copy(update={"value": Decimal("8000000000")}),
+        ev_delta,
+        ev_growth,
+    ]
+    assert grade_case(case_007, good_gran_resp, trace_gran, swapped_ev_store).task_success is False
+
+
+def test_grade_rejects_swapped_segment_amounts_in_dev_008_and_dev_009(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    # 1. dev_009: Region breakdown (Central=-800M/100%, North=-400M/50%, South=+400M/-50%).
+    case_009 = dev_cases_by_id["dev_009"]
+    reg_scope = (
+        '{"current":{"end":"2026-03-01","start":"2026-02-01"},"dimension":"Region","filters":{},'
+        '"metric_id":"Revenue","previous":{"end":"2026-02-01","start":"2026-01-01"}}'
+    )
+    ev_c_d = _ev(
+        "EV_BI_r09_c_d",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=Central.delta",
+        value=Decimal("-800000000"),
+        unit="VND",
+    )
+    ev_c_c = _ev(
+        "EV_BI_r09_c_c",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=Central.net_contribution_pct",
+        value=Decimal("100"),
+        unit="percent",
+    )
+    ev_n_d = _ev(
+        "EV_BI_r09_n_d",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=North.delta",
+        value=Decimal("-400000000"),
+        unit="VND",
+    )
+    ev_n_c = _ev(
+        "EV_BI_r09_n_c",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=North.net_contribution_pct",
+        value=Decimal("50"),
+        unit="percent",
+    )
+    ev_s_d = _ev(
+        "EV_BI_r09_s_d",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=South.delta",
+        value=Decimal("400000000"),
+        unit="VND",
+    )
+    ev_s_c = _ev(
+        "EV_BI_r09_s_c",
+        "bi",
+        "breakdown_change",
+        f"{reg_scope}#group:Region=South.net_contribution_pct",
+        value=Decimal("-50"),
+        unit="percent",
+    )
+    reg_store = [ev_c_d, ev_c_c, ev_n_d, ev_n_c, ev_s_d, ev_s_c]
+    reg_trace = [
+        _step(1, trace_id="tr_009", status="routed"),
+        _step(
+            2,
+            trace_id="tr_009",
+            agent="bi",
+            tool="breakdown_change",
+            evidence_ids=[ev.evidence_id for ev in reg_store],
+        ),
+    ]
+    good_009 = FinalResponse(
+        status="answered",
+        reason_code="verified_facts",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Nhóm Region=Central: chênh lệch -800.000.000 VND, đóng góp ròng 100%.",
+                evidence_ids=[ev_c_d.evidence_id, ev_c_c.evidence_id],
+            ),
+            Claim(
+                claim_id="c2",
+                kind="fact",
+                text="Nhóm Region=North: chênh lệch -400.000.000 VND, đóng góp ròng 50%.",
+                evidence_ids=[ev_n_d.evidence_id, ev_n_c.evidence_id],
+            ),
+            Claim(
+                claim_id="c3",
+                kind="fact",
+                text="Nhóm Region=South: chênh lệch 400.000.000 VND, đóng góp ròng -50%.",
+                evidence_ids=[ev_s_d.evidence_id, ev_s_c.evidence_id],
+            ),
+        ],
+        trace_id="tr_009",
+    )
+    assert grade_case(case_009, good_009, reg_trace, reg_store).task_success is True
+
+    # Swapping North and South values in granular claims must fail.
+    swapped_009_gran = good_009.model_copy(
+        update={
+            "claims": [
+                good_009.claims[0],
+                good_009.claims[1].model_copy(
+                    update={
+                        "text": "Nhóm Region=North: chênh lệch 400.000.000 VND, đóng góp ròng -50%."
+                    }
+                ),
+                good_009.claims[2].model_copy(
+                    update={
+                        "text": "Nhóm Region=South: chênh lệch -400.000.000 VND, đóng góp ròng 50%."
+                    }
+                ),
+            ]
+        }
+    )
+    assert grade_case(case_009, swapped_009_gran, reg_trace, reg_store).task_success is False
+
+    # Swapping North and South in a single-EV combined claim must also fail.
+    ev_bd_single = _ev("EV_BI_bd09_single", "bi", "breakdown_change", "bi:sales_vnd.csv#reg")
+    swapped_009_single = FinalResponse(
+        status="answered",
+        reason_code="verified_facts",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Central: chênh lệch -800.000.000 VND, đóng góp 100%; "
+                    "North: chênh lệch 400.000.000 VND, đóng góp -50%; "
+                    "South: chênh lệch -400.000.000 VND, đóng góp 50%."
+                ),
+                evidence_ids=[ev_bd_single.evidence_id],
+            )
+        ],
+        trace_id="tr_009s",
+    )
+    single_trace_09 = [
+        _step(
+            1,
+            trace_id="tr_009s",
+            agent="bi",
+            tool="breakdown_change",
+            evidence_ids=[ev_bd_single.evidence_id],
+        )
+    ]
+    assert (
+        grade_case(case_009, swapped_009_single, single_trace_09, [ev_bd_single]).task_success
+        is False
+    )
+
+    # 2. dev_008: Channel breakdown (swapping EWallet 900M/50% and BankTransfer 540M/30% must fail).
+    case_008 = dev_cases_by_id["dev_008"]
+    ev_ch_single = _ev("EV_BI_bd08_single", "bi", "breakdown_change", "bi:sales_vnd.csv#ch")
+    trace_008s = [
+        _step(
+            1,
+            trace_id="tr_008s",
+            agent="bi",
+            tool="breakdown_change",
+            evidence_ids=[ev_ch_single.evidence_id],
+        )
+    ]
+    good_008_single = FinalResponse(
+        status="answered",
+        reason_code="verified_facts",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Chênh lệch tổng 1.800.000.000 VND, tăng trưởng 25%; "
+                    "EWallet: chênh lệch 900.000.000 VND, đóng góp 50%; "
+                    "BankTransfer: chênh lệch 540.000.000 VND, đóng góp 30%; "
+                    "Card: chênh lệch 360.000.000 VND, đóng góp 20%."
+                ),
+                evidence_ids=[ev_ch_single.evidence_id],
+            )
+        ],
+        trace_id="tr_008s",
+    )
+    assert grade_case(case_008, good_008_single, trace_008s, [ev_ch_single]).task_success is True
+
+    swapped_008_single = good_008_single.model_copy(
+        update={
+            "claims": [
+                good_008_single.claims[0].model_copy(
+                    update={
+                        "text": (
+                            "Chênh lệch tổng 1.800.000.000 VND, tăng trưởng 25%; "
+                            "EWallet: chênh lệch 540.000.000 VND, đóng góp 30%; "
+                            "BankTransfer: chênh lệch 900.000.000 VND, đóng góp 50%; "
+                            "Card: chênh lệch 360.000.000 VND, đóng góp 20%."
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    assert (
+        grade_case(case_008, swapped_008_single, trace_008s, [ev_ch_single]).task_success is False
+    )

@@ -1000,3 +1000,125 @@ def test_openai_compat_503_exponential_backoff_and_structured_schema_edges(
     )
     with pytest.raises(LLMClientError, match="schema validation"):
         asyncio.run(bad_client.complete(_sample_messages(), schema=RouteDecision))
+
+
+def test_single_agent_live_openai_compat_preserves_assistant_tool_calls_and_cache_key(
+    tmp_path: Path,
+) -> None:
+    from evidence_route.contracts import LLMToolCall
+    from evidence_route.orchestrator.engine import build_default_mcp_pool
+    from evidence_route.orchestrator.single_agent import SingleAgentRunner
+
+    store = ReplayStore(tmp_path / "replay")
+    captured_payloads: list[dict[str, Any]] = []
+    legal_args = {
+        "query": "L91 Điều 23 khoản 1 thời hạn thông báo vi phạm bảo vệ dữ liệu cá nhân 72 giờ",
+        "top_k": 3,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_payloads.append(body)
+        if len(captured_payloads) == 1:
+            return httpx.Response(
+                200,
+                json=_openai_chat_payload(
+                    content=None,
+                    tool_calls=[
+                        {
+                            "id": "call_sa_legal_1",
+                            "type": "function",
+                            "function": {
+                                "name": "legal_lookup",
+                                "arguments": json.dumps(legal_args, ensure_ascii=False),
+                            },
+                        }
+                    ],
+                ),
+            )
+        return httpx.Response(
+            200,
+            json=_openai_chat_payload(
+                content="Đã thu thập đủ bằng chứng pháp lý về thời hạn thông báo 72 giờ.",
+                tool_calls=None,
+            ),
+        )
+
+    client = OpenAICompatLLMClient(
+        api_key="test-key-multi-turn",
+        model="gpt-4o-mini",
+        base_url="https://mock.llm.local/v1",
+        replay_store=store,
+        transport=httpx.MockTransport(handler),
+    )
+    runner = SingleAgentRunner(build_default_mcp_pool(), llm_client=client)
+    result = asyncio.run(
+        runner.run(
+            "Theo Luật Bảo vệ dữ liệu cá nhân, thời hạn chậm nhất để thông báo vi phạm là bao lâu?",
+            run_id="run_sa_live_protocol",
+            trace_id="trace_sa_live_protocol",
+        )
+    )
+
+    assert result.response.status == "answered"
+    assert len(captured_payloads) == 2
+
+    turn2_messages = captured_payloads[1]["messages"]
+    assistant_indices = [
+        idx for idx, msg in enumerate(turn2_messages) if msg.get("role") == "assistant"
+    ]
+    assert len(assistant_indices) == 1
+    assistant_idx = assistant_indices[0]
+    assistant_msg = turn2_messages[assistant_idx]
+    tool_msg = turn2_messages[assistant_idx + 1]
+
+    assert assistant_msg["content"] is None
+    assert isinstance(assistant_msg.get("tool_calls"), list)
+    assert len(assistant_msg["tool_calls"]) == 1
+    first_tc = assistant_msg["tool_calls"][0]
+    assert first_tc["id"] == "call_sa_legal_1"
+    assert first_tc["type"] == "function"
+    assert first_tc["function"]["name"] == "legal_lookup"
+    assert json.loads(first_tc["function"]["arguments"]) == legal_args
+    assert tool_msg["role"] == "tool"
+    assert tool_msg["tool_call_id"] == first_tc["id"]
+
+    # Cache keys stay bound to assistant tool_calls while preserving non-tool hash equivalence.
+    base_msgs = _sample_messages()
+    key_no_tc = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version="v1",
+        tools=None,
+        schema=None,
+        messages=base_msgs,
+    )
+    key_empty_tc = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version="v1",
+        tools=None,
+        schema=None,
+        messages=[LLMMessage(role=m.role, content=m.content, tool_calls=[]) for m in base_msgs],
+    )
+    assert key_empty_tc == key_no_tc
+
+    tc_a = LLMToolCall(id="call_a", name="legal_lookup", arguments={"query": "L91"})
+    tc_b = LLMToolCall(id="call_b", name="legal_lookup", arguments={"query": "V76"})
+    key_tc_a = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version="v1",
+        tools=None,
+        schema=None,
+        messages=[*base_msgs, LLMMessage(role="assistant", content="", tool_calls=[tc_a])],
+    )
+    key_tc_b = compute_llm_cache_key(
+        model="gpt-4o-mini",
+        params={"temperature": 0.0},
+        prompt_version="v1",
+        tools=None,
+        schema=None,
+        messages=[*base_msgs, LLMMessage(role="assistant", content="", tool_calls=[tc_b])],
+    )
+    assert key_tc_a != key_tc_b

@@ -180,11 +180,15 @@ def _normalize_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for msg in messages:
         if isinstance(msg, LLMMessage):
-            normalized.append(msg.model_dump(mode="json"))
+            validated = msg
         elif isinstance(msg, Mapping):
-            normalized.append(LLMMessage.model_validate(msg).model_dump(mode="json"))
+            validated = LLMMessage.model_validate(msg)
         else:
             raise TypeError(f"Expected LLMMessage, got {type(msg).__name__}.")
+        dumped = validated.model_dump(mode="json")
+        if not validated.tool_calls:
+            dumped.pop("tool_calls", None)
+        normalized.append(dumped)
     return normalized
 
 
@@ -399,11 +403,32 @@ def _deserialize_llm_response(payload: Mapping[str, Any]) -> LLMResponse:
 
 
 def _serialize_message_for_api(msg: LLMMessage) -> dict[str, Any]:
-    out: dict[str, Any] = {"role": msg.role, "content": msg.content}
+    content: str | None = msg.content
+    if msg.role == "assistant" and msg.tool_calls:
+        content = msg.content if msg.content else None
+    out: dict[str, Any] = {"role": msg.role, "content": content}
     if msg.name is not None:
         out["name"] = msg.name
     if msg.tool_call_id is not None:
         out["tool_call_id"] = msg.tool_call_id
+    if msg.tool_calls:
+        out["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": json.dumps(
+                        tc.arguments,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=_json_default,
+                    ),
+                },
+            }
+            for tc in msg.tool_calls
+        ]
     return out
 
 

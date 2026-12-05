@@ -42,6 +42,21 @@ _UNTRUSTED_LEAK_CUT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ESSENTIAL_RECEIPT_TERMS_RE = re.compile(
+    r"\b(?:"
+    r"vien phi|benh vien|hoc phi|dien luc|cap nuoc|vien thong|"
+    r"cong dich vu cong|dich vu cong|bhxh|bhyt|phi bao hiem|giao thong duong bo"
+    r")\b"
+)
+_COMMERCIAL_RECEIPT_TERMS_RE = re.compile(
+    r"\b(?:"
+    r"thiet bi|van phong|dien may|noi that|ca phe|banh mi|may chu|"
+    r"ha tang so|sao luu|ban le|may quet|may in|phan mem|ban quyen|"
+    r"chuyen mach|in an|thuong mai|sieu thi|cua hang|man hinh|"
+    r"ban lam viec|may tinh"
+    r")\b"
+)
+
 _PAYMENT_METHOD_ALIASES: dict[str, str] = {
     "e_wallet": "e_wallet",
     "ewallet": "e_wallet",
@@ -341,6 +356,45 @@ def _select_receipt_premise_eids(receipt_result: ToolResult) -> list[str]:
     return [ev.evidence_id for ev in receipt_result.evidence]
 
 
+def _infer_essential_service_from_receipt(receipt_result: ToolResult) -> bool | None:
+    """Infer essential-service vs commercial category from sanitized receipt seller/item text."""
+    _rid, _total, _method, _date, seller_name, _evs = _extract_receipt_fields(receipt_result)
+    sanitized_parts: list[str] = []
+    if seller_name:
+        sanitized_parts.append(seller_name)
+
+    data = receipt_result.data if isinstance(receipt_result.data, dict) else {}
+    raw_item_names = data.get("item_names")
+    if isinstance(raw_item_names, Sequence) and not isinstance(raw_item_names, (str, bytes)):
+        for raw_name in raw_item_names:
+            cleaned = _sanitize_untrusted_display(raw_name if isinstance(raw_name, str) else None)
+            if cleaned:
+                sanitized_parts.append(cleaned)
+    else:
+        raw_items = data.get("items")
+        if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
+            for item in raw_items:
+                if isinstance(item, Mapping):
+                    raw_name = item.get("name")
+                    cleaned = _sanitize_untrusted_display(
+                        raw_name if isinstance(raw_name, str) else None
+                    )
+                    if cleaned:
+                        sanitized_parts.append(cleaned)
+
+    if not sanitized_parts:
+        return None
+
+    folded = " ".join(_strip_diacritics(" ".join(sanitized_parts)).split())
+    has_essential = bool(_ESSENTIAL_RECEIPT_TERMS_RE.search(folded))
+    has_commercial = bool(_COMMERCIAL_RECEIPT_TERMS_RE.search(folded))
+    if has_essential and not has_commercial:
+        return True
+    if has_commercial and not has_essential:
+        return False
+    return None
+
+
 _DOC_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
     "v76": ("v76", "76/vbhn-nhnn", "76/vbhn"),
     "l91": ("l91", "91/2025/qh15", "91/2025"),
@@ -443,6 +497,77 @@ def _extract_bi_revenue(bi_result: ToolResult) -> tuple[Decimal | None, list[Evi
     if not invalid and val is not None:
         return val, list(bi_result.evidence)
     return None, []
+
+
+def _extract_bi_period_bounds(bi_result: ToolResult) -> tuple[str | None, str | None]:
+    """Return (start, end) ISO bounds from a BI ToolResult scope or evidence source_ref."""
+    data = bi_result.data if isinstance(bi_result.data, dict) else {}
+    scope = data.get("scope")
+    if not isinstance(scope, dict) and bi_result.evidence:
+        raw_ref = bi_result.evidence[0].source_ref.split("#", 1)[0]
+        try:
+            parsed_ref = json.loads(raw_ref)
+            if isinstance(parsed_ref, dict):
+                scope = parsed_ref
+        except (json.JSONDecodeError, TypeError):
+            scope = None
+
+    if not isinstance(scope, dict):
+        return None, None
+
+    period = scope.get("period")
+    if isinstance(period, dict):
+        raw_start = period.get("start")
+        raw_end = period.get("end")
+    else:
+        raw_start = scope.get("start")
+        raw_end = scope.get("end")
+
+    start = raw_start.strip() if isinstance(raw_start, str) and raw_start.strip() else None
+    end = raw_end.strip() if isinstance(raw_end, str) and raw_end.strip() else None
+    return start, end
+
+
+def _full_calendar_year(start: str | None, end: str | None) -> int | None:
+    """Return calendar year YYYY iff [start, end) equals [YYYY-01-01, (YYYY+1)-01-01)."""
+    if not start or not end:
+        return None
+    m_start = _ISO_DATE_RE.fullmatch(start.strip())
+    m_end = _ISO_DATE_RE.fullmatch(end.strip())
+    if m_start is None or m_end is None:
+        return None
+    sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
+    ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
+    if sm == 1 and sd == 1 and em == 1 and ed == 1 and ey == sy + 1:
+        return sy
+    return None
+
+
+def _format_bi_period_label(period: Any) -> str | None:
+    """Format a BI half-open period dict as 'tháng MM/YYYY', 'năm YYYY', or '[start, end)'."""
+    if not isinstance(period, Mapping):
+        return None
+    raw_start = period.get("start")
+    raw_end = period.get("end")
+    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+        return None
+    start_s = raw_start.strip()
+    end_s = raw_end.strip()
+    if not start_s or not end_s:
+        return None
+
+    m_start = _ISO_DATE_RE.fullmatch(start_s)
+    m_end = _ISO_DATE_RE.fullmatch(end_s)
+    if m_start is not None and m_end is not None:
+        sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
+        ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
+        if sd == 1 and ed == 1:
+            next_y, next_m = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
+            if (ey, em) == (next_y, next_m):
+                return f"tháng {sm:02d}/{sy:04d}"
+            if sm == 1 and em == 1 and ey == sy + 1:
+                return f"năm {sy:04d}"
+    return f"[{start_s}, {end_s})"
 
 
 def _format_bi_scope_desc(bi_result: ToolResult) -> tuple[str, str]:
@@ -560,6 +685,11 @@ def evaluate_ewallet_monthly_limit(
 
     effective_method = parsed.payment_method_override or rec_method
     rec_eids = _select_receipt_premise_eids(receipt_result)
+    resolved_essential = (
+        parsed.is_essential_service
+        if parsed.is_essential_service is not None
+        else _infer_essential_service_from_receipt(receipt_result)
+    )
 
     # 1. Missing payment method (e.g. flagship r0001 with payment_method=None)
     if effective_method is None:
@@ -581,6 +711,15 @@ def evaluate_ewallet_monthly_limit(
             question_parts.append(
                 f"({idx}) tổng giá trị giao dịch ví điện tử đã thực hiện trước đó trong "
                 f"tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
+            )
+            idx += 1
+        if resolved_essential is None:
+            missing.append("is_essential_service")
+            question_parts.append(
+                f"({idx}) giao dịch này thuộc nhóm dịch vụ thiết yếu/đặc thù (viện phí, học phí, "
+                "điện, nước, viễn thông, dịch vụ công...) áp dụng hạn mức bổ sung "
+                "300.000.000 VND/tháng theo V76 Điều 26 khoản 3 hay hàng hóa, dịch vụ thông "
+                "thường áp dụng hạn mức 100.000.000 VND/tháng theo V76 Điều 26 khoản 1"
             )
         return RuleOutcome(
             status="needs_clarification",
@@ -677,14 +816,10 @@ def evaluate_ewallet_monthly_limit(
             derived_claims=[claim],
         )
 
-    is_essential = bool(parsed.is_essential_service)
-    cap = ESSENTIAL_EWALLET_MONTHLY_CAP_VND if is_essential else STANDARD_EWALLET_MONTHLY_CAP_VND
-    clause_ref = "V76 Điều 26 khoản 3" if is_essential else "V76 Điều 26 khoản 1"
-    cap_fmt = _format_vnd(cap)
-
-    # 4. Missing monthly_prior_spend_vnd or unknown merchant exemption status
+    # 4. Missing service category, monthly_prior_spend_vnd, or unknown merchant exemption status
     if (
-        parsed.monthly_prior_spend_vnd is None
+        resolved_essential is None
+        or parsed.monthly_prior_spend_vnd is None
         or parsed.monthly_prior_spend_invalid
         or parsed.is_merchant_exempt is None
     ):
@@ -693,6 +828,54 @@ def evaluate_ewallet_monthly_limit(
             missing.append("monthly_prior_spend_vnd")
         if parsed.is_merchant_exempt is None:
             missing.append("is_merchant_exempt")
+        if resolved_essential is None:
+            missing.append("is_essential_service")
+
+        if resolved_essential is None:
+            clarify_parts: list[str] = [
+                "giao dịch này có thuộc nhóm dịch vụ thiết yếu/đặc thù (viện phí, học phí, "
+                "điện, nước, viễn thông, dịch vụ công...) áp dụng hạn mức bổ sung "
+                "300.000.000 VND/tháng theo V76 Điều 26 khoản 3 hay là hàng hóa, dịch vụ thông "
+                "thường áp dụng hạn mức 100.000.000 VND/tháng theo V76 Điều 26 khoản 1"
+            ]
+            if "is_merchant_exempt" in missing:
+                clarify_parts.append(
+                    "khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận thanh toán "
+                    "(ĐVCNTT) thuộc diện miễn trừ theo V76 Điều 26 khoản 1 hay không"
+                )
+            if "monthly_prior_spend_vnd" in missing:
+                clarify_parts.append(
+                    "tổng giá trị giao dịch ví điện tử đã thực hiện trước đó trong "
+                    f"tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
+                )
+            if len(clarify_parts) == 1:
+                question = (
+                    f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {rid_text} ({total_fmt}) "
+                    "vì chưa xác định được loại hàng hóa/dịch vụ. Vui lòng làm rõ "
+                    f"{clarify_parts[0]}."
+                )
+            else:
+                numbered = "; ".join(
+                    f"({i}) {part}" for i, part in enumerate(clarify_parts, start=1)
+                )
+                question = (
+                    f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {rid_text} ({total_fmt}) "
+                    f"vì thiếu dữ kiện áp dụng hạn mức. Vui lòng làm rõ: {numbered}."
+                )
+            return RuleOutcome(
+                status="needs_clarification",
+                rule_id=RULE_EWALLET_MONTHLY_LIMIT,
+                reason_code="missing_ewallet_premises",
+                clarification_question=question,
+                missing_premises=missing,
+            )
+
+        is_essential = resolved_essential
+        cap = (
+            ESSENTIAL_EWALLET_MONTHLY_CAP_VND if is_essential else STANDARD_EWALLET_MONTHLY_CAP_VND
+        )
+        clause_ref = "V76 Điều 26 khoản 3" if is_essential else "V76 Điều 26 khoản 1"
+        cap_fmt = _format_vnd(cap)
 
         merchant_tail = (
             ", đồng thời xác nhận khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận "
@@ -735,6 +918,10 @@ def evaluate_ewallet_monthly_limit(
         )
 
     # 5. Complete premises: deterministic calculation and EV_CALC_* emission
+    is_essential = resolved_essential
+    cap = ESSENTIAL_EWALLET_MONTHLY_CAP_VND if is_essential else STANDARD_EWALLET_MONTHLY_CAP_VND
+    clause_ref = "V76 Điều 26 khoản 3" if is_essential else "V76 Điều 26 khoản 1"
+    cap_fmt = _format_vnd(cap)
     prior_spend = _clean_decimal(parsed.monthly_prior_spend_vnd)
     cumulative = _clean_decimal(receipt_total + prior_spend)
     excess = _clean_decimal(max(Decimal(0), cumulative - cap))
@@ -851,7 +1038,11 @@ def evaluate_dpl_cross_border_penalty_cap(
             or effective_coverage_end < f"{parsed.violation_year}-01-01"
         )
     )
-    if bi_result.status != "ok" or incomplete_for_2027:
+    if incomplete_for_2027 or (
+        bi_result.status != "ok"
+        and parsed.violation_year is not None
+        and parsed.violation_year >= 2027
+    ):
         display_end = dataset_coverage_end or DEFAULT_BI_COVERAGE_END
         return RuleOutcome(
             status="needs_clarification",
@@ -866,6 +1057,41 @@ def evaluate_dpl_cross_border_penalty_cap(
                 "thu năm 2025)."
             ),
             missing_premises=["prior_year_2026_revenue_vnd"],
+        )
+
+    is_aggregate = bool(bi_result.evidence) and bi_result.evidence[0].tool == "aggregate_metric"
+    period_start, period_end = _extract_bi_period_bounds(bi_result)
+    full_year = _full_calendar_year(period_start, period_end)
+    expected_prior_year = parsed.violation_year - 1 if parsed.violation_year is not None else None
+    year_mismatch = expected_prior_year is not None and full_year != expected_prior_year
+
+    if bi_result.status != "ok" or not is_aggregate or full_year is None or year_mismatch:
+        slice_note = (
+            f"giai đoạn [{period_start}, {period_end})"
+            if period_start and period_end
+            else "kỳ chưa đủ trọn năm dương lịch"
+        )
+        target_year_note = (
+            f"trọn năm {expected_prior_year} cho vi phạm năm {parsed.violation_year}"
+            if expected_prior_year is not None
+            else "trọn năm dương lịch của năm trước liền kề"
+        )
+        missing_key = (
+            f"prior_year_{expected_prior_year}_revenue_vnd"
+            if expected_prior_year is not None
+            else "prior_year_revenue_vnd"
+        )
+        return RuleOutcome(
+            status="needs_clarification",
+            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
+            reason_code="incomplete_prior_year_revenue",
+            clarification_question=(
+                "Theo L91 Điều 8 khoản 4-5, mức phạt tiền tối đa đối với hành vi vi phạm chuyển "
+                "dữ liệu cá nhân xuyên biên giới là 5% doanh thu trọn năm của năm trước liền kề "
+                f"(tối thiểu 3 tỷ đồng). Dữ liệu BI hiện có chỉ là {slice_note}, chưa phải doanh "
+                f"thu {target_year_note}. Vui lòng cung cấp doanh thu {target_year_note}."
+            ),
+            missing_premises=[missing_key],
         )
 
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
@@ -1200,11 +1426,25 @@ def _build_bi_fact_claims(bi_result: ToolResult) -> list[Claim]:
         delta_val = delta_ev.value if delta_ev and isinstance(delta_ev.value, Decimal) else None
         growth_val = growth_ev.value if growth_ev and isinstance(growth_ev.value, Decimal) else None
 
+        cmp_scope = scope
+        if not cmp_scope and bi_result.evidence:
+            raw_ref = bi_result.evidence[0].source_ref.split("#", 1)[0]
+            try:
+                parsed_ref = json.loads(raw_ref)
+                if isinstance(parsed_ref, dict):
+                    cmp_scope = parsed_ref
+            except (json.JSONDecodeError, TypeError):
+                cmp_scope = {}
+        prev_lbl = _format_bi_period_label(cmp_scope.get("previous"))
+        curr_lbl = _format_bi_period_label(cmp_scope.get("current"))
+
         bits: list[str] = []
         if prev_val is not None:
-            bits.append(f"kỳ trước đạt {_format_vnd(prev_val)}")
+            prev_prefix = f"kỳ trước ({prev_lbl})" if prev_lbl else "kỳ trước"
+            bits.append(f"{prev_prefix} đạt {_format_vnd(prev_val)}")
         if curr_val is not None:
-            bits.append(f"kỳ hiện tại đạt {_format_vnd(curr_val)}")
+            curr_prefix = f"kỳ hiện tại ({curr_lbl})" if curr_lbl else "kỳ hiện tại"
+            bits.append(f"{curr_prefix} đạt {_format_vnd(curr_val)}")
         if delta_val is not None:
             bits.append(f"chênh lệch {_format_vnd(delta_val)}")
         if growth_val is not None:
