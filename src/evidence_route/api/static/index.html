@@ -1635,7 +1635,7 @@
 
         const list = document.createElement("ul");
         premiseItem.quote.split("; ").forEach(function (part) {
-          const match = /^([a-z_]+)=(\S+) \[([a-z_]+)\]$/.exec(part);
+          const match = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
           if (!match) return;
           const value = match[1] === "monthly_prior_spend_vnd"
             ? Number(match[2]).toLocaleString("vi-VN") + " VND"

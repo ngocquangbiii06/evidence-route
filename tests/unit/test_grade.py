@@ -916,7 +916,14 @@ def test_fact_matching_bool_dates_decimals_verdicts_and_article_refs(
     # 2. dev_027: exact Decimal percentage 1,5% and 1.5%
     ev_rec_6 = _ev("EV_REC_r0006_tot", "receipt", "receipt_get", "data/receipts/r0006.json")
     ev_bi_6 = _ev("EV_BI_feb_bt", "bi", "aggregate_metric", "bi:sales_vnd.csv")
-    ev_calc_6 = _ev("EV_CALC_ratio_6", "rules", "receipt_to_segment_revenue_ratio", "rules:ratio")
+    ev_calc_6 = _ev(
+        "EV_CALC_ratio_6",
+        "rules",
+        "receipt_to_segment_revenue_ratio",
+        "rules:ratio",
+        value=Decimal("1.5"),
+        unit="percent",
+    )
     resp_027 = FinalResponse(
         status="answered",
         reason_code="ok",
@@ -1088,13 +1095,28 @@ def test_fact_matching_bool_dates_decimals_verdicts_and_article_refs(
     ev_b_25 = _ev("EV_BI_rev_25", "bi", "aggregate_metric", "bi:2025")
     ev_l_26 = _ev("EV_RAG_v76_d26_1", "legal", "legal_lookup", "V76 Điều 26 khoản 1")
     ev_l_8 = _ev("EV_RAG_l91_d8_45", "legal", "legal_lookup", "L91 Điều 8 khoản 4-5")
-    ev_c_lim = _ev("EV_CALC_lim_30", "rules", "ewallet_monthly_limit", "V76 Điều 26 khoản 1")
-    ev_c_rat = _ev("EV_CALC_rat_30", "rules", "receipt_to_segment_revenue_ratio", "rules:ratio")
+    ev_c_lim = _ev(
+        "EV_CALC_lim_30",
+        "rules",
+        "ewallet_monthly_limit",
+        "V76 Điều 26 khoản 1",
+        value="exceeds_limit",
+    )
+    ev_c_rat = _ev(
+        "EV_CALC_rat_30",
+        "rules",
+        "receipt_to_segment_revenue_ratio",
+        "rules:ratio",
+        value=Decimal("4"),
+        unit="percent",
+    )
     ev_c_cap = _ev(
         "EV_CALC_cap_30",
         "rules",
         "dpl_cross_border_penalty_cap",
         "L91 Điều 8 khoản 4-5",
+        value=Decimal("4200000000"),
+        unit="VND",
     )
     resp_030 = FinalResponse(
         status="answered",
@@ -1223,7 +1245,13 @@ def test_numeric_variants_parenthetical_vietnamese_and_negative_phrases(
     # Legal parenthetical "100 (một trăm) triệu đồng" + "300 (ba trăm) triệu đồng" & within_limit
     ev_rec_4 = _ev("EV_REC_r0004_tot", "receipt", "receipt_get", "data/receipts/r0004.json")
     ev_rag_3 = _ev("EV_RAG_v76_d26_k3", "legal", "legal_lookup", "V76 Điều 26 khoản 3")
-    ev_calc_4 = _ev("EV_CALC_ew_020", "rules", "ewallet_monthly_limit", "V76 Điều 26 khoản 3")
+    ev_calc_4 = _ev(
+        "EV_CALC_ew_020",
+        "rules",
+        "ewallet_monthly_limit",
+        "V76 Điều 26 khoản 3",
+        value="within_limit",
+    )
     resp_020 = FinalResponse(
         status="answered",
         reason_code="ok",

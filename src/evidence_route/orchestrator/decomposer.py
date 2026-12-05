@@ -374,15 +374,48 @@ def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
     return value
 
 
+_CLAUSE_BOUNDARY_RE = re.compile(r"[,.;?!\n]")
+# Marker earlier in the same clause that makes the method itself unknown.
+_METHOD_UNCERTAIN_BEFORE_RE = re.compile(
+    r"không\s+(?:nhớ|chắc|rõ)|chưa\s+(?:rõ|chắc)|\bwhether\b|\bnot\s+sure\b|\bunsure\b|"
+    r"\bdo(?:\s+not|n['’]t)\s+know\b",
+    re.IGNORECASE,
+)
+# The method is the thing being asked: "... bằng thẻ không?", "bằng thẻ hay ví điện tử".
+_METHOD_QUESTIONED_AFTER_RE = re.compile(
+    r"^\s*(?:không|chưa)\s*(?:[,.;?!]|$)|"
+    r"^\s*(?:hay|hoặc)\s+(?:không\b|(?:bằng\s+|qua\s+|dùng\s+)?"
+    r"(?:thẻ|tiền\s+mặt|ví|chuyển\s+khoản))|"
+    r"^\s*or\s+(?:not\b|by\b|with\b|via\b|cash\b|card\b|bank\b|e[\-\s]?wallet\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_uncertain_method_mention(cleaned: str, match: re.Match[str]) -> bool:
+    before = cleaned[: match.start()]
+    boundaries = list(_CLAUSE_BOUNDARY_RE.finditer(before))
+    clause_before = before[boundaries[-1].end() :] if boundaries else before
+    if _METHOD_UNCERTAIN_BEFORE_RE.search(clause_before):
+        return True
+    return bool(_METHOD_QUESTIONED_AFTER_RE.match(cleaned[match.end() :]))
+
+
 def _extract_payment_method(cleaned: str) -> PaymentMethod | None:
+    """Payment method the user asserts; None when absent or when they say they are unsure."""
+    candidates: list[tuple[re.Pattern[str], PaymentMethod]] = [
+        (_PAYMENT_CASH_RE, "cash"),
+        (_PAYMENT_EWALLET_RE, "e_wallet"),
+        (_PAYMENT_BANK_TRANSFER_RE, "bank_transfer"),
+        (_PAYMENT_CARD_RE, "card"),
+    ]
+    for pattern, _method in candidates:
+        if any(_is_uncertain_method_mention(cleaned, m) for m in pattern.finditer(cleaned)):
+            return None
     if _PAYMENT_CASH_RE.search(cleaned) and not _CASH_NEGATED_RE.search(cleaned):
         return "cash"
-    if _PAYMENT_EWALLET_RE.search(cleaned):
-        return "e_wallet"
-    if _PAYMENT_BANK_TRANSFER_RE.search(cleaned):
-        return "bank_transfer"
-    if _PAYMENT_CARD_RE.search(cleaned):
-        return "card"
+    for pattern, method in candidates[1:]:
+        if pattern.search(cleaned):
+            return method
     return None
 
 
@@ -1212,10 +1245,12 @@ def _canonicalize_bi_args(tool: str, args: dict[str, Any]) -> dict[str, Any] | N
     """Map LLM spellings onto the BI tool contract; None when any key cannot be mapped.
 
     A filter written outside ``filters`` or with lowercase keys / scalar values is kept as a
-    filter, never dropped, so a plan cannot silently widen the segment it computes over.
+    filter, never dropped, so a plan cannot silently widen the segment it computes over. Two
+    spellings of one argument must agree, otherwise the subtask is rejected.
     """
     if tool == "describe_dataset":
-        return {}
+        # Zero-argument tool: a scoped call means the planner wanted a metric, not metadata.
+        return {} if all(key == "metric_id" for key in args) else None
     allowed = _BI_ARG_KEYS.get(tool)
     if allowed is None:
         return None
@@ -1227,8 +1262,15 @@ def _canonicalize_bi_args(tool: str, args: dict[str, Any]) -> dict[str, Any] | N
         if parsed is None:
             return False
         dim, values = parsed
-        merged = filters.setdefault(dim, [])
-        merged.extend(v for v in values if v not in merged)
+        if dim in filters and set(filters[dim]) != set(values):
+            return False
+        filters.setdefault(dim, values)
+        return True
+
+    def set_arg(name: str, value: Any) -> bool:
+        if name in out and out[name] != value:
+            return False
+        out[name] = value
         return True
 
     for key, value in args.items():
@@ -1241,11 +1283,14 @@ def _canonicalize_bi_args(tool: str, args: dict[str, Any]) -> dict[str, Any] | N
             if not all(add_filter(fk, fv) for fk, fv in value.items()):
                 return None
         elif name == "metric_id" and isinstance(value, str) and value.strip().lower() == "revenue":
-            out[name] = "Revenue"
+            if not set_arg(name, "Revenue"):
+                return None
         elif name == "dimension" and isinstance(value, str):
-            out[name] = _VALID_BI_DIMENSIONS.get(value.strip().lower(), value)
+            if not set_arg(name, _VALID_BI_DIMENSIONS.get(value.strip().lower(), value)):
+                return None
         elif name in allowed:
-            out[name] = value
+            if not set_arg(name, value):
+                return None
         elif str(key).strip().lower() in _VALID_BI_DIMENSIONS:
             if not add_filter(key, value):
                 return None

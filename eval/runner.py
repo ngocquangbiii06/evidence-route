@@ -46,6 +46,7 @@ from evidence_route.orchestrator.llm import (
     LOCKED_TEMPERATURE,
     FallbackFn,
     OpenAICompatLLMClient,
+    ReplayLLMClient,
     TokenBucketPacer,
     build_default_llm_client,
     resolve_llm_api_key,
@@ -196,6 +197,7 @@ class EvalRunBundle(BaseModel):
     metrics: BenchmarkMetrics
     markdown_report: str
     json_report: str
+    llm_client: str = ""
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -300,7 +302,10 @@ def build_locked_llm_client(
     fallback_fn: FallbackFn | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> LLMClient:
-    """Build one shared LLM client with locked ``temperature=0.0`` and single-provider guarantees.
+    """Build one shared LLM client with pinned sampling settings and single-provider guarantees.
+
+    OpenAI-compatible providers get ``temperature=0.0``. Claude rejects sampling parameters, so
+    its runs are pinned by model, ``effort`` and ``max_tokens`` instead (see the client ``repr``).
 
     On locked test runs (``is_locked_test_run=True``), ``fallback_fn`` is strictly forbidden
     so no mid-run provider switching can occur, and live mode requires an explicit API key.
@@ -326,7 +331,8 @@ def build_locked_llm_client(
         )
 
     locked_params: dict[str, Any] = dict(params) if params is not None else {}
-    locked_params["temperature"] = LOCKED_TEMPERATURE
+    if provider != "anthropic":
+        locked_params["temperature"] = LOCKED_TEMPERATURE
 
     resolved_store = replay_store if replay_store is not None else ReplayStore()
     resolved_pacer = pacer if pacer is not None else TokenBucketPacer()
@@ -438,7 +444,27 @@ def _scrub_trace_steps(
     return scrubbed_steps
 
 
-def _validate_injected_llm_client_for_locked_test(llm_client: LLMClient) -> None:
+def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
+    """Locked live runs record into their own empty replay dir so no earlier reply is reused."""
+    if replay_dir is None:
+        raise ValueError(
+            "Locked live test runs need --replay-dir pointing at a new, empty directory."
+        )
+    llm_dir = Path(replay_dir) / "llm"
+    if llm_dir.is_dir() and any(llm_dir.glob("*.json")):
+        raise ValueError(
+            f"Locked live test runs need an empty replay dir; {llm_dir} already has replies."
+        )
+
+
+def _validate_injected_llm_client_for_locked_test(
+    llm_client: LLMClient, *, mode: str = "offline"
+) -> None:
+    if mode == "live" and isinstance(llm_client, ReplayLLMClient):
+        raise ValueError(
+            "Locked live test runs cannot use an injected replay-only client; "
+            "it would label replayed answers as live."
+        )
     if getattr(llm_client, "fallback_fn", None) is not None:
         raise ValueError(
             "Injected llm_client must have fallback_fn=None on locked test runs "
@@ -536,9 +562,11 @@ async def run_evaluation(
     owns_llm_client = llm_client is None
     if llm_client is not None:
         if is_locked_test_run:
-            _validate_injected_llm_client_for_locked_test(llm_client)
+            _validate_injected_llm_client_for_locked_test(llm_client, mode=effective_config.mode)
         base_llm_client = llm_client
     else:
+        if is_locked_test_run and effective_config.mode == "live" and replay_store is None:
+            _require_isolated_replay_dir(effective_config.replay_dir)
         effective_replay_store = (
             replay_store
             if replay_store is not None
@@ -639,6 +667,7 @@ async def run_evaluation(
         metrics=metrics,
         markdown_report=markdown_report,
         json_report=json_report,
+        llm_client=scrub_secrets(repr(base_llm_client), secrets=active_secrets),
     )
 
 
@@ -752,6 +781,23 @@ def parse_args(
         help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
     )
     parser.add_argument(
+        "--replay-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Replay store directory (default: data/replay). Locked live runs require a new, "
+            "empty directory."
+        ),
+    )
+    parser.add_argument(
+        "--record-replay",
+        action="store_true",
+        help=(
+            "Record live replies into --replay-dir. Within one run, identical requests "
+            "(for example M and K decomposer calls) then share one recorded reply."
+        ),
+    )
+    parser.add_argument(
         "--output-json",
         type=Path,
         default=None,
@@ -781,6 +827,8 @@ def parse_args(
         seed=ns.seed,
         output_json=ns.output_json,
         output_md=ns.output_md,
+        replay_dir=ns.replay_dir,
+        record_replay=bool(ns.record_replay),
     )
 
 
@@ -803,6 +851,7 @@ def _format_cli_summary(bundle: EvalRunBundle) -> str:
             f"mode={metrics.mode} cases={metrics.n_cases} clusters={metrics.n_clusters}"
         ),
         f"Manifest SHA-256: {bundle.manifest_sha256 or 'none (unsealed dev run)'}",
+        f"LLM client: {bundle.llm_client or 'injected/unknown'}",
     ]
     for variant, summary in metrics.systems.items():
         lines.append(

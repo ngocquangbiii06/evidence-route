@@ -1439,7 +1439,10 @@ def _evaluate_grounding(
 
         if claim_valid and claim.kind == "derived":
             has_calc = any(
-                ev.evidence_id.startswith("EV_CALC_") and ev.agent == "rules" for ev in claim_items
+                ev.evidence_id.startswith("EV_CALC_")
+                and ev.agent == "rules"
+                and ev.value is not None
+                for ev in claim_items
             )
             if not has_calc:
                 claim_valid = False

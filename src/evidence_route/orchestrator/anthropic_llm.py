@@ -45,6 +45,11 @@ _LONG_PROMPT_TOKENS = 100_000
 _PER_MILLION = Decimal(1_000_000)
 
 
+def anthropic_cache_params(*, effort: str, max_tokens: int) -> dict[str, Any]:
+    """Replay cache parameters shared by the live Claude client and offline replay readers."""
+    return {"provider": "anthropic", "effort": effort, "max_tokens": max_tokens}
+
+
 def _schema_has_open_object(node: Any) -> bool:
     """True when any object in the schema accepts arbitrary keys (unsupported by JSON outputs)."""
     if isinstance(node, Mapping):
@@ -134,14 +139,13 @@ class AnthropicLLMClient:
         # Raw assistant content (incl. thinking blocks) keyed by its tool_use ids, so a
         # multi-turn tool loop sends earlier turns back unchanged.
         self._assistant_blocks: dict[tuple[str, ...], list[Any]] = {}
-        self.params: dict[str, Any] = {
-            "provider": "anthropic",
-            "effort": effort,
-            "max_tokens": max_tokens,
-        }
+        self.params: dict[str, Any] = anthropic_cache_params(effort=effort, max_tokens=max_tokens)
 
     def __repr__(self) -> str:
-        return f"AnthropicLLMClient(model={self.model!r}, effort={self.effort!r})"
+        return (
+            f"AnthropicLLMClient(model={self.model!r}, effort={self.effort!r}, "
+            f"max_tokens={self.max_tokens}, sampling='provider default')"
+        )
 
     def cache_key_for(
         self,
@@ -172,6 +176,7 @@ class AnthropicLLMClient:
         system_parts: list[str] = []
         converted: list[dict[str, Any]] = []
         pending_results: list[dict[str, Any]] = []
+        open_tool_ids: set[str] = set()
 
         def flush_results() -> None:
             if pending_results:
@@ -180,6 +185,11 @@ class AnthropicLLMClient:
 
         for msg in messages:
             if msg.role == "tool":
+                if not msg.tool_call_id or msg.tool_call_id not in open_tool_ids:
+                    raise LLMClientError(
+                        "Tool message needs a tool_call_id matching a preceding assistant "
+                        f"tool call (got {msg.tool_call_id!r})."
+                    )
                 pending_results.append(
                     {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content}
                 )
@@ -192,6 +202,7 @@ class AnthropicLLMClient:
                 converted.append({"role": "user", "content": msg.content})
             elif msg.tool_calls:
                 key = tuple(tc.id for tc in msg.tool_calls)
+                open_tool_ids = set(key)
                 raw = self._assistant_blocks.get(key)
                 if raw is None:
                     raw = [{"type": "text", "text": msg.content}] if msg.content else []
@@ -314,7 +325,12 @@ class AnthropicLLMClient:
         if self.replay_store is not None:
             cached = self.replay_store.get_llm(cache_key)
             if cached is not None:
-                return _deserialize_llm_response(cached)
+                cached_response = _deserialize_llm_response(cached)
+                raw_blocks = cached.get("anthropic_content")
+                if cached_response.tool_calls and isinstance(raw_blocks, list):
+                    ids = tuple(tc.id for tc in cached_response.tool_calls)
+                    self._assistant_blocks[ids] = raw_blocks
+                return cached_response
 
         request = self._build_request(messages, tools, schema)
         started = float(self._clock())
@@ -323,9 +339,14 @@ class AnthropicLLMClient:
         response = self._to_llm_response(message, schema, latency_ms)
 
         if self.replay_store is not None and self.record_replay:
-            scrubbed = scrub_replay_payload(
-                response.model_dump(mode="json"), secrets=(self._api_key,)
-            )
+            payload: dict[str, Any] = {"response": response.model_dump(mode="json")}
+            if response.tool_calls:
+                # Thinking blocks must go back unchanged in a tool loop, so keep them for
+                # continuations that start from this cached turn.
+                payload["anthropic_content"] = [
+                    block.model_dump(mode="json", exclude_none=True) for block in message.content
+                ]
+            scrubbed = scrub_replay_payload(payload, secrets=(self._api_key,))
             if isinstance(scrubbed, dict):
                 self.replay_store.put_llm(cache_key, scrubbed)
         return response
@@ -336,4 +357,5 @@ __all__ = [
     "ANTHROPIC_DEFAULT_MAX_TOKENS",
     "ANTHROPIC_DEFAULT_MODEL",
     "AnthropicLLMClient",
+    "anthropic_cache_params",
 ]

@@ -138,8 +138,10 @@ def _validate_claim(
     if claim.kind == "derived":
         if claim.rule_id is None or not claim.rule_id.strip():
             return None
+        # A premise record (value=None) is provenance only; the claim must cite a computed result.
         has_calc = any(
-            ev.evidence_id.startswith("EV_CALC_") and ev.agent == "rules" for ev in cited_items
+            ev.evidence_id.startswith("EV_CALC_") and ev.agent == "rules" and ev.value is not None
+            for ev in cited_items
         )
         if not has_calc:
             return None

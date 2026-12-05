@@ -140,7 +140,7 @@ def scrub_replay_payload(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
         if isinstance(node, Mapping):
             cleaned: dict[str, Any] = {}
             for key, value in node.items():
-                if _is_sensitive_field(key):
+                if _is_sensitive_field(key) or scrub_secrets(str(key), secrets=secrets) != str(key):
                     continue
                 cleaned[str(key)] = _walk(value)
             return cleaned
@@ -677,6 +677,7 @@ class ReplayLLMClient:
         record_replay: bool = False,
         fallback_fn: FallbackFn | None = None,
         clock: ClockFn | None = None,
+        cache_params: Mapping[str, Any] | None = None,
     ) -> None:
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string.")
@@ -687,13 +688,25 @@ class ReplayLLMClient:
 
         self.replay_store = replay_store if replay_store is not None else ReplayStore()
         self.model = model.strip()
-        self.params = _normalize_client_params(params, max_tokens=max_tokens)
+        # cache_params lets the reader use the exact key params of the client that recorded
+        # the replies (Claude records without temperature, which it rejects).
+        self.params = (
+            dict(cache_params)
+            if cache_params is not None
+            else _normalize_client_params(params, max_tokens=max_tokens)
+        )
         self.prompt_version = prompt_version.strip()
         self.data_version = data_version.strip()
         self.fallback_fn = fallback_fn
         self.replay_only = (fallback_fn is None) if replay_only is None else bool(replay_only)
         self.record_replay = bool(record_replay)
         self._clock: ClockFn = clock if clock is not None else time.monotonic
+
+    def __repr__(self) -> str:
+        return (
+            f"ReplayLLMClient(model={self.model!r}, params={self.params!r}, "
+            f"replay_only={self.replay_only})"
+        )
 
     def cache_key_for(
         self,
@@ -1059,12 +1072,32 @@ def build_default_llm_client(
         api_key if api_key is not None else resolve_llm_api_key(provider, env)
     ).strip()
 
+    anthropic_cache: dict[str, Any] | None = None
+    anthropic_effort = ""
+    anthropic_max_tokens = 0
+    if provider == "anthropic":
+        from evidence_route.orchestrator.anthropic_llm import (
+            ANTHROPIC_DEFAULT_EFFORT,
+            ANTHROPIC_DEFAULT_MAX_TOKENS,
+            anthropic_cache_params,
+        )
+
+        anthropic_effort = str((params or {}).get("effort") or ANTHROPIC_DEFAULT_EFFORT)
+        anthropic_max_tokens = (
+            max_tokens if max_tokens is not None else ANTHROPIC_DEFAULT_MAX_TOKENS
+        )
+        anthropic_cache = anthropic_cache_params(
+            effort=anthropic_effort, max_tokens=anthropic_max_tokens
+        )
+
     if effective_mode == "live" and resolved_api_key and provider == "anthropic":
         from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
 
         return AnthropicLLMClient(
             api_key=resolved_api_key,
             model=resolved_model,
+            effort=anthropic_effort,
+            max_tokens=anthropic_max_tokens,
             prompt_version=prompt_version,
             data_version=data_version,
             replay_store=resolved_store,
@@ -1101,6 +1134,7 @@ def build_default_llm_client(
         replay_only=replay_only,
         record_replay=False if record_replay is None else record_replay,
         fallback_fn=fallback_fn,
+        cache_params=anthropic_cache,
     )
 
 
