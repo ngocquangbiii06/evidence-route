@@ -1789,6 +1789,8 @@ def _build_deterministic_plan(
             target_ids = [rid for rid in attached_valid if rid.lower() in explicit_ids]
         else:
             target_ids = attached_valid
+        reserved_other = (1 if "bi" in agent_set else 0) + (1 if "legal" in agent_set else 0)
+        target_ids = target_ids[: max(1, 8 - reserved_other)]
         for idx, rid in enumerate(target_ids, start=1):
             receipt_tasks.append(
                 SubTask(

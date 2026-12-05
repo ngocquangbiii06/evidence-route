@@ -24,6 +24,7 @@ from evidence_route.mcp_servers.receipt_fields import sanitize_receipt_display_f
 from evidence_route.orchestrator.legal_extract import (
     evaluate_legal_condition_polarity,
     extract_legal_spans,
+    normalize_polarity_query,
 )
 
 RULE_EWALLET_MONTHLY_LIMIT = "ewallet_monthly_limit"
@@ -67,16 +68,17 @@ _COMMERCIAL_RECEIPT_TERMS_RE = re.compile(
 )
 _ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
 _POLARITY_PROHIBITION_RE = re.compile(
-    r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s+khong|"
-    r"thuoc\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|la\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|"
-    r"co\s+vi\s+pham)"
+    r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s*(?:khong\b|\?)|"
+    r"(?:thuoc|la|co\s+phai(?:\s+la)?)\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|"
+    r"co\s+vi\s+pham|\b(?:is|are)\b[^?]{0,80}\bbi\s+(?:nghiem\s+)?cam\b)"
 )
 _POLARITY_EXEMPTION_RE = re.compile(
     r"(?:duoc\s+mien|co\s+mien|khong\s+phai\s+(?:thuc\s+hien|danh\s+gia|lap|chi\s+dinh|xin)|"
     r"thuoc\s+truong\s+hop\s+khong\s+phai)"
 )
 _POLARITY_OBLIGATION_RE = re.compile(
-    r"(?:co\s+phai\s+|co\s+bat\s+buoc|bat\s+buoc\s+phai|co\s+can\s+(?:co\s+)?(?:su\s+)?dong\s+y)"
+    r"(?:co\s+phai\s+|co\s+bat\s+buoc|bat\s+buoc\s+phai|"
+    r"co\s+can\s+(?:(?:co\s+)?(?:su\s+)?dong\s+y|xin|lap))"
 )
 _POLARITY_INCLUSION_RE = re.compile(
     r"(?:co\s+thuoc\s+(?:truong\s+hop|nhom|dien)|co\s+bao\s+gom|"
@@ -1531,7 +1533,7 @@ def _extract_quote_point_letters(quote: str) -> list[str]:
 
 def _render_legal_polarity_conclusion(query: str, polarity: bool) -> str:
     """Render a question-faithful Vietnamese polarity conclusion suffix for a legal claim."""
-    q_folded = " ".join(_strip_diacritics(query).split())
+    q_folded = normalize_polarity_query(query)
     if _POLARITY_PROHIBITION_RE.search(q_folded):
         return (
             " Kết luận đối chiếu quy định: bị nghiêm cấm (true)."

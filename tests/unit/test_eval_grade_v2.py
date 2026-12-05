@@ -1330,3 +1330,217 @@ def test_receipt_natural_multi_field_claim_and_v76_internal_xref_regression(
         _match_required_fact(fact_deadline, resp_d53_k1, {"EV_RAG_v76_d53_k1": ev_d53_k1}).matched
         is True
     )
+
+
+def test_legal_same_article_multi_clause_and_multi_point_segregation(
+    dev_cases_by_id: dict[str, EvalCase],
+) -> None:
+    fact_72h_k1 = dev_cases_by_id["dev_001"].required_facts[0]  # 72 hours, L91 Điều 23 khoản 1
+    ev_d23_k1 = _ev(
+        "EV_RAG_l91_d23_k1",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 23 khoản 1",
+        value=Decimal("72"),
+        unit="hours",
+        quote="72 giờ",
+    )
+
+    # 1. Same-article multi-clause splicing (explicit): khoản 1 has 24h, khoản 2 has 72h -> FAIL.
+    spliced_same_art = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Theo L91 Điều 23 khoản 1 là 24 giờ; theo L91 Điều 23 khoản 2 là 72 giờ.",
+                evidence_ids=["EV_RAG_l91_d23_k1"],
+            )
+        ],
+        trace_id="tr_same_art_bad",
+    )
+    assert (
+        _match_required_fact(
+            fact_72h_k1, spliced_same_art, {"EV_RAG_l91_d23_k1": ev_d23_k1}
+        ).matched
+        is False
+    )
+
+    # 2. Swapped values (72h on khoản 1, 24h on khoản 2) -> PASS.
+    swapped_same_art = spliced_same_art.model_copy(
+        update={
+            "claims": [
+                spliced_same_art.claims[0].model_copy(
+                    update={
+                        "text": (
+                            "Theo L91 Điều 23 khoản 1 là 72 giờ; "
+                            "theo L91 Điều 23 khoản 2 là 24 giờ."
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    assert (
+        _match_required_fact(
+            fact_72h_k1, swapped_same_art, {"EV_RAG_l91_d23_k1": ev_d23_k1}
+        ).matched
+        is True
+    )
+
+    # 3. Shorthand "; khoản 2 ..." inheriting Điều 23 -> FAIL for khoản 1, PASS for khoản 2.
+    shorthand_resp = spliced_same_art.model_copy(
+        update={
+            "claims": [
+                spliced_same_art.claims[0].model_copy(
+                    update={"text": "Theo L91 Điều 23 khoản 1 là 24 giờ; khoản 2 là 72 giờ."}
+                )
+            ]
+        }
+    )
+    assert (
+        _match_required_fact(fact_72h_k1, shorthand_resp, {"EV_RAG_l91_d23_k1": ev_d23_k1}).matched
+        is False
+    )
+    fact_72h_k2 = fact_72h_k1.model_copy(update={"article_ref": "L91 Điều 23 khoản 2"})
+    ev_d23_k2 = _ev(
+        "EV_RAG_l91_d23_k2",
+        "legal",
+        "legal_lookup",
+        "L91:Điều 23 khoản 2",
+        value=Decimal("72"),
+        unit="hours",
+        quote="72 giờ",
+    )
+    shorthand_k2_resp = shorthand_resp.model_copy(
+        update={
+            "claims": [
+                shorthand_resp.claims[0].model_copy(update={"evidence_ids": ["EV_RAG_l91_d23_k2"]})
+            ]
+        }
+    )
+    assert (
+        _match_required_fact(
+            fact_72h_k2, shorthand_k2_resp, {"EV_RAG_l91_d23_k2": ev_d23_k2}
+        ).matched
+        is True
+    )
+
+    # 4. Same-article same-clause multi-point (điểm a vs điểm đ, explicit and shorthand).
+    fact_diem_a = RequiredFact(
+        fact_id="ewallet_diem_a",
+        description="Hạn mức điểm a",
+        expected_value=100000000,
+        unit="VND",
+        source_agent="legal",
+        article_ref="V76:Điều 25 khoản 2 điểm a",
+    )
+    ev_diem_a = _ev(
+        "EV_RAG_v76_d25_k2_a",
+        "legal",
+        "legal_lookup",
+        "V76:Điều 25 khoản 2 điểm a",
+        value=Decimal("100000000"),
+        unit="VND",
+        quote="100 triệu đồng",
+    )
+    spliced_points_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text="Theo V76 Điều 25 khoản 2 điểm a là 50 triệu đồng; điểm đ là 100 triệu đồng.",
+                evidence_ids=["EV_RAG_v76_d25_k2_a"],
+            )
+        ],
+        trace_id="tr_pts_bad",
+    )
+    assert (
+        _match_required_fact(
+            fact_diem_a, spliced_points_resp, {"EV_RAG_v76_d25_k2_a": ev_diem_a}
+        ).matched
+        is False
+    )
+
+    # 5. Single-clause cross-ref quote mentioning "khoản 2 Điều 24 Nghị định này" still PASSES.
+    xref_quote_resp = FinalResponse(
+        status="answered",
+        reason_code="ok",
+        claims=[
+            Claim(
+                claim_id="c1",
+                kind="fact",
+                text=(
+                    "Theo L91 Điều 23 khoản 1 quy định trách nhiệm thông báo; "
+                    "thời hạn chậm nhất 72 giờ trừ trường hợp khoản 2 Điều 24 Nghị định này."
+                ),
+                evidence_ids=["EV_RAG_l91_d23_k1"],
+            )
+        ],
+        trace_id="tr_xref_ok",
+    )
+    assert (
+        _match_required_fact(fact_72h_k1, xref_quote_resp, {"EV_RAG_l91_d23_k1": ev_d23_k1}).matched
+        is True
+    )
+
+
+def test_grade_case_runner_error_or_timeout_never_passes_abstain() -> None:
+    oos_case = EvalCase(
+        case_id="dev_tune_901",
+        split="dev_tune",
+        scenario_id="scen_oos_err",
+        scenario_family="out_of_scope",
+        query="Lãi suất tiền gửi tiết kiệm kỳ hạn 12 tháng hiện nay là bao nhiêu?",
+        attached_receipt_ids=[],
+        required_agents=[],
+        expected_behavior="abstain",
+        required_facts=[],
+        clarification_rubric=[],
+    )
+
+    # 1. Runner execution error (timeout) produces status="abstained" but MUST fail grading.
+    timeout_resp = FinalResponse(
+        status="abstained",
+        reason_code="runner_execution_error",
+        claims=[],
+        clarification_question=None,
+        trace_id="tr_timeout",
+    )
+    timeout_trace = [
+        _step(1, trace_id="tr_timeout", agent=None, tool=None, status="timeout:worker")
+    ]
+    g_timeout = grade_case(oos_case, timeout_resp, timeout_trace, [])
+    assert g_timeout.behavior_match is False
+    assert g_timeout.task_success is False
+
+    # 2. Trace-only runner_execution_error marker even if reason_code were generic -> MUST fail.
+    err_resp = FinalResponse(
+        status="abstained",
+        reason_code="abstained_after_error",
+        claims=[],
+        clarification_question=None,
+        trace_id="tr_err",
+    )
+    err_trace = [
+        _step(1, trace_id="tr_err", agent=None, tool=None, status="error:runner_execution_error")
+    ]
+    g_err = grade_case(oos_case, err_resp, err_trace, [])
+    assert g_err.behavior_match is False
+    assert g_err.task_success is False
+
+    # 3. Positive control: legitimate abstention on out-of-scope case still PASSES.
+    good_abstain = FinalResponse(
+        status="abstained",
+        reason_code="out_of_scope",
+        claims=[],
+        clarification_question=None,
+        trace_id="tr_good_oos",
+    )
+    good_trace = [_step(1, trace_id="tr_good_oos", agent=None, tool=None, status="abstained")]
+    g_ok = grade_case(oos_case, good_abstain, good_trace, [])
+    assert g_ok.behavior_match is True
+    assert g_ok.task_success is True

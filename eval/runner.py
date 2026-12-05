@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import hmac
 import json
@@ -195,6 +196,50 @@ def is_locked_test_path(dataset_path: Path) -> bool:
     return False
 
 
+def _validate_runner_paths(
+    *,
+    dataset_path: Path,
+    manifest_path: Path | None,
+    output_json: Path | None,
+    output_md: Path | None,
+    adjudication_out: Path | None,
+    adjudication_key_out: Path | None,
+) -> None:
+    if (adjudication_out is None) != (adjudication_key_out is None):
+        raise ValueError("--adjudication-out and --adjudication-key-out must be provided together.")
+
+    named_outputs: list[tuple[str, Path]] = []
+    for flag, path in (
+        ("--output-json", output_json),
+        ("--output-md", output_md),
+        ("--adjudication-out", adjudication_out),
+        ("--adjudication-key-out", adjudication_key_out),
+    ):
+        if path is not None:
+            named_outputs.append((flag, path))
+
+    seen_outputs: dict[Path, str] = {}
+    for flag, path in named_outputs:
+        resolved = path.resolve()
+        if resolved in seen_outputs:
+            raise ValueError(
+                f"{seen_outputs[resolved]} and {flag} must be distinct paths "
+                f"(both resolve to {resolved})."
+            )
+        seen_outputs[resolved] = flag
+
+    named_inputs: list[tuple[str, Path]] = [("--dataset", dataset_path)]
+    if manifest_path is not None:
+        named_inputs.append(("--manifest", manifest_path))
+    for out_flag, out_path in named_outputs:
+        resolved_out = out_path.resolve()
+        for in_flag, in_path in named_inputs:
+            if resolved_out == in_path.resolve():
+                raise ValueError(
+                    f"{out_flag} must not resolve to input path {in_flag} ({resolved_out})."
+                )
+
+
 class EvalRunnerConfig(BaseModel):
     """Validated configuration for an EvidenceRoute evaluation benchmark run."""
 
@@ -234,18 +279,14 @@ class EvalRunnerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_adjudication_paths(self) -> EvalRunnerConfig:
-        if (self.adjudication_out is None) != (self.adjudication_key_out is None):
-            raise ValueError(
-                "--adjudication-out and --adjudication-key-out must be provided together."
-            )
-        if (
-            self.adjudication_out is not None
-            and self.adjudication_key_out is not None
-            and self.adjudication_out.resolve() == self.adjudication_key_out.resolve()
-        ):
-            raise ValueError(
-                "--adjudication-out and --adjudication-key-out must be distinct paths."
-            )
+        _validate_runner_paths(
+            dataset_path=self.dataset_path,
+            manifest_path=self.manifest_path,
+            output_json=self.output_json,
+            output_md=self.output_md,
+            adjudication_out=self.adjudication_out,
+            adjudication_key_out=self.adjudication_key_out,
+        )
         return self
 
 
@@ -311,10 +352,6 @@ def _resolve_sibling_manifest_target(
         (resolved_manifest_parent, resolved_manifest_parent / Path(*rel.parts)),
         (resolved_repo_root, resolved_repo_root / Path(*rel.parts)),
     ]
-    basename = rel.name
-    if basename and basename not in {".", ".."}:
-        candidate_pairs.append((resolved_dataset_dir, resolved_dataset_dir / basename))
-        candidate_pairs.append((resolved_manifest_dir, resolved_manifest_dir / basename))
 
     seen: set[Path] = set()
     for base_dir, candidate in candidate_pairs:
@@ -748,18 +785,17 @@ def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
             "Locked live test runs need --replay-dir pointing at a new, empty directory."
         )
     base = Path(replay_dir)
-    llm_dir = base / "llm"
-    if llm_dir.is_dir() and any(llm_dir.glob("*.json")):
+    if base.exists() and not base.is_dir():
         raise ValueError(
-            f"Locked live test runs need an empty replay dir; {llm_dir} already has replies."
+            f"Locked live test runs need --replay-dir to be a directory, got file {base}."
         )
     if base.is_dir():
-        for nested_llm in sorted(base.glob("rep_*/**/llm")):
-            if nested_llm.is_dir() and any(nested_llm.glob("*.json")):
-                raise ValueError(
-                    f"Locked live test runs need an empty replay dir; "
-                    f"{nested_llm} already has replies."
-                )
+        existing_file = next((p for p in base.rglob("*") if p.is_file()), None)
+        if existing_file is not None:
+            raise ValueError(
+                f"Locked live test runs need an empty replay dir; "
+                f"{existing_file} already exists under {base}."
+            )
 
 
 def _require_locked_live_replay_policy(*, record_replay: bool, replay_dir: Path | None) -> None:
@@ -856,6 +892,100 @@ def _merge_secrets(existing: tuple[str, ...], extra: Sequence[str]) -> tuple[str
     return tuple(merged)
 
 
+async def _clone_isolated_injected_client(
+    llm_client: LLMClient,
+    *,
+    variant_store: _CaseIsolatedReplayStore,
+    mode: str,
+    record_replay: bool,
+    shared_pacer: TokenBucketPacer,
+    rep_stack: AsyncExitStack,
+) -> tuple[LLMClient, bool]:
+    """Clone an injected LLM client onto a per-(rep, variant, case) isolated replay store."""
+    from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
+
+    if isinstance(llm_client, _CountingLLMClient):
+        cloned_inner, uses_store = await _clone_isolated_injected_client(
+            llm_client.inner,
+            variant_store=variant_store,
+            mode=mode,
+            record_replay=record_replay,
+            shared_pacer=shared_pacer,
+            rep_stack=rep_stack,
+        )
+        if uses_store:
+            return _CountingLLMClient(cloned_inner), True
+        return llm_client, False
+
+    if isinstance(llm_client, ReplayLLMClient):
+        cloned_replay = ReplayLLMClient(
+            replay_store=variant_store,
+            model=llm_client.model,
+            cache_params=dict(llm_client.params),
+            prompt_version=llm_client.prompt_version,
+            data_version=llm_client.data_version,
+            replay_only=llm_client.replay_only,
+            record_replay=bool(llm_client.record_replay or record_replay),
+            fallback_fn=llm_client.fallback_fn,
+            clock=llm_client._clock,
+        )
+        return cloned_replay, True
+
+    if isinstance(llm_client, OpenAICompatLLMClient):
+        cloned_openai = OpenAICompatLLMClient(
+            api_key=llm_client._api_key,
+            model=llm_client.model,
+            base_url=llm_client.base_url,
+            params=dict(llm_client.params),
+            prompt_version=llm_client.prompt_version,
+            data_version=llm_client.data_version,
+            replay_store=variant_store,
+            read_replay=(mode != "live") and bool(llm_client.read_replay),
+            record_replay=bool(llm_client.record_replay or record_replay),
+            pacer=llm_client.pacer if llm_client.pacer is not None else shared_pacer,
+            max_retries=llm_client.max_retries,
+            retry_backoff_base_seconds=llm_client.retry_backoff_base_seconds,
+            max_retry_delay_seconds=llm_client.max_retry_delay_seconds,
+            timeout_seconds=llm_client.timeout_seconds,
+            transport=llm_client._transport,
+            http_client=llm_client._external_http_client,
+            clock=llm_client._clock,
+            sleep=llm_client._sleep,
+        )
+        await rep_stack.enter_async_context(cloned_openai)
+        return cloned_openai, True
+
+    if isinstance(llm_client, AnthropicLLMClient):
+        cloned_anthropic = AnthropicLLMClient(
+            api_key=llm_client._api_key,
+            model=llm_client.model,
+            effort=llm_client.effort,
+            max_tokens=llm_client.max_tokens,
+            prompt_version=llm_client.prompt_version,
+            data_version=llm_client.data_version,
+            replay_store=variant_store,
+            read_replay=(mode != "live") and bool(llm_client.read_replay),
+            record_replay=bool(llm_client.record_replay or record_replay),
+            pacer=llm_client.pacer if llm_client.pacer is not None else shared_pacer,
+            max_retries=llm_client.max_retries,
+            timeout_seconds=llm_client.timeout_seconds,
+            client=llm_client._client,
+            clock=llm_client._clock,
+        )
+        return cloned_anthropic, True
+
+    if hasattr(llm_client, "replay_store"):
+        cloned_custom: Any = copy.copy(llm_client)
+        cloned_custom.replay_store = variant_store
+        if hasattr(cloned_custom, "read_replay") and mode == "live":
+            cloned_custom.read_replay = False
+        if hasattr(cloned_custom, "record_replay") and record_replay:
+            cloned_custom.record_replay = True
+        return cast(LLMClient, cloned_custom), True
+
+    return llm_client, False
+
+
 async def run_evaluation(
     config: EvalRunnerConfig | None = None,
     *,
@@ -929,6 +1059,13 @@ async def run_evaluation(
                 f"Sealed test_v2 evaluation requires n_runs=3, got {effective_config.n_runs}."
             )
         if effective_config.mode == "live":
+            configured_root_check = (
+                replay_store.base_dir if replay_store is not None else effective_config.replay_dir
+            )
+            _require_locked_live_replay_policy(
+                record_replay=effective_config.record_replay,
+                replay_dir=configured_root_check,
+            )
             if llm_client is not None:
                 _validate_injected_llm_client_for_locked_test(
                     llm_client, mode=effective_config.mode
@@ -941,15 +1078,6 @@ async def run_evaluation(
                     )
                 effective_model = REGISTERED_TEST_V2_MODEL
             else:
-                configured_root_check = (
-                    replay_store.base_dir
-                    if replay_store is not None
-                    else effective_config.replay_dir
-                )
-                _require_locked_live_replay_policy(
-                    record_replay=effective_config.record_replay,
-                    replay_dir=configured_root_check,
-                )
                 env_map = environ if environ is not None else os.environ
                 candidate_model = (
                     effective_config.model or env_map.get("LLM_MODEL") or REGISTERED_TEST_V2_MODEL
@@ -978,6 +1106,15 @@ async def run_evaluation(
 
     if not use_isolated_per_variant_replay:
         # Preserve exact v1 single-replicate shared-client behavior.
+        if is_locked_test_run and effective_config.mode == "live":
+            _require_locked_live_replay_policy(
+                record_replay=effective_config.record_replay,
+                replay_dir=(
+                    replay_store.base_dir
+                    if replay_store is not None
+                    else effective_config.replay_dir
+                ),
+            )
         owns_llm_client = llm_client is None
         if llm_client is not None:
             if is_locked_test_run:
@@ -986,15 +1123,6 @@ async def run_evaluation(
                 )
             base_llm_client = llm_client
         else:
-            if is_locked_test_run and effective_config.mode == "live":
-                _require_locked_live_replay_policy(
-                    record_replay=effective_config.record_replay,
-                    replay_dir=(
-                        replay_store.base_dir
-                        if replay_store is not None
-                        else effective_config.replay_dir
-                    ),
-                )
             effective_replay_store = (
                 replay_store
                 if replay_store is not None
@@ -1083,8 +1211,11 @@ async def run_evaluation(
         configured_replay_root = (
             replay_store.base_dir if replay_store is not None else effective_config.replay_dir
         )
-        if llm_client is None and is_locked_test_run and effective_config.mode == "live":
-            _require_isolated_replay_dir(configured_replay_root)
+        if is_locked_test_run and effective_config.mode == "live":
+            _require_locked_live_replay_policy(
+                record_replay=effective_config.record_replay,
+                replay_dir=configured_replay_root,
+            )
 
         shared_pacer = pacer if pacer is not None else TokenBucketPacer()
 
@@ -1133,7 +1264,18 @@ async def run_evaluation(
                             )
                             rep_v1_bridge = await rep_stack.enter_async_context(bridge)
                         elif llm_client is not None:
-                            rep_clients[variant] = _CountingLLMClient(llm_client)
+                            variant_store = _CaseIsolatedReplayStore(base_dir=variant_replay_dir)
+                            variant_base, uses_store = await _clone_isolated_injected_client(
+                                llm_client,
+                                variant_store=variant_store,
+                                mode=effective_config.mode,
+                                record_replay=effective_config.record_replay,
+                                shared_pacer=shared_pacer,
+                                rep_stack=rep_stack,
+                            )
+                            if uses_store:
+                                rep_stores[variant] = variant_store
+                            rep_clients[variant] = _CountingLLMClient(variant_base)
                         else:
                             variant_store = _CaseIsolatedReplayStore(base_dir=variant_replay_dir)
                             variant_base = build_locked_llm_client(
@@ -1512,14 +1654,17 @@ def parse_args(
         parser.error(
             f"Unsupported EVIDENCE_ROUTE_MODE={default_mode!r}; pass --mode offline or --mode live."
         )
-    if (ns.adjudication_out is None) != (ns.adjudication_key_out is None):
-        parser.error("--adjudication-out and --adjudication-key-out must be provided together.")
-    if (
-        ns.adjudication_out is not None
-        and ns.adjudication_key_out is not None
-        and ns.adjudication_out.resolve() == ns.adjudication_key_out.resolve()
-    ):
-        parser.error("--adjudication-out and --adjudication-key-out must be distinct paths.")
+    try:
+        _validate_runner_paths(
+            dataset_path=ns.dataset,
+            manifest_path=ns.manifest,
+            output_json=ns.output_json,
+            output_md=ns.output_md,
+            adjudication_out=ns.adjudication_out,
+            adjudication_key_out=ns.adjudication_key_out,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     return EvalRunnerConfig(
         dataset_path=ns.dataset,

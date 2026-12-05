@@ -2185,3 +2185,92 @@ def test_legal_polarity_rendering_context_faithful_across_question_types() -> No
         )
         assert len(claims) == 1
         assert expected_phrase in claims[0].text, f"{query!r} -> {claims[0].text!r}"
+
+
+def test_legal_polarity_rendering_mixed_language_english_cues() -> None:
+    import evidence_route.orchestrator.legal_extract as legal_extract_mod
+
+    assert "normalize_polarity_query" in getattr(legal_extract_mod, "__all__", ())
+    normalize_fn = legal_extract_mod.normalize_polarity_query
+    assert "co bi nghiem cam khong" in normalize_fn(
+        "Theo Luật Bảo vệ dữ liệu cá nhân, mua bán dữ liệu cá nhân — is it prohibited?"
+    )
+
+    # Prohibition-positive mixed-language queries must render prohibition (true), NEVER được phép.
+    prohib_true_cases = [
+        (
+            ["L91:Điều 7 khoản 6"],
+            "Theo Luật Bảo vệ dữ liệu cá nhân, hành vi mua bán dữ liệu cá nhân — is it prohibited?",
+        ),
+        (
+            ["L91:Điều 7 khoản 6"],
+            "Theo Luật Bảo vệ dữ liệu cá nhân, mua bán dữ liệu cá nhân — is it prohibited?",
+        ),
+        (
+            ["L91:Điều 7 khoản 6"],
+            "Is mua bán dữ liệu cá nhân prohibited under L91?",
+        ),
+        (
+            ["L91:Điều 7 khoản 2"],
+            "Theo L91, hành vi cản trở hoạt động bảo vệ dữ liệu cá nhân — is it banned?",
+        ),
+        (
+            ["L91:Điều 7 khoản 2"],
+            "Theo L91, hành vi cản trở hoạt động bảo vệ dữ liệu cá nhân — is it forbidden?",
+        ),
+    ]
+    for refs, query in prohib_true_cases:
+        legal_res = _load_legal_result(refs)
+        claims = build_grounded_response_claims(
+            run_id=RUN_ID,
+            tool_results=[legal_res],
+            query=query,
+        )
+        assert len(claims) == 1
+        assert "bị nghiêm cấm (true)" in claims[0].text, f"{query!r} -> {claims[0].text!r}"
+        assert "được phép" not in claims[0].text, f"{query!r} -> {claims[0].text!r}"
+
+    # Prohibition false, exemption, obligation, and permission English cues.
+    other_cases = [
+        (
+            ["V76:Điều 25 khoản 2"],
+            "Chủ ví điện tử chuyển tiền đến ví điện tử khác ngoài hệ thống — is it prohibited?",
+            "không thuộc hành vi bị nghiêm cấm (false)",
+        ),
+        (
+            ["L91:Điều 21 khoản 6"],
+            "Cơ quan nhà nước có thẩm quyền thực hiện đánh giá tác động xử lý dữ liệu cá nhân "
+            "— is it exempt?",
+            "được miễn theo quy định (true)",
+        ),
+        (
+            ["L91:Điều 29 khoản 3"],
+            "Mạng xã hội cung cấp lựa chọn từ chối cookies — is it mandatory?",
+            "bắt buộc theo quy định (true)",
+        ),
+        (
+            ["L91:Điều 21 khoản 6"],
+            "Cơ quan nhà nước có thẩm quyền lập hồ sơ đánh giá tác động xử lý dữ liệu cá nhân "
+            "— is it required?",
+            "không bắt buộc thực hiện (false)",
+        ),
+        (
+            ["V76:Điều 25 khoản 2"],
+            "Chủ ví điện tử chuyển tiền đến ví điện tử khác ngoài hệ thống — is it allowed?",
+            "được phép (true)",
+        ),
+        (
+            ["L91:Điều 7 khoản 6"],
+            "Theo Luật Bảo vệ dữ liệu cá nhân, mua bán dữ liệu cá nhân — is it allowed?",
+            "không cho phép (false)",
+        ),
+    ]
+    for refs, query, expected_phrase in other_cases:
+        legal_res = _load_legal_result(refs)
+        claims = build_grounded_response_claims(
+            run_id=RUN_ID,
+            tool_results=[legal_res],
+            query=query,
+        )
+        assert len(claims) == 1
+        assert expected_phrase in claims[0].text, f"{query!r} -> {claims[0].text!r}"

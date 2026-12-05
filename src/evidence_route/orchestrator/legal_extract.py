@@ -189,13 +189,14 @@ _BOOLEAN_QUERY_CUE_RE = re.compile(
     r"cung\s+cap|co|thoa\s+thuan|chi\s+dinh|gui|cap\s+nhat|nop)\b"
     r"|co\s+phai\b[^?]{0,80}?\bkhong\b"
     r"|co\s+bat\s+buoc\b"
-    r"|co\s+bi\s+(?:nghiem\s+)?cam\b|bi\s+(?:nghiem\s+)?cam\s+khong\b"
+    r"|co\s+bi\s+(?:nghiem\s+)?cam\b|bi\s+(?:nghiem\s+)?cam\s*(?:khong\b|\?)"
     r"|co\s+con\s+la\b"
     r"|co\s+hop\s+phap\b"
     r"|co\s+vi\s+pham\b"
     r"|(?:phai|duoc)\b[^?]{0,80}?\bkhong\s*\??$"
     r"|hay\s+khong\b"
     r"|(?<!tai sao )(?<!vi sao )\bkhong\s*\?"
+    r"|(?:^|[,.;:!?—–-]\s*)(?:is|are)\b[^?]{0,80}\b(?:bi\s+(?:nghiem\s+)?cam|duoc\s+mien|bat\s+buoc\s+phai)\b"
     r"|\b(?:is|are|can|may|must|does|do)\s+(?:a|an|the|it|they|this|that|"
     r"users?|organizations?|enterprises?|companies?|providers?|banks?|individuals?|"
     r"platforms?|social|mang|vi|to\s+chuc|ca\s+nhan|doanh\s+nghiep|co\s+quan|khach\s+hang|"
@@ -203,9 +204,9 @@ _BOOLEAN_QUERY_CUE_RE = re.compile(
     r")"
 )
 _PROHIBITION_ASK_POSITIVE_RE = re.compile(
-    r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s+khong|"
-    r"thuoc\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|la\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|"
-    r"co\s+vi\s+pham|\b(?:is|are)\b[^?]{0,60}\bbi\s+nghiem\s+cam\b)"
+    r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s*(?:khong\b|\?)|"
+    r"(?:thuoc|la|co\s+phai(?:\s+la)?)\s+hanh\s+vi\s+bi\s+(?:nghiem\s+)?cam|"
+    r"co\s+vi\s+pham|\b(?:is|are)\b[^?]{0,80}\bbi\s+(?:nghiem\s+)?cam\b)"
 )
 _EXEMPT_QUERY_POLARITY_RE = re.compile(
     r"(?:duoc\s+mien|co\s+mien|khong\s+phai\s+(?:thuc\s+hien|danh\s+gia|lap|chi\s+dinh|xin)|"
@@ -216,12 +217,17 @@ _OBLIGATION_QUERY_POLARITY_RE = re.compile(
     r"co\s+bat\s+buoc\b|bat\s+buoc\s+phai\b)"
 )
 _NEGATED_COMPETENCE_RE = re.compile(
-    r"(?:khong|chua)\s+co\s+tham\s+quyen|(?:vuot\s+qua|ngoai|trai)\s+tham\s+quyen"
+    r"(?:khong|chua)(?:\s+(?:tung|he|bao\s+gio))?\s+co\s+tham\s+quyen|"
+    r"(?:vuot\s+qua|ngoai|trai)\s+tham\s+quyen"
 )
 _NEGATED_PRIOR_CONSENT_RE = re.compile(
-    r"(?:chua|khong)\s+(?:duoc\s+|co\s+)?(?:su\s+)?dong\s+y(?!\s+lai)"
+    r"(?:chua|khong)(?:\s+(?:tung|he|bao\s+gio))?\s+"
+    r"(?:duoc\s+|co\s+|xin\s+|lay\s+)?(?:su\s+)?dong\s+y(?!\s+lai)"
 )
-_NEGATED_PRIOR_DPIA_RE = re.compile(r"(?:chua|khong)\s+(?:lap|gui|nop|co)\s+ho\s+so")
+_NEGATED_PRIOR_DPIA_RE = re.compile(
+    r"(?:chua|khong)(?:\s+(?:tung|he|bao\s+gio))?\s+"
+    r"(?:lap|gui|nop|co|thuc\s+hien)\s+(?:ho\s+so|danh\s+gia\s+tac\s+dong)"
+)
 
 _PROHIBITION_BOILERPLATE_PHRASES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bdu\s+lieu\s+ca\s+nhan\b"),
@@ -1256,6 +1262,21 @@ def _evaluate_exemption_with_carveout(q_folded: str, quote_folded: str) -> bool 
     return None
 
 
+def normalize_polarity_query(query: str) -> str:
+    """Normalize Vietnamese and mixed-language polarity queries onto ASCII-folded text."""
+    expanded_q = unicodedata.normalize("NFC", query)
+    for pattern, repl in _POLARITY_EN_EXPANSIONS:
+        expanded_q = pattern.sub(repl, expanded_q)
+    q_folded = _normalize_whitespace(_strip_diacritics(expanded_q))
+    syn_additions: list[str] = []
+    for trig_re, guard, extra in _POLARITY_VN_SYNONYMS:
+        if trig_re.search(q_folded) and guard not in q_folded:
+            syn_additions.append(extra)
+    if syn_additions:
+        q_folded = f"{q_folded} {' '.join(syn_additions)}"
+    return q_folded
+
+
 def evaluate_legal_condition_polarity(
     query: str,
     passage_ref: str,
@@ -1269,17 +1290,7 @@ def evaluate_legal_condition_polarity(
     if not query.strip() or not quote.strip():
         return None
 
-    expanded_q = unicodedata.normalize("NFC", query)
-    for pattern, repl in _POLARITY_EN_EXPANSIONS:
-        expanded_q = pattern.sub(repl, expanded_q)
-    q_folded = _normalize_whitespace(_strip_diacritics(expanded_q))
-    syn_additions: list[str] = []
-    for trig_re, guard, extra in _POLARITY_VN_SYNONYMS:
-        if trig_re.search(q_folded) and guard not in q_folded:
-            syn_additions.append(extra)
-    if syn_additions:
-        q_folded = f"{q_folded} {' '.join(syn_additions)}"
-
+    q_folded = normalize_polarity_query(query)
     ref_folded = _normalize_whitespace(_strip_diacritics(passage_ref))
     quote_folded = _normalize_whitespace(_strip_diacritics(quote))
 
@@ -1327,3 +1338,10 @@ def evaluate_legal_condition_polarity(
         return permitted
 
     return None
+
+
+__all__ = [
+    "evaluate_legal_condition_polarity",
+    "extract_legal_spans",
+    "normalize_polarity_query",
+]

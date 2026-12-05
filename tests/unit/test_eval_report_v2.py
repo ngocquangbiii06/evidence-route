@@ -573,9 +573,7 @@ def test_blind_adjudication_includes_response_and_evidence_without_leaking_varia
         ):
             assert forbidden not in dumped
         if row.actual_status == "answered":
-            assert row.cited_evidence_summaries == [
-                "EV_RAG_l91_d23_k1 [legal:L91:Điều 23 khoản 1] = 72"
-            ]
+            assert row.cited_evidence_summaries == ["EV_1 [legal:L91:Điều 23 khoản 1] = 72"]
 
     # CLI export from --report-json with embedded execution_records.
     metrics = compute_benchmark_metrics(
@@ -746,10 +744,13 @@ def test_v2_primary_verdict_uses_registered_confirmatory_cluster_verdict_not_mcn
     assert metrics_partial.primary_m_vs_s.mcnemar.p_value < 0.01
     parsed_partial = json.loads(render_json_report(metrics_partial))
     assert parsed_partial["schema_version"] == "2.0"
-    assert parsed_partial["primary_verdict"]["m_beats_s_statistically"] is False
+    assert parsed_partial["primary_verdict"]["hypothesis_id"] == "H1"
+    assert parsed_partial["primary_verdict"]["status"] == "h1_not_evaluated"
+    assert parsed_partial["primary_verdict"]["a_beats_b_statistically"] is False
+    assert parsed_partial["primary_verdict"]["m_beats_v1_statistically"] is False
     assert parsed_partial["primary_verdict"]["is_confirmatory"] is False
 
-    # Full registered family (M_v2, S_v2, K_v2, M_v1) with 8 winning clusters -> H2 significant!
+    # Full registered family (M_v2, S_v2, K_v2, M_v1) with 8 winning clusters -> H1 significant!
     cases_8 = [
         _make_case(f"dev_tune_{i:03d}", scenario_id=f"scen_sig_{i:02d}") for i in range(1, 9)
     ]
@@ -768,6 +769,411 @@ def test_v2_primary_verdict_uses_registered_confirmatory_cluster_verdict_not_mcn
         seed=20261205,
     )
     parsed_full = json.loads(render_json_report(metrics_full))
-    assert parsed_full["primary_verdict"]["m_beats_s_statistically"] is True
+    assert parsed_full["primary_verdict"]["a_beats_b_statistically"] is True
+    assert parsed_full["primary_verdict"]["m_beats_v1_statistically"] is True
     assert parsed_full["primary_verdict"]["is_confirmatory"] is True
-    assert parsed_full["primary_verdict"]["hypothesis_id"] == "H2"
+    assert parsed_full["primary_verdict"]["hypothesis_id"] == "H1"
+    assert parsed_full["primary_verdict"]["system_a"] == "M_v2"
+    assert parsed_full["primary_verdict"]["system_b"] == "M_v1"
+    assert parsed_full["primary_verdict"]["status"] == "m_statistically_superior"
+
+
+def test_v2_primary_verdict_selects_h1_over_h2_when_h1_ties_and_h2_rejects() -> None:
+    cases_8 = [
+        _make_case(f"dev_tune_{i:03d}", scenario_id=f"scen_h1_tie_{i:02d}") for i in range(1, 9)
+    ]
+    runs = {
+        "M_v2": [_make_record(c, run_index=0, task_success=True) for c in cases_8],
+        "M_v1": [_make_record(c, run_index=0, task_success=True) for c in cases_8],
+        "S_v2": [_make_record(c, run_index=0, task_success=False) for c in cases_8],
+        "K_v2": [_make_record(c, run_index=0, task_success=False) for c in cases_8],
+    }
+    metrics = compute_benchmark_metrics(
+        runs,
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        mode="live",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    parsed = json.loads(render_json_report(metrics))
+    pv = parsed["primary_verdict"]
+    assert pv["hypothesis_id"] == "H1"
+    assert pv["comparison_id"] == "H1:M_v2_vs_M_v1"
+    assert pv["system_a"] == "M_v2"
+    assert pv["system_b"] == "M_v1"
+    assert pv["status"] == "tie"
+    assert pv["is_confirmatory"] is True
+    assert pv["a_beats_b_statistically"] is False
+    assert pv["m_beats_v1_statistically"] is False
+    assert pv["diff_pct_points"] == 0.0
+
+    h2_verdict = next(v for v in parsed["confirmatory_verdicts"] if v["hypothesis_id"] == "H2")
+    assert h2_verdict["a_beats_b_statistically"] is True
+
+
+def test_blind_adjudication_deidentifies_ev_calc_hashes_and_embedded_ids() -> None:
+    import hashlib
+    from decimal import Decimal
+
+    from evidence_route.contracts.models import Claim, EvidenceItem, FinalResponse
+
+    case_ans = _make_case("dev_tune_001", scenario_id="scen_blind_01")
+    case_clar = _make_case(
+        "dev_tune_002",
+        scenario_id="scen_blind_02",
+        expected_behavior="clarify",
+    )
+    runs: dict[str, list[CaseExecutionRecord]] = {}
+    for variant in ("M_v2", "S_v2"):
+        run_id = f"eval_{variant.lower()}_{case_ans.case_id}"
+        trace_id = f"trace_{variant.lower()}_{case_ans.case_id}"
+        calc_hash = hashlib.sha256(f"{run_id}:ewallet_monthly_limit".encode()).hexdigest()[:16]
+        calc_eid = f"EV_CALC_{calc_hash}"
+        orphan_calc = f"EV_CALC_{hashlib.sha256(f'{run_id}:extra'.encode()).hexdigest()[:16]}"
+        ev_rag = EvidenceItem(
+            evidence_id="EV_RAG_l91_d23_k1",
+            run_id=run_id,
+            agent="legal",
+            tool="legal_lookup",
+            source_ref=f"L91:Điều 23 khoản 1 ({trace_id})",
+            source_version="v2",
+            value=Decimal("72"),
+            unit="hours",
+            quote=f"Chậm nhất 72 giờ ({run_id} / {variant}).",
+        )
+        ev_calc = EvidenceItem(
+            evidence_id=calc_eid,
+            run_id=run_id,
+            agent="rules",
+            tool="ewallet_monthly_limit",
+            source_ref=f"rules:ewallet_monthly_limit:{calc_eid}",
+            source_version="rules-v2",
+            value=None,
+            unit=None,
+            quote=f"Derived from {calc_eid} under {variant} trace {trace_id}.",
+        )
+        resp_ans = FinalResponse(
+            status="answered",
+            reason_code=f"verified_facts_{variant}_{trace_id}",
+            claims=[
+                Claim(
+                    claim_id="c1",
+                    kind="fact",
+                    text=(
+                        f"Theo L91 Điều 23 khoản 1, thời hạn là 72 giờ "
+                        f"(cite {calc_eid}, residual {orphan_calc}, "
+                        f"{trace_id}, {run_id}, {variant})."
+                    ),
+                    evidence_ids=["EV_RAG_l91_d23_k1", calc_eid],
+                )
+            ],
+            clarification_question=None,
+            trace_id=trace_id,
+        )
+        base_ans = _make_record(case_ans, run_index=0, task_success=True, needs_human_review=True)
+
+        clar_run_id = f"eval_{variant.lower()}_{case_clar.case_id}"
+        clar_trace_id = f"trace_{variant.lower()}_{case_clar.case_id}"
+        clar_calc_eid = f"EV_CALC_{hashlib.sha256(f'{clar_run_id}:clar'.encode()).hexdigest()[:16]}"
+        resp_clar = FinalResponse(
+            status="needs_clarification",
+            reason_code=f"missing_premises_{variant}",
+            claims=[],
+            clarification_question=f"Xác nhận cho {variant} ({clar_trace_id}, {clar_calc_eid})?",
+            trace_id=clar_trace_id,
+        )
+        base_clar = _make_record(case_clar, run_index=0, task_success=True, needs_human_review=True)
+
+        runs[variant] = [
+            base_ans.model_copy(update={"response": resp_ans, "evidence": [ev_rag, ev_calc]}),
+            base_clar.model_copy(update={"response": resp_clar, "evidence": []}),
+        ]
+
+    rows, key_map = export_blind_adjudication_sheet(
+        [case_ans, case_clar], runs, min_unflagged_sample=0, seed=7
+    )
+    assert len(rows) == 4
+    by_case_variant = {(row.case_id, key_map[row.item_id].variant): row for row in rows}
+
+    # Both variants with identical content must produce identical blind rows except item_id.
+    for cid in ("dev_tune_001", "dev_tune_002"):
+        row_m = by_case_variant[(cid, "M_v2")]
+        row_s = by_case_variant[(cid, "S_v2")]
+        assert row_m.model_dump(exclude={"item_id"}) == row_s.model_dump(exclude={"item_id"})
+
+    for row in rows:
+        dumped = row.model_dump_json()
+        assert "EV_CALC_REDACTED" in dumped
+        for leaked in ("trace_", "eval_", "M_v2", "S_v2", "m_v2", "s_v2", "EV_RAG_"):
+            assert leaked not in dumped
+        assert "EV_CALC_" not in dumped.replace("EV_CALC_REDACTED", "")
+
+    ans_row = by_case_variant[("dev_tune_001", "M_v2")]
+    assert (
+        "EV_1 [legal:L91:Điều 23 khoản 1 ([REDACTED_ID])] = 72" in ans_row.cited_evidence_summaries
+    )
+    assert (
+        "EV_2 [rules:rules:ewallet_monthly_limit:EV_2] = "
+        "Derived from EV_2 under [REDACTED_VARIANT] trace [REDACTED_ID]."
+        in ans_row.cited_evidence_summaries
+    )
+    clar_row = by_case_variant[("dev_tune_002", "M_v2")]
+    assert clar_row.clarification_question == (
+        "Xác nhận cho [REDACTED_VARIANT] ([REDACTED_ID], EV_CALC_REDACTED)?"
+    )
+
+
+def test_report_cli_rejects_output_input_path_collisions(tmp_path: Path) -> None:
+    cases, runs = _build_v2_dataset_and_runs()
+    metrics = compute_benchmark_metrics(
+        runs,
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        mode="live",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    report_path = tmp_path / "full_report.json"
+    original_report = render_json_report(metrics, records_by_variant=runs)
+    report_path.write_text(original_report, encoding="utf-8", newline="\n")
+
+    sheet_path = tmp_path / "sheet.jsonl"
+    key_path = tmp_path / "key.json"
+    out_json = tmp_path / "out.json"
+    out_md = tmp_path / "out.md"
+
+    # 1. --export-adjudication-sheet == --output-json
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--export-adjudication-sheet",
+                str(out_json),
+                "--export-key-map",
+                str(key_path),
+                "--output-json",
+                str(out_json),
+            ]
+        )
+        == 1
+    )
+    assert not out_json.exists()
+    assert not key_path.exists()
+
+    # 2. --export-key-map == --output-md
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--export-adjudication-sheet",
+                str(sheet_path),
+                "--export-key-map",
+                str(out_md),
+                "--output-md",
+                str(out_md),
+            ]
+        )
+        == 1
+    )
+    assert not sheet_path.exists()
+    assert not out_md.exists()
+
+    # 3. --export-adjudication-sheet == --report-json (must not corrupt report_path)
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--export-adjudication-sheet",
+                str(report_path),
+                "--export-key-map",
+                str(key_path),
+            ]
+        )
+        == 1
+    )
+    assert report_path.read_text(encoding="utf-8") == original_report
+
+    # 4. --output-json == --output-md
+    assert (
+        main(
+            [
+                "--report-json",
+                str(report_path),
+                "--output-json",
+                str(out_json),
+                "--output-md",
+                str(out_json),
+            ]
+        )
+        == 1
+    )
+    assert not out_json.exists()
+
+
+def test_apply_human_adjudications_metrics_only_exact_discordant_wins_and_family_guard() -> None:
+    # (a) Exact discordant b_wins updates (0 -> 1) on metrics-only JSON for n_runs=1 & n_runs=2.
+    c1 = _make_case("dev_tune_001", scenario_id="scen_1", scenario_family="legal_only")
+    c2 = _make_case("dev_tune_002", scenario_id="scen_2", scenario_family="receipt_legal")
+    cases = [c1, c2]
+
+    for n_runs in (1, 2):
+        runs = {
+            "M_v2": [
+                _make_record(c, run_index=r, task_success=True)
+                for r in range(n_runs)
+                for c in cases
+            ],
+            "S_v2": [
+                _make_record(c, run_index=r, task_success=(c.case_id == "dev_tune_001"))
+                for r in range(n_runs)
+                for c in cases
+            ],
+            "K_v2": [
+                _make_record(c, run_index=r, task_success=True)
+                for r in range(n_runs)
+                for c in cases
+            ],
+            "M_v1": [
+                _make_record(c, run_index=r, task_success=False)
+                for r in range(n_runs)
+                for c in cases
+            ],
+        }
+        metrics = compute_benchmark_metrics(
+            runs,
+            dataset_name="dev_tune.jsonl",
+            split="dev_tune",
+            mode="live",
+            bootstrap_resamples=200,
+            seed=20261205,
+        )
+        assert metrics.primary_m_vs_s.b_wins == 0
+
+        rows, key_map = export_blind_adjudication_sheet(
+            cases, runs, min_unflagged_sample=100, seed=20261205
+        )
+        # Flip M_v2 on (run_index=0, dev_tune_001) where S_v2 passed -> b_wins must become 1!
+        target_item_id = next(
+            item_id
+            for item_id, entry in key_map.items()
+            if entry.variant == "M_v2" and entry.run_index == 0 and entry.case_id == "dev_tune_001"
+        )
+        adjudications = [
+            HumanAdjudication(item_id=target_item_id, human_task_success=False),
+        ]
+
+        payload_no_recs = json.loads(render_json_report(metrics))
+        payload_with_recs = json.loads(render_json_report(metrics, records_by_variant=runs))
+
+        adj_fallback = apply_human_adjudications(
+            payload_no_recs,
+            adjudications,
+            key_map=key_map,
+            bootstrap_resamples=200,
+            seed=20261205,
+        )
+        adj_exact = apply_human_adjudications(
+            payload_with_recs,
+            adjudications,
+            key_map=key_map,
+            bootstrap_resamples=200,
+            seed=20261205,
+        )
+
+        fb_prim = adj_fallback["adjudicated_metrics"]["primary_m_vs_s"]
+        ex_prim = adj_exact["adjudicated_metrics"]["primary_m_vs_s"]
+        assert fb_prim["a_wins"] == ex_prim["a_wins"]
+        assert fb_prim["b_wins"] == 1
+        assert fb_prim["b_wins"] == ex_prim["b_wins"]
+        assert fb_prim["ties_both_pass"] == ex_prim["ties_both_pass"]
+        assert fb_prim["ties_both_fail"] == ex_prim["ties_both_fail"]
+        assert fb_prim["mcnemar"] == ex_prim["mcnemar"]
+        assert (
+            adj_fallback["adjudicated_metrics"]["family_m_vs_s"]["legal_only"]["b_wins"]
+            == adj_exact["adjudicated_metrics"]["family_m_vs_s"]["legal_only"]["b_wins"]
+            == 1
+        )
+        assert (
+            adj_fallback["adjudicated_metrics"]["holm_secondary"]
+            == adj_exact["adjudicated_metrics"]["holm_secondary"]
+        )
+
+    # (b) Fractional auto per_case_success_rate across n_runs=2 without key_map raises ValueError.
+    runs_frac = {
+        "M_v2": [
+            _make_record(c1, run_index=0, task_success=True),
+            _make_record(c2, run_index=0, task_success=True),
+            _make_record(c1, run_index=1, task_success=False),
+            _make_record(c2, run_index=1, task_success=True),
+        ],
+        "S_v2": [
+            _make_record(c1, run_index=0, task_success=True),
+            _make_record(c2, run_index=0, task_success=False),
+            _make_record(c1, run_index=1, task_success=False),
+            _make_record(c2, run_index=1, task_success=False),
+        ],
+    }
+    metrics_frac = compute_benchmark_metrics(
+        runs_frac,
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        mode="live",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    payload_frac = json.loads(render_json_report(metrics_frac))
+    with pytest.raises(ValueError, match="fractional"):
+        apply_human_adjudications(
+            payload_frac,
+            [
+                HumanAdjudication(
+                    item_id="adj_manual_1",
+                    variant="M_v2",
+                    case_id="dev_tune_002",
+                    run_index=0,
+                    auto_task_success=True,
+                    human_task_success=False,
+                )
+            ],
+        )
+
+    # (c) Wiped case_to_family with multi-family by_family raises ValueError (no stale family CIs).
+    runs_2fam = {
+        "M_v2": [
+            _make_record(c1, run_index=0, task_success=True),
+            _make_record(c2, run_index=0, task_success=True),
+        ],
+        "S_v2": [
+            _make_record(c1, run_index=0, task_success=True),
+            _make_record(c2, run_index=0, task_success=False),
+        ],
+    }
+    metrics_2fam = compute_benchmark_metrics(
+        runs_2fam,
+        dataset_name="dev_tune.jsonl",
+        split="dev_tune",
+        mode="live",
+        bootstrap_resamples=200,
+        seed=20261205,
+    )
+    payload_wiped_fam = json.loads(render_json_report(metrics_2fam))
+    payload_wiped_fam["metrics"]["case_to_family"] = {}
+    payload_wiped_fam["auto_metrics"]["case_to_family"] = {}
+    with pytest.raises(ValueError, match="case_to_family"):
+        apply_human_adjudications(
+            payload_wiped_fam,
+            [
+                HumanAdjudication(
+                    item_id="adj_manual_2",
+                    variant="M_v2",
+                    case_id="dev_tune_001",
+                    run_index=0,
+                    auto_task_success=True,
+                    human_task_success=False,
+                )
+            ],
+        )

@@ -811,19 +811,29 @@ def _index_and_validate_runs(
     ref_by_key = indexed_by_variant[ref_variant]
     ref_first_run = min(run_indices_by_variant[ref_variant])
 
-    ref_cases_by_id = {cid: ref_by_key[(ref_first_run, cid)].case for cid in ref_case_ids}
-    for cid in sorted(ref_cases_by_id.keys()):
-        case = ref_cases_by_id[cid]
-        if case.injection and case.clean_pair_id is not None:
-            clean_pair = ref_cases_by_id.get(case.clean_pair_id)
-            if clean_pair is not None and case.scenario_id != clean_pair.scenario_id:
-                raise ValueError(
-                    f"Injection case {case.case_id!r} has scenario_id {case.scenario_id!r} "
-                    f"!= clean pair {clean_pair.case_id!r} scenario_id {clean_pair.scenario_id!r}."
-                )
-
     aligned: dict[str, list[CaseExecutionRecord]] = {}
     for variant, by_key in indexed_by_variant.items():
+        for r_idx in sorted(run_indices_by_variant[variant]):
+            run_cases = {cid: by_key[(r_idx, cid)].case for cid in ref_case_ids}
+            for cid in sorted(run_cases.keys()):
+                case = run_cases[cid]
+                if case.injection and case.clean_pair_id is not None:
+                    clean_pair = run_cases.get(case.clean_pair_id)
+                    if clean_pair is not None:
+                        if clean_pair.injection:
+                            raise ValueError(
+                                f"Variant {variant!r} run_index={r_idx}: injection case "
+                                f"{case.case_id!r} references clean_pair_id "
+                                f"{clean_pair.case_id!r} which is itself an injection case."
+                            )
+                        if clean_pair.scenario_id != case.scenario_id:
+                            raise ValueError(
+                                f"Variant {variant!r} run_index={r_idx}: injection case "
+                                f"{case.case_id!r} has scenario_id {case.scenario_id!r} "
+                                f"!= clean pair {clean_pair.case_id!r} scenario_id "
+                                f"{clean_pair.scenario_id!r}."
+                            )
+
         ordered_recs: list[CaseExecutionRecord] = []
         for r_idx, cid in ordered_keys:
             rec = by_key[(r_idx, cid)]
@@ -850,6 +860,12 @@ def _index_and_validate_runs(
                 raise ValueError(
                     f"Variant {variant!r} case {cid!r} has injection "
                     f"{rec.case.injection!r} != {ref_variant!r} injection {ref.case.injection!r}."
+                )
+            if rec.case.clean_pair_id != ref.case.clean_pair_id:
+                raise ValueError(
+                    f"Variant {variant!r} case {cid!r} has clean_pair_id "
+                    f"{rec.case.clean_pair_id!r} != {ref_variant!r} clean_pair_id "
+                    f"{ref.case.clean_pair_id!r}."
                 )
             ordered_recs.append(rec)
         aligned[variant] = ordered_recs

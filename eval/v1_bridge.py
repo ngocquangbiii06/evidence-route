@@ -489,17 +489,32 @@ class V1FreezeBridgeRunner:
         else:
             self.last_cost_usd = 0.0
 
+        from pydantic import ValidationError
+
+        raw_response = payload.get("response")
+        if not isinstance(raw_response, Mapping):
+            raise RuntimeError(
+                "v1-freeze worker returned malformed payload: missing or non-object 'response'."
+            )
+
         result_dict = {
             "run_id": payload.get("run_id") or effective_run_id,
             "trace_id": payload.get("trace_id") or effective_trace_id,
-            "response": payload["response"],
+            "response": raw_response,
             "trace": payload.get("trace", []),
             "evidence": payload.get("evidence", []),
             "plan": payload.get("plan"),
             "states_visited": payload.get("states_visited") or ["route", "verify", "respond"],
         }
         # Validate in JSON mode so canonical numeric EvidenceItem.value strings restore as Decimal.
-        return EngineRunResult.model_validate_json(json.dumps(result_dict, ensure_ascii=False))
+        try:
+            return EngineRunResult.model_validate_json(json.dumps(result_dict, ensure_ascii=False))
+        except (ValidationError, TypeError, ValueError) as exc:
+            secrets = _collect_env_secrets(self._environ)
+            safe_msg = _scrub_bridge_text(str(exc), secrets=secrets)
+            raise RuntimeError(
+                f"v1-freeze worker returned invalid EngineRunResult payload: {safe_msg}"
+            ) from None
 
 
 @dataclass

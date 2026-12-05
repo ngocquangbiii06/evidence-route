@@ -603,3 +603,57 @@ def test_clean_injection_scenario_id_coupling_enforced_in_schema_and_metrics(
     receipts_dir = Path(__file__).resolve().parents[2] / "data" / "receipts"
     with pytest.raises(ValueError, match="scenario_id"):
         validate_eval_dataset(bad_ds, receipts_dir)
+
+
+def test_metrics_validates_clean_pair_id_cluster_integrity_across_all_variants_and_runs() -> None:
+    clean_a = _make_case("dev_tune_001", scenario_id="scen_alpha")
+    clean_b = _make_case("dev_tune_002", scenario_id="scen_beta")
+    inj_valid = _make_case(
+        "dev_tune_003",
+        scenario_id="scen_alpha",
+        injection=True,
+        clean_pair_id="dev_tune_001",
+    )
+    # Mutate S_v2's injection clean_pair_id to point to clean_b in a different cluster!
+    inj_mutated_cluster = inj_valid.model_copy(update={"clean_pair_id": "dev_tune_002"})
+    with pytest.raises(ValueError, match="clean_pair_id|scenario_id"):
+        compute_benchmark_metrics(
+            {
+                "M_v2": [
+                    _make_record(clean_a),
+                    _make_record(clean_b),
+                    _make_record(inj_valid),
+                ],
+                "S_v2": [
+                    _make_record(clean_a),
+                    _make_record(clean_b),
+                    _make_record(inj_mutated_cluster),
+                ],
+            },
+            bootstrap_resamples=200,
+        )
+
+    # Also reject when clean_pair_id points to another injection case in the same cluster.
+    inj_other = _make_case(
+        "dev_tune_004",
+        scenario_id="scen_alpha",
+        injection=True,
+        clean_pair_id="dev_tune_001",
+    )
+    inj_points_to_inj = inj_valid.model_copy(update={"clean_pair_id": "dev_tune_004"})
+    with pytest.raises(ValueError, match="injection"):
+        compute_benchmark_metrics(
+            {
+                "M_v2": [
+                    _make_record(clean_a),
+                    _make_record(inj_points_to_inj),
+                    _make_record(inj_other),
+                ],
+                "S_v2": [
+                    _make_record(clean_a),
+                    _make_record(inj_points_to_inj),
+                    _make_record(inj_other),
+                ],
+            },
+            bootstrap_resamples=200,
+        )

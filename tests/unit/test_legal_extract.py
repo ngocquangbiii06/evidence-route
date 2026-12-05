@@ -673,3 +673,111 @@ def test_negated_eligibility_conditions_guard_legal_exemptions(
 ) -> None:
     corpus = _load_corpus_by_ref()
     assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is expected
+
+
+@pytest.mark.parametrize(
+    ("ref", "query", "expected"),
+    [
+        # L91:Điều 39 khoản 1 — emphatic negated prior consent adverbs.
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa từng có sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có được miễn xin đồng ý lại không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa từng có sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có được tiếp tục thực hiện không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa từng có sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có cần xin đồng ý lại không?",
+            True,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa hề xin sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có được tiếp tục thực hiện không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân không hề lấy sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có cần xin đồng ý lại không?",
+            True,
+        ),
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân chưa bao giờ có sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023 có phải xin đồng ý lại không?",
+            True,
+        ),
+        # L91:Điều 39 khoản 2 — emphatic negated prior DPIA adverbs.
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa từng nộp hồ sơ đánh giá tác động theo Nghị định 13/2023 "
+            "có được tiếp tục sử dụng và miễn lập hồ sơ không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa từng nộp hồ sơ đánh giá tác động theo Nghị định 13/2023 "
+            "có phải lập lại hồ sơ không?",
+            True,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa hề thực hiện đánh giá tác động theo Nghị định 13/2023 "
+            "có được miễn lập hồ sơ không?",
+            False,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp không hề thực hiện đánh giá tác động theo Nghị định 13/2023 "
+            "có phải lập lại hồ sơ không?",
+            True,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp chưa bao giờ lập hồ sơ đánh giá tác động theo Nghị định 13/2023 "
+            "có phải lập lại hồ sơ không?",
+            True,
+        ),
+        # L91:Điều 21 khoản 6 — emphatic negated competence adverbs.
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước chưa từng có thẩm quyền có được miễn thực hiện đánh giá tác động "
+            "xử lý dữ liệu cá nhân không?",
+            False,
+        ),
+        (
+            "L91:Điều 21 khoản 6",
+            "Cơ quan nhà nước không hề có thẩm quyền có phải lập hồ sơ đánh giá tác động "
+            "xử lý dữ liệu cá nhân không?",
+            True,
+        ),
+        # Positive Decree 13/2023 controls still return True for exemption.
+        (
+            "L91:Điều 39 khoản 1",
+            "Hoạt động xử lý dữ liệu cá nhân đã có sự đồng ý của chủ thể dữ liệu "
+            "theo Nghị định 13/2023/NĐ-CP có được miễn xin đồng ý lại không?",
+            True,
+        ),
+        (
+            "L91:Điều 39 khoản 2",
+            "Doanh nghiệp đã nộp hồ sơ đánh giá tác động theo Nghị định 13/2023/NĐ-CP "
+            "có được tiếp tục sử dụng và miễn lập hồ sơ không?",
+            True,
+        ),
+    ],
+)
+def test_negated_prior_consent_dpia_and_competence_with_emphatic_adverbs(
+    ref: str,
+    query: str,
+    expected: bool,
+) -> None:
+    corpus = _load_corpus_by_ref()
+    assert evaluate_legal_condition_polarity(query, ref, corpus[ref]["quote"]) is expected

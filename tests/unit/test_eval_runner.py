@@ -1661,9 +1661,79 @@ async def test_locked_test_v2_entrypoint_locks_and_local_legal_corpus(
                 n_runs=3,
                 manifest_path=manifest_path,
                 confirm_locked_test_run=True,
+                replay_dir=tmp_path / "live_empty_3",
+                record_replay=True,
                 bootstrap_resamples=200,
             ),
             llm_client=_LiveClientWithStore(ReplayStore(tmp_path / "inj_store")),
+        )
+
+    # Injected live client on test_v2 must STILL fail if record_replay=False or dir is non-empty.
+    class _StatelessLiveHaiku(_StubTelemetryLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = "claude-haiku-5-5"
+
+    with pytest.raises(ValueError, match="--record-replay"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                replay_dir=tmp_path / "live_empty_4",
+                record_replay=False,
+                bootstrap_resamples=200,
+            ),
+            llm_client=_StatelessLiveHaiku(),
+        )
+
+    non_empty_non_llm = tmp_path / "live_non_empty_misc"
+    non_empty_non_llm.mkdir(parents=True)
+    (non_empty_non_llm / "stale_notes.txt").write_text("stale", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=ds_path,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M_v2", "S_v2", "K_v2", "M_v1"],
+                n_runs=3,
+                manifest_path=manifest_path,
+                confirm_locked_test_run=True,
+                replay_dir=non_empty_non_llm,
+                record_replay=True,
+                bootstrap_resamples=200,
+            ),
+            llm_client=_StatelessLiveHaiku(),
+        )
+
+    # Locked live v1 single-replicate path with injected llm_client also enforces replay policy.
+    v1_ds = _write_jsonl(
+        tmp_path / "sealed_v1_test.jsonl",
+        [_make_oos_case("test_001", split="test", scenario_id="locked_v1_oos_001")],
+    )
+    v1_sha = compute_file_sha256(v1_ds)
+    v1_manifest = tmp_path / "sealed_v1.sha256"
+    v1_manifest.write_text(f"{v1_sha}  sealed_v1_test.jsonl\n", encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match="--record-replay"):
+        await run_evaluation(
+            EvalRunnerConfig(
+                dataset_path=v1_ds,
+                receipts_dir=RECEIPTS_DIR,
+                mode="live",
+                variants=["M", "S"],
+                n_runs=1,
+                manifest_path=v1_manifest,
+                confirm_locked_test_run=True,
+                replay_dir=tmp_path / "live_empty_v1",
+                record_replay=False,
+                bootstrap_resamples=200,
+            ),
+            llm_client=_StatelessLiveHaiku(),
         )
 
 
@@ -1976,3 +2046,283 @@ async def test_v1_bridge_timeout_restarts_worker_and_runner_fault_tolerance_chec
     assert m_err_rec.trace[0].status == "error:runner_execution_error"
     assert "secret_err_tok" not in out_json.read_text(encoding="utf-8")
     assert "sk-secret123456" not in out_json.read_text(encoding="utf-8")
+
+
+def test_runner_rejects_output_and_input_path_collisions(tmp_path: Path) -> None:
+    ds_path = tmp_path / "dev.jsonl"
+    manifest_path = tmp_path / "manifest.sha256"
+    out_json = tmp_path / "report.json"
+    out_md = tmp_path / "report.md"
+    adj_sheet = tmp_path / "sheet.jsonl"
+    adj_key = tmp_path / "key.json"
+
+    # --adjudication-out == --output-json
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--output-json",
+                str(out_json),
+                "--adjudication-out",
+                str(out_json),
+                "--adjudication-key-out",
+                str(adj_key),
+            ],
+            environ={},
+        )
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(
+            output_json=out_json,
+            adjudication_out=out_json,
+            adjudication_key_out=adj_key,
+        )
+
+    # --output-json == --output-md
+    with pytest.raises(SystemExit):
+        parse_args(["--output-json", str(out_json), "--output-md", str(out_json)], environ={})
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(output_json=out_json, output_md=out_json)
+
+    # --output-json == --dataset
+    with pytest.raises(SystemExit):
+        parse_args(["--dataset", str(ds_path), "--output-json", str(ds_path)], environ={})
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(dataset_path=ds_path, output_json=ds_path)
+
+    # --adjudication-key-out == --manifest
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--manifest",
+                str(manifest_path),
+                "--adjudication-out",
+                str(adj_sheet),
+                "--adjudication-key-out",
+                str(manifest_path),
+            ],
+            environ={},
+        )
+    with pytest.raises(ValidationError):
+        EvalRunnerConfig(
+            manifest_path=manifest_path,
+            adjudication_out=adj_sheet,
+            adjudication_key_out=manifest_path,
+        )
+
+    # Distinct paths succeed cleanly.
+    cfg = parse_args(
+        [
+            "--dataset",
+            str(ds_path),
+            "--manifest",
+            str(manifest_path),
+            "--output-json",
+            str(out_json),
+            "--output-md",
+            str(out_md),
+            "--adjudication-out",
+            str(adj_sheet),
+            "--adjudication-key-out",
+            str(adj_key),
+        ],
+        environ={},
+    )
+    assert cfg.output_json == out_json
+
+
+@pytest.mark.anyio
+async def test_injected_replay_llm_client_is_isolated_per_rep_variant_and_case(
+    tmp_path: Path,
+) -> None:
+    cases = [
+        _make_legal_case("dev_tune_001", split="dev_tune", scenario_id="inj_iso_001"),
+        _make_legal_case("dev_tune_002", split="dev_tune", scenario_id="inj_iso_002"),
+    ]
+    dataset_path = _write_jsonl(tmp_path / "inj_iso.jsonl", cases)
+    replay_root = tmp_path / "inj_iso_replays"
+    unused_shared_store_dir = tmp_path / "shared_store_must_stay_empty"
+
+    fallback_calls = 0
+
+    def _fallback(
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: Any,
+    ) -> LLMResponse:
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return LLMResponse(
+            content=f"reply_{fallback_calls}",
+            usage=LLMUsage(tokens_in=10, tokens_out=5, cost_usd=Decimal("0.0005")),
+            model="stub-model",
+            cache_hit=False,
+            latency_ms=1,
+        )
+
+    injected = ReplayLLMClient(
+        replay_store=ReplayStore(unused_shared_store_dir),
+        record_replay=True,
+        fallback_fn=_fallback,
+    )
+
+    class _ConstantPromptRunner:
+        def __init__(self, client: LLMClient) -> None:
+            self.client = client
+
+        async def run(
+            self,
+            query: str,
+            *,
+            attached_receipt_ids: Sequence[str] = (),
+            run_id: str | None = None,
+            trace_id: str | None = None,
+        ) -> EngineRunResult:
+            assert run_id is not None and trace_id is not None
+            await self.client.complete([LLMMessage(role="user", content="IDENTICAL_PROMPT")])
+            ev = EvidenceItem(
+                evidence_id="EV_RAG_l91_d23_k1",
+                run_id=run_id,
+                agent="legal",
+                tool="legal_lookup",
+                source_ref="L91:Điều 23 khoản 1",
+                source_version="v2",
+                value=Decimal(72),
+                unit="hours",
+                quote="chậm nhất 72 giờ",
+            )
+            return EngineRunResult(
+                run_id=run_id,
+                trace_id=trace_id,
+                response=FinalResponse(
+                    status="answered",
+                    reason_code="verified_facts",
+                    claims=[
+                        Claim(
+                            claim_id="c1",
+                            kind="fact",
+                            text="Theo L91 Điều 23 khoản 1, thời hạn là 72 giờ.",
+                            evidence_ids=["EV_RAG_l91_d23_k1"],
+                        )
+                    ],
+                    trace_id=trace_id,
+                ),
+                trace=[],
+                evidence=[ev],
+                plan=None,
+                states_visited=["respond"],
+            )
+
+    bundle = await run_evaluation(
+        EvalRunnerConfig(
+            dataset_path=dataset_path,
+            receipts_dir=RECEIPTS_DIR,
+            mode="offline",
+            variants=["M_v2", "S_v2"],
+            n_runs=2,
+            replay_dir=replay_root,
+            record_replay=True,
+            bootstrap_resamples=200,
+            seed=42,
+        ),
+        llm_client=injected,
+        runner_factory=lambda _v, _p, c: _ConstantPromptRunner(c),
+    )
+
+    # 2 cases x 2 variants x 2 replicates = 8 fresh fallback calls, 8 separate files, 0 cache hits.
+    assert fallback_calls == 8
+    total_files = 0
+    for rep_num in (1, 2):
+        for variant in ("M_v2", "S_v2"):
+            llm_files = list((replay_root / f"rep_{rep_num}" / variant / "llm").glob("*.json"))
+            assert len(llm_files) == 2
+            total_files += len(llm_files)
+    assert total_files == 8
+    assert not unused_shared_store_dir.exists()
+    for variant in ("M_v2", "S_v2"):
+        assert bundle.metrics.systems[variant].cache_hits_total == 0
+
+
+def test_verify_manifest_rejects_missing_nested_member_even_when_sibling_basename_exists(
+    tmp_path: Path,
+) -> None:
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir(parents=True)
+    ds_file = pkg_dir / "test_v2.jsonl"
+    ds_file.write_text('{"case": 1}\n', encoding="utf-8", newline="\n")
+    sibling_rubric = pkg_dir / "rubric.json"
+    sibling_rubric.write_text('{"version": 2}\n', encoding="utf-8", newline="\n")
+
+    ds_sha = compute_file_sha256(ds_file)
+    rubric_sha = compute_file_sha256(sibling_rubric)
+    manifest = pkg_dir / "test_manifest_v2.sha256"
+    manifest.write_text(
+        f"{ds_sha}  test_v2.jsonl\n{rubric_sha}  missing_dir/rubric.json\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    with pytest.raises(FileNotFoundError, match="missing_dir/rubric.json"):
+        verify_manifest_sha256(ds_file, manifest)
+
+
+def test_require_isolated_replay_dir_rejects_file_path_and_non_llm_files(tmp_path: Path) -> None:
+    from eval.runner import _require_isolated_replay_dir
+
+    file_target = tmp_path / "not_a_dir.txt"
+    file_target.write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="directory"):
+        _require_isolated_replay_dir(file_target)
+
+    misc_dir = tmp_path / "misc_non_empty"
+    (misc_dir / "notes").mkdir(parents=True)
+    (misc_dir / "notes" / "readme.txt").write_text("hello", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        _require_isolated_replay_dir(misc_dir)
+
+
+@pytest.mark.anyio
+async def test_v1_bridge_malformed_worker_payload_raises_runtime_error(tmp_path: Path) -> None:
+    import os
+
+    from eval.v1_bridge import V1FreezeBridgeRunner
+
+    worker_dir = tmp_path / "malformed_workers"
+    worker_dir.mkdir()
+    (worker_dir / "bad_payload_worker.py").write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for raw in sys.stdin:",
+                "    raw = raw.strip()",
+                "    if not raw:",
+                "        continue",
+                "    req = json.loads(raw)",
+                "    if 'MISSING_RESPONSE' in req['query']:",
+                "        out = {'ok': True, 'run_id': req['run_id'], 'trace_id': req['trace_id']}",
+                "    else:",
+                "        out = {",
+                "            'ok': True,",
+                "            'run_id': req['run_id'],",
+                "            'trace_id': req['trace_id'],",
+                "            'response': {'status': 'invalid_status', 'reason_code': 'bad'},",
+                "        }",
+                "    sys.stdout.write(json.dumps(out) + '\\n')",
+                "    sys.stdout.flush()",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{worker_dir}{os.pathsep}{existing_pp}" if existing_pp else str(worker_dir)
+
+    async with V1FreezeBridgeRunner(
+        v1_checkout_dir=REPO_ROOT,
+        verify_commit=False,
+        worker_module="bad_payload_worker",
+        environ=env,
+    ) as bridge:
+        with pytest.raises(RuntimeError, match="response"):
+            await bridge.run("MISSING_RESPONSE", run_id="r_missing", trace_id="t_missing")
+        with pytest.raises(RuntimeError, match="EngineRunResult"):
+            await bridge.run("INVALID_SCHEMA", run_id="r_invalid", trace_id="t_invalid")

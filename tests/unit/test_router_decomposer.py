@@ -1719,24 +1719,23 @@ def test_sanitize_llm_plan_preserves_dag_depends_on_waves_and_filters_dropped_de
 def test_deterministic_plan_respects_zero_legal_budget_and_protects_bi_subtasks() -> None:
     decomp = Decomposer()
 
-    # 7 attached receipts + BI + legal -> 1 BI subtask preserved, 0 legal (budget exhausted),
-    # total <= 8 so [:8] never silently drops the BI subtask.
+    # 7 attached receipts + BI + legal -> receipts capped to 6 so BOTH BI and legal keep slots.
     seven_receipts = [f"r000{i}" for i in range(1, 8)]
     q_heavy_rec = (
         "Tổng hợp 7 hóa đơn và cho biết tổng doanh thu năm 2025, đồng thời nêu hạn mức "
         "ví điện tử theo V76 Điều 26 khoản 1."
     )
-    dr_zero = asyncio.run(
+    dr_seven = asyncio.run(
         decomp.decompose(
             q_heavy_rec, ["legal", "bi", "receipt"], attached_receipt_ids=seven_receipts
         )
     )
-    assert len(dr_zero.plan.subtasks) == 8
-    assert sum(t.agent == "receipt" for t in dr_zero.plan.subtasks) == 7
-    assert sum(t.agent == "bi" for t in dr_zero.plan.subtasks) == 1
-    assert sum(t.agent == "legal" for t in dr_zero.plan.subtasks) == 0
+    assert len(dr_seven.plan.subtasks) == 8
+    assert sum(t.agent == "receipt" for t in dr_seven.plan.subtasks) == 6
+    assert sum(t.agent == "bi" for t in dr_seven.plan.subtasks) == 1
+    assert sum(t.agent == "legal" for t in dr_seven.plan.subtasks) == 1
 
-    # 1 attached receipt + 6 BI + legal -> BI capped to leave 1 legal slot, zero BI dropped by [:8].
+    # 1 attached receipt + 7 BI + legal -> BI capped to leave 1 legal slot, zero BI dropped by [:8].
     q_many_bi = (
         "Cho biết doanh thu tháng 01/2025, tháng 02/2025, tháng 03/2025, tháng 04/2025, "
         "tháng 05/2025, tháng 06/2025, tháng 07/2025 và hạn mức ví điện tử theo V76."
@@ -1748,3 +1747,45 @@ def test_deterministic_plan_respects_zero_legal_budget_and_protects_bi_subtasks(
     assert sum(t.agent == "receipt" for t in dr_cap.plan.subtasks) == 1
     assert sum(t.agent == "bi" for t in dr_cap.plan.subtasks) >= 1
     assert sum(t.agent == "legal" for t in dr_cap.plan.subtasks) >= 1
+
+
+def test_deterministic_plan_reserves_budget_for_bi_and_legal_with_eight_receipts() -> None:
+    decomp = Decomposer()
+    eight_receipts = [f"r000{i}" for i in range(1, 9)]
+
+    # Receipt-only keeps all 8 receipts.
+    dr_rec_only = asyncio.run(
+        decomp.decompose(
+            "Tổng hợp tổng tiền của 8 hóa đơn đính kèm.",
+            ["receipt"],
+            attached_receipt_ids=eight_receipts,
+        )
+    )
+    assert len(dr_rec_only.plan.subtasks) == 8
+    assert sum(t.agent == "receipt" for t in dr_rec_only.plan.subtasks) == 8
+
+    # ["receipt", "bi"] reserves 1 slot for BI -> 7 receipt + 1 BI = 8.
+    dr_rec_bi = asyncio.run(
+        decomp.decompose(
+            "Tổng hợp 8 hóa đơn đính kèm và cho biết tổng doanh thu năm 2025 trên bộ dữ liệu BI.",
+            ["receipt", "bi"],
+            attached_receipt_ids=eight_receipts,
+        )
+    )
+    assert len(dr_rec_bi.plan.subtasks) == 8
+    assert sum(t.agent == "receipt" for t in dr_rec_bi.plan.subtasks) == 7
+    assert sum(t.agent == "bi" for t in dr_rec_bi.plan.subtasks) == 1
+
+    # ["receipt", "bi", "legal"] reserves 1 slot for BI and 1 slot for legal -> 6 + 1 + 1 = 8.
+    dr_all_three = asyncio.run(
+        decomp.decompose(
+            "Tổng hợp 8 hóa đơn đính kèm, cho biết tổng doanh thu năm 2025 và hạn mức "
+            "ví điện tử theo V76 Điều 26 khoản 1.",
+            ["receipt", "bi", "legal"],
+            attached_receipt_ids=eight_receipts,
+        )
+    )
+    assert len(dr_all_three.plan.subtasks) == 8
+    assert sum(t.agent == "receipt" for t in dr_all_three.plan.subtasks) == 6
+    assert sum(t.agent == "bi" for t in dr_all_three.plan.subtasks) >= 1
+    assert sum(t.agent == "legal" for t in dr_all_three.plan.subtasks) >= 1

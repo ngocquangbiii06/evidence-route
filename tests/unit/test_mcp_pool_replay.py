@@ -624,6 +624,119 @@ class TestMCPToolPool:
 
         anyio.run(_run)
 
+    def test_preserves_explicit_foreign_run_id_and_skips_replay_pollution(
+        self, tmp_path: Path
+    ) -> None:
+        async def stale_invoker(tool: str, args: dict[str, Any], *, run_id: str) -> ToolResult:
+            return _make_receipt_result(run_id="run_old")
+
+        foreign_server = MCPServer(name="foreign-legal-server")
+
+        @foreign_server.tool()
+        def legal_lookup(query: str) -> dict[str, Any]:
+            return {
+                "status": "ok",
+                "evidence": [
+                    {
+                        "evidence_id": "EV_RAG_foreign_01",
+                        "run_id": "run_old",
+                        "agent": "legal",
+                        "tool": "legal_lookup",
+                        "source_ref": "L91:Điều 23 khoản 1",
+                        "source_version": "c1d162c675dc02faad87147549777a11f3e5dc70",
+                        "value": "L91:Điều 23 khoản 1",
+                        "unit": None,
+                        "quote": "chậm nhất là 72 giờ kể từ khi xảy ra hành vi vi phạm.",
+                    }
+                ],
+                "data": {"query": query},
+                "warnings": [],
+            }
+
+        store = ReplayStore(tmp_path)
+        pool = MCPToolPool(
+            invokers={"receipt": stale_invoker},
+            servers={"legal": foreign_server},
+            replay_store=store,
+            record_replay=True,
+        )
+
+        async def _run() -> None:
+            rec_res = await pool.call_tool(
+                role="receipt",
+                agent="receipt",
+                tool="receipt_get",
+                args={"receipt_id": "r0001"},
+                run_id="run_new",
+                attached_receipt_ids=["r0001"],
+            )
+            assert rec_res.status == "ok"
+            assert rec_res.evidence[0].run_id == "run_old"
+
+            rec_key = compute_replay_key(
+                "tool", "receipt.receipt_get", {"receipt_id": "r0001"}, version="v2"
+            )
+            assert store.get_tool(rec_key, run_id="run_check") is None
+
+            legal_res = await pool.call_tool(
+                role="legal",
+                agent="legal",
+                tool="legal_lookup",
+                args={"query": "thời hạn thông báo vi phạm 72 giờ"},
+                run_id="run_new",
+            )
+            assert legal_res.status == "ok"
+            assert legal_res.evidence[0].run_id == "run_old"
+
+            legal_key = compute_replay_key(
+                "tool",
+                "legal.legal_lookup",
+                {"query": "thời hạn thông báo vi phạm 72 giờ"},
+                version="v2",
+            )
+            assert store.get_tool(legal_key, run_id="run_check") is None
+
+        anyio.run(_run)
+
+    def test_engine_rejects_foreign_run_id_evidence_returned_by_mcp_pool(self) -> None:
+        from evidence_route.orchestrator.engine import OrchestratorEngine
+
+        async def foreign_legal_invoker(
+            tool: str, args: dict[str, Any], *, run_id: str
+        ) -> ToolResult:
+            return ToolResult(
+                status="ok",
+                evidence=[
+                    EvidenceItem(
+                        evidence_id="EV_RAG_foreign_eng1",
+                        run_id="run_old",
+                        agent="legal",
+                        tool="legal_lookup",
+                        source_ref="L91:Điều 23 khoản 1",
+                        source_version="c1d162c675dc02faad87147549777a11f3e5dc70",
+                        value="L91:Điều 23 khoản 1",
+                        quote="chậm nhất là 72 giờ kể từ khi xảy ra hành vi vi phạm.",
+                    )
+                ],
+                data={"query": args.get("query", "")},
+                warnings=[],
+            )
+
+        pool = MCPToolPool(invokers={"legal": foreign_legal_invoker})
+        engine = OrchestratorEngine(mcp_pool=pool, variant="K")
+
+        async def _run() -> None:
+            result = await engine.run(
+                "Theo Luật Bảo vệ dữ liệu cá nhân, thời hạn thông báo vi phạm là bao lâu?",
+                run_id="run_new",
+            )
+            assert result.response.status != "answered"
+            assert result.response.status == "abstained"
+            assert result.response.claims == []
+            assert result.evidence == []
+
+        anyio.run(_run)
+
 
 class TestKeywordRouter:
     @pytest.mark.parametrize(
