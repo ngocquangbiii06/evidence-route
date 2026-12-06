@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 import os
-import re
 import threading
-from collections import OrderedDict
-from collections.abc import Mapping, Sequence
-from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
 
 from evidence_route.api.schemas import SERVICE_NAME as SERVICE_NAME
 from evidence_route.api.schemas import SERVICE_VERSION as SERVICE_VERSION
@@ -29,13 +24,17 @@ from evidence_route.api.schemas import StoredTraceRecord as StoredTraceRecord
 from evidence_route.api.schemas import TraceSummary as TraceSummary
 from evidence_route.api.schemas import VariantName as VariantName
 from evidence_route.api.schemas import build_query_response, build_trace_summary
+from evidence_route.api.trace_store import TraceStore as TraceStore
+from evidence_route.api.trace_store import collect_runtime_secrets
+from evidence_route.api.trace_store import sanitize_trace_data as sanitize_trace_data
+from evidence_route.api.trace_store import sanitize_trace_record as sanitize_trace_record
 from evidence_route.contracts import LLMClient
 from evidence_route.orchestrator.engine import (
     EngineRunResult,
     OrchestratorEngine,
     build_default_mcp_pool,
 )
-from evidence_route.orchestrator.llm import build_default_llm_client, scrub_secrets
+from evidence_route.orchestrator.llm import build_default_llm_client
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 
@@ -54,27 +53,8 @@ INDEX_CSP_HEADER = (
     "img-src 'self' data:"
 )
 
-_OCR_NOTE_RE = re.compile(r"(?i)ghi\s+chú\s+ocr\b[^\n]*")
-_FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset(
-    {
-        "ocr_text",
-        "authorization",
-        "api_key",
-        "apikey",
-        "x_api_key",
-        "headers",
-        "secret_key",
-        "access_token",
-        "refresh_token",
-        "raw_image",
-        "image_bytes",
-        "image_base64",
-        "cookie",
-        "set_cookie",
-    }
-)
-
 _build_trace_summary = build_trace_summary
+_collect_runtime_secrets = collect_runtime_secrets
 
 
 CURATED_DEMO_PRESETS: tuple[DemoPreset, ...] = (
@@ -188,96 +168,6 @@ CURATED_DEMO_PRESETS: tuple[DemoPreset, ...] = (
 )
 
 
-def _normalize_key(key: Any) -> str:
-    return str(key).strip().lower().replace("-", "_")
-
-
-def _scrub_string(value: str, *, secrets: Sequence[str] = ()) -> str:
-    cleaned = scrub_secrets(value, secrets=secrets)
-    cleaned = _OCR_NOTE_RE.sub("[REDACTED]", cleaned)
-    return cleaned
-
-
-def sanitize_trace_data(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
-    """Recursively strip forbidden keys/binary blobs and redact secrets from trace payloads."""
-    if isinstance(obj, BaseModel):
-        obj = obj.model_dump(mode="python")
-
-    if isinstance(obj, Mapping):
-        sanitized_dict: dict[str, Any] = {}
-        for key, value in obj.items():
-            if _normalize_key(key) in _FORBIDDEN_TRACE_KEYS:
-                continue
-            sanitized_dict[str(key)] = sanitize_trace_data(value, secrets=secrets)
-        return sanitized_dict
-
-    if isinstance(obj, list):
-        return [sanitize_trace_data(item, secrets=secrets) for item in obj]
-
-    if isinstance(obj, tuple):
-        return [sanitize_trace_data(item, secrets=secrets) for item in obj]
-
-    if isinstance(obj, str):
-        return _scrub_string(obj, secrets=secrets)
-
-    if isinstance(obj, (bytes, bytearray, memoryview)):
-        return None
-
-    if isinstance(obj, Decimal):
-        return obj
-
-    return obj
-
-
-def sanitize_trace_record(
-    record: StoredTraceRecord,
-    *,
-    secrets: Sequence[str] = (),
-) -> StoredTraceRecord:
-    """Sanitize every string field of a StoredTraceRecord and re-validate against contracts."""
-    cleaned = sanitize_trace_data(record.model_dump(mode="python"), secrets=secrets)
-    return StoredTraceRecord.model_validate(cleaned)
-
-
-class TraceStore:
-    """Thread-safe bounded OrderedDict trace store with FIFO eviction and mandatory scrubbing."""
-
-    def __init__(self, max_entries: int = 256) -> None:
-        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
-            raise ValueError("max_entries must be a positive integer.")
-        self._max_entries = max_entries
-        self._entries: OrderedDict[str, StoredTraceRecord] = OrderedDict()
-        self._lock = threading.Lock()
-
-    @property
-    def max_entries(self) -> int:
-        return self._max_entries
-
-    def put(
-        self,
-        record: StoredTraceRecord,
-        *,
-        secrets: Sequence[str] = (),
-    ) -> StoredTraceRecord:
-        sanitized = sanitize_trace_record(record, secrets=secrets)
-        with self._lock:
-            if sanitized.trace_id in self._entries:
-                self._entries[sanitized.trace_id] = sanitized
-            else:
-                while len(self._entries) >= self._max_entries:
-                    self._entries.popitem(last=False)
-                self._entries[sanitized.trace_id] = sanitized
-        return sanitized
-
-    def get(self, trace_id: str) -> StoredTraceRecord | None:
-        with self._lock:
-            return self._entries.get(trace_id)
-
-    def __len__(self) -> int:
-        with self._lock:
-            return len(self._entries)
-
-
 def _resolve_mode(mode: str | None = None) -> ApiMode:
     raw = mode if mode is not None else os.environ.get("EVIDENCE_ROUTE_MODE", DEFAULT_MODE)
     normalized = raw.strip().lower() or DEFAULT_MODE
@@ -286,15 +176,6 @@ def _resolve_mode(mode: str | None = None) -> ApiMode:
     if normalized == "live":
         return "live"
     raise ValueError(f"Unsupported EVIDENCE_ROUTE_MODE {raw!r}; expected 'offline' or 'live'.")
-
-
-def _collect_runtime_secrets() -> tuple[str, ...]:
-    secrets: list[str] = []
-    for env_key in ("LLM_API_KEY", "OPENAI_API_KEY"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            secrets.append(val)
-    return tuple(secrets)
 
 
 def create_app(
