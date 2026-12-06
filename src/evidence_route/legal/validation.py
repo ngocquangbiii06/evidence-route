@@ -58,6 +58,22 @@ def is_personal_case_query(query: str) -> bool:
     return any(pattern.search(norm) for pattern in _PERSONAL_CASE_PATTERNS)
 
 
+def validate_lookup_args(query: str, top_k: int) -> str:
+    """Validate and strip legal_lookup arguments; raise ValueError with canonical code on error."""
+    clean_query = query.strip()
+    if not (MIN_QUERY_LENGTH <= len(clean_query) <= MAX_QUERY_LENGTH):
+        raise ValueError(
+            f"INVALID_QUERY_LENGTH: query length must be between {MIN_QUERY_LENGTH} and "
+            f"{MAX_QUERY_LENGTH} characters (got {len(clean_query)})."
+        )
+    if isinstance(top_k, bool) or not (MIN_TOP_K <= top_k <= MAX_TOP_K):
+        raise ValueError(
+            f"INVALID_TOP_K: top_k must be an integer between {MIN_TOP_K} and "
+            f"{MAX_TOP_K} (got {top_k!r})."
+        )
+    return clean_query
+
+
 def make_legal_evidence_id(ref: str, quote: str) -> str:
     """Deterministic ``EV_RAG_<16-hex>`` identifier derived from clause ref and quote."""
     digest = hashlib.sha256(f"{ref}{quote}".encode()).hexdigest()[:16]
@@ -74,4 +90,5 @@ __all__ = [
     "is_fictional_vimay",
     "is_personal_case_query",
     "make_legal_evidence_id",
+    "validate_lookup_args",
 ]

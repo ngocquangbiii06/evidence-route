@@ -35,6 +35,7 @@ from evidence_route.legal.validation import (
     MIN_TOP_K,
     is_personal_case_query,
     make_legal_evidence_id,
+    validate_lookup_args,
 )
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
@@ -49,21 +50,6 @@ _SERVER_INSTRUCTIONS = (
     "queries only (never personal rulings, receipt IDs, or corpus overrides). Cite "
     "returned EV_RAG_* evidence items verbatim."
 )
-
-
-def _validate_lookup_args(query: str, top_k: int) -> str:
-    clean_query = query.strip()
-    if not (MIN_QUERY_LENGTH <= len(clean_query) <= MAX_QUERY_LENGTH):
-        raise ToolError(
-            f"INVALID_QUERY_LENGTH: query length must be between {MIN_QUERY_LENGTH} and "
-            f"{MAX_QUERY_LENGTH} characters (got {len(clean_query)})."
-        )
-    if isinstance(top_k, bool) or not (MIN_TOP_K <= top_k <= MAX_TOP_K):
-        raise ToolError(
-            f"INVALID_TOP_K: top_k must be an integer between {MIN_TOP_K} and "
-            f"{MAX_TOP_K} (got {top_k!r})."
-        )
-    return clean_query
 
 
 def _build_evidence_items(
@@ -105,7 +91,10 @@ def build_legal_server(
         run_id: str | None = None,
     ) -> dict[str, Any]:
         """Look up pure Vietnamese legal rules from the locked ``legal`` corpus."""
-        clean_query = _validate_lookup_args(query, top_k)
+        try:
+            clean_query = validate_lookup_args(query, top_k)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
         if is_personal_case_query(clean_query):
             return ToolResult(
                 status="insufficient",

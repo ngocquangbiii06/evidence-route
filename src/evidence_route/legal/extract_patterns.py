@@ -277,52 +277,9 @@ _PROHIBITION_BOILERPLATE_PHRASES: tuple[re.Pattern[str], ...] = (
 )
 
 _PROHIBITION_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "bi",
-        "cac",
-        "cho",
-        "co",
-        "cua",
-        "da",
-        "de",
-        "den",
-        "dieu",
-        "diem",
-        "do",
-        "duoc",
-        "gom",
-        "hay",
-        "hoac",
-        "khac",
-        "khi",
-        "khoan",
-        "khong",
-        "l91",
-        "la",
-        "luat",
-        "mot",
-        "nay",
-        "neu",
-        "nhom",
-        "nhu",
-        "nhung",
-        "phai",
-        "phep",
-        "quyen",
-        "theo",
-        "thi",
-        "to",
-        "tren",
-        "trong",
-        "tru",
-        "tu",
-        "v76",
-        "va",
-        "vao",
-        "ve",
-        "viec",
-        "voi",
-    }
+    "bi cac cho co cua da de den dieu diem do duoc gom hay hoac khac khi khoan khong "
+    "l91 la luat mot nay neu nhom nhu nhung phai phep quyen theo thi to tren trong "
+    "tru tu v76 va vao ve viec voi".split()
 )
 
 _GENERIC_LEGAL_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
@@ -363,48 +320,7 @@ _ORDINARY_NON_CARVEOUT_RE = re.compile(
 )
 
 _POLARITY_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "cac",
-        "cho",
-        "co",
-        "cua",
-        "de",
-        "den",
-        "duoc",
-        "hay",
-        "hoac",
-        "khi",
-        "khoan",
-        "khong",
-        "la",
-        "mot",
-        "nay",
-        "neu",
-        "nhom",
-        "nhung",
-        "phai",
-        "quy",
-        "dinh",
-        "theo",
-        "thi",
-        "trong",
-        "va",
-        "ve",
-        "voi",
-        "nhu",
-        "bao",
-        "gom",
-        "thuoc",
-        "truong",
-        "hop",
-        "chinh",
-        "minh",
-        "cung",
-        "viec",
-        "tai",
-        "tren",
-        "duoi",
-        "tu",
-        "vao",
-    }
+    "cac cho co cua de den duoc hay hoac khi khoan khong la mot nay neu nhom nhung "
+    "phai quy dinh theo thi trong va ve voi nhu bao gom thuoc truong hop chinh minh "
+    "cung viec tai tren duoi tu vao".split()
 )
