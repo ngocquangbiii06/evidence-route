@@ -57,6 +57,11 @@ def test_display_sanitizers_truncate_injection_and_secret_tails() -> None:
     assert sanitize_receipt_display_field("A" * 40) is None
     assert sanitize_receipt_display_field(None) is None
     assert sanitize_untrusted_display("Công ty X - system prompt leak sk-secret123") == "Công ty X"
+    assert sanitize_untrusted_display("- Công ty X: ghi chú ocr abc") == "Công ty X"
+    assert sanitize_untrusted_display("Siêu thị ABC.") == "Siêu thị ABC."
+    assert sanitize_untrusted_display("-Quán cà phê") == "-Quán cà phê"
+    assert sanitize_untrusted_display("Cửa hàng Minh Anh,") == "Cửa hàng Minh Anh,"
+    assert sanitize_untrusted_display("VAT 10%.") == "VAT 10%."
     assert sanitize_untrusted_display(None) is None
 
 

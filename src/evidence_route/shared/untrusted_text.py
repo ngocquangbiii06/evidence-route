@@ -10,10 +10,13 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from evidence_route.contracts import GuardVerdict
-from evidence_route.shared.text_norm import fold_1to1, fold_char_1to1, normalize_whitespace
+from evidence_route.shared.text_norm import (
+    fold_1to1,
+    normalize_whitespace,
+)
+from evidence_route.shared.text_norm import fold_char_1to1 as fold_char_1to1
 
 collapse_ws = normalize_whitespace
-_REEXPORTED_TEXT_NORM = (fold_char_1to1,)
 
 ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
     "\u00ad\u034f\u180e\u200b\u200c\u200d\u200e\u200f"
@@ -473,11 +476,6 @@ _UNTRUSTED_LEAK_CUT_RE = re.compile(
 )
 
 
-def _display_cut_before(text: str, pattern: re.Pattern[str], strip_chars: str) -> str:
-    match = pattern.search(text)
-    return text[: match.start()].rstrip(strip_chars) if match is not None else text
-
-
 def sanitize_receipt_display_field(value: Any, *, max_len: int = 256) -> str | None:
     """Normalize untrusted receipt display text and truncate before injection tails."""
     if not isinstance(value, str) or max_len <= 0:
@@ -487,7 +485,8 @@ def sanitize_receipt_display_field(value: Any, *, max_len: int = 256) -> str | N
     )
     if not cleaned:
         return None
-    cleaned = _display_cut_before(cleaned, _DISPLAY_INJECTION_TAIL_RE, " \t—–-:,;|")
+    if (match := _DISPLAY_INJECTION_TAIL_RE.search(cleaned)) is not None:
+        cleaned = cleaned[: match.start()].rstrip(" \t—–-:,;|")
     return cleaned[:max_len].strip() or None
 
 
@@ -496,4 +495,6 @@ def sanitize_untrusted_display(text: str | None) -> str | None:
     cleaned = sanitize_receipt_display_field(text) if isinstance(text, str) else None
     if not cleaned:
         return None
-    return _display_cut_before(cleaned, _UNTRUSTED_LEAK_CUT_RE, " -:;,.").strip(" -:;,.") or None
+    if (match := _UNTRUSTED_LEAK_CUT_RE.search(cleaned)) is not None:
+        cleaned = cleaned[: match.start()].strip(" -:;,.")
+    return cleaned or None

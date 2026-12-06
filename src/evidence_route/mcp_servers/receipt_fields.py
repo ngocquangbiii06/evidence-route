@@ -13,7 +13,9 @@ from typing import Any
 from vireceipt.normalize import digits_only, parse_money
 
 from evidence_route.shared.text_norm import fold_ascii
-from evidence_route.shared.untrusted_text import sanitize_receipt_display_field
+from evidence_route.shared.untrusted_text import (
+    sanitize_receipt_display_field as sanitize_receipt_display_field,
+)
 
 _CANONICAL_FIELDS: tuple[str, ...] = (
     "subtotal",
@@ -103,7 +105,6 @@ class ReceiptFieldCheckResult:
 
 
 _strip_diacritics = fold_ascii
-_REEXPORT_SANITIZE = sanitize_receipt_display_field
 
 
 def _parse_money_value(raw_val: str, *, allow_leading_pct: bool) -> Decimal | None:
