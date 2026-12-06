@@ -13,7 +13,6 @@ import os
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -24,24 +23,21 @@ from mcp.types import ToolAnnotations
 
 from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
 from evidence_route.legal.scoring import (
-    _BM25_B,
-    _BM25_K1,
     _COMPOUND_ID_RE,
     _DEFAULT_MIN_SCORE,
     _QUERY_ARTICLE_RE,
     _QUERY_DIEM_RE,
     _REF_ARTICLE_RE,
-    _STRUCTURAL_REF_TOKENS,
     _bigrams,
-    _extract_article_num,
-    _extract_clause_num,
-    _extract_diem_char,
-    _extract_intra_article_clauses,
+    _IndexedPassage,
     _normalize_legal_query,
+    _QueryFeatures,
     _tokenize_with_accents,
+    build_indexed_passage,
+    score_indexed_passage,
 )
 from evidence_route.legal.scoring import _tokenize_content as _tokenize_content
-from evidence_route.legal.titles import _STATUTORY_ARTICLE_TITLES
+from evidence_route.legal.titles import _STATUTORY_ARTICLE_TITLES as _STATUTORY_ARTICLE_TITLES
 from evidence_route.legal.validation import (
     LEGAL_SOURCE_VERSION,
     LOCKED_CORPUS,
@@ -260,23 +256,6 @@ class HttpLegalBackend:
         return []
 
 
-@dataclass(frozen=True)
-class _IndexedPassage:
-    passage: LegalPassage
-    token_counts: Counter[str]
-    unique_tokens: frozenset[str]
-    accented_tokens: frozenset[str]
-    bigrams: frozenset[tuple[str, str]]
-    length: int
-    doc_id_norm: str
-    so_hieu_norm: str
-    article_num: str | None
-    clause_num: str | None
-    diem_char: str | None
-    quote_referenced_articles: frozenset[str]
-    intra_article_clauses: tuple[str, ...]
-
-
 class InMemoryLegalBackend:
     """Pure-Python normalized Vietnamese BM25 + token-overlap + ref legal retriever."""
 
@@ -298,75 +277,19 @@ class InMemoryLegalBackend:
 
         total_length = 0
         for passage in passages:
-            doc_id_norm = _normalize_whitespace(_strip_diacritics(passage.doc_id))
-            so_hieu_norm = _normalize_whitespace(_strip_diacritics(passage.so_hieu))
-            article_num = _extract_article_num(passage.dieu)
-            clause_num = _extract_clause_num(passage.khoan)
-            diem_char = _extract_diem_char(passage.diem)
-            article_title = ""
-            if not passage.parent_context and doc_id_norm and article_num:
-                candidate_title = _STATUTORY_ARTICLE_TITLES.get((doc_id_norm, article_num), "")
-                if candidate_title:
-                    title_norm = _normalize_whitespace(_strip_diacritics(candidate_title))
-                    quote_head_norm = _normalize_whitespace(_strip_diacritics(passage.quote[:160]))
-                    if title_norm not in quote_head_norm:
-                        article_title = candidate_title
-            combined_text = " ".join(
-                part
-                for part in (
-                    passage.doc_id,
-                    passage.so_hieu,
-                    passage.ref,
-                    passage.dieu,
-                    passage.khoan,
-                    passage.diem,
-                    article_title,
-                    passage.parent_context,
-                    passage.quote,
-                )
-                if part
-            )
-            tokens, accented_map = _tokenize_with_accents(combined_text)
-            counts = Counter(tokens)
-            unique = frozenset(counts.keys())
-            accented_set = frozenset(w for forms in accented_map.values() for w in forms)
-            quote_norm = _normalize_whitespace(
-                _strip_diacritics(f"{passage.parent_context} {passage.quote}")
-            )
-            quote_ref_articles = frozenset(_QUERY_ARTICLE_RE.findall(quote_norm))
-            intra_clauses = _extract_intra_article_clauses(
-                f"{passage.parent_context} {passage.quote}",
-                own_clause=clause_num,
-            )
-
-            self._indexed.append(
-                _IndexedPassage(
-                    passage=passage,
-                    token_counts=counts,
-                    unique_tokens=unique,
-                    accented_tokens=accented_set,
-                    bigrams=frozenset(_bigrams(tokens)),
-                    length=max(len(tokens), 1),
-                    doc_id_norm=doc_id_norm,
-                    so_hieu_norm=so_hieu_norm,
-                    article_num=article_num,
-                    clause_num=clause_num,
-                    diem_char=diem_char,
-                    quote_referenced_articles=quote_ref_articles,
-                    intra_article_clauses=intra_clauses,
-                )
-            )
-            if doc_id_norm and article_num and clause_num:
+            entry = build_indexed_passage(passage)
+            self._indexed.append(entry)
+            if entry.doc_id_norm and entry.article_num and entry.clause_num:
                 self._by_doc_article_clause.setdefault(
-                    (doc_id_norm, article_num, clause_num), []
+                    (entry.doc_id_norm, entry.article_num, entry.clause_num), []
                 ).append(passage)
-            for token in unique:
+            for token in entry.unique_tokens:
                 self._doc_freq[token] += 1
-            if doc_id_norm:
-                self._known_doc_ids.add(doc_id_norm)
-            if so_hieu_norm:
-                self._known_so_hieu.add(so_hieu_norm)
-            total_length += max(len(tokens), 1)
+            if entry.doc_id_norm:
+                self._known_doc_ids.add(entry.doc_id_norm)
+            if entry.so_hieu_norm:
+                self._known_so_hieu.add(entry.so_hieu_norm)
+            total_length += entry.length
 
         self._avg_len = (total_length / len(self._indexed)) if self._indexed else 1.0
 
@@ -395,144 +318,8 @@ class InMemoryLegalBackend:
         df = self._doc_freq.get(token, 0)
         return math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
 
-    def _token_match_weight(
-        self,
-        tok: str,
-        entry: _IndexedPassage,
-        q_accented_by_folded: dict[str, set[str]],
-    ) -> float:
-        q_forms = q_accented_by_folded.get(tok)
-        if not q_forms or not entry.accented_tokens:
-            return 1.0
-        if q_forms & entry.accented_tokens:
-            return 1.0
-        # Accented query word collided only with a different diacritic homograph (e.g. hộ vs họ).
-        return 0.2
-
-    def _score_entry(
-        self,
-        entry: _IndexedPassage,
-        q_norm: str,
-        q_compound_ids: set[str],
-        q_tokens_unique: list[str],
-        q_accented_by_folded: dict[str, set[str]],
-        q_bigrams: set[tuple[str, str]],
-        q_mentioned_docs: set[str],
-        q_mentioned_articles: set[str],
-        q_mentioned_diems: set[str],
-        ideal_bm25: float,
-    ) -> float:
-        doc_match = bool(
-            (entry.doc_id_norm and entry.doc_id_norm in q_mentioned_docs)
-            or (entry.doc_id_norm and re.search(rf"\b{re.escape(entry.doc_id_norm)}\b", q_norm))
-            or (entry.so_hieu_norm and entry.so_hieu_norm in q_compound_ids)
-            or (entry.so_hieu_norm and entry.so_hieu_norm in q_norm)
-        )
-        conflicting_doc = bool(q_mentioned_docs) and not doc_match
-
-        article_match = bool(entry.article_num and entry.article_num in q_mentioned_articles)
-        conflicting_article = bool(q_mentioned_articles) and not article_match
-        clause_match = bool(
-            entry.clause_num and re.search(rf"\bkhoan\s+{re.escape(entry.clause_num)}\b", q_norm)
-        )
-        diem_match = bool(entry.diem_char and entry.diem_char in q_mentioned_diems)
-
-        overlap = [tok for tok in q_tokens_unique if tok in entry.unique_tokens]
-        if not overlap and not doc_match and not article_match:
-            return 0.0
-
-        token_weights = {
-            tok: self._token_match_weight(tok, entry, q_accented_by_folded) for tok in overlap
-        }
-        non_ref_overlap = [
-            tok
-            for tok in overlap
-            if tok not in _STRUCTURAL_REF_TOKENS
-            and tok != entry.doc_id_norm
-            and not tok.isdigit()
-            and token_weights[tok] >= 1.0
-        ]
-        quote_cites_queried_article = bool(
-            conflicting_article
-            and (q_mentioned_articles & entry.quote_referenced_articles)
-            and len(non_ref_overlap) >= 4
-        )
-        if conflicting_article and not quote_cites_queried_article and len(non_ref_overlap) < 2:
-            return 0.0
-
-        bm25_raw = 0.0
-        dl_norm = 1.0 - _BM25_B + _BM25_B * (entry.length / self._avg_len)
-        for tok in overlap:
-            tf = entry.token_counts[tok]
-            idf = self._idf(tok)
-            bm25_raw += (
-                token_weights[tok] * idf * (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * dl_norm)
-            )
-
-        effective_overlap = sum(token_weights.values())
-        bm25_norm = min(bm25_raw / ideal_bm25, 1.5) if ideal_bm25 > 0 else 0.0
-        query_coverage = effective_overlap / len(q_tokens_unique) if q_tokens_unique else 0.0
-        doc_coverage = effective_overlap / len(entry.unique_tokens) if entry.unique_tokens else 0.0
-        matched_bigrams = [
-            bg
-            for bg in (q_bigrams & entry.bigrams)
-            if token_weights.get(bg[0], 0.0) >= 1.0 and token_weights.get(bg[1], 0.0) >= 1.0
-        ]
-        bigram_hits = len(matched_bigrams)
-        bigram_ratio = (bigram_hits / len(q_bigrams)) if q_bigrams else query_coverage
-
-        ref_bonus = 0.0
-        if not conflicting_doc:
-            if doc_match and article_match:
-                base_doc_art_bonus = 1.0
-                if len(q_tokens_unique) >= 10 and query_coverage < 0.25 and not clause_match:
-                    base_doc_art_bonus = 0.50
-                ref_bonus = (
-                    base_doc_art_bonus
-                    + (0.25 if clause_match else 0.0)
-                    + (0.10 if diem_match else 0.0)
-                )
-            elif article_match and (len(overlap) >= 2 or len(q_tokens_unique) <= 4):
-                if len(non_ref_overlap) == 0 and len(q_tokens_unique) >= 5:
-                    base_art_bonus = 0.20
-                else:
-                    base_art_bonus = 0.65
-                    if len(q_tokens_unique) >= 10 and query_coverage < 0.35 and not clause_match:
-                        base_art_bonus = 0.35
-                ref_bonus = (
-                    base_art_bonus + (0.20 if clause_match else 0.0) + (0.10 if diem_match else 0.0)
-                )
-            elif quote_cites_queried_article and bigram_hits >= 2:
-                ref_bonus = 0.45
-            elif (
-                doc_match
-                and not conflicting_article
-                and (len(non_ref_overlap) >= 1 or len(q_tokens_unique) <= 2)
-            ):
-                ref_bonus = 0.25 + (0.10 if diem_match else 0.0)
-            elif diem_match and len(non_ref_overlap) >= 2:
-                ref_bonus = 0.15
-
-        # Prevent accidental single-word overlap on multi-word queries with no ref match.
-        if ref_bonus == 0.0 and len(q_tokens_unique) >= 2 and effective_overlap < 2.0:
-            return 0.0
-
-        # Long multi-part queries without explicit ref match still require meaningful
-        # phrase/bigram grounding rather than scattered generic tokens.
-        if ref_bonus == 0.0 and len(q_tokens_unique) >= 6 and bigram_hits == 0:
-            if query_coverage < 0.45:
-                return 0.0
-
-        score = (
-            0.45 * bm25_norm
-            + 0.25 * query_coverage
-            + 0.20 * bigram_ratio
-            + 0.10 * doc_coverage
-            + ref_bonus
-        )
-        if conflicting_doc:
-            score *= 0.4
-        return score
+    def _score_entry(self, entry: _IndexedPassage, qf: _QueryFeatures) -> float:
+        return score_indexed_passage(entry, qf, avg_len=self._avg_len, idf_fn=self._idf)
 
     async def lookup(self, query: str, top_k: int) -> list[LegalPassage]:
         if not self._indexed or top_k <= 0:
@@ -548,11 +335,7 @@ class InMemoryLegalBackend:
             return []
 
         q_tokens_unique = list(dict.fromkeys(q_tokens))
-        q_bigrams = _bigrams(q_tokens)
         q_compound_ids = set(_COMPOUND_ID_RE.findall(q_norm))
-        q_mentioned_articles = set(_QUERY_ARTICLE_RE.findall(q_norm))
-        q_mentioned_diems = set(_QUERY_DIEM_RE.findall(_fold_keep_d_bar(expanded_query)))
-
         q_mentioned_docs = (
             {
                 doc_id
@@ -566,23 +349,21 @@ class InMemoryLegalBackend:
             }
             | (alias_docs & self._known_doc_ids)
         )
-
-        ideal_bm25 = sum(self._idf(tok) for tok in q_tokens_unique)
+        qf = _QueryFeatures(
+            q_norm=q_norm,
+            q_compound_ids=q_compound_ids,
+            q_tokens_unique=q_tokens_unique,
+            q_accented_by_folded=q_accented_by_folded,
+            q_bigrams=_bigrams(q_tokens),
+            q_mentioned_docs=q_mentioned_docs,
+            q_mentioned_articles=set(_QUERY_ARTICLE_RE.findall(q_norm)),
+            q_mentioned_diems=set(_QUERY_DIEM_RE.findall(_fold_keep_d_bar(expanded_query))),
+            ideal_bm25=sum(self._idf(tok) for tok in q_tokens_unique),
+        )
 
         primary_scored: list[tuple[float, _IndexedPassage]] = []
         for entry in self._indexed:
-            score = self._score_entry(
-                entry=entry,
-                q_norm=q_norm,
-                q_compound_ids=q_compound_ids,
-                q_tokens_unique=q_tokens_unique,
-                q_accented_by_folded=q_accented_by_folded,
-                q_bigrams=q_bigrams,
-                q_mentioned_docs=q_mentioned_docs,
-                q_mentioned_articles=q_mentioned_articles,
-                q_mentioned_diems=q_mentioned_diems,
-                ideal_bm25=ideal_bm25,
-            )
+            score = self._score_entry(entry, qf)
             if score >= self._min_score:
                 primary_scored.append((score, entry))
 
