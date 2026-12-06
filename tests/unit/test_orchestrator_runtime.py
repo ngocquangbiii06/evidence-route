@@ -16,6 +16,7 @@ from evidence_route.contracts import (
     ToolResult,
 )
 from evidence_route.orchestrator import engine, runtime
+from evidence_route.orchestrator.llm_router import detect_oos_reason
 from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
@@ -245,3 +246,41 @@ def test_engine_reexports_and_single_agent_import_hygiene() -> None:
                 assert not alias.name.startswith("_"), (
                     f"Private cross-import {node.module}.{alias.name} in single_agent.py"
                 )
+
+
+@pytest.mark.parametrize(
+    ("query", "has_attached_receipts", "expected"),
+    [
+        (
+            "Chính sách hoàn tiền nội bộ của Ví Mây là gì?",
+            False,
+            "fictional_vimay_policy_out_of_scope",
+        ),
+        (
+            "Ví Mây theo V76 có quy định gì về trung gian thanh toán?",
+            False,
+            None,
+        ),
+        (
+            "Tổng doanh thu trong dữ liệu BI liên quan Ví Mây năm 2025 là bao nhiêu?",
+            False,
+            None,
+        ),
+        (
+            "Tổng doanh thu trong dữ liệu BI và quy định V76 về trung gian thanh toán cho Ví Mây?",
+            False,
+            None,
+        ),
+        (
+            "Chính sách hoàn tiền nội bộ của Ví Mây là gì?",
+            True,
+            None,
+        ),
+    ],
+)
+def test_detect_oos_reason_vimay_explicit_legal_and_bi_matrix(
+    query: str,
+    has_attached_receipts: bool,
+    expected: str | None,
+) -> None:
+    assert detect_oos_reason(query, has_attached_receipts=has_attached_receipts) == expected

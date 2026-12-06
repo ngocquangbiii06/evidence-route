@@ -292,8 +292,6 @@ def _oos_pattern_applies(
     has_explicit_legal: bool,
     receipt_field_lookup: bool,
 ) -> bool:
-    if reason == "fictional_vimay_policy_out_of_scope":
-        return not has_explicit_bi
     if reason == "tax_law_out_of_scope":
         return not (receipt_field_lookup or has_explicit_bi or has_explicit_legal)
     if reason == "causal_explanation_out_of_scope":
