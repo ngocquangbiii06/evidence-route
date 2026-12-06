@@ -12,6 +12,15 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
+from evidence_route.bi.normalize import (
+    normalize_aggregate_metric as _normalize_aggregate_metric,
+)
+from evidence_route.bi.normalize import (
+    normalize_compare_periods as _normalize_compare_periods,
+)
+from evidence_route.bi.normalize import (
+    normalize_describe_dataset as _normalize_describe_dataset,
+)
 from evidence_route.bi.payloads import (
     BI_ALLOWED_TOOLS,
     BI_SOURCE_VERSION,
@@ -33,9 +42,6 @@ from evidence_route.bi.payloads import (
 )
 from evidence_route.bi.payloads import (
     normalize_warnings as _normalize_warnings,
-)
-from evidence_route.bi.payloads import (
-    sanitize_id_token as _sanitize_id_token,
 )
 from evidence_route.bi.payloads import (
     slugify_group_label as _slugify_group_label,
@@ -71,226 +77,6 @@ def build_bi_demo_server(
         Path(policy_path) if policy_path is not None else demo_dir / "data_policy.json"
     )
     return build_server(load_engine(resolved_csv, resolved_contract, resolved_policy))
-
-
-def _normalize_describe_dataset(
-    raw_payload: dict[str, Any],
-    *,
-    run_id: str,
-    source_version: str,
-) -> ToolResult:
-    raw_row_count = raw_payload.get("row_count")
-    if raw_row_count is None or isinstance(raw_row_count, bool):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:describe_dataset:row_count"],
-        )
-    try:
-        row_count = _to_decimal(raw_row_count)
-    except (InvalidOperation, ValueError) as exc:
-        return ToolResult(
-            status="error",
-            warnings=[f"INVALID_BI_PAYLOAD:describe_dataset:{exc}"],
-        )
-
-    raw_contract_id = raw_payload.get("contract_id")
-    contract_id = (
-        raw_contract_id.strip()
-        if isinstance(raw_contract_id, str) and raw_contract_id.strip()
-        else "unknown"
-    )
-    hash_token = _sanitize_id_token(source_version)[:16]
-    if not hash_token.strip("_-"):
-        hash_token = BI_SOURCE_VERSION[:16]
-    evidence_id = f"EV_BI_desc_{hash_token}"
-
-    coverage = raw_payload.get("coverage")
-    coverage_quote = (
-        f", coverage=[{coverage.get('start')}, {coverage.get('end')})"
-        if isinstance(coverage, dict) and "start" in coverage and "end" in coverage
-        else ""
-    )
-    item = EvidenceItem(
-        evidence_id=evidence_id,
-        run_id=run_id,
-        agent="bi",
-        tool="describe_dataset",
-        source_ref=f"contract:{contract_id}",
-        source_version=source_version,
-        value=row_count,
-        unit="rows",
-        quote=f"contract={contract_id}, row_count={row_count}{coverage_quote}",
-    )
-    return ToolResult(
-        status="ok",
-        evidence=[item],
-        data=dict(raw_payload),
-        warnings=_normalize_warnings(raw_payload.get("warnings")),
-    )
-
-
-def _normalize_aggregate_metric(
-    raw_payload: dict[str, Any],
-    *,
-    run_id: str,
-    source_version: str,
-) -> ToolResult:
-    scope = raw_payload.get("scope")
-    data = raw_payload.get("data")
-    if not isinstance(scope, dict) or not isinstance(data, dict):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:aggregate_metric"],
-        )
-    try:
-        value = _to_decimal(data.get("amount_minor"))
-    except (InvalidOperation, ValueError) as exc:
-        return ToolResult(
-            status="error",
-            warnings=[f"INVALID_BI_PAYLOAD:aggregate_metric:{exc}"],
-        )
-
-    ev_suffix = _extract_base_ev_suffix(raw_payload)
-    scope_ref = _canonical_scope_ref(scope)
-    scope_unit = scope.get("unit") if isinstance(scope.get("unit"), str) else None
-    obs_status = data.get("status")
-    coverage_confirmed = bool(data.get("coverage_confirmed", False))
-
-    warnings = _normalize_warnings(raw_payload.get("warnings"))
-    if not coverage_confirmed or obs_status in ("no_observations", "no_valid_values"):
-        tool_status = "insufficient"
-        if not coverage_confirmed and "COVERAGE_UNKNOWN" not in warnings:
-            warnings.append("COVERAGE_UNKNOWN")
-        if obs_status in ("no_observations", "no_valid_values") and obs_status not in warnings:
-            warnings.append(str(obs_status))
-    elif obs_status in ("observed", "known_zero") and coverage_confirmed:
-        tool_status = "ok"
-    else:
-        tool_status = "insufficient"
-        tag = f"UNEXPECTED_BI_STATUS:{obs_status}"
-        if tag not in warnings:
-            warnings.append(tag)
-
-    metric_id = scope.get("metric_id", "metric")
-    item = EvidenceItem(
-        evidence_id=_make_bi_evidence_id(ev_suffix),
-        run_id=run_id,
-        agent="bi",
-        tool="aggregate_metric",
-        source_ref=scope_ref,
-        source_version=source_version,
-        value=value,
-        unit=scope_unit,
-        quote=f"{metric_id}={value} {scope_unit or ''} ({obs_status})".strip(),
-    )
-    return ToolResult(
-        status=tool_status,
-        evidence=[item],
-        data=dict(raw_payload),
-        warnings=warnings,
-    )
-
-
-def _normalize_compare_periods(
-    raw_payload: dict[str, Any],
-    *,
-    run_id: str,
-    source_version: str,
-) -> ToolResult:
-    scope = raw_payload.get("scope")
-    data = raw_payload.get("data")
-    if not isinstance(scope, dict) or not isinstance(data, dict):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:compare_periods"],
-        )
-    previous = data.get("previous")
-    current = data.get("current")
-    if not isinstance(previous, dict) or not isinstance(current, dict):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:compare_periods:missing_periods"],
-        )
-
-    try:
-        prev_val = _to_decimal(previous.get("amount_minor"))
-        curr_val = _to_decimal(current.get("amount_minor"))
-        delta_val = _to_decimal(data.get("delta_minor"))
-        growth_val = _to_decimal(data.get("growth_pct"))
-    except (InvalidOperation, ValueError) as exc:
-        return ToolResult(
-            status="error",
-            warnings=[f"INVALID_BI_PAYLOAD:compare_periods:{exc}"],
-        )
-
-    ev_suffix = _extract_base_ev_suffix(raw_payload)
-    scope_ref = _canonical_scope_ref(scope)
-    scope_unit = scope.get("unit") if isinstance(scope.get("unit"), str) else None
-    metric_id = scope.get("metric_id", "metric")
-
-    evidence = [
-        EvidenceItem(
-            evidence_id=_make_bi_evidence_id(ev_suffix, "_prev"),
-            run_id=run_id,
-            agent="bi",
-            tool="compare_periods",
-            source_ref=f"{scope_ref}#previous",
-            source_version=source_version,
-            value=prev_val,
-            unit=scope_unit,
-            quote=f"{metric_id} previous={prev_val} {scope_unit or ''}".strip(),
-        ),
-        EvidenceItem(
-            evidence_id=_make_bi_evidence_id(ev_suffix, "_curr"),
-            run_id=run_id,
-            agent="bi",
-            tool="compare_periods",
-            source_ref=f"{scope_ref}#current",
-            source_version=source_version,
-            value=curr_val,
-            unit=scope_unit,
-            quote=f"{metric_id} current={curr_val} {scope_unit or ''}".strip(),
-        ),
-        EvidenceItem(
-            evidence_id=_make_bi_evidence_id(ev_suffix, "_delta"),
-            run_id=run_id,
-            agent="bi",
-            tool="compare_periods",
-            source_ref=f"{scope_ref}#delta",
-            source_version=source_version,
-            value=delta_val,
-            unit=scope_unit,
-            quote=f"{metric_id} delta={delta_val} {scope_unit or ''}".strip(),
-        ),
-    ]
-    if growth_val is not None:
-        evidence.append(
-            EvidenceItem(
-                evidence_id=_make_bi_evidence_id(ev_suffix, "_growth"),
-                run_id=run_id,
-                agent="bi",
-                tool="compare_periods",
-                source_ref=f"{scope_ref}#growth_pct",
-                source_version=source_version,
-                value=growth_val,
-                unit="percent",
-                quote=f"{metric_id} growth_pct={growth_val}%",
-            )
-        )
-
-    warnings = _normalize_warnings(raw_payload.get("warnings"))
-    if (
-        previous.get("coverage_confirmed") is False or current.get("coverage_confirmed") is False
-    ) and "COVERAGE_UNKNOWN" not in warnings:
-        warnings.append("COVERAGE_UNKNOWN")
-
-    tool_status = "insufficient" if "COVERAGE_UNKNOWN" in warnings or delta_val is None else "ok"
-    return ToolResult(
-        status=tool_status,
-        evidence=evidence,
-        data=dict(raw_payload),
-        warnings=warnings,
-    )
 
 
 def _normalize_breakdown_change(
