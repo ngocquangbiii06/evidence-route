@@ -411,3 +411,51 @@ _ABBREV_BEFORE_DOT: frozenset[str] = frozenset(
 _NUMERIC_SENTENCE_END_PREFIX: frozenset[str] = frozenset(
     {"dieu", "khoan", "muc", "chuong", "nam", "thang", "ngay", "tuoi", "gio", "lan", "luc"}
 )
+
+# Personal phrasing replacements preserving underlying legal subject nouns.
+_PERSONAL_PHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(c[ôo]ng\s+ty|chi\s+nh[áa]nh|doanh\s+nghi[ệe]p|t[ổo]\s+ch[ứu]c)"
+            r"\s+(?:c[ủu]a\s+)?t[ôo]i\b",
+            re.IGNORECASE,
+        ),
+        r"\1",
+    ),
+    (
+        re.compile(
+            r"\b(h[óo]a\s+[đd][ơo]n|ho[áa]\s+[đd][ơo]n|bi[êe]n\s+lai)\s+(?:c[ủu]a\s+t[ôo]i|n[àa]y)\b",
+            re.IGNORECASE,
+        ),
+        "giao dịch",
+    ),
+    (
+        re.compile(r"\bnh[óo]m\s+giao\s+d[ịi]ch\s+n[àa]y\b", re.IGNORECASE),
+        "nhóm giao dịch thanh toán",
+    ),
+    (
+        re.compile(r"\bgiao\s+d[ịi]ch\s+(?:c[ủu]a\s+t[ôo]i|n[àa]y)\b", re.IGNORECASE),
+        "giao dịch",
+    ),
+    (re.compile(r"\bc[ủu]a\s+t[ôo]i\b", re.IGNORECASE), " "),
+    (
+        re.compile(
+            r"\b(?:t[ôo]i|m[ìi]nh)\s+(?:l[àa]\s+(?:kh[áa]ch\s+h[àa]ng|c[áa]\s+nh[âa]n)|"
+            r"[đd][ãa]\s+(?:chi|thanh\s+to[áa]n)|ch[ưu]a\s+(?:chi|c[óo]\s+giao\s+d[ịi]ch)|"
+            r"d[ựụ]\s+[đd][ịi]nh|tr[ảa]\s+h[óo]a\s+[đd][ơo]n|thanh\s+to[áa]n|mang|"
+            r"c[óo]\s+(?=(?:v[ưu][ợo]t|[đd][ưu][ợo]c|vi\s+ph[ạa]m|b[ịi]\s+ph[ạa]t|ph[ảa]i|over)))",
+            re.IGNORECASE,
+        ),
+        " ",
+    ),
+    (re.compile(r"\b(?:l[àa]m|gi[úu]p|cho)\s+t[ôo]i\b", re.IGNORECASE), " "),
+    (re.compile(r"\btôi\b", re.IGNORECASE), " "),
+    (
+        re.compile(
+            r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
+            r"this\s+(?:receipt|invoice|transaction))\b",
+            re.IGNORECASE,
+        ),
+        " ",
+    ),
+)
