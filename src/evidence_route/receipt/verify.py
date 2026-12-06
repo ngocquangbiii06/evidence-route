@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from vireceipt.verify import verify_receipt
 
 from evidence_route.contracts import EvidenceItem, ToolResult
@@ -107,49 +108,52 @@ def _collect_verification_warnings(
     return needs_review, warnings
 
 
+_NULL_RECEIPT_FIELDS: tuple[str, ...] = (
+    "total",
+    "subtotal",
+    "discount",
+    "vat",
+    "currency",
+    "payment_method",
+    "issued_date",
+    "issued_time",
+    "seller_name",
+    "seller_tax_code",
+)
+
+
 def _build_schema_invalid_result(
     receipt_id: str,
     serialized_issues: list[dict[str, Any]],
     taint_signals: list[str],
     warnings: list[str],
 ) -> ToolResult:
-    return ToolResult(
-        status="review",
-        evidence=[],
-        data={
-            "receipt_id": receipt_id,
-            "verification_status": "review",
-            "schema_valid": False,
-            "issues": serialized_issues,
-            "mismatch_fields": [],
-            "total": None,
-            "subtotal": None,
-            "discount": None,
-            "vat": None,
-            "currency": None,
-            "payment_method": None,
-            "issued_date": None,
-            "issued_time": None,
-            "seller_name": None,
-            "seller_tax_code": None,
-            "item_names": [],
-            "untrusted_taint_detected": bool(taint_signals),
-            "untrusted_taint_signals": taint_signals,
-        },
-        warnings=warnings,
-    )
+    data: dict[str, Any] = {
+        "receipt_id": receipt_id,
+        "verification_status": "review",
+        "schema_valid": False,
+        "issues": serialized_issues,
+        "mismatch_fields": [],
+        **dict.fromkeys(_NULL_RECEIPT_FIELDS),
+        "item_names": [],
+        "untrusted_taint_detected": bool(taint_signals),
+        "untrusted_taint_signals": taint_signals,
+    }
+    return ToolResult(status="review", evidence=[], data=data, warnings=warnings)
 
 
 def _sanitize_item_names(raw_items: Any) -> list[str]:
     item_names: list[str] = []
     for item in raw_items[:MAX_ITEM_NAMES]:
         if isinstance(item, dict):
-            cleaned_name = sanitize_receipt_display_field(
-                item.get("name"), max_len=MAX_TEXT_FIELD_LEN
-            )
-            if cleaned_name is not None:
-                item_names.append(cleaned_name)
+            cleaned = sanitize_receipt_display_field(item.get("name"), max_len=MAX_TEXT_FIELD_LEN)
+            if cleaned is not None:
+                item_names.append(cleaned)
     return item_names
+
+
+def _to_decimal(val: Any) -> Decimal | None:
+    return Decimal(val) if val is not None else None
 
 
 def _build_receipt_evidence(
@@ -163,18 +167,10 @@ def _build_receipt_evidence(
     currency = fields["currency"]
     source_ref = f"receipt:{receipt_id}"
     specs: tuple[tuple[str, Any, str | None], ...] = (
-        ("total", Decimal(fields["total"]) if fields["total"] is not None else None, currency),
-        (
-            "subtotal",
-            Decimal(fields["subtotal"]) if fields["subtotal"] is not None else None,
-            currency,
-        ),
-        (
-            "discount",
-            Decimal(fields["discount"]) if fields["discount"] is not None else None,
-            currency,
-        ),
-        ("vat", Decimal(fields["vat"]) if fields["vat"] is not None else None, currency),
+        ("total", _to_decimal(fields["total"]), currency),
+        ("subtotal", _to_decimal(fields["subtotal"]), currency),
+        ("discount", _to_decimal(fields["discount"]), currency),
+        ("vat", _to_decimal(fields["vat"]), currency),
         ("currency", currency, None),
         ("date", fields["issued_date"], "date"),
         ("payment_method", fields["payment_method"], None),
@@ -304,5 +300,73 @@ def load_and_verify_receipt_fixture(
         receipt_payload,
         ocr_text=raw_ocr if isinstance(raw_ocr, str) else None,
         run_id=run_id,
+        verify_fn=verify_fn,
+    )
+
+
+def _preflight_live_image(
+    receipt_id: str,
+    image_path: str,
+    *,
+    allowed_ids: frozenset[str] | None,
+    live_api_url: str | None,
+) -> tuple[Path, str, str] | ToolResult:
+    if allowed_ids is not None and receipt_id not in allowed_ids:
+        return _status_result(receipt_id, "error", "RECEIPT_NOT_ATTACHED_TO_REQUEST")
+    if not live_api_url or not live_api_url.strip():
+        return _status_result(receipt_id, "error", "LIVE_API_URL_NOT_CONFIGURED")
+    candidate = Path(image_path)
+    if not candidate.is_file():
+        return _status_result(receipt_id, "insufficient", "IMAGE_NOT_FOUND")
+    content_type = IMAGE_CONTENT_TYPES.get(candidate.suffix.lower())
+    if content_type is None:
+        return _status_result(receipt_id, "error", "UNSUPPORTED_IMAGE_TYPE")
+    return candidate, content_type, f"{live_api_url.rstrip('/')}/v1/extract"
+
+
+async def extract_and_verify_live_receipt_image(
+    receipt_id: str,
+    image_path: str,
+    *,
+    allowed_ids: frozenset[str] | None,
+    live_api_url: str | None,
+    run_id: str,
+    verify_fn: Callable[..., Any] = verify_receipt,
+) -> ToolResult:
+    """Opt-in live extraction via internal ViReceipt HTTP service (no image retention)."""
+    preflight = _preflight_live_image(
+        receipt_id,
+        image_path,
+        allowed_ids=allowed_ids,
+        live_api_url=live_api_url,
+    )
+    if isinstance(preflight, ToolResult):
+        return preflight
+    candidate, content_type, endpoint = preflight
+
+    try:
+        image_bytes = candidate.read_bytes()
+        async with httpx.AsyncClient(timeout=LIVE_HTTP_TIMEOUT_S) as client:
+            response = await client.post(
+                endpoint,
+                params={"receipt_id": receipt_id},
+                headers={"Content-Type": content_type},
+                content=image_bytes,
+            )
+            response.raise_for_status()
+            body = response.json()
+    except (OSError, httpx.HTTPError, ValueError):
+        return _status_result(receipt_id, "error", "LIVE_EXTRACT_FAILED")
+
+    if not isinstance(body, dict) or body.get("error"):
+        return _status_result(receipt_id, "error", "LIVE_EXTRACT_FAILED")
+
+    raw_ocr = body.get("ocr_text")
+    return verify_and_build_receipt_result(
+        receipt_id,
+        body.get("receipt"),
+        ocr_text=raw_ocr if isinstance(raw_ocr, str) else None,
+        run_id=run_id,
+        tool="receipt_extract_image",
         verify_fn=verify_fn,
     )

@@ -7,22 +7,21 @@ import os
 from pathlib import Path
 from typing import Any
 
-import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from vireceipt.verify import verify_receipt
 
 from evidence_route.contracts import ToolResult
-from evidence_route.receipt.verify import (
-    IMAGE_CONTENT_TYPES as _IMAGE_CONTENT_TYPES,
-)
-from evidence_route.receipt.verify import (
-    LIVE_HTTP_TIMEOUT_S as _LIVE_HTTP_TIMEOUT_S,
+from evidence_route.receipt.fields import (
+    ReceiptFieldCheckResult,
+    check_receipt_ocr_fields,
+    sanitize_receipt_display_field,
 )
 from evidence_route.receipt.verify import (
     RECEIPT_ID_RE,
     RECEIPT_SOURCE_VERSION,
+    extract_and_verify_live_receipt_image,
     load_and_verify_receipt_fixture,
 )
 from evidence_route.receipt.verify import default_fixtures_dir as _default_fixtures_dir
@@ -99,13 +98,10 @@ def build_receipt_server(
     fixtures_root = (
         Path(fixtures_dir) if fixtures_dir is not None else _default_fixtures_dir()
     ).resolve()
-    allowed_ids: frozenset[str] | None = (
-        frozenset(allowed_receipt_ids) if allowed_receipt_ids is not None else None
-    )
+    allowed_ids = frozenset(allowed_receipt_ids) if allowed_receipt_ids is not None else None
     resolved_live_url = (
         live_api_url if live_api_url is not None else os.environ.get("VIRECEIPT_API_URL")
     )
-
     server = MCPServer(name="evidence-route-receipt", instructions=INSTRUCTIONS)
 
     @server.tool(annotations=_READ_ONLY_ANNOTATIONS)
@@ -124,84 +120,19 @@ def build_receipt_server(
 
         @server.tool(annotations=_LIVE_EXTRACT_ANNOTATIONS)
         async def receipt_extract_image(
-            receipt_id: str,
-            image_path: str,
-            run_id: str | None = None,
+            receipt_id: str, image_path: str, run_id: str | None = None
         ) -> dict[str, Any]:
             """Opt-in live extraction via internal ViReceipt HTTP service (no image retention)."""
             _validate_receipt_id(receipt_id)
-            effective_run_id = _resolve_run_id(run_id, default_run_id)
-
-            if allowed_ids is not None and receipt_id not in allowed_ids:
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["RECEIPT_NOT_ATTACHED_TO_REQUEST"],
-                ).model_dump(mode="json")
-
-            if not resolved_live_url or not resolved_live_url.strip():
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["LIVE_API_URL_NOT_CONFIGURED"],
-                ).model_dump(mode="json")
-
-            candidate = Path(image_path)
-            if not candidate.is_file():
-                return ToolResult(
-                    status="insufficient",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["IMAGE_NOT_FOUND"],
-                ).model_dump(mode="json")
-
-            content_type = _IMAGE_CONTENT_TYPES.get(candidate.suffix.lower())
-            if content_type is None:
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["UNSUPPORTED_IMAGE_TYPE"],
-                ).model_dump(mode="json")
-
-            endpoint = f"{resolved_live_url.rstrip('/')}/v1/extract"
-            try:
-                image_bytes = candidate.read_bytes()
-                async with httpx.AsyncClient(timeout=_LIVE_HTTP_TIMEOUT_S) as client:
-                    response = await client.post(
-                        endpoint,
-                        params={"receipt_id": receipt_id},
-                        headers={"Content-Type": content_type},
-                        content=image_bytes,
-                    )
-                    response.raise_for_status()
-                    body = response.json()
-            except (OSError, httpx.HTTPError, ValueError):
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["LIVE_EXTRACT_FAILED"],
-                ).model_dump(mode="json")
-
-            if not isinstance(body, dict) or body.get("error"):
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"receipt_id": receipt_id},
-                    warnings=["LIVE_EXTRACT_FAILED"],
-                ).model_dump(mode="json")
-
-            raw_ocr = body.get("ocr_text")
-            return verify_and_build_receipt_result(
+            result = await extract_and_verify_live_receipt_image(
                 receipt_id,
-                body.get("receipt"),
-                ocr_text=raw_ocr if isinstance(raw_ocr, str) else None,
-                run_id=effective_run_id,
-                tool="receipt_extract_image",
-            ).model_dump(mode="json")
+                image_path,
+                allowed_ids=allowed_ids,
+                live_api_url=resolved_live_url,
+                run_id=_resolve_run_id(run_id, default_run_id),
+                verify_fn=verify_receipt,
+            )
+            return result.model_dump(mode="json")
 
     return server
 
@@ -211,39 +142,17 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Serve EvidenceRoute receipt verification tools over MCP (stdio)."
     )
-    parser.add_argument(
-        "--fixtures-dir",
-        type=Path,
-        default=None,
-        help="Directory containing synthetic receipt JSON fixtures (default: data/receipts).",
-    )
-    parser.add_argument(
-        "--allowed-receipt-ids",
-        type=str,
-        default=None,
-        help="Optional comma-separated allowlist of receipt IDs attached to the request.",
-    )
-    parser.add_argument(
-        "--live-image-enabled",
-        action="store_true",
-        help="Enable opt-in receipt_extract_image tool (disabled by default).",
-    )
-    parser.add_argument(
-        "--live-api-url",
-        type=str,
-        default=None,
-        help="Internal ViReceipt HTTP base URL (used only when --live-image-enabled is set).",
-    )
-    parser.add_argument(
-        "--default-run-id",
-        type=str,
-        default="run_local",
-        help="Default run_id stamped on emitted EvidenceItem records.",
-    )
+    parser.add_argument("--fixtures-dir", type=Path, default=None, help="Synthetic fixtures dir.")
+    parser.add_argument("--allowed-receipt-ids", type=str, default=None, help="CSV allowlist.")
+    parser.add_argument("--live-image-enabled", action="store_true", help="Enable live extract.")
+    parser.add_argument("--live-api-url", type=str, default=None, help="Internal ViReceipt URL.")
+    parser.add_argument("--default-run-id", type=str, default="run_local", help="Default run_id.")
     args = parser.parse_args(argv)
-    allowed_set: set[str] | None = None
-    if args.allowed_receipt_ids is not None:
-        allowed_set = {item.strip() for item in args.allowed_receipt_ids.split(",") if item.strip()}
+    allowed_set = (
+        {item.strip() for item in args.allowed_receipt_ids.split(",") if item.strip()}
+        if args.allowed_receipt_ids is not None
+        else None
+    )
     build_receipt_server(
         fixtures_dir=args.fixtures_dir,
         allowed_receipt_ids=allowed_set,
@@ -255,3 +164,17 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+__all__ = [
+    "INSTRUCTIONS",
+    "RECEIPT_ID_RE",
+    "RECEIPT_SOURCE_VERSION",
+    "ReceiptFieldCheckResult",
+    "build_receipt_server",
+    "check_receipt_ocr_fields",
+    "main",
+    "sanitize_receipt_display_field",
+    "verify_and_build_receipt_result",
+    "verify_receipt",
+]
