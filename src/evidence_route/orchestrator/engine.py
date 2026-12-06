@@ -6,7 +6,6 @@ import inspect
 import os
 import re
 import time
-import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -85,6 +84,7 @@ from evidence_route.orchestrator.rules import (
     evaluate_receipt_to_segment_revenue_ratio,
 )
 from evidence_route.orchestrator.verifier import verify_and_finalize
+from evidence_route.shared.text_norm import fold_ascii
 
 EngineState = Literal["route", "decompose", "delegate", "verify", "respond"]
 EngineVariant = Literal["M", "K"]
@@ -317,10 +317,7 @@ def _topological_waves(plan: ExecutionPlan) -> list[list[SubTask]]:
     return waves
 
 
-def _fold_ascii(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_fold_ascii = fold_ascii
 
 
 def _extract_receipt_untrusted_texts(result: ToolResult) -> list[str]:

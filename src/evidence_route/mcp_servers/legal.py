@@ -25,6 +25,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
+from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar, normalize_whitespace
 
 LEGAL_SOURCE_VERSION = "c1d162c675dc02faad87147549777a11f3e5dc70"
 LOCKED_CORPUS: Literal["legal"] = "legal"
@@ -691,18 +692,8 @@ class LegalBackend(Protocol):
     async def lookup(self, query: str, top_k: int) -> list[LegalPassage]: ...
 
 
-def _strip_diacritics(text: str) -> str:
-    lowered = text.lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def _fold_keep_d_bar(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower()
-    protected = lowered.replace("đ", "\x00")
-    decomposed = unicodedata.normalize("NFD", protected)
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return stripped.replace("\x00", "đ")
+_strip_diacritics = fold_ascii
+_fold_keep_d_bar = fold_keep_d_bar
 
 
 def _normalize_vn_accented(word: str) -> str:
@@ -714,8 +705,7 @@ def _normalize_vn_accented(word: str) -> str:
     return word
 
 
-def _normalize_whitespace(text: str) -> str:
-    return " ".join(text.split())
+_normalize_whitespace = normalize_whitespace
 
 
 def _normalize_legal_query(query: str) -> tuple[str, set[str]]:

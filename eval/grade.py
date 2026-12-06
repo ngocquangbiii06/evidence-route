@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 from eval.datasets.schema import EvalCase, RequiredFact
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
+from evidence_route.shared.text_norm import fold_keep_d_bar, strip_diacritics_preserve_case
 
 BEHAVIOR_TO_STATUS: dict[str, str] = {
     "answer": "answered",
@@ -549,16 +550,12 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", nfc).strip()
 
 
-def _strip_diacritics(text: str) -> str:
-    normalized = unicodedata.normalize("NFD", text)
-    stripped = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
-    return stripped.replace("đ", "d").replace("Đ", "D")
+_strip_diacritics = strip_diacritics_preserve_case
 
 
 def _fold_keep_d_bar(text: str) -> str:
     """Strip combining marks while preserving Vietnamese 'đ' distinct from 'd'."""
-    normalized = unicodedata.normalize("NFD", text)
-    return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+    return fold_keep_d_bar(text, lower=False)
 
 
 def _mask_non_quantity_tokens(text: str) -> str:

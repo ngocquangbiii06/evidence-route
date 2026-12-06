@@ -26,6 +26,7 @@ from evidence_route.orchestrator.legal_extract import (
     extract_legal_spans,
     normalize_polarity_query,
 )
+from evidence_route.shared.text_norm import fold_ascii
 
 RULE_EWALLET_MONTHLY_LIMIT = "ewallet_monthly_limit"
 RULE_DPL_CROSS_BORDER_PENALTY_CAP = "dpl_cross_border_penalty_cap"
@@ -137,10 +138,7 @@ def _validate_run_id(run_id: str) -> str:
     return run_id
 
 
-def _strip_diacritics(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_strip_diacritics = fold_ascii
 
 
 def _normalize_payment_method(raw: Any) -> str | None:

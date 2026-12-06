@@ -36,6 +36,7 @@ from evidence_route.orchestrator.ratio_binding import (
     RatioDenominatorSpec,
     extract_ratio_denominator_spec,
 )
+from evidence_route.shared.text_norm import fold_ascii
 
 PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
 BIDimension = Literal["Region", "Channel", "Product"]
@@ -600,10 +601,7 @@ class _PeriodSpan:
     granularity: Literal["range", "month", "quarter", "year"]
 
 
-def _fold_ascii(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_fold_ascii = fold_ascii
 
 
 def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:

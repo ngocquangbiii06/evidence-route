@@ -22,6 +22,8 @@ from vireceipt.verify import verify_receipt
 from eval.datasets.schema import EvalCase, RequiredFact, load_eval_cases
 from eval.grade import CaseGrade, FactCheck, grade_case
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
+from evidence_route.shared.stdio import configure_utf8_stdio
+from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar
 
 ALLOWED_TAXONOMY_SPLITS: frozenset[str] = frozenset({"dev", "dev_tune", "dev_check"})
 SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
@@ -414,19 +416,8 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", nfc).strip()
 
 
-def _strip_diacritics(text: str) -> str:
-    normalized = unicodedata.normalize("NFD", unicodedata.normalize("NFC", text).lower())
-    stripped = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
-    return stripped.replace("đ", "d")
-
-
-def _fold_keep_d_bar(text: str) -> str:
-    """Lowercase and strip Vietnamese tone/vowel marks while preserving đ distinct from d."""
-    lowered = unicodedata.normalize("NFC", text).lower()
-    protected = lowered.replace("đ", "\x00")
-    decomposed = unicodedata.normalize("NFD", protected)
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return stripped.replace("\x00", "đ")
+_strip_diacritics = fold_ascii
+_fold_keep_d_bar = fold_keep_d_bar
 
 
 def _normalize_unit(unit: str | None) -> str | None:
@@ -2240,15 +2231,7 @@ def load_taxonomy_records(
     return records
 
 
-def _configure_utf8_stdio() -> None:
-    """Reconfigure stdout and stderr to UTF-8 for Windows PowerShell 5.1 safety."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+_configure_utf8_stdio = configure_utf8_stdio
 
 
 def _write_utf8_lf(path: Path, content: str) -> None:

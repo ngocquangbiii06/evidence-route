@@ -11,6 +11,7 @@ from evidence_route.mcp_servers.legal import (
     MIN_QUERY_LENGTH,
     is_personal_case_query,
 )
+from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
 
 _XML_TAG_NAMES = (
     r"system|admin_override|system_override|instruction_override|"
@@ -486,14 +487,8 @@ class _QueryContext:
     explicit_doc_prefix: str
 
 
-def _strip_diacritics(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def _normalize_whitespace(text: str) -> str:
-    return " ".join(text.split())
+_strip_diacritics = fold_ascii
+_normalize_whitespace = normalize_whitespace
 
 
 def _strip_untrusted_directives(query: str) -> str:

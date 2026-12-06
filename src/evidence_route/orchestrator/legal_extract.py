@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 
 from evidence_route.contracts import EvidenceItem, ExtractedLegalSpan
+from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
 
 # Structural reference patterns masked ONLY on a working copy (length-preserving)
 # so structural identifiers never leak into extracted numeric values.
@@ -415,14 +416,8 @@ _POLARITY_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
-def _strip_diacritics(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def _normalize_whitespace(text: str) -> str:
-    return " ".join(text.split())
+_strip_diacritics = fold_ascii
+_normalize_whitespace = normalize_whitespace
 
 
 def _mask_structural_references(quote: str) -> str:

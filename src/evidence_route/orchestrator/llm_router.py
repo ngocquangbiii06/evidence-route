@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
 from typing import Literal
 
@@ -27,6 +26,7 @@ from evidence_route.orchestrator.keyword_router import (
     route_by_keywords,
     strip_injection_directives,
 )
+from evidence_route.shared.text_norm import fold_ascii
 
 RouterMode = Literal["llm", "offline_deterministic"]
 
@@ -382,10 +382,7 @@ class RouterResult(ContractModel):
     raw_output_text: str | None = None
 
 
-def _fold_ascii(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_fold_ascii = fold_ascii
 
 
 def sanitize_untrusted_query(query: str) -> str:

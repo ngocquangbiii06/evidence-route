@@ -68,6 +68,7 @@ from evidence_route.orchestrator.llm import (
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.replay import ReplayStore
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
+from evidence_route.shared.stdio import configure_utf8_stdio
 
 EvalMode = Literal["offline", "live"]
 
@@ -1753,13 +1754,7 @@ def parse_args(
 
 
 def _configure_utf8_stdio() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8")
-            except OSError:
-                continue
+    configure_utf8_stdio(errors=None)
 
 
 def _format_cli_summary(bundle: EvalRunBundle) -> str:

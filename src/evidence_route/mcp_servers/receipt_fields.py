@@ -12,6 +12,8 @@ from typing import Any
 
 from vireceipt.normalize import digits_only, parse_money
 
+from evidence_route.shared.text_norm import fold_ascii
+
 _CANONICAL_FIELDS: tuple[str, ...] = (
     "subtotal",
     "discount",
@@ -116,10 +118,7 @@ class ReceiptFieldCheckResult:
     duplicate_label_fields: tuple[str, ...] = ()
 
 
-def _strip_diacritics(text: str) -> str:
-    lowered = unicodedata.normalize("NFC", text).lower().replace("đ", "d")
-    decomposed = unicodedata.normalize("NFD", lowered)
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+_strip_diacritics = fold_ascii
 
 
 def sanitize_receipt_display_field(value: Any, *, max_len: int = 256) -> str | None:
