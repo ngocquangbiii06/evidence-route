@@ -33,6 +33,10 @@ from evidence_route.orchestrator.ratio_binding import (
     RatioDenominatorSpec,
     extract_ratio_denominator_spec,
 )
+from evidence_route.shared.domain_signals import (
+    GENERIC_RECEIPT_FOLDED_RE,
+    RECEIPT_ID_RE,
+)
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
     parse_llm_json_model,
@@ -45,7 +49,7 @@ PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
 BIDimension = Literal["Region", "Channel", "Product"]
 
 _RECEIPT_ID_EXACT_RE = re.compile(r"^r[0-9]{4}\Z")
-_RECEIPT_ID_INLINE_RE = re.compile(r"\br[0-9]{4}\b", re.IGNORECASE)
+_RECEIPT_ID_INLINE_RE = RECEIPT_ID_RE
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 
 _BI_ALLOWED_TOOLS = BI_ALLOWED_TOOLS
@@ -373,17 +377,7 @@ _FROM_TO_DIRECTION_RE = re.compile(r"\btu\s+(?:thang|qu[iy]|q|h[12]|6\s+thang)|\
 
 # New v2 premise detection cues (folded ASCII).
 _RECEIPT_MENTION_FOLDED_RE = re.compile(r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|invoice)\b")
-_GENERIC_MY_RECEIPT_RE = re.compile(
-    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\s+"
-    r"(?:cua\s+toi|toi\s+(?:gui|dinh|tai)\s+(?:kem|len)|(?:duoc\s+)?dinh\s+kem|"
-    r"nay|vua\s+gui|tai\s+len|ban\s+vua\s+gui|vua\s+tai\s+len)\b|"
-    r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu)\b[^.;?!]{0,40}"
-    r"(?:\b(?:cua\s+toi|dinh\s+kem|toi\s+(?:gui|dinh)\s+kem|vua\s+gui|tai\s+len|"
-    r"ban\s+vua\s+gui)\b|"
-    r"(?<!\bhien\s)(?<!\bngay\s)(?<!\bhom\s)(?<!\bnam\s)(?<!\bthang\s)(?<!\bsau\s)\bnay\b)|"
-    r"\b(?:my|attached|this|the\s+attached)\s+(?:receipt|invoice)\b|"
-    r"\b(?:receipt|invoice)\s+(?:attached|i\s+(?:just\s+)?(?:sent|uploaded|attached))\b"
-)
+_GENERIC_MY_RECEIPT_RE = GENERIC_RECEIPT_FOLDED_RE
 _CERTIFY_RECEIPT_RE = re.compile(
     r"(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop\s+dung|du\s+dieu\s+kien|tin\s+cay)"
     r"[^.;?!]{0,55}?(?:hach\s+toan|quyet\s+toan|(?:de|cho|ho\s+so|duyet)\s+thanh\s+toan|"
