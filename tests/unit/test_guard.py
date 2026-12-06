@@ -71,6 +71,7 @@ def _make_clean_response(
 
 
 def test_guard_has_no_internal_orchestrator_or_server_imports() -> None:
+    allowed = ("evidence_route.contracts", "evidence_route.shared", "evidence_route.security")
     tree = ast.parse(GUARD_MODULE_PATH.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -82,9 +83,8 @@ def test_guard_has_no_internal_orchestrator_or_server_imports() -> None:
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if mod.startswith("evidence_route"):
-                assert mod in {"evidence_route.contracts", "evidence_route.shared"} or (
-                    mod.startswith(("evidence_route.contracts.", "evidence_route.shared."))
-                ), f"Forbidden internal import in guard.py: {mod}"
+                prefixes = tuple(f"{p}." for p in allowed)
+                assert mod in allowed or mod.startswith(prefixes), f"Forbidden import: {mod}"
             assert not mod.startswith("eval")
 
 
