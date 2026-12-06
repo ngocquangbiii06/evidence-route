@@ -170,3 +170,122 @@ WHOLE_COMPANY_RE = re.compile(
     r"whole\s+company|company[\s_-]?wide|all\s+channels|tat\s+ca\s+(?:cac\s+)?kenh|"
     r"tong\s+doanh\s+thu|tong\s+revenue|total\s+revenue)\b"
 )
+
+# Period parsing patterns (on folded lowercase ASCII).
+ISSUE_DATE_RE = re.compile(
+    r"\b(?:ngay\s+\d{1,2}[/-]\d{1,2}[/-]20\d{2}|ngay\s+20\d{2}-\d{2}-\d{2}|"
+    r"(?<![\d/-])\d{1,2}/\d{1,2}/20\d{2}(?![\d/-]))"
+)
+LEGAL_CITATION_MASK_RE = re.compile(
+    r"\b\d+/\d{4}/[a-z0-9-]+\b|"
+    r"\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
+)
+MONTH_YEAR_RE = re.compile(
+    r"\bthang\s+0?(\d{1,2})\s*(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
+    r"\bt(0?[1-9]|1[0-2])/(20\d{2})\b"
+)
+EN_MONTH_YEAR_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\s*(?:/|-|\s+)\s*(20\d{2})\b"
+)
+QUARTER_YEAR_RE = re.compile(
+    r"\b(?:qu[iy]|q)\s*([1-4]|iv|iii|ii|i)\s*(?:/|-|_|\.|(?:\s+nam\s+)|\s+)\s*(20\d{2})\b"
+)
+YEAR_EXPLICIT_RE = re.compile(
+    r"\b(?:(?:ca|tron|toan)\s+nam|nam|full\s+year|year)\s+(20\d{2})\b|"
+    r"\bfy[\s_-]*(20\d{2})\b"
+)
+YEAR_REVENUE_CONTEXT_RE = re.compile(
+    r"\b(?:doanh\s+thu|revenue|doanh\s+so)[^,;.?!]{0,45}?(?<![/\d-])(20\d{2})(?![/\d-])"
+)
+ALTERNATIVE_CONJ_RE = re.compile(r"^\s*(?:hay|hoac|or)\s*$")
+
+# BI filter canonicalization & extraction patterns (collision-safe).
+CANONICAL_DIM_MAP: dict[str, str] = {
+    "channel": "Channel",
+    "region": "Region",
+    "product": "Product",
+}
+CANONICAL_VALUE_MAP: dict[str, dict[str, str]] = {
+    "Channel": {
+        "ewallet": "EWallet",
+        "e-wallet": "EWallet",
+        "e_wallet": "EWallet",
+        "e wallet": "EWallet",
+        "vi dien tu": "EWallet",
+        "banktransfer": "BankTransfer",
+        "bank-transfer": "BankTransfer",
+        "bank_transfer": "BankTransfer",
+        "bank transfer": "BankTransfer",
+        "chuyen khoan": "BankTransfer",
+        "card": "Card",
+        "the": "Card",
+    },
+    "Region": {
+        "north": "North",
+        "mien bac": "North",
+        "bac": "North",
+        "central": "Central",
+        "mien trung": "Central",
+        "trung": "Central",
+        "south": "South",
+        "mien nam": "South",
+        "nam": "South",
+    },
+    "Product": {
+        "enterprise": "Enterprise",
+        "subscription": "Subscription",
+        "pos": "POS",
+    },
+}
+
+CHANNEL_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    # (canonical_value, pattern, use_original_nfc)
+    ("EWallet", re.compile(r"\bchannel\s*=\s*(?:e[\s_-]?wallet|vi\s+dien\s+tu)\b"), False),
+    ("EWallet", re.compile(r"\be[\s_-]?wallet\b"), False),
+    ("EWallet", re.compile(r"\bvi\s+dien\s+tu\b"), False),
+    ("EWallet", re.compile(r"\bkenh\s+(?:thanh\s+toan\s+)?vi\b"), False),
+    (
+        "EWallet",
+        re.compile(r"(?:doanh\s+thu|revenue)\s+(?:của\s+)?ví\b", re.IGNORECASE),
+        True,
+    ),
+    (
+        "BankTransfer",
+        re.compile(r"\bchannel\s*=\s*(?:bank[\s_-]?transfer|chuyen\s+khoan)\b"),
+        False,
+    ),
+    ("BankTransfer", re.compile(r"\bbank[\s_-]?transfer\b"), False),
+    ("BankTransfer", re.compile(r"\bchuyen\s+khoan(?:\s+ngan\s+hang)?\b"), False),
+    ("Card", re.compile(r"\bchannel\s*=\s*(?:card|the)\b"), False),
+    ("Card", re.compile(r"\bcard\b"), False),
+    ("Card", re.compile(r"\bkenh\s+(?:thanh\s+toan\s+)?the\b"), False),
+    ("Card", re.compile(r"\bthe\s+(?:tin\s+dung|ghi\s+no|ngan\s+hang|atm)\b"), False),
+    (
+        "Card",
+        re.compile(r"(?:doanh\s+thu|revenue)\s+(?:của\s+)?thẻ\b", re.IGNORECASE),
+        True,
+    ),
+)
+
+REGION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("North", re.compile(r"\bregion\s*=\s*(?:north|mien\s+bac|bac)\b")),
+    ("North", re.compile(r"\bnorth\b")),
+    ("North", re.compile(r"\bmien\s+bac\b")),
+    ("North", re.compile(r"\b(?:khu\s+vuc|vung)\s+(?:mien\s+)?bac\b")),
+    ("Central", re.compile(r"\bregion\s*=\s*(?:central|mien\s+trung|trung)\b")),
+    ("Central", re.compile(r"\bcentral\b")),
+    ("Central", re.compile(r"\bmien\s+trung\b")),
+    ("Central", re.compile(r"\b(?:khu\s+vuc|vung)\s+(?:mien\s+)?trung\b")),
+    ("South", re.compile(r"\bregion\s*=\s*(?:south|mien\s+nam|nam)\b")),
+    ("South", re.compile(r"\bsouth\b")),
+    ("South", re.compile(r"\bmien\s+nam\b")),
+    ("South", re.compile(r"\b(?:khu\s+vuc|vung)\s+(?:mien\s+)?nam\b")),
+)
+
+PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Enterprise", re.compile(r"\bproduct\s*=\s*enterprise\b|\benterprise\b")),
+    ("Subscription", re.compile(r"\bproduct\s*=\s*subscription\b|\bsubscription\b")),
+    ("POS", re.compile(r"\bproduct\s*=\s*pos\b|\bpos\b")),
+)
