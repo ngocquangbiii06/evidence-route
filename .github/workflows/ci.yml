@@ -34,11 +34,43 @@ jobs:
       - name: Type check (pyright basic)
         run: uv run --python 3.12 pyright
 
+      - name: Quality gates and per-commit diff limit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF_NAME: ${{ github.base_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_REF="origin/$BASE_REF_NAME"
+            REV_RANGE="$BASE_REF..HEAD"
+          elif [ "$REF_NAME" != "main" ]; then
+            BASE_REF="origin/main"
+            REV_RANGE="origin/main..HEAD"
+          elif [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="$BEFORE_SHA"
+            REV_RANGE="$BASE_REF..HEAD"
+          else
+            BASE_REF="HEAD"
+            REV_RANGE="HEAD~1..HEAD"
+          fi
+          uv run --python 3.12 python tools/quality_gates.py check
+          uv run --python 3.12 python tools/quality_gates.py check --base-ref "$BASE_REF"
+          uv run --python 3.12 python tools/quality_gates.py commits "$REV_RANGE"
+
       - name: Test
         run: |
           uv run --python 3.12 pytest -q
           git worktree remove --force "D:/er-v1-freeze" 2>/dev/null || true
           rm -rf "D:"
+
+      - name: G1 offline equivalence
+        env:
+          PYTHONHASHSEED: "1"
+        run: uv run --python 3.12 python scripts/golden_check.py --verify
+
+      - name: G4 grading, taxonomy, metrics and report equivalence
+        run: uv run --python 3.12 python scripts/grade_golden.py --verify
 
       - name: Validate dev dataset schemas
         run: |

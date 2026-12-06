@@ -48,4 +48,26 @@ if [ -n "$secret_hits" ] || [ -n "$db_hits" ]; then
   exit 1
 fi
 
+# quality-gates: commit size + file/function size + duplicated blocks (see tools/quality_gates.py)
+if [ -f tools/quality_gates.py ] && [ "${SKIP_QUALITY_GATES:-0}" != "1" ]; then
+  qg_py=""
+  if [ -f .venv/Scripts/python.exe ]; then
+    qg_py=.venv/Scripts/python.exe
+  elif [ -x .venv/bin/python ]; then
+    qg_py=.venv/bin/python
+  else
+    qg_py=$(command -v python3 || command -v python || command -v py)
+  fi
+  if [ -z "$qg_py" ]; then
+    printf "[BLOCKED by quality-gates] no Python interpreter found (.venv, python3, python, py).\n" >&2
+    exit 1
+  fi
+  "$qg_py" tools/quality_gates.py staged || exit 1
+  "$qg_py" tools/quality_gates.py check --only-staged >/dev/null || {
+    "$qg_py" tools/quality_gates.py check --only-staged >&2
+    printf "[BLOCKED by quality-gates] fix the violations above (or a human sets SKIP_QUALITY_GATES=1).\n" >&2
+    exit 1
+  }
+fi
+
 exit 0
