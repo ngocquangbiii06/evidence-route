@@ -34,3 +34,21 @@ def fold_keep_d_bar(text: str, *, lower: bool = True) -> str:
 def normalize_whitespace(text: str) -> str:
     """Collapse all runs of whitespace into single ASCII spaces and trim ends."""
     return " ".join(text.split())
+
+
+def fold_char_1to1(ch: str) -> str:
+    """Fold one character to a single lowercase base character preserving string length."""
+    if ch in ("đ", "Đ"):
+        return "d"
+    base = "".join(
+        c for c in unicodedata.normalize("NFD", ch) if unicodedata.category(c) != "Mn"
+    ).lower()
+    if base:
+        return base[0]
+    ch_low = ch.lower()
+    return ch_low[0] if ch_low else ch
+
+
+def fold_1to1(text: str) -> str:
+    """Return an ASCII-accent-folded lowercase string with identical length to ``text``."""
+    return "".join(fold_char_1to1(ch) for ch in text)
