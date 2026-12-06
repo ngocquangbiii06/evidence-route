@@ -203,3 +203,211 @@ _PERSONAL_SCENARIO_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
 )
+
+# English code-switched and statutory shorthand expansions.
+_QUERY_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bcross[\s-]+border\s+personal\s+data\s+transfer\b", re.IGNORECASE),
+        "chuyển dữ liệu cá nhân xuyên biên giới",
+    ),
+    (
+        re.compile(r"\bcross[\s-]+border\b", re.IGNORECASE),
+        "xuyên biên giới",
+    ),
+    (
+        re.compile(r"\bpersonal\s+data\b", re.IGNORECASE),
+        "dữ liệu cá nhân",
+    ),
+    (
+        re.compile(
+            r"\b(?:max(?:imum)?\s+(?:fine|penalty)|penalty\s+cap|penalty)\b",
+            re.IGNORECASE,
+        ),
+        "mức phạt tiền tối đa",
+    ),
+    (
+        re.compile(r"\bessential\s+services?\b", re.IGNORECASE),
+        "học phí viện phí điện nước",
+    ),
+    (
+        re.compile(r"\be[\s-]?wallet\b", re.IGNORECASE),
+        "ví điện tử",
+    ),
+    (
+        re.compile(
+            r"\b(?:over\s+limit|monthly\s+limit|wallet\s+limit|transaction\s+limit)\b",
+            re.IGNORECASE,
+        ),
+        "hạn mức giao dịch ví điện tử cá nhân trong một tháng",
+    ),
+    (
+        re.compile(r"\bdpia\b", re.IGNORECASE),
+        "đánh giá tác động xử lý dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bsocial\s+media(?:\s+platforms?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bonline\s+communication(?:\s+services?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bdo\s+not\s+track\b", re.IGNORECASE),
+        "lựa chọn không theo dõi",
+    ),
+    (
+        re.compile(r"\bbiometric(?:\s+data)?\b", re.IGNORECASE),
+        "dữ liệu sinh trắc học",
+    ),
+    (
+        re.compile(r"\blocation\s+(?:data|tracking)\b", re.IGNORECASE),
+        "dữ liệu vị trí cá nhân định vị",
+    ),
+    (
+        re.compile(r"\belectronic\s+clearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bclearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bfinancial\s+switching\b", re.IGNORECASE),
+        "chuyển mạch tài chính",
+    ),
+    (
+        re.compile(r"\bpayment\s+guarantee\s+account\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bescrow\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bcollection\s+and\s+payment\s+support\b", re.IGNORECASE),
+        "hỗ trợ thu hộ chi hộ",
+    ),
+    (
+        re.compile(r"\bpayment\s+gateway\b", re.IGNORECASE),
+        "cổng thanh toán điện tử",
+    ),
+    (
+        re.compile(r"\bwithdraw(?:ing)?\s+consent\b", re.IGNORECASE),
+        "rút lại sự đồng ý",
+    ),
+    (
+        re.compile(r"\bconsent\b", re.IGNORECASE),
+        "sự đồng ý",
+    ),
+    (
+        re.compile(r"\b(?:children|child)\b", re.IGNORECASE),
+        "trẻ em",
+    ),
+    (
+        re.compile(r"\bhealth\s+data\b", re.IGNORECASE),
+        "thông tin sức khỏe",
+    ),
+    (
+        re.compile(r"\brecruitment\b", re.IGNORECASE),
+        "tuyển dụng lao động",
+    ),
+    (
+        re.compile(r"\badvertising\b", re.IGNORECASE),
+        "dịch vụ quảng cáo",
+    ),
+    (
+        re.compile(r"\bpublic\s+places?\b", re.IGNORECASE),
+        "nơi công cộng",
+    ),
+    (
+        re.compile(r"\blicen[cs]es?\b", re.IGNORECASE),
+        "giấy phép",
+    ),
+    (
+        re.compile(
+            r"\b(?:effective\s+date|takes?\s+effect|comes?\s+into\s+effect)\b", re.IGNORECASE
+        ),
+        "hiệu lực thi hành",
+    ),
+    (
+        re.compile(r"\bprohibited\s+acts?\b", re.IGNORECASE),
+        "các hành vi bị nghiêm cấm",
+    ),
+    (
+        re.compile(r"\b(?:data\s+breach|breach\s+notification)\b", re.IGNORECASE),
+        "thông báo vi phạm quy định bảo vệ dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bcloud\b", re.IGNORECASE),
+        "điện toán đám mây",
+    ),
+    (
+        re.compile(r"\bindividuals?\b", re.IGNORECASE),
+        "cá nhân",
+    ),
+    (
+        re.compile(r"\borganizations?\b", re.IGNORECASE),
+        "tổ chức",
+    ),
+    (
+        re.compile(r"\bmerchant\b", re.IGNORECASE),
+        "đơn vị chấp nhận thanh toán",
+    ),
+    (
+        re.compile(r"\brevenue\b", re.IGNORECASE),
+        "doanh thu",
+    ),
+    (
+        re.compile(r"\bunder\b", re.IGNORECASE),
+        " ",
+    ),
+    # Vietnamese colloquial -> statutory shorthand expansions.
+    (
+        re.compile(
+            r"\bt[ổo]\s+ch[ứu]c\s+(?:cung\s+[ứu]ng\s+)?v[íi]\b(?!\s+[đd]i[ệe]n)", re.IGNORECASE
+        ),
+        "tổ chức cung ứng dịch vụ ví điện tử",
+    ),
+    (
+        re.compile(r"\bh[ạa]n\s+m[ứu]c\s+v[íi]\b(?!\s+[đd]i[ệe]n)", re.IGNORECASE),
+        "hạn mức giao dịch ví điện tử cá nhân",
+    ),
+    (
+        re.compile(r"\bv[íi]\s+c[áa]\s+nh[âa]n\b", re.IGNORECASE),
+        "ví điện tử cá nhân",
+    ),
+    (
+        re.compile(
+            r"\b(qua|b[ằa]ng|v[àa]o|trong|c[ủu]a|m[ởo]|h[ồo]\s+s[ơo]|s[ốo]\s+d[ưu])\s+"
+            r"(?:c[ùu]ng\s+)?v[íi]\b(?!\s+[đd]i[ệe]n|\s+m[âa]y|\s+tr[ảa]\s+sau)",
+            re.IGNORECASE,
+        ),
+        r"\1 ví điện tử",
+    ),
+)
+
+_ESSENTIAL_CUE_FOLDED_RE = re.compile(
+    r"(?:nhom\s+(?:thanh\s+toan\s+)?thiet\s+yeu|dich\s+vu\s+thiet\s+yeu|"
+    r"essential\s+services?|tien\s+dien|hoa\s+don\s+dien\b|hoc\s+phi|vien\s+phi|"
+    r"cong\s+dich\s+vu\s+cong|tra\s+no\s+qua\s+han)"
+)
+_EWALLET_LIMIT_FOLDED_RE = re.compile(
+    r"(?:han\s+muc|over\s+limit|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep)"
+)
+_EWALLET_MENTION_FOLDED_RE = re.compile(
+    r"(?:vi\s+dien\s+tu|e[\s-]?wallet|qua\s+vi\b|bang\s+vi\b|cua\s+vi\b|han\s+muc\s+vi\b|vi\s+ca\s+nhan)"
+)
+_DPIA_EXEMPT_FOLDED_RE = re.compile(
+    r"(?:mien|khong\s+phai)[^?.;]{0,60}?(?:danh\s+gia\s+tac\s+dong|dpia|dieu\s+21)"
+)
+_ENTERPRISE_SIZE_OR_GENERIC_FOLDED_RE = re.compile(
+    r"(?:doanh\s+nghiep|ho\s+kinh\s+doanh|khoi\s+nghiep|sieu\s+nho)"
+)
+
+_ABBREV_BEFORE_DOT: frozenset[str] = frozenset(
+    {"mr", "mrs", "ms", "dr", "prof", "st", "no", "art", "tp", "vs", "etc", "ps"}
+)
+_NUMERIC_SENTENCE_END_PREFIX: frozenset[str] = frozenset(
+    {"dieu", "khoan", "muc", "chuong", "nam", "thang", "ngay", "tuoi", "gio", "lan", "luc"}
+)
