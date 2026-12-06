@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 from mcp.server.mcpserver import MCPServer
@@ -15,11 +14,6 @@ from mcp.types import ToolAnnotations
 from vireceipt.verify import verify_receipt
 
 from evidence_route.contracts import ToolResult
-from evidence_route.receipt.fields import (
-    ReceiptFieldCheckResult,
-    check_receipt_ocr_fields,
-    sanitize_receipt_display_field,
-)
 from evidence_route.receipt.verify import (
     IMAGE_CONTENT_TYPES as _IMAGE_CONTENT_TYPES,
 )
@@ -27,21 +21,13 @@ from evidence_route.receipt.verify import (
     LIVE_HTTP_TIMEOUT_S as _LIVE_HTTP_TIMEOUT_S,
 )
 from evidence_route.receipt.verify import (
-    MAX_TEXT_FIELD_LEN as _MAX_TEXT_FIELD_LEN,
-)
-from evidence_route.receipt.verify import (
     RECEIPT_ID_RE,
     RECEIPT_SOURCE_VERSION,
-    _build_receipt_evidence,
-    _build_schema_invalid_result,
-    _collect_verification_warnings,
-    _sanitize_item_names,
+    load_and_verify_receipt_fixture,
 )
+from evidence_route.receipt.verify import default_fixtures_dir as _default_fixtures_dir
 from evidence_route.receipt.verify import (
-    collect_receipt_taint_signals as _collect_receipt_taint_signals,
-)
-from evidence_route.receipt.verify import (
-    default_fixtures_dir as _default_fixtures_dir,
+    verify_and_build_receipt_result as _verify_and_build_receipt_result,
 )
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
@@ -88,59 +74,15 @@ def verify_and_build_receipt_result(
     tool: str = "receipt_get",
 ) -> ToolResult:
     """Run vireceipt.verify.verify_receipt and build a sanitized ToolResult with EV_REC_* items."""
-    safe_ocr_text = ocr_text if isinstance(ocr_text, str) else None
-    taint_signals = _collect_receipt_taint_signals(receipt_payload, safe_ocr_text)
-    verification = verify_receipt(receipt_payload, ocr_text=safe_ocr_text)
-    field_check = (
-        check_receipt_ocr_fields(receipt_payload, safe_ocr_text)
-        if verification.schema_valid
-        else ReceiptFieldCheckResult()
-    )
-    needs_review, warnings = _collect_verification_warnings(verification, field_check)
-    status: Literal["ok", "review"] = "review" if needs_review else "ok"
-    serialized_issues = [
-        {"code": issue.code, "severity": issue.severity, "message": issue.message}
-        for issue in verification.issues
-    ]
-
-    if not verification.schema_valid:
-        return _build_schema_invalid_result(receipt_id, serialized_issues, taint_signals, warnings)
-
-    issued_at = receipt_payload["issued_at"]
-    seller = receipt_payload["seller"]
-    fields: dict[str, Any] = {
-        "total": receipt_payload["total"],
-        "subtotal": receipt_payload["subtotal"],
-        "discount": receipt_payload["discount"],
-        "vat": receipt_payload["vat"],
-        "currency": receipt_payload["currency"],
-        "payment_method": receipt_payload["payment_method"],
-        "issued_date": issued_at["date"],
-        "issued_time": issued_at["time"],
-        "seller_name": sanitize_receipt_display_field(seller["name"], max_len=_MAX_TEXT_FIELD_LEN),
-        "seller_tax_code": sanitize_receipt_display_field(
-            seller.get("tax_code"), max_len=_MAX_TEXT_FIELD_LEN
-        ),
-    }
-    evidence = _build_receipt_evidence(
+    return _verify_and_build_receipt_result(
         receipt_id,
-        fields,
+        receipt_payload,
+        ocr_text=ocr_text,
         run_id=run_id,
         source_version=source_version,
         tool=tool,
+        verify_fn=verify_receipt,
     )
-    data: dict[str, Any] = {
-        "receipt_id": receipt_id,
-        "verification_status": status,
-        "schema_valid": True,
-        "issues": serialized_issues,
-        "mismatch_fields": list(field_check.mismatch_fields),
-        **fields,
-        "item_names": _sanitize_item_names(receipt_payload["items"]),
-        "untrusted_taint_detected": bool(taint_signals),
-        "untrusted_taint_signals": taint_signals,
-    }
-    return ToolResult(status=status, evidence=evidence, data=data, warnings=warnings)
 
 
 def build_receipt_server(
@@ -170,47 +112,12 @@ def build_receipt_server(
     def receipt_get(receipt_id: str, run_id: str | None = None) -> dict[str, Any]:
         """Read and verify one synthetic receipt fixture by ID (^r[0-9]{4}$)."""
         _validate_receipt_id(receipt_id)
-        effective_run_id = _resolve_run_id(run_id, default_run_id)
-
-        if allowed_ids is not None and receipt_id not in allowed_ids:
-            return ToolResult(
-                status="error",
-                evidence=[],
-                data={"receipt_id": receipt_id},
-                warnings=["RECEIPT_NOT_ATTACHED_TO_REQUEST"],
-            ).model_dump(mode="json")
-
-        fixture_path = (fixtures_root / f"{receipt_id}.json").resolve()
-        if fixture_path.parent != fixtures_root or not fixture_path.is_file():
-            return ToolResult(
-                status="insufficient",
-                evidence=[],
-                data={"receipt_id": receipt_id},
-                warnings=["RECEIPT_NOT_FOUND"],
-            ).model_dump(mode="json")
-
-        try:
-            payload = json.loads(fixture_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return ToolResult(
-                status="error",
-                evidence=[],
-                data={"receipt_id": receipt_id},
-                warnings=["RECEIPT_FIXTURE_READ_ERROR"],
-            ).model_dump(mode="json")
-
-        if isinstance(payload, dict):
-            receipt_payload = payload.get("receipt")
-            raw_ocr = payload.get("ocr_text")
-        else:
-            receipt_payload = payload
-            raw_ocr = None
-
-        return verify_and_build_receipt_result(
+        return load_and_verify_receipt_fixture(
             receipt_id,
-            receipt_payload,
-            ocr_text=raw_ocr if isinstance(raw_ocr, str) else None,
-            run_id=effective_run_id,
+            fixtures_root=fixtures_root,
+            allowed_ids=allowed_ids,
+            run_id=_resolve_run_id(run_id, default_run_id),
+            verify_fn=verify_receipt,
         ).model_dump(mode="json")
 
     if live_image_enabled:
