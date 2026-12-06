@@ -22,7 +22,6 @@ from evidence_route.contracts import (
     LLMUsage,
 )
 from evidence_route.llm.base import (
-    _CODE_FENCE_RE,
     DEFAULT_BASE_URL,
     DEFAULT_DATA_VERSION,
     DEFAULT_HTTP_TIMEOUT_SECONDS,
@@ -40,6 +39,8 @@ from evidence_route.llm.base import (
     TokenBucketPacer,
     _normalize_client_params,
     _normalize_schema,
+    _parse_structured_content,
+    _ReplayCachedLLMClient,
     _require_non_empty_str,
     _require_positive_finite,
     compute_llm_cache_key,
@@ -47,22 +48,12 @@ from evidence_route.llm.base import (
 )
 from evidence_route.llm.replay import (
     ReplayStore,
-    sanitize_replay_payload,
     scrub_replay_payload,
     scrub_secrets,
 )
 from evidence_route.shared.json_utils import json_default
 
 _json_default = json_default
-
-
-def _deserialize_llm_response(payload: Mapping[str, Any]) -> LLMResponse:
-    raw: Any = payload.get("response", payload) if "response" in payload else payload
-    cleaned = sanitize_replay_payload(raw)
-    if not isinstance(cleaned, Mapping):
-        raise ValueError("Cached LLM replay payload must be a JSON object.")
-    response = LLMResponse.model_validate(cleaned)
-    return response.model_copy(update={"cache_hit": True})
 
 
 def _serialize_message_for_api(msg: LLMMessage) -> dict[str, Any]:
@@ -93,50 +84,6 @@ def _serialize_message_for_api(msg: LLMMessage) -> dict[str, Any]:
             for tc in msg.tool_calls
         ]
     return out
-
-
-def _parse_structured_content(
-    content: str | None,
-    schema: type[BaseModel] | Mapping[str, Any] | None,
-    *,
-    secrets: Sequence[str] = (),
-) -> dict[str, Any] | None:
-    if schema is None or content is None:
-        return None
-    stripped = content.strip()
-    if not stripped:
-        return None
-
-    candidate = stripped
-    fence_match = _CODE_FENCE_RE.fullmatch(stripped)
-    if fence_match is not None:
-        candidate = fence_match.group(1).strip()
-
-    try:
-        loaded = json.loads(candidate)
-    except json.JSONDecodeError as exc:
-        raise LLMClientError(
-            scrub_secrets(
-                f"LLM response content is not valid JSON for requested schema: {exc.msg}",
-                secrets=secrets,
-            )
-        ) from None
-
-    if isinstance(schema, type) and issubclass(schema, BaseModel):
-        try:
-            validated = schema.model_validate(loaded)
-        except ValidationError as exc:
-            raise LLMClientError(
-                scrub_secrets(
-                    f"LLM structured output failed schema validation: {exc.error_count()} error(s)",
-                    secrets=secrets,
-                )
-            ) from None
-        return validated.model_dump(mode="json")
-
-    if not isinstance(loaded, dict):
-        raise LLMClientError("LLM structured output must be a JSON object.")
-    return loaded
 
 
 def _parse_openai_tool_calls(
@@ -322,79 +269,6 @@ def _extract_scrubbed_http_error(
     if len(cleaned) > 240:
         cleaned = cleaned[:237] + "..."
     return f"LLM endpoint returned HTTP {response.status_code}: {cleaned}"
-
-
-class _ReplayCachedLLMClient:
-    """Shared cache-key, replay read/write, and timing orchestration for LLM clients."""
-
-    model: str
-    params: dict[str, Any]
-    prompt_version: str
-    data_version: str
-    replay_store: ReplayStore | None
-    read_replay: bool
-    record_replay: bool
-    _clock: ClockFn
-
-    def cache_key_for(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
-    ) -> str:
-        return compute_llm_cache_key(
-            model=self.model,
-            params=self.params,
-            prompt_version=self.prompt_version,
-            tools=tools,
-            schema=schema,
-            messages=messages,
-            data_version=self.data_version,
-        )
-
-    def _elapsed_ms(self, started: float) -> int:
-        return max(0, int((float(self._clock()) - started) * 1000))
-
-    def _on_replay_hit(self, response: LLMResponse, cached: dict[str, Any]) -> None:
-        return None
-
-    def _record_replay_payload(
-        self,
-        cache_key: str,
-        payload: Mapping[str, Any],
-        *,
-        secrets: Sequence[str] = (),
-    ) -> None:
-        if self.replay_store is None or not self.record_replay:
-            return
-        scrubbed = scrub_replay_payload(payload, secrets=secrets)
-        if isinstance(scrubbed, dict):
-            self.replay_store.put_llm(cache_key, scrubbed)
-
-    async def _complete_uncached(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None,
-        schema: type[BaseModel] | dict[str, Any] | None,
-        *,
-        cache_key: str,
-    ) -> LLMResponse:
-        raise NotImplementedError
-
-    async def complete(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
-    ) -> LLMResponse:
-        cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        if self.replay_store is not None and self.read_replay:
-            cached = self.replay_store.get_llm(cache_key)
-            if cached is not None:
-                cached_response = _deserialize_llm_response(cached)
-                self._on_replay_hit(cached_response, cached)
-                return cached_response
-        return await self._complete_uncached(messages, tools, schema, cache_key=cache_key)
 
 
 class ReplayLLMClient(_ReplayCachedLLMClient):
