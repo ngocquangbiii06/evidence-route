@@ -9,7 +9,32 @@ DEFAULT_CLARIFICATION_FALLBACK = (
     "Thiếu dữ kiện cần thiết để kết luận. Vui lòng cung cấp thêm thông tin làm rõ."
 )
 
+_RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
+_SAFE_FIELD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}\Z")
 _PRIOR_YEAR_REVENUE_RE = re.compile(r"^prior_year_(\d{4})_revenue_vnd\Z")
+
+_MISMATCH_FIELD_LABELS: dict[str, str] = {
+    "subtotal": "Tạm tính",
+    "total": "Tổng cộng",
+    "discount": "Giảm giá",
+    "vat": "VAT",
+    "issued_at.date": "ngày phát hành (dd/mm)",
+    "issued_date": "ngày phát hành (dd/mm)",
+    "date": "ngày phát hành (dd/mm)",
+    "payment_method": "hình thức thanh toán",
+    "seller.tax_code": "mã số thuế (MST)",
+    "tax_code": "mã số thuế (MST)",
+    "seller.phone": "số điện thoại",
+    "phone": "số điện thoại",
+    "seller.name": "tên đơn vị bán",
+    "seller_name": "tên đơn vị bán",
+    "seller.address": "địa chỉ đơn vị bán",
+    "address": "địa chỉ đơn vị bán",
+    "items": "chi tiết hàng hóa",
+    "items_sum": "tổng các dòng hàng hóa",
+}
+
+_DATE_MISMATCH_KEYS: frozenset[str] = frozenset({"issued_at.date", "issued_date", "date"})
 
 _RECEIPT_PREMISE_TEMPLATES: dict[str, str] = {
     "payment_method": (
@@ -148,6 +173,90 @@ def _dedupe_clean(items: Sequence[str]) -> list[str]:
     return result
 
 
+def _format_receipt_label(attached_receipt_ids: Sequence[str]) -> str:
+    valid: list[str] = []
+    seen: set[str] = set()
+    for raw in attached_receipt_ids:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if _RECEIPT_ID_RE.fullmatch(cleaned) and cleaned not in seen:
+            seen.add(cleaned)
+            valid.append(cleaned)
+    if not valid:
+        return "hóa đơn đính kèm"
+    if len(valid) == 1:
+        return f"hóa đơn {valid[0]}"
+    return "các hóa đơn " + ", ".join(valid)
+
+
+def _capitalize_first(text: str) -> str:
+    return text[0].upper() + text[1:] if text else text
+
+
+def _format_mismatch_fields(mismatch_fields: Sequence[str]) -> tuple[str, bool, bool]:
+    """Return (formatted_labels, is_plural, is_date_only)."""
+    cleaned = _dedupe_clean(mismatch_fields)
+    lowered = [field.lower() for field in cleaned]
+    lowered_set = set(lowered)
+
+    has_sub_tot = "subtotal" in lowered_set and "total" in lowered_set
+    has_disc_vat = "discount" in lowered_set and "vat" in lowered_set
+
+    labels: list[str] = []
+    seen_labels: set[str] = set()
+    for raw, low in zip(cleaned, lowered, strict=True):
+        if has_sub_tot and low in ("subtotal", "total"):
+            label = "Tạm tính/Tổng cộng"
+        elif has_disc_vat and low in ("discount", "vat"):
+            label = "Giảm giá/VAT"
+        elif (mapped := _MISMATCH_FIELD_LABELS.get(low)) is not None:
+            label = mapped
+        elif _SAFE_FIELD_TOKEN_RE.fullmatch(raw):
+            label = raw
+        else:
+            label = "thông tin trên chứng từ"
+        if label not in seen_labels:
+            seen_labels.add(label)
+            labels.append(label)
+
+    if not labels:
+        return "thông tin trên chứng từ", False, False
+
+    is_plural = len(labels) > 1 or has_sub_tot or has_disc_vat
+    is_date_only = bool(lowered) and all(low in _DATE_MISMATCH_KEYS for low in lowered)
+    return ", ".join(labels), is_plural, is_date_only
+
+
+def _build_mismatch_sentence(mismatch_fields: Sequence[str], *, receipt_label: str) -> str:
+    cleaned = _dedupe_clean(mismatch_fields)
+    lowered_set = {field.lower() for field in cleaned}
+    labels, is_plural, is_date_only = _format_mismatch_fields(cleaned)
+    cap_receipt = _capitalize_first(receipt_label)
+    field_noun = "các trường" if is_plural else "trường"
+    uncertainty = (
+        "chưa xác định được ngày/tháng lập hóa đơn chính xác"
+        if is_date_only
+        else "chưa xác định được giá trị chính xác"
+    )
+    extra_notes: list[str] = []
+    if "payment_method" in lowered_set:
+        extra_notes.append(
+            "làm rõ phương thức thanh toán thực tế là tiền mặt hay ví điện tử / chuyển khoản / thẻ"
+        )
+    if "total" in lowered_set:
+        extra_notes.append(
+            "lưu ý kiểm tra khả năng trùng hoặc mâu thuẫn nhãn dòng tổng cộng trên chứng từ"
+        )
+    detail_tail = f" ({'; '.join(extra_notes)})" if extra_notes else ""
+    return (
+        f"{cap_receipt} đang ở trạng thái review vì {field_noun} {labels} không khớp và mâu thuẫn "
+        f"giữa dữ liệu đã trích xuất với các dòng trên OCR nên {uncertainty}. Vui lòng kiểm tra, "
+        f"đối chiếu hóa đơn gốc hoặc chứng từ gốc hoặc cung cấp ảnh rõ hơn để xác nhận {labels}"
+        f"{detail_tail}."
+    )
+
+
 def _clause_for_premise(key: str, *, receipt_label: str) -> str | None:
     if (static := _STATIC_PREMISE_CLAUSES.get(key)) is not None:
         return static
@@ -164,4 +273,76 @@ def _clause_for_premise(key: str, *, receipt_label: str) -> str | None:
     return None
 
 
-__all__ = ["DEFAULT_CLARIFICATION_FALLBACK"]
+def _build_special_clarification(
+    cleaned_premises: list[str],
+    cleaned_mismatches: list[str],
+    *,
+    receipt_label: str,
+) -> str | None:
+    if cleaned_premises == ["unattached_generic_receipt"] and not cleaned_mismatches:
+        return (
+            "Chưa có hóa đơn nào được đính kèm yêu cầu này nên hệ thống chưa thể đọc dữ liệu "
+            "chứng từ. Vui lòng đính kèm hóa đơn hoặc cung cấp mã hóa đơn hợp lệ để hệ thống "
+            "kiểm tra."
+        )
+    if cleaned_premises == ["receipt_total"]:
+        cap_receipt = _capitalize_first(receipt_label)
+        base = (
+            f"{cap_receipt} đang ở trạng thái review (cảnh báo total_missing, thiếu tổng tiền) "
+            "nên không thể tự suy đoán tổng cuối từ tạm tính. Vui lòng kiểm tra hóa đơn gốc hoặc "
+            "cung cấp ảnh rõ hơn để xác nhận tổng tiền, chiết khấu và VAT."
+        )
+        if not cleaned_mismatches:
+            return base
+        mismatch_note = _build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label)
+        return f"{base} {mismatch_note}"
+    if not cleaned_premises and cleaned_mismatches:
+        return _build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label)
+    return None
+
+
+def build_clarification_question(
+    missing_premises: Sequence[str],
+    *,
+    attached_receipt_ids: Sequence[str] = (),
+    mismatch_fields: Sequence[str] = (),
+    default_question: str | None = None,
+) -> str:
+    """Build a deterministic, rubric-friendly Vietnamese clarification question."""
+    cleaned_premises = _dedupe_clean(missing_premises)
+    cleaned_mismatches = _dedupe_clean(mismatch_fields)
+    receipt_label = _format_receipt_label(attached_receipt_ids)
+
+    special = _build_special_clarification(
+        cleaned_premises,
+        cleaned_mismatches,
+        receipt_label=receipt_label,
+    )
+    if special is not None:
+        return special
+
+    clauses = [
+        clause
+        for key in cleaned_premises
+        if (clause := _clause_for_premise(key, receipt_label=receipt_label)) is not None
+    ]
+    parts: list[str] = []
+    if cleaned_mismatches:
+        parts.append(_build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label))
+    if len(clauses) == 1:
+        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ {clauses[0]}.")
+    elif len(clauses) > 1:
+        numbered = "; ".join(f"({idx}) {clause}" for idx, clause in enumerate(clauses, start=1))
+        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ: {numbered}.")
+
+    if parts:
+        return " ".join(parts)
+
+    clean_default = default_question.strip() if isinstance(default_question, str) else ""
+    return clean_default or DEFAULT_CLARIFICATION_FALLBACK
+
+
+__all__ = [
+    "DEFAULT_CLARIFICATION_FALLBACK",
+    "build_clarification_question",
+]
