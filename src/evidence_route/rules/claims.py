@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
+
+from pydantic import BaseModel
 
 from evidence_route.contracts import Claim, EvidenceItem, ExtractedLegalSpan, ToolResult
 from evidence_route.legal.extract import extract_legal_spans
@@ -17,13 +19,16 @@ from evidence_route.legal.polarity import (
 )
 from evidence_route.rules.common import (
     _PAYMENT_METHOD_LABELS,
+    RuleOutcome,
     _format_bi_period_label,
     _format_bi_scope_desc,
     _format_decimal_plain,
     _format_legal_ref,
     _format_vnd,
+    _parse_premises,
     _select_legal_evidence,
     _strip_diacritics,
+    _validate_run_id,
 )
 from evidence_route.rules.receipt_helpers import _extract_receipt_fields
 
@@ -425,3 +430,54 @@ def _build_bi_fact_claims(bi_result: ToolResult) -> list[Claim]:
     if tool == "breakdown_change":
         return _build_bi_breakdown_claims(bi_result, scope, metric_id)
     return []
+
+
+def build_grounded_response_claims(
+    *,
+    run_id: str,
+    tool_results: Mapping[str, ToolResult] | Sequence[ToolResult],
+    rule_outcomes: Sequence[RuleOutcome] = (),
+    premises: Mapping[str, Any] | BaseModel | None = None,
+    include_fact_claims: bool = True,
+    query: str = "",
+) -> list[Claim]:
+    """Build deterministic Vietnamese fact and derived claims from verified results and rules."""
+    _validate_run_id(run_id)
+    parsed = _parse_premises(premises)
+    results_list: list[ToolResult] = (
+        list(tool_results.values()) if isinstance(tool_results, Mapping) else list(tool_results)
+    )
+
+    raw_claims: list[Claim] = []
+    if include_fact_claims:
+        for res in results_list:
+            if res.status != "ok" or not res.evidence:
+                continue
+            agent = res.evidence[0].agent
+            if agent == "receipt":
+                raw_claims.extend(_build_receipt_fact_claims(res))
+            elif agent == "bi":
+                raw_claims.extend(_build_bi_fact_claims(res))
+            elif agent == "legal":
+                raw_claims.extend(
+                    _build_legal_fact_claims(
+                        res,
+                        query=query,
+                        cash_prohibition_ask=parsed.cash_prohibition_ask,
+                    )
+                )
+
+    for outcome in rule_outcomes:
+        if outcome.status == "ok":
+            raw_claims.extend(outcome.derived_claims)
+
+    # Deduplicate identical claims and guarantee unique sequential claim_id values.
+    final_claims: list[Claim] = []
+    seen_signatures: set[tuple[str, str | None, str, tuple[str, ...]]] = set()
+    for claim in raw_claims:
+        sig = (claim.kind, claim.rule_id, claim.text, tuple(claim.evidence_ids))
+        if sig in seen_signatures:
+            continue
+        seen_signatures.add(sig)
+        final_claims.append(claim.model_copy(update={"claim_id": f"c{len(final_claims) + 1}"}))
+    return final_claims
