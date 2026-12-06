@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from decimal import Decimal
+from typing import Any
 
 from evidence_route.contracts import Claim, EvidenceItem, ExtractedLegalSpan, ToolResult
 from evidence_route.legal.extract import extract_legal_spans
@@ -14,6 +17,8 @@ from evidence_route.legal.polarity import (
 )
 from evidence_route.rules.common import (
     _PAYMENT_METHOD_LABELS,
+    _format_bi_period_label,
+    _format_bi_scope_desc,
     _format_decimal_plain,
     _format_legal_ref,
     _format_vnd,
@@ -216,3 +221,207 @@ def _build_receipt_fact_claims(receipt_result: ToolResult) -> list[Claim]:
             rule_id=None,
         )
     ]
+
+
+def _build_bi_describe_claims(bi_result: ToolResult, data: dict[str, Any]) -> list[Claim]:
+    ev = bi_result.evidence[0]
+    contract_id = str(data.get("contract_id") or ev.source_ref)
+    row_count = data.get("row_count", ev.value)
+    raw_cov = data.get("coverage")
+    cov: dict[str, Any] = raw_cov if isinstance(raw_cov, dict) else {}
+    cov_start = cov.get("start")
+    cov_end = cov.get("end")
+    if cov_start and cov_end:
+        text = (
+            f"Bộ dữ liệu BI (hợp đồng {contract_id}) gồm {row_count} dòng, có phạm vi thời "
+            f"gian đã xác nhận từ {cov_start} đến trước {cov_end}."
+        )
+    else:
+        text = f"Bộ dữ liệu BI (hợp đồng {contract_id}) gồm {row_count} dòng."
+    return [
+        Claim(
+            claim_id="fact_bi_describe",
+            kind="fact",
+            text=text,
+            evidence_ids=[ev.evidence_id],
+            rule_id=None,
+        )
+    ]
+
+
+def _build_bi_aggregate_claims(
+    bi_result: ToolResult, inner: dict[str, Any], metric_id: str
+) -> list[Claim]:
+    ev = bi_result.evidence[0]
+    amount = ev.value if isinstance(ev.value, Decimal) else Decimal(0)
+    obs_status = str(inner.get("status") or "observed")
+    scope_desc, _tag = _format_bi_scope_desc(bi_result)
+    scope_part = "" if scope_desc == "phân khúc BI" else f" ({scope_desc})"
+    val_fmt = _format_vnd(amount)
+    if obs_status == "known_zero":
+        text = (
+            f"Tổng doanh thu {metric_id}{scope_part} là {val_fmt} "
+            "(trạng thái quan sát: known_zero - đã xác nhận bằng 0 trong phạm vi dữ liệu)."
+        )
+    else:
+        text = f"Tổng doanh thu {metric_id}{scope_part} là {val_fmt}."
+    return [
+        Claim(
+            claim_id="fact_bi_aggregate",
+            kind="fact",
+            text=text,
+            evidence_ids=[ev.evidence_id],
+            rule_id=None,
+        )
+    ]
+
+
+def _find_bi_decimal_by_suffix(evidence: Sequence[EvidenceItem], suffix: str) -> Decimal | None:
+    ev = next((item for item in evidence if item.evidence_id.endswith(suffix)), None)
+    return ev.value if ev is not None and isinstance(ev.value, Decimal) else None
+
+
+def _resolve_compare_scope(bi_result: ToolResult, scope: dict[str, Any]) -> dict[str, Any]:
+    if scope or not bi_result.evidence:
+        return scope
+    raw_ref = bi_result.evidence[0].source_ref.split("#", 1)[0]
+    try:
+        parsed_ref = json.loads(raw_ref)
+        return parsed_ref if isinstance(parsed_ref, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+
+def _build_bi_compare_claims(
+    bi_result: ToolResult, scope: dict[str, Any], metric_id: str
+) -> list[Claim]:
+    prev_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_prev")
+    curr_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_curr")
+    delta_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_delta")
+    growth_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_growth")
+
+    cmp_scope = _resolve_compare_scope(bi_result, scope)
+    prev_lbl = _format_bi_period_label(cmp_scope.get("previous"))
+    curr_lbl = _format_bi_period_label(cmp_scope.get("current"))
+
+    bits: list[str] = []
+    if prev_val is not None:
+        prev_prefix = f"kỳ trước ({prev_lbl})" if prev_lbl else "kỳ trước"
+        bits.append(f"{prev_prefix} đạt {_format_vnd(prev_val)}")
+    if curr_val is not None:
+        curr_prefix = f"kỳ hiện tại ({curr_lbl})" if curr_lbl else "kỳ hiện tại"
+        bits.append(f"{curr_prefix} đạt {_format_vnd(curr_val)}")
+    if delta_val is not None:
+        bits.append(f"chênh lệch {_format_vnd(delta_val)}")
+    if growth_val is not None:
+        bits.append(f"tỷ lệ tăng trưởng {_format_decimal_plain(growth_val)}%")
+    if not bits:
+        return []
+
+    return [
+        Claim(
+            claim_id="fact_bi_compare",
+            kind="fact",
+            text=f"So sánh doanh thu {metric_id}: " + ", ".join(bits) + ".",
+            evidence_ids=[ev.evidence_id for ev in bi_result.evidence],
+            rule_id=None,
+        )
+    ]
+
+
+def _collect_bi_breakdown_groups(
+    evidence: Sequence[EvidenceItem],
+) -> tuple[list[str], dict[str, dict[str, EvidenceItem]]]:
+    group_map: dict[str, dict[str, EvidenceItem]] = {}
+    group_order: list[str] = []
+    for ev in evidence:
+        if "#group:" not in ev.source_ref:
+            continue
+        frag = ev.source_ref.split("#group:", 1)[1]
+        if frag.endswith(".delta"):
+            label_key, slot = frag[: -len(".delta")], "delta"
+        elif frag.endswith(".net_contribution_pct"):
+            label_key, slot = frag[: -len(".net_contribution_pct")], "contrib"
+        else:
+            continue
+        if label_key not in group_map:
+            group_map[label_key] = {}
+            group_order.append(label_key)
+        group_map[label_key][slot] = ev
+    return group_order, group_map
+
+
+def _build_bi_breakdown_claims(
+    bi_result: ToolResult, scope: dict[str, Any], metric_id: str
+) -> list[Claim]:
+    claims: list[Claim] = []
+    dimension = str(scope.get("dimension") or "dimension")
+
+    overall_delta_ev = next(
+        (e for e in bi_result.evidence if e.source_ref.endswith("#overall.delta")), None
+    )
+    overall_growth_ev = next(
+        (e for e in bi_result.evidence if e.source_ref.endswith("#overall.growth_pct")), None
+    )
+    overall_eids = [e.evidence_id for e in (overall_delta_ev, overall_growth_ev) if e]
+    if overall_delta_ev is not None and isinstance(overall_delta_ev.value, Decimal):
+        text = (
+            f"Phân rã biến động doanh thu {metric_id} theo {dimension}: chênh lệch tổng "
+            f"{_format_vnd(overall_delta_ev.value)}"
+        )
+        if overall_growth_ev is not None and isinstance(overall_growth_ev.value, Decimal):
+            text += f", tỷ lệ tăng trưởng {_format_decimal_plain(overall_growth_ev.value)}%"
+        claims.append(
+            Claim(
+                claim_id="fact_bi_breakdown_overall",
+                kind="fact",
+                text=f"{text}.",
+                evidence_ids=overall_eids,
+                rule_id=None,
+            )
+        )
+
+    group_order, group_map = _collect_bi_breakdown_groups(bi_result.evidence)
+    for idx, label_key in enumerate(group_order, start=1):
+        slots = group_map[label_key]
+        delta_item, contrib_item = slots.get("delta"), slots.get("contrib")
+        g_eids = [e.evidence_id for e in (delta_item, contrib_item) if e is not None]
+        if not g_eids:
+            continue
+        g_bits: list[str] = []
+        if delta_item is not None and isinstance(delta_item.value, Decimal):
+            g_bits.append(f"chênh lệch {_format_vnd(delta_item.value)}")
+        if contrib_item is not None and isinstance(contrib_item.value, Decimal):
+            g_bits.append(f"đóng góp ròng {_format_decimal_plain(contrib_item.value)}%")
+        claims.append(
+            Claim(
+                claim_id=f"fact_bi_breakdown_group_{idx}",
+                kind="fact",
+                text=f"Nhóm {label_key}: " + ", ".join(g_bits) + ".",
+                evidence_ids=g_eids,
+                rule_id=None,
+            )
+        )
+    return claims
+
+
+def _build_bi_fact_claims(bi_result: ToolResult) -> list[Claim]:
+    if bi_result.status != "ok" or not bi_result.evidence:
+        return []
+    tool = bi_result.evidence[0].tool
+    data = bi_result.data if isinstance(bi_result.data, dict) else {}
+    raw_scope = data.get("scope")
+    scope: dict[str, Any] = raw_scope if isinstance(raw_scope, dict) else {}
+    raw_inner = data.get("data")
+    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
+    metric_id = str(scope.get("metric_id") or "Revenue")
+
+    if tool == "describe_dataset":
+        return _build_bi_describe_claims(bi_result, data)
+    if tool == "aggregate_metric":
+        return _build_bi_aggregate_claims(bi_result, inner, metric_id)
+    if tool == "compare_periods":
+        return _build_bi_compare_claims(bi_result, scope, metric_id)
+    if tool == "breakdown_change":
+        return _build_bi_breakdown_claims(bi_result, scope, metric_id)
+    return []
