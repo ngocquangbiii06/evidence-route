@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -11,9 +12,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, contextmanager
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -517,155 +517,45 @@ class V1FreezeBridgeRunner:
             ) from None
 
 
-@dataclass
-class _WorkerTelemetry:
-    calls: int = 0
-    cache_hits: int = 0
-    cost_usd: float = 0.0
-
-
-class _WorkerCountingLLMClient:
-    """Minimal telemetry wrapper used inside the isolated v1 worker subprocess."""
-
-    def __init__(self, inner: Any) -> None:
-        self.inner = inner
-        self._active: _WorkerTelemetry | None = None
-
-    @contextmanager
-    def capture(self) -> Iterator[_WorkerTelemetry]:
-        telemetry = _WorkerTelemetry()
-        self._active = telemetry
-        try:
-            yield telemetry
-        finally:
-            self._active = None
-
-    async def complete(
-        self,
-        messages: Sequence[Any],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: Any = None,
-    ) -> Any:
-        response = await self.inner.complete(messages, tools=tools, schema=schema)
-        is_cached = bool(getattr(response, "cache_hit", getattr(response, "cached", False)))
-        raw_cost = getattr(getattr(response, "usage", None), "cost_usd", None)
-        call_cost = float(raw_cost) if raw_cost is not None else 0.0
-        if not math.isfinite(call_cost) or call_cost < 0.0:
-            call_cost = 0.0
-
-        if self._active is not None:
-            self._active.calls += 1
-            if is_cached:
-                self._active.cache_hits += 1
-            self._active.cost_usd = math.fsum((self._active.cost_usd, call_cost))
-        return response
-
-
-def _sanitize_worker_sys_path(v1_checkout_dir: Path) -> None:
-    v1_root = v1_checkout_dir.resolve()
-    v1_src = (v1_root / "src").resolve()
-    v2_root = _REPO_ROOT.resolve()
-    v2_src = (v2_root / "src").resolve()
-
-    cleaned: list[str] = [str(v1_src), str(v1_root)]
-    for entry in sys.path:
-        if not entry:
-            continue
-        try:
-            resolved = Path(entry).resolve()
-        except OSError:
-            cleaned.append(entry)
-            continue
-        if resolved in {v1_src, v1_root}:
-            continue
-        if v1_root != v2_root and resolved in {v2_src, v2_root}:
-            continue
-        cleaned.append(entry)
-    sys.path[:] = cleaned
+def _load_worker_module() -> Any:
+    mod_name = "_evidence_route_v1_bridge_worker"
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    worker_path = Path(__file__).with_name("v1_bridge_worker.py").resolve()
+    spec = importlib.util.spec_from_file_location(mod_name, worker_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load v1 bridge worker from {worker_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 async def _worker_event_loop(args: argparse.Namespace) -> int:
+    worker = _load_worker_module()
     v1_checkout_dir = Path(args.v1_checkout_dir).resolve()
-    _sanitize_worker_sys_path(v1_checkout_dir)
+    worker._sanitize_worker_sys_path(v1_checkout_dir)
 
     # Keep raw FD-1 stdout strictly for NDJSON responses; redirect stray prints to stderr.
     proto_out = sys.stdout.buffer
     sys.stdout = sys.stderr
 
-    from pydantic import ValidationError
-
-    import evidence_route
-
-    pkg_file = getattr(evidence_route, "__file__", None)
-    if pkg_file is None or not Path(pkg_file).resolve().is_relative_to(v1_checkout_dir):
-        raise RuntimeError(
-            f"v1 worker imported evidence_route from unexpected location {pkg_file!r} "
-            f"(expected under {v1_checkout_dir})."
-        )
-
-    from evidence_route.mcp_servers.legal import (
-        InMemoryLegalBackend,
-        LegalPassage,
-        build_legal_server,
-    )
-    from evidence_route.mcp_servers.receipt import build_receipt_server
-    from evidence_route.orchestrator.bi_normalize import (
-        build_bi_demo_server,
-        normalize_bi_result,
-    )
-    from evidence_route.orchestrator.engine import OrchestratorEngine
-    from evidence_route.orchestrator.llm import (
-        LOCKED_TEMPERATURE,
-        OpenAICompatLLMClient,
-        TokenBucketPacer,
-        build_default_llm_client,
-        resolve_llm_api_key,
-        resolve_llm_provider,
-        scrub_secrets,
-    )
-    from evidence_route.orchestrator.mcp_pool import MCPToolPool
-    from evidence_route.orchestrator.replay import ReplayStore
-
-    legal_chunks_path = Path(args.legal_chunks_path).resolve()
-    try:
-        legal_backend = InMemoryLegalBackend.from_json_file(legal_chunks_path)
-    except ValidationError:
-        raw_legal = json.loads(legal_chunks_path.read_text(encoding="utf-8"))
-        raw_items = raw_legal if isinstance(raw_legal, list) else raw_legal.get("passages", [])
-        allowed_fields = set(LegalPassage.model_fields.keys())
-        passages = [
-            LegalPassage.model_validate({k: v for k, v in item.items() if k in allowed_fields})
-            for item in raw_items
-        ]
-        legal_backend = InMemoryLegalBackend(passages)
-
-    bi_demo_dir = Path(args.bi_demo_dir).resolve()
-    receipts_dir = Path(args.receipts_dir).resolve()
-    config_path = v1_checkout_dir / "configs" / "agents.yaml"
-
-    servers = {
-        "legal": build_legal_server(legal_backend),
-        "bi": build_bi_demo_server(
-            csv_path=bi_demo_dir / "sales_vnd.csv",
-            contract_path=bi_demo_dir / "business_config.json",
-            policy_path=bi_demo_dir / "data_policy.json",
-        ),
-        "receipt": build_receipt_server(fixtures_dir=receipts_dir),
-    }
-    normalizers = {
-        "bi": lambda tool, raw, _args, run_id: normalize_bi_result(tool, raw, run_id=run_id)
-    }
-    mcp_pool = MCPToolPool(
-        config_path=config_path,
-        servers=servers,
-        normalizers=normalizers,
-        replay_store=None,
-        replay_only=False,
-        record_replay=False,
-    )
+    runtime = worker._import_v1_runtime(v1_checkout_dir)
+    v1_llm = runtime["llm"]
+    OrchestratorEngine = runtime["engine"].OrchestratorEngine
+    ReplayStore = runtime["replay"].ReplayStore
+    LOCKED_TEMPERATURE = v1_llm.LOCKED_TEMPERATURE
+    OpenAICompatLLMClient = v1_llm.OpenAICompatLLMClient
+    TokenBucketPacer = v1_llm.TokenBucketPacer
+    build_default_llm_client = v1_llm.build_default_llm_client
+    resolve_llm_api_key = v1_llm.resolve_llm_api_key
+    resolve_llm_provider = v1_llm.resolve_llm_provider
+    scrub_secrets = v1_llm.scrub_secrets
+    mcp_pool = worker._build_worker_mcp_pool(args, v1_checkout_dir, runtime)
 
     env = dict(os.environ)
-    secrets = _collect_env_secrets(env)
+    secrets = worker._collect_worker_env_secrets(env)
     effective_mode = str(args.mode).strip().lower()
     provider = resolve_llm_provider(args.model or env.get("LLM_MODEL"), env)
     resolved_api_key = resolve_llm_api_key(provider, env)
@@ -740,7 +630,7 @@ async def _worker_event_loop(args: argparse.Namespace) -> int:
         pacer=TokenBucketPacer(),
         environ=env,
     )
-    counting_client = _WorkerCountingLLMClient(base_llm_client)
+    counting_client = worker._WorkerCountingLLMClient(base_llm_client)
     engine = OrchestratorEngine(
         mcp_pool=mcp_pool,
         variant="M",
@@ -836,6 +726,14 @@ def _parse_worker_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def _worker_main(argv: Sequence[str] | None = None) -> int:
     args = _parse_worker_args(argv)
     return anyio.run(_worker_event_loop, args)
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"_WorkerCountingLLMClient", "_WorkerTelemetry", "_sanitize_worker_sys_path"}:
+        from eval import v1_bridge_worker
+
+        return getattr(v1_bridge_worker, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
