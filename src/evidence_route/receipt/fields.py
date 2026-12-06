@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from vireceipt.normalize import digits_only, parse_money
 
@@ -165,3 +168,98 @@ def _parse_field_value(field: str, raw_val: str) -> Decimal | str | None:
     if field == "payment_method":
         return _parse_payment_method_value(raw_val)
     return None
+
+
+def _extract_money_json(receipt_payload: Mapping[str, Any], field: str) -> Decimal | None:
+    raw = receipt_payload.get(field)
+    if isinstance(raw, bool) or not isinstance(raw, (int, Decimal)):
+        return None
+    return Decimal(raw)
+
+
+def _extract_tax_code_json(receipt_payload: Mapping[str, Any]) -> str | None:
+    seller = receipt_payload.get("seller")
+    raw_tax = seller.get("tax_code") if isinstance(seller, Mapping) else None
+    if not isinstance(raw_tax, str):
+        return None
+    return digits_only(raw_tax) or None
+
+
+def _extract_date_json(receipt_payload: Mapping[str, Any]) -> str | None:
+    issued_at = receipt_payload.get("issued_at")
+    raw_date = issued_at.get("date") if isinstance(issued_at, Mapping) else None
+    return _parse_date_value(_strip_diacritics(raw_date)) if isinstance(raw_date, str) else None
+
+
+def _extract_payment_method_json(receipt_payload: Mapping[str, Any]) -> str | None:
+    raw_method = receipt_payload.get("payment_method")
+    if not isinstance(raw_method, str):
+        return None
+    normalized = _parse_payment_method_value(_strip_diacritics(raw_method))
+    return normalized if normalized is not None else raw_method.strip().lower()
+
+
+def _extract_json_field_value(
+    receipt_payload: Mapping[str, Any], field: str
+) -> Decimal | str | None:
+    if field in _MONEY_FIELDS:
+        return _extract_money_json(receipt_payload, field)
+    if field == "seller.tax_code":
+        return _extract_tax_code_json(receipt_payload)
+    if field == "issued_at.date":
+        return _extract_date_json(receipt_payload)
+    if field == "payment_method":
+        return _extract_payment_method_json(receipt_payload)
+    return None
+
+
+def _collect_ocr_observations(ocr_text: str) -> dict[str, list[Decimal | str | None]]:
+    observations: dict[str, list[Decimal | str | None]] = {field: [] for field in _CANONICAL_FIELDS}
+    for raw_line in unicodedata.normalize("NFC", ocr_text).splitlines():
+        line_stripped = raw_line.strip()
+        if not line_stripped:
+            continue
+        line_norm = _strip_diacritics(line_stripped)
+        for field, pattern in _LABEL_PATTERNS:
+            match = pattern.match(line_norm)
+            if match is None:
+                continue
+            raw_val = (
+                match.group("cval")
+                if "cval" in match.groupdict() and match.group("cval") is not None
+                else match.group("val")
+            )
+            observations[field].append(_parse_field_value(field, raw_val or ""))
+            break
+    return observations
+
+
+def check_receipt_ocr_fields(
+    receipt_payload: Mapping[str, Any],
+    ocr_text: str | None,
+) -> ReceiptFieldCheckResult:
+    """Cross-check labeled OCR lines against structured receipt JSON fields."""
+    if not isinstance(receipt_payload, Mapping) or not isinstance(ocr_text, str):
+        return ReceiptFieldCheckResult()
+    if not ocr_text.strip():
+        return ReceiptFieldCheckResult()
+
+    observations = _collect_ocr_observations(ocr_text)
+    mismatch_fields: list[str] = []
+    duplicate_label_fields: list[str] = []
+
+    for field in _CANONICAL_FIELDS:
+        values = observations[field]
+        if not values:
+            continue
+        if len(set(values)) > 1:
+            duplicate_label_fields.append(field)
+            mismatch_fields.append(field)
+            continue
+        if _extract_json_field_value(receipt_payload, field) != values[0]:
+            mismatch_fields.append(field)
+
+    return ReceiptFieldCheckResult(
+        mismatch_fields=tuple(mismatch_fields),
+        duplicate_label_fields=tuple(duplicate_label_fields),
+    )
