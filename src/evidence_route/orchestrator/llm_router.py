@@ -312,11 +312,30 @@ _EXPLICIT_LEGAL_REF_RE = re.compile(
     r"luat\s+bao\s+ve\s+du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan)"
 )
 
+_CROSS_BORDER_PENALTY_FOLDED_RE = re.compile(
+    r"(?:xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai)"
+    r"[\s\S]{0,160}?(?:muc\s+phat|xu\s+phat|tran\s+phat|\b(?:max(?:imum)?\s+)?(?:fine|penalty)\b)|"
+    r"(?:muc\s+phat|xu\s+phat|tran\s+phat|\b(?:max(?:imum)?\s+)?(?:fine|penalty)\b)"
+    r"[\s\S]{0,160}?(?:xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai)"
+)
+_BI_ANCHOR_FOLDED_RE = re.compile(
+    r"(?:\b(?:bo\s+)?du\s+lieu\s+bi\b|\btrong\s+bi\b|\btinh\s+theo\s+doanh\s+thu\b|"
+    r"\bdoanh\s+thu\s+nam\s+truoc\b|\bprior[\s-]?year\s+revenue\b|"
+    r"\b(?:region|channel|product)\s*=)"
+)
+_EWALLET_STATUTORY_RULE_FOLDED_RE = re.compile(
+    r"(?:\bvuot\s+han\s+muc\b|\bhan\s+muc\s+(?:thang|vi|giao\s+dich)\b|"
+    r"\b(?:monthly|wallet)\s+(?:transaction\s+)?limit\b|\bover\s+limit\b|"
+    r"\bnap\s+tien(?:\s+mat)?\s+vao\s+vi\b|\brut\s+tien\s+mat\s+tu\s+vi\b|"
+    r"\btra\s+lai(?:\s+tren\s+so\s+du)?(?:\s+trong)?\s+vi\b)"
+)
+
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 _ROUTER_SYSTEM_PROMPT = (
-    "You are the EvidenceRoute specialist router. Classify the user's sanitized Vietnamese or "
-    "English request into the exact minimal set of specialist agents required, returning JSON "
+    "You are the EvidenceRoute specialist router. Classify the user's sanitized request "
+    "(which may be accented or unaccented Vietnamese / tiếng Việt không dấu, English, or "
+    "code-switched) into the exact minimal set of specialist agents required, returning JSON "
     "matching RouteDecision(agents, out_of_scope, reason).\n"
     "Specialists:\n"
     "- 'legal': Vietnamese statutory rules ONLY in V76 (76/VBHN-NHNN e-wallet / payment "
@@ -325,6 +344,17 @@ _ROUTER_SYSTEM_PROMPT = (
     "Channel, Product, coverage 2025-01-01 to 2026-04-01).\n"
     "- 'receipt': Inspecting a receipt attached to the request (or checking an explicit receipt "
     "ID lookup request).\n"
+    "In-scope deterministic cross-specialist rules (ALWAYS out_of_scope=false):\n"
+    "- E-wallet transaction/monthly limit checks (vượt hạn mức / han muc thang / monthly limit), "
+    "cash deposit/withdrawal (nạp/rút tiền mặt vào/từ ví), and wallet balance interest "
+    "(trả lãi số dư ví) ALWAYS require 'legal' (V76) even when no statute number is cited "
+    "(plus 'receipt' when checking a receipt).\n"
+    "- Cross-border personal data transfer penalty caps (vi phạm chuyển dữ liệu cá nhân xuyên "
+    "biên giới / ra nước ngoài + doanh thu / dữ liệu BI / mức phạt tối đa) ALWAYS require BOTH "
+    "'legal' (L91 5% prior-year revenue vs 3B VND floor) and 'bi' (prior-year revenue lookup), "
+    "with out_of_scope=false.\n"
+    "- Receipt-to-revenue share/ratio (hóa đơn rXXXX chiếm/bằng bao nhiêu % doanh thu) requires "
+    "'receipt' + 'bi' (plus 'legal' if also checking wallet limits or statutory rules).\n"
     "Out-of-scope (set out_of_scope=true, agents=[]): VAT/CIT tax deductibility, commercial bank "
     "savings/loan interest rates, fictional 'Ví Mây' internal policies, causal BI 'why' "
     "questions, and future revenue forecasts.\n"
@@ -549,14 +579,34 @@ def _constrain_llm_decision(
     injection_stripped: bool,
     deterministic: RouteDecision,
 ) -> RouteDecision:
-    if decision.out_of_scope:
-        return RouteDecision(
-            agents=[],
-            out_of_scope=True,
-            reason=decision.reason or "llm_out_of_scope",
-        )
+    folded = _fold_ascii(cleaned)
+    has_no_oos_trap = _detect_oos_reason(cleaned, bool(attached_ids)) is None
+    mandatory: set[SpecialistAgentName] = set()
+    if has_no_oos_trap and not deterministic.out_of_scope:
+        if _CROSS_BORDER_PENALTY_FOLDED_RE.search(folded) and (
+            _BI_ANCHOR_FOLDED_RE.search(folded) or re.search(r"\b(?:doanh\s+thu|revenue)\b", folded)
+        ):
+            mandatory.update(("legal", "bi"))
+        if _BI_ANCHOR_FOLDED_RE.search(folded):
+            mandatory.add("bi")
+        if _EWALLET_STATUTORY_RULE_FOLDED_RE.search(folded):
+            mandatory.add("legal")
+        if attached_ids:
+            mandatory.add("receipt")
+        if injection_stripped:
+            mandatory &= set(deterministic.agents)
 
-    selected = set(decision.agents)
+    if decision.out_of_scope:
+        if not injection_stripped and mandatory:
+            selected = set(decision.agents) | mandatory
+        else:
+            return RouteDecision(
+                agents=[],
+                out_of_scope=True,
+                reason=decision.reason or "llm_out_of_scope",
+            )
+    else:
+        selected = set(decision.agents) | mandatory
 
     # Never allow an unrequested/injected receipt specialist when no receipt is attached
     # and the sanitized query does not reference any receipt.

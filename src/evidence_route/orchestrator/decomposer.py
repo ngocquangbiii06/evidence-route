@@ -28,7 +28,6 @@ from evidence_route.mcp_servers.legal import (
     MAX_QUERY_LENGTH,
     MAX_TOP_K,
     MIN_QUERY_LENGTH,
-    MIN_TOP_K,
     is_personal_case_query,
 )
 from evidence_route.orchestrator.legal_query import build_legal_subqueries
@@ -540,9 +539,11 @@ _DECOMPOSER_SYSTEM_PROMPT = (
     "Strict rules:\n"
     "- Emit subtasks ONLY for agents listed in authorized_agents.\n"
     "- receipt: tool='receipt_get', args={'receipt_id': rid} ONLY for attached_receipt_ids.\n"
-    "- legal: tool='legal_lookup', args={'query': <pure statutory rule query 3..300 chars, NO "
-    "receipt IDs, NO personal pronouns>, 'top_k': 3}. Split multi-topic questions into up to 3 "
-    "focused queries.\n"
+    "- legal: tool='legal_lookup', args={'query': <pure statutory rule query 3..300 chars, "
+    "ALWAYS written in Vietnamese statutory terminology for V76/L91 (translate English or "
+    "code-switched terms into Vietnamese keywords and keep key statutory subjects), NO receipt "
+    "IDs, NO personal pronouns>, 'top_k': 5}. Split multi-topic questions into up to 3 focused "
+    "queries.\n"
     "- bi: use exactly these args, no other keys. Dates are ISO 'YYYY-MM-DD', half-open "
     "[start, end).\n"
     "  describe_dataset: args={}.\n"
@@ -554,6 +555,10 @@ _DECOMPOSER_SYSTEM_PROMPT = (
     "  'filters' is optional and maps a dimension to a list of values: Region: North, "
     "Central, South; Channel: EWallet, BankTransfer, Card; Product: Enterprise, "
     "Subscription, POS. Example: {'Channel': ['EWallet']}.\n"
+    "- For any cross-border personal data transfer penalty cap question in violation year Y "
+    "(dpl_cross_border_penalty_cap), ALWAYS include a bi aggregate_metric subtask for prior-year "
+    "revenue [Y-1-01-01, Y-01-01) in addition to any other requested period or receipt-ratio BI "
+    "subtask.\n"
     "- Plan a subtask for every fact the query asks for; a requested figure needs its own "
     "aggregate_metric, compare_periods or breakdown_change subtask.\n"
     "- rule_id: one of 'ewallet_monthly_limit', 'dpl_cross_border_penalty_cap', "
@@ -2065,6 +2070,34 @@ def _dag_can_reach(adj: dict[str, list[str]], start: str, target: str) -> bool:
     return False
 
 
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]",
+    re.IGNORECASE,
+)
+_VI_UNACCENTED_STATUTORY_RE = re.compile(
+    r"\b(?:vi\s+dien\s+tu|han\s+muc|du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan|"
+    r"muc\s+phat|xu\s+phat|vi\s+pham|quy\s+dinh|xuyen\s+bien\s+gioi|danh\s+gia\s+tac\s+dong|"
+    r"giay\s+phep|ngan\s+hang|thanh\s+toan|nap\s+tien|rut\s+tien|tra\s+lai|so\s+du|"
+    r"doanh\s+nghiep|ho\s+kinh\s+doanh|hieu\s+luc|chuyen\s+tiep|dieu\s+\d+|khoan\s+\d+|"
+    r"thong\s+tu|nghi\s+dinh|luat\s+bao\s+ve|\bv76\b|\bl91\b)\b"
+)
+_EN_PROSE_WORD_RE = re.compile(
+    r"\b(?:the|for|of|with|from|under|whether|through|between|within|without|into|"
+    r"rules?|regulations?|regulatory|statutory|monthly|maximum|minimum|administrative|"
+    r"unlawful|transfer|personal|payments?|providers?|intermediary|accounts?|balances?|"
+    r"amounts?|individual|users?|acceptors?|customers?|obligations?|exemptions?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_english_only_legal_query(query_text: str) -> bool:
+    if _VI_DIACRITIC_RE.search(unicodedata.normalize("NFC", query_text)):
+        return False
+    if _VI_UNACCENTED_STATUTORY_RE.search(_fold_ascii(query_text)):
+        return False
+    return len(_EN_PROSE_WORD_RE.findall(query_text)) >= 2
+
+
 def _sanitize_llm_plan(
     draft: ExecutionPlan,
     *,
@@ -2112,6 +2145,9 @@ def _sanitize_llm_plan(
                 continue
             raw_q = task.args.get("query")
             q_text = raw_q.strip() if isinstance(raw_q, str) else ""
+            if _is_english_only_legal_query(q_text) and not _is_english_only_legal_query(cleaned):
+                rejected_agents.add("legal")
+                continue
             if not (MIN_QUERY_LENGTH <= len(q_text) <= MAX_QUERY_LENGTH) or is_personal_case_query(
                 q_text
             ):
@@ -2123,12 +2159,7 @@ def _sanitize_llm_plan(
                 q_text = (
                     rewritten[0] if rewritten else _rewrite_generic_legal_query(q_text or cleaned)
                 )
-            raw_top_k = task.args.get("top_k", 5)
-            top_k = (
-                max(MIN_TOP_K, min(MAX_TOP_K, raw_top_k))
-                if isinstance(raw_top_k, int) and not isinstance(raw_top_k, bool)
-                else 5
-            )
+            top_k = MAX_TOP_K
             legal_count += 1
             sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
             id_map.setdefault(task.subtask_id, sid)
@@ -2194,12 +2225,55 @@ def _sanitize_llm_plan(
     # also gets the deterministic subtasks it does not already have.
     present_agents = {t.agent for t in sanitized_tasks}
     for fb_task in fallback.subtasks:
+        if len(sanitized_tasks) >= 8:
+            break
         if fb_task.agent in present_agents and fb_task.agent not in rejected_agents:
+            continue
+        if fb_task.agent == "legal" and sum(1 for t in sanitized_tasks if t.agent == "legal") >= 3:
             continue
         if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
             continue
         subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
         sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
+
+    # Restore missing prior-year BI premise subtask for dpl_cross_border_penalty_cap.
+    if (
+        "bi" in allowed_agents
+        and "legal" in allowed_agents
+        and premises.violation_year is not None
+        and "violation_year" not in premises.missing_premise_keys
+        and _PENALTY_CUE_RE.search(_fold_ascii(cleaned))
+    ):
+        prior_year = premises.violation_year - 1
+        prior_start = f"{prior_year:04d}-01-01"
+        prior_end = f"{premises.violation_year:04d}-01-01"
+        has_prior_year_bi = any(
+            t.agent == "bi"
+            and t.tool == "aggregate_metric"
+            and t.args.get("start") == prior_start
+            and t.args.get("end") == prior_end
+            for t in sanitized_tasks
+        )
+        if not has_prior_year_bi:
+            for fb_task in fallback.subtasks:
+                if len(sanitized_tasks) >= 8:
+                    break
+                if fb_task.agent != "bi":
+                    continue
+                is_prior_agg = (
+                    fb_task.tool == "aggregate_metric"
+                    and fb_task.args.get("start") == prior_start
+                    and fb_task.args.get("end") == prior_end
+                )
+                is_coverage_desc = fb_task.tool == "describe_dataset" and (
+                    prior_year < 2025 or prior_year >= 2026
+                )
+                if not (is_prior_agg or is_coverage_desc):
+                    continue
+                if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
+                    continue
+                subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
+                sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
 
     valid_rule_ids = {
         "ewallet_monthly_limit",
