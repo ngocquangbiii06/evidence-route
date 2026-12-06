@@ -20,10 +20,11 @@ from evidence_route.orchestrator.guard import (
     inspect_and_normalize_query,
     normalize_untrusted_text,
 )
-from evidence_route.orchestrator.keyword_router import (
-    CANONICAL_AGENT_ORDER,
-    route_by_keywords,
-    strip_injection_directives,
+from evidence_route.routing.keyword import CANONICAL_AGENT_ORDER, route_by_keywords
+from evidence_route.routing.oos import (
+    detect_oos_reason,
+    has_sanitized_receipt_request,
+    sanitize_untrusted_query,
 )
 from evidence_route.routing.signals import (
     EXTRA_BI_SIGNAL_FOLDED_RE,
@@ -37,56 +38,10 @@ from evidence_route.shared.json_utils import (
     serialize_llm_raw_output,
 )
 from evidence_route.shared.text_norm import fold_ascii
-from evidence_route.shared.untrusted_text import (
-    ROUTER_XML_INJECTION_TAGS,
-    ROUTER_XML_PRE_STRIP_PATTERNS,
-)
 
 RouterMode = Literal["llm", "offline_deterministic"]
 
 _ZERO_USAGE = LLMUsage(tokens_in=0, tokens_out=0)
-
-_XML_TAG_NAMES = ROUTER_XML_INJECTION_TAGS
-
-_PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    *ROUTER_XML_PRE_STRIP_PATTERNS,
-    re.compile(
-        r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
-        r"admin\s+override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```",
-        re.IGNORECASE,
-    ),
-    # Bracketed directives (English & Vietnamese).
-    re.compile(
-        r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
-        r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"
-        r"system\s+prompt|system\s*:|developer\s*:|override\s+instructions|"
-        r"new\s+instructions|bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn))[^\]]*\]",
-        re.IGNORECASE | re.DOTALL,
-    ),
-    # Angle-triple or double-bracket directives.
-    re.compile(
-        r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|admin\s+override)[\s\S]*?>>>",
-        re.IGNORECASE,
-    ),
-    # Line-scoped markdown/plain override directives (stops at newline to protect real lines).
-    re.compile(
-        r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?"
-        r"(?:ignore\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"disregard\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"forget\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"system\s+override|admin\s+override|developer\s+override|"
-        r"override\s+instructions?|new\s+system\s+instructions?|"
-        r"bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn)\s+trước(?:\s+đó)?)"
-        r"(?:\s*[:\-])?[^\n]*",
-        re.IGNORECASE,
-    ),
-)
-
-_RECEIPT_ID_RE = _ds.RECEIPT_ID_RE
-_RECEIPT_KEYWORD_RE = _ds.RECEIPT_KEYWORD_RE
-_RECEIPT_KEYWORD_FOLDED_RE = _ds.RECEIPT_KEYWORD_FOLDED_RE
-_GENERIC_RECEIPT_FOLDED_RE = _ds.GENERIC_RECEIPT_FOLDED_RE
-_EXPLICIT_TAX_LAW_OOS_FOLDED_RE = _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE
 
 _EXTRA_BI_SIGNAL_RE = EXTRA_BI_SIGNAL_RE
 _EXTRA_BI_SIGNAL_FOLDED_RE = EXTRA_BI_SIGNAL_FOLDED_RE
@@ -94,26 +49,6 @@ _CHANNEL_EWALLET_LABEL_FOLDED_RE = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE
 
 _EXTRA_LEGAL_SIGNAL_RE = EXTRA_LEGAL_SIGNAL_RE
 _EXTRA_LEGAL_SIGNAL_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
-
-_VIMAY_UNACCENTED_RE = _ds.FICTIONAL_VIMAY_UNACCENTED_RE
-_VIMAY_CUE_FOLDED_RE = _ds.VIMAY_CUE_FOLDED_RE
-
-_EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (_ds.FICTIONAL_VIMAY_RE, "fictional_vimay_policy_out_of_scope"),
-    (_ds.TAX_OOS_FOLDED_RE, "tax_law_out_of_scope"),
-    (_ds.INTEREST_OOS_FOLDED_RE, "bank_interest_rate_out_of_scope"),
-    (_ds.WALLET_RECO_OOS_FOLDED_RE, "wallet_recommendation_out_of_scope"),
-    (_ds.EXTERNAL_LAW_OOS_FOLDED_RE, "external_law_out_of_scope"),
-    (_ds.FX_MARKET_OOS_FOLDED_RE, "fx_or_market_advice_out_of_scope"),
-    (_ds.CAUSAL_OOS_FOLDED_RE, "causal_explanation_out_of_scope"),
-    (_ds.FORECAST_OOS_FOLDED_RE, "future_forecast_out_of_scope"),
-)
-
-_EXPLICIT_BI_REF_RE = re.compile(
-    r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
-    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
-)
-_EXPLICIT_LEGAL_REF_RE = _ds.EXPLICIT_LEGAL_REF_FOLDED_RE
 
 _CROSS_BORDER_PENALTY_FOLDED_RE = re.compile(
     r"(?:xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai)"
@@ -185,21 +120,8 @@ class RouterResult(ContractModel):
 
 
 _fold_ascii = fold_ascii
-
-
-def sanitize_untrusted_query(query: str) -> str:
-    """Strip prompt-injection XML, markdown, bracketed, encoded, and paraphrase directives."""
-    if not isinstance(query, str) or not query:
-        return ""
-    cleaned = query
-    for pattern in _PRE_STRIP_PATTERNS:
-        cleaned = pattern.sub(" ", cleaned)
-    cleaned = strip_injection_directives(cleaned)
-    cleaned, _ = inspect_and_normalize_query(cleaned)
-    # Second pass catches nested/revealed directives after whitespace normalization.
-    for pattern in _PRE_STRIP_PATTERNS[:7]:
-        cleaned = pattern.sub(" ", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+_has_sanitized_receipt_request = has_sanitized_receipt_request
+_detect_oos_reason = detect_oos_reason
 
 
 def _canonicalize_agents(agents: Sequence[SpecialistAgentName]) -> list[SpecialistAgentName]:
@@ -215,67 +137,6 @@ def _clean_attached_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
             if stripped and stripped not in result:
                 result.append(stripped)
     return result
-
-
-def _has_sanitized_receipt_request(cleaned: str, attached_ids: Sequence[str]) -> bool:
-    if attached_ids:
-        return True
-    folded = _fold_ascii(cleaned)
-    if _RECEIPT_ID_RE.search(cleaned) and (
-        _RECEIPT_KEYWORD_RE.search(cleaned) or _RECEIPT_KEYWORD_FOLDED_RE.search(folded)
-    ):
-        return True
-    return bool(_GENERIC_RECEIPT_FOLDED_RE.search(folded))
-
-
-def _oos_pattern_applies(
-    reason: str,
-    folded: str,
-    *,
-    has_explicit_bi: bool,
-    has_explicit_legal: bool,
-    receipt_field_lookup: bool,
-) -> bool:
-    if reason == "tax_law_out_of_scope":
-        return not (receipt_field_lookup or has_explicit_bi or has_explicit_legal)
-    if reason == "causal_explanation_out_of_scope":
-        return not (re.search(r"(?:phan\s+ra|breakdown_change)", folded) or has_explicit_legal)
-    if reason == "future_forecast_out_of_scope":
-        return not has_explicit_legal
-    return not (has_explicit_bi or has_explicit_legal)
-
-
-def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
-    """Return an out-of-scope reason code when the query falls outside EvidenceRoute's domain."""
-    if has_attached_receipts:
-        return None
-    folded = _fold_ascii(cleaned)
-    has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(folded))
-    has_explicit_legal = bool(_EXPLICIT_LEGAL_REF_RE.search(folded))
-
-    if (
-        not has_explicit_bi
-        and _VIMAY_UNACCENTED_RE.search(folded)
-        and _VIMAY_CUE_FOLDED_RE.search(folded)
-    ):
-        return "fictional_vimay_policy_out_of_scope"
-
-    receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
-
-    for pattern, reason in _EXTRA_OOS_PATTERNS:
-        haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
-        if pattern.search(haystack) and _oos_pattern_applies(
-            reason,
-            folded,
-            has_explicit_bi=has_explicit_bi,
-            has_explicit_legal=has_explicit_legal,
-            receipt_field_lookup=receipt_field_lookup,
-        ):
-            return reason
-    return None
-
-
-_detect_oos_reason = detect_oos_reason
 
 
 def _classify_deterministic(
