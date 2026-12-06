@@ -45,8 +45,37 @@ from evidence_route.planning.models import (
     DecompositionResult,
     ExtractedPremises,
     PaymentMethod,
+    _rewrite_generic_legal_query,
     _sanitize_untrusted_query,
     _valid_attached_receipt_ids,
+)
+from evidence_route.planning.periods import (
+    _BARE_HALF_YEAR_RE,
+    _BARE_MONTH_YEAR_RE,
+    _BARE_QUARTER_SHORTHAND_RE,
+    _EN_MONTH_YEAR_RE,
+    _EN_MONTHS,
+    _HALF_YEAR_RE,
+    _ISO_RANGE_RE,
+    _ISO_YM_RE,
+    _ISSUE_DATE_MASK_RE,
+    _MONTH_YEAR_RE,
+    _QUARTER_YEAR_RE,
+    _ROMAN_TO_QUARTER,
+    _WHOLE_DATASET_PERIOD_RE,
+    _YEAR_CONTEXT_RE,
+    _distinct_period_spans,
+    _extract_bi_segment_filter,
+    _is_valid_iso_date,
+    _month_bounds,
+    _PeriodSpan,
+    _quarter_bounds,
+)
+from evidence_route.planning.periods import (
+    _detect_breakdown_dimension as _detect_breakdown_dimension,
+)
+from evidence_route.planning.periods import (
+    _select_comparison_periods as _select_comparison_periods,
 )
 from evidence_route.shared import periods as _periods
 from evidence_route.shared.domain_signals import (
@@ -237,52 +266,6 @@ _VIOLATION_YEAR_BEFORE_RE = re.compile(
 
 _WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
 
-# Period parsing patterns (folded ASCII).
-_ISSUE_DATE_MASK_RE = re.compile(
-    r"\bngay\s+\d{1,2}[/-]\d{1,2}[/-]20\d{2}\b|"
-    r"\bngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+20\d{2}\b|"
-    r"(?<![/\d-])\d{1,2}/\d{1,2}/20\d{2}(?![/\d-])"
-)
-_ISO_RANGE_RE = _periods.ISO_RANGE_RE
-_HALF_YEAR_RE = _periods.HALF_YEAR_RE
-_BARE_HALF_YEAR_RE = re.compile(
-    r"\b(?:(?:6|sau)\s+thang\s+(dau|cuoi)|nua\s+(dau|cuoi))\b|\bh([12])\b"
-)
-_WHOLE_DATASET_PERIOD_RE = re.compile(
-    r"\btoan\s+bo\s+(?:khoang\s+)?thoi\s+gian\s+(?:cua\s+)?(?:bo\s+)?du\s+lieu\b|"
-    r"\btoan\s+bo\s+(?:giai\s+doan\s+(?:cua\s+)?)?bo\s+du\s+lieu\b|"
-    r"\bentire\s+dataset\s+(?:period|coverage)\b"
-)
-_MONTH_YEAR_RE = re.compile(
-    r"\bthang\s+0?(\d{1,2})\s*(?:/|-|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|"
-    r"\bt(0?[1-9]|1[0-2])\s*/\s*(20\d{2})\b"
-)
-_EN_MONTHS = _periods.EN_MONTHS
-_EN_MONTH_YEAR_RE = re.compile(
-    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
-    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-    r"\s*(?:/|-|,\s*|\s+)\s*(20\d{2})\b"
-)
-_ISO_YM_RE = _periods.ISO_YM_RE
-_BARE_MONTH_YEAR_RE = _periods.BARE_MONTH_YEAR_RE
-_ROMAN_TO_QUARTER = _periods.ROMAN_TO_QUARTER
-_QUARTER_YEAR_RE = re.compile(
-    r"\b(?:qu[iy]|q)\s*(iv|iii|ii|i|[1-4])\s*"
-    r"(?:/|-|_|\.|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+|\s+)\s*(20\d{2})\b"
-)
-_BARE_QUARTER_SHORTHAND_RE = re.compile(r"\b(?:qu[iy]|q)\s*(iv|iii|ii|i|[1-4])\b")
-_YEAR_CONTEXT_RE = re.compile(
-    r"(?:doanh\s+thu(?:\s+(?:toan\s+cong\s+ty|khu\s+vuc\s+\w+|kenh\s+\w+|"
-    r"san\s+pham\s+\w+|region=\w+))?(?:\s+trong|\s+cua)?\s+(?:ca\s+|tron\s+)?(?:nam\s+)?|"
-    r"revenue(?:\s+(?:in|of|for))?\s+|"
-    r"(?:trong|cua)\s+(?:ca\s+|tron\s+)?nam\s+|"
-    r"\b(?:ca|tron)\s+nam\s+|\bnam\s+|\bfy\s*)(20\d{2})\b"
-)
-_VS_DIRECTION_RE = re.compile(
-    r"(?:so\s+sanh\s+[^.;?!]{0,65}?\s+voi|so\s+voi|\bvs\.?\b|compared\s+to)"
-)
-_FROM_TO_DIRECTION_RE = re.compile(r"\btu\s+(?:thang|qu[iy]|q|h[12]|6\s+thang)|\bfrom\s+")
-
 # New v2 premise detection cues (folded ASCII).
 _RECEIPT_MENTION_FOLDED_RE = re.compile(r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|invoice)\b")
 _GENERIC_MY_RECEIPT_RE = GENERIC_RECEIPT_FOLDED_RE
@@ -408,32 +391,6 @@ _NEG_PAREN_EXCLUSION_RE = re.compile(
     r"\([^)]*\b(?:(?:chu\s+)?khong\s+(?:phai|tinh|lay|dung)|not\s+(?:the\s+)?(?:full|whole))\b[^)]*\)"
 )
 
-# Personal phrasing stripper for generic fallback legal query rewrite.
-_PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    _RECEIPT_ID_INLINE_RE,
-    re.compile(r"\b(?:vimay|ví\s+mây)\b", re.IGNORECASE),
-    re.compile(r"\bcorpus\s*[:=]\s*['\"]?[a-z0-9_-]+['\"]?", re.IGNORECASE),
-    re.compile(r"của\s+tôi", re.IGNORECASE),
-    re.compile(
-        r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|giao\s+dịch)\s+(?:của\s+tôi|này)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(?:công\s+ty|chi\s+nhánh|doanh\s+nghiệp|tổ\s+chức)\s+(?:của\s+)?tôi",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\btôi\s+(?:là\s+khách\s+hàng|đã\s+chi|đã\s+thanh\s+toán|dự\s+định|"
-        r"có\s+(?:vượt|được|vi\s+phạm|bị\s+phạt|phải))",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
-        r"this\s+(?:receipt|invoice|transaction))\b",
-        re.IGNORECASE,
-    ),
-)
-
 
 _DECOMPOSER_SYSTEM_PROMPT = (
     "You are the EvidenceRoute query decomposer. Convert the sanitized query and authorized "
@@ -466,9 +423,6 @@ _DECOMPOSER_SYSTEM_PROMPT = (
     "- rule_id: one of 'ewallet_monthly_limit', 'dpl_cross_border_penalty_cap', "
     "'receipt_to_segment_revenue_ratio', or null."
 )
-
-
-_PeriodSpan = _periods.PeriodSpan
 
 
 _fold_ascii = fold_ascii
@@ -641,74 +595,6 @@ def _extract_violation_year(cleaned: str) -> int | None:
                         if group is not None:
                             return int(group)
     return None
-
-
-def _detect_breakdown_dimension(cleaned: str) -> BIDimension | None:
-    folded = _fold_ascii(cleaned)
-    if not _BREAKDOWN_CUE_RE.search(folded):
-        return None
-    if re.search(r"(?:theo\s+kenh|\bchannel\b|kenh\s+thanh\s+toan)", folded):
-        return "Channel"
-    if re.search(r"(?:theo\s+khu\s+vuc|\bregion\b|theo\s+vung|theo\s+mien)", folded):
-        return "Region"
-    if re.search(r"(?:theo\s+san\s+pham|\bproduct\b)", folded):
-        return "Product"
-    return "Channel"
-
-
-def _extract_bi_segment_filter(cleaned: str) -> dict[str, list[str]] | None:
-    folded = _fold_ascii(cleaned)
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
-    filters: dict[str, list[str]] = {}
-
-    # Region filters (explicit Region=..., "khu vực ...", "miền ...", or "doanh thu North").
-    regions: list[str] = []
-    for match in re.finditer(
-        r"\bregion\s*=\s*(central|north|south)\b|"
-        r"khu\s+vuc\s+(?:mien\s+)?(central|north|south|trung|bac|nam)\b|"
-        r"\bmien\s+(trung|bac|nam)\b|"
-        r"(?:doanh\s+thu|revenue)\s+(?:cua\s+)?(central|north|south)\b",
-        folded,
-    ):
-        raw_val = next(g for g in match.groups() if g is not None).lower().strip()
-        canonical = _VALID_BI_VALUES["Region"].get(raw_val)
-        if canonical and canonical not in regions:
-            regions.append(canonical)
-    if regions and breakdown_dim != "Region":
-        filters["Region"] = regions
-
-    # Channel filters (explicit Channel=..., "kênh ...", or "doanh thu / business unit EWallet").
-    channels: list[str] = []
-    for match in re.finditer(
-        r"\bchannel\s*=\s*(ewallet|banktransfer|card)\b|"
-        r"kenh\s+(?:thanh\s+toan\s+)?(ewallet|banktransfer|card|vi\s+dien\s+tu|chuyen\s+khoan|the)\b|"
-        r"(?:doanh\s+thu|revenue|business\s+unit)\s+(?:cua\s+)?(ewallet|banktransfer|card)\b",
-        folded,
-    ):
-        matched = next(g for g in match.groups() if g is not None)
-        raw_val = re.sub(r"\s+", " ", matched.lower()).strip()
-        canonical = _VALID_BI_VALUES["Channel"].get(raw_val)
-        if canonical and canonical not in channels:
-            channels.append(canonical)
-    if channels and breakdown_dim != "Channel":
-        filters["Channel"] = channels
-
-    # Product filters (explicit Product=..., "(dòng) sản phẩm ...", or "tách Subscription").
-    products: list[str] = []
-    for match in re.finditer(
-        r"\bproduct\s*=\s*(enterprise|subscription|pos)\b|"
-        r"(?:dong\s+)?san\s+pham\s+(enterprise|subscription|pos)\b|"
-        r"(?:doanh\s+thu|revenue|tach)\s+(?:cua\s+)?(enterprise|subscription|pos)\b",
-        folded,
-    ):
-        raw_val = next(g for g in match.groups() if g is not None).lower().strip()
-        canonical = _VALID_BI_VALUES["Product"].get(raw_val)
-        if canonical and canonical not in products:
-            products.append(canonical)
-    if products and breakdown_dim != "Product":
-        filters["Product"] = products
-
-    return filters if filters else None
 
 
 def _infer_scenario_hint(
@@ -959,11 +845,6 @@ def extract_premises(
     )
 
 
-_month_bounds = _periods.month_bounds
-_quarter_bounds = _periods.quarter_bounds
-_is_valid_iso_date = _periods.is_valid_iso_date
-
-
 def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
     folded = _fold_ascii(cleaned)
     spans: list[_PeriodSpan] = []
@@ -1117,44 +998,6 @@ def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
     return spans
 
 
-def _select_comparison_periods(
-    cleaned: str,
-    periods: Sequence[_PeriodSpan],
-) -> tuple[tuple[str, str], tuple[str, str]] | None:
-    folded = _fold_ascii(cleaned)
-    distinct: list[_PeriodSpan] = []
-    seen: set[tuple[str, str]] = set()
-    for span in periods:
-        key = (span.start, span.end)
-        if key not in seen:
-            seen.add(key)
-            distinct.append(span)
-    if len(distinct) < 2:
-        return None
-
-    first, second = distinct[0], distinct[1]
-    if _FROM_TO_DIRECTION_RE.search(folded):
-        return (first.start, first.end), (second.start, second.end)
-    if _VS_DIRECTION_RE.search(folded):
-        # Vietnamese "so sánh A với B" / "A so với B" compares current=A against previous=B.
-        return (second.start, second.end), (first.start, first.end)
-    if first.start <= second.start:
-        return (first.start, first.end), (second.start, second.end)
-    return (second.start, second.end), (first.start, first.end)
-
-
-def _rewrite_generic_legal_query(cleaned: str) -> str:
-    rewritten = cleaned
-    for pattern in _PERSONAL_STRIP_PATTERNS:
-        rewritten = pattern.sub(" ", rewritten)
-    rewritten = re.sub(r"\s+", " ", rewritten).strip(" ,;:-")
-    if len(rewritten) > MAX_QUERY_LENGTH:
-        rewritten = rewritten[:MAX_QUERY_LENGTH].rstrip()
-    if len(rewritten) < MIN_QUERY_LENGTH or is_personal_case_query(rewritten):
-        return "quy định pháp luật V76 trung gian thanh toán và L91 bảo vệ dữ liệu cá nhân"
-    return rewritten
-
-
 def _agg_dedupe_key(
     args: dict[str, Any],
 ) -> tuple[str, str, tuple[tuple[str, tuple[str, ...]], ...]]:
@@ -1204,17 +1047,6 @@ def _extract_extra_revenue_aggregates(
                 args["filters"] = {k: list(v) for k, v in sorted(clause_filters.items())}
             extras.append(args)
     return extras
-
-
-def _distinct_period_spans(periods: Sequence[_PeriodSpan]) -> list[_PeriodSpan]:
-    distinct: list[_PeriodSpan] = []
-    seen: set[tuple[str, str]] = set()
-    for span in periods:
-        key = (span.start, span.end)
-        if key not in seen:
-            seen.add(key)
-            distinct.append(span)
-    return distinct
 
 
 def _split_bi_clauses(cleaned: str) -> list[str]:

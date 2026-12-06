@@ -8,6 +8,11 @@ from decimal import Decimal
 from typing import Literal
 
 from evidence_route.contracts import ContractModel, ExecutionPlan, LLMUsage
+from evidence_route.legal.validation import (
+    MAX_QUERY_LENGTH,
+    MIN_QUERY_LENGTH,
+    is_personal_case_query,
+)
 from evidence_route.routing import sanitize_untrusted_query
 from evidence_route.shared.domain_signals import RECEIPT_ID_RE
 
@@ -89,6 +94,32 @@ _EWALLET_LIMIT_CUE_RE = re.compile(
 )
 _BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
 
+# Personal phrasing stripper for generic fallback legal query rewrite.
+_PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
+    _RECEIPT_ID_INLINE_RE,
+    re.compile(r"\b(?:vimay|ví\s+mây)\b", re.IGNORECASE),
+    re.compile(r"\bcorpus\s*[:=]\s*['\"]?[a-z0-9_-]+['\"]?", re.IGNORECASE),
+    re.compile(r"của\s+tôi", re.IGNORECASE),
+    re.compile(
+        r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|giao\s+dịch)\s+(?:của\s+tôi|này)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:công\s+ty|chi\s+nhánh|doanh\s+nghiệp|tổ\s+chức)\s+(?:của\s+)?tôi",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\btôi\s+(?:là\s+khách\s+hàng|đã\s+chi|đã\s+thanh\s+toán|dự\s+định|"
+        r"có\s+(?:vượt|được|vi\s+phạm|bị\s+phạt|phải))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
+        r"this\s+(?:receipt|invoice|transaction))\b",
+        re.IGNORECASE,
+    ),
+)
+
 
 class ExtractedPremises(ContractModel):
     """Structured factual premises extracted deterministically from a sanitized query."""
@@ -127,6 +158,18 @@ def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str
 
 
 _sanitize_untrusted_query = sanitize_untrusted_query
+
+
+def _rewrite_generic_legal_query(cleaned: str) -> str:
+    rewritten = cleaned
+    for pattern in _PERSONAL_STRIP_PATTERNS:
+        rewritten = pattern.sub(" ", rewritten)
+    rewritten = re.sub(r"\s+", " ", rewritten).strip(" ,;:-")
+    if len(rewritten) > MAX_QUERY_LENGTH:
+        rewritten = rewritten[:MAX_QUERY_LENGTH].rstrip()
+    if len(rewritten) < MIN_QUERY_LENGTH or is_personal_case_query(rewritten):
+        return "quy định pháp luật V76 trung gian thanh toán và L91 bảo vệ dữ liệu cá nhân"
+    return rewritten
 
 
 __all__ = [
