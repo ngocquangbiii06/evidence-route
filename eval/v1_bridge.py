@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import importlib.util
 import json
 import math
@@ -264,11 +262,12 @@ class V1FreezeBridgeRunner:
         if self._worker_module is not None:
             return [sys.executable, "-u", "-m", self._worker_module]
 
+        worker_script = Path(__file__).with_name("v1_bridge_worker.py").resolve()
         cmd: list[str] = [
             sys.executable,
             "-u",
             "-P",
-            str(Path(__file__).resolve()),
+            str(worker_script),
             "--worker",
             "--v1-checkout-dir",
             str(checkout_dir.resolve()),
@@ -532,200 +531,8 @@ def _load_worker_module() -> Any:
     return module
 
 
-async def _worker_event_loop(args: argparse.Namespace) -> int:
-    worker = _load_worker_module()
-    v1_checkout_dir = Path(args.v1_checkout_dir).resolve()
-    worker._sanitize_worker_sys_path(v1_checkout_dir)
-
-    # Keep raw FD-1 stdout strictly for NDJSON responses; redirect stray prints to stderr.
-    proto_out = sys.stdout.buffer
-    sys.stdout = sys.stderr
-
-    runtime = worker._import_v1_runtime(v1_checkout_dir)
-    v1_llm = runtime["llm"]
-    OrchestratorEngine = runtime["engine"].OrchestratorEngine
-    ReplayStore = runtime["replay"].ReplayStore
-    LOCKED_TEMPERATURE = v1_llm.LOCKED_TEMPERATURE
-    OpenAICompatLLMClient = v1_llm.OpenAICompatLLMClient
-    TokenBucketPacer = v1_llm.TokenBucketPacer
-    build_default_llm_client = v1_llm.build_default_llm_client
-    resolve_llm_api_key = v1_llm.resolve_llm_api_key
-    resolve_llm_provider = v1_llm.resolve_llm_provider
-    scrub_secrets = v1_llm.scrub_secrets
-    mcp_pool = worker._build_worker_mcp_pool(args, v1_checkout_dir, runtime)
-
-    env = dict(os.environ)
-    secrets = worker._collect_worker_env_secrets(env)
-    effective_mode = str(args.mode).strip().lower()
-    provider = resolve_llm_provider(args.model or env.get("LLM_MODEL"), env)
-    resolved_api_key = resolve_llm_api_key(provider, env)
-    if args.is_locked_test_run and effective_mode == "live" and not resolved_api_key:
-        raise ValueError(
-            "Locked live test runs require an API key (LLM_API_KEY or ANTHROPIC_API_KEY); "
-            "silent offline fallback is disallowed."
-        )
-
-    locked_params: dict[str, Any] = {}
-    if provider != "anthropic":
-        locked_params["temperature"] = LOCKED_TEMPERATURE
-
-    class _RunScopedReplayStore(ReplayStore):
-        def __init__(
-            self,
-            base_dir: Path | str | None = None,
-            *,
-            read_replay: bool = True,
-        ) -> None:
-            super().__init__(base_dir=base_dir)
-            self._read_replay = bool(read_replay)
-            self._active_run_id: str | None = None
-            self._call_seq: int = 0
-            self._pending_get_key: str | None = None
-
-        def set_active_run(self, active_run_id: str) -> None:
-            self._active_run_id = active_run_id
-            self._call_seq = 0
-            self._pending_get_key = None
-
-        def _scoped_key(self, key: str, seq: int) -> str:
-            if not self._active_run_id:
-                return key
-            raw = f"{self._active_run_id}\0{seq}\0{key}".encode()
-            return hashlib.sha256(raw).hexdigest()
-
-        def get_llm(self, key: str) -> dict[str, Any] | None:
-            if not self._read_replay:
-                return None
-            self._call_seq += 1
-            self._pending_get_key = key
-            scoped = self._scoped_key(key, self._call_seq)
-            result = super().get_llm(scoped)
-            if result is not None:
-                self._pending_get_key = None
-            return result
-
-        def put_llm(self, key: str, payload: dict[str, Any]) -> Path:
-            if self._pending_get_key == key:
-                self._pending_get_key = None
-            else:
-                self._call_seq += 1
-                self._pending_get_key = None
-            scoped = self._scoped_key(key, self._call_seq)
-            return super().put_llm(scoped, payload)
-
-    replay_store = _RunScopedReplayStore(
-        base_dir=Path(args.replay_dir) if args.replay_dir else None,
-        read_replay=(effective_mode != "live"),
-    )
-    base_llm_client = build_default_llm_client(
-        mode=effective_mode,
-        replay_store=replay_store,
-        model=args.model,
-        params=locked_params,
-        prompt_version=args.prompt_version,
-        data_version=args.data_version,
-        replay_only=True if effective_mode == "offline" else None,
-        record_replay=bool(args.record_replay),
-        fallback_fn=None,
-        pacer=TokenBucketPacer(),
-        environ=env,
-    )
-    counting_client = worker._WorkerCountingLLMClient(base_llm_client)
-    engine = OrchestratorEngine(
-        mcp_pool=mcp_pool,
-        variant="M",
-        llm_client=counting_client,  # type: ignore[arg-type]
-    )
-
-    def _write_ndjson(obj: Mapping[str, Any]) -> None:
-        line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
-        proto_out.write(line.encode("utf-8"))
-        proto_out.flush()
-
-    async with AsyncExitStack() as stack:
-        if isinstance(base_llm_client, OpenAICompatLLMClient):
-            await stack.enter_async_context(base_llm_client)
-
-        while True:
-            raw_line = await anyio.to_thread.run_sync(sys.stdin.buffer.readline)
-            if not raw_line:
-                break
-            text_line = raw_line.decode("utf-8").strip()
-            if not text_line:
-                continue
-
-            try:
-                req = json.loads(text_line)
-                if not isinstance(req, dict):
-                    raise ValueError("Worker request must be a JSON object.")
-                query = str(req["query"])
-                attached = tuple(req.get("attached_receipt_ids") or ())
-                raw_run_id = req.get("run_id")
-                effective_req_run_id = (
-                    str(raw_run_id).strip()
-                    if isinstance(raw_run_id, str) and raw_run_id.strip()
-                    else f"run_{uuid.uuid4().hex[:12]}"
-                )
-                trace_id = req.get("trace_id")
-                replay_store.set_active_run(effective_req_run_id)
-
-                with counting_client.capture() as telemetry:
-                    result = await engine.run(
-                        query,
-                        attached_receipt_ids=attached,
-                        run_id=effective_req_run_id,
-                        trace_id=trace_id,
-                    )
-
-                _write_ndjson(
-                    {
-                        "ok": True,
-                        "run_id": result.run_id,
-                        "trace_id": result.trace_id,
-                        "response": result.response.model_dump(mode="json"),
-                        "trace": [step.model_dump(mode="json") for step in result.trace],
-                        "evidence": [ev.model_dump(mode="json") for ev in result.evidence],
-                        "plan": result.plan.model_dump(mode="json")
-                        if result.plan is not None
-                        else None,
-                        "states_visited": list(result.states_visited),
-                        "cache_hits": telemetry.cache_hits,
-                        "cost_usd": telemetry.cost_usd,
-                    }
-                )
-            except Exception as exc:
-                safe_error = scrub_secrets(str(exc), secrets=secrets)
-                _write_ndjson(
-                    {
-                        "ok": False,
-                        "error_type": type(exc).__name__,
-                        "error": safe_error,
-                    }
-                )
-
-    return 0
-
-
-def _parse_worker_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Persistent v1-freeze NDJSON worker subprocess.")
-    parser.add_argument("--worker", action="store_true", required=True)
-    parser.add_argument("--v1-checkout-dir", required=True)
-    parser.add_argument("--receipts-dir", required=True)
-    parser.add_argument("--legal-chunks-path", required=True)
-    parser.add_argument("--bi-demo-dir", required=True)
-    parser.add_argument("--mode", choices=("offline", "live"), default="offline")
-    parser.add_argument("--replay-dir", default=None)
-    parser.add_argument("--record-replay", action="store_true")
-    parser.add_argument("--is-locked-test-run", action="store_true")
-    parser.add_argument("--model", default=None)
-    parser.add_argument("--prompt-version", default="v1")
-    parser.add_argument("--data-version", default="v1")
-    return parser.parse_args(list(argv) if argv is not None else None)
-
-
 def _worker_main(argv: Sequence[str] | None = None) -> int:
-    args = _parse_worker_args(argv)
-    return anyio.run(_worker_event_loop, args)
+    return int(_load_worker_module().main(argv))
 
 
 def __getattr__(name: str) -> Any:
