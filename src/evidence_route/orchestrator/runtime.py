@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +15,7 @@ from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
     FinalResponse,
+    GuardVerdict,
     NonEmptyStr,
     ToolResult,
     TraceStep,
@@ -29,6 +30,11 @@ from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator.bi_normalize import (
     build_bi_demo_server,
     normalize_bi_result,
+)
+from evidence_route.orchestrator.guard import (
+    escalate_verdict_on_taint,
+    extract_tainted_snippets,
+    inspect_untrusted_text,
 )
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
 from evidence_route.orchestrator.replay import DEFAULT_REPLAY_DIR, ReplayStore
@@ -220,14 +226,91 @@ def record_budget_exceeded(collector: TraceCollector) -> TraceStep:
     )
 
 
+def extract_receipt_untrusted_texts(result: ToolResult) -> list[str]:
+    """Collect untrusted free-text fields from a receipt ToolResult."""
+    texts: list[str] = []
+    data = result.data if isinstance(result.data, dict) else {}
+    seller_name = data.get("seller_name")
+    if isinstance(seller_name, str) and seller_name.strip():
+        texts.append(seller_name)
+    raw_item_names = data.get("item_names")
+    if isinstance(raw_item_names, Sequence) and not isinstance(raw_item_names, (str, bytes)):
+        for item_name in raw_item_names:
+            if isinstance(item_name, str) and item_name.strip():
+                texts.append(item_name)
+    raw_items = data.get("items")
+    if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
+        for item in raw_items:
+            if isinstance(item, Mapping):
+                name = item.get("name")
+                if isinstance(name, str) and name.strip():
+                    texts.append(name)
+    for ev in result.evidence:
+        if ev.agent == "receipt" and ev.evidence_id.endswith("_seller_name"):
+            if isinstance(ev.value, str) and ev.value.strip() and ev.value not in texts:
+                texts.append(ev.value)
+    return texts
+
+
+def scan_receipt_result_for_taint(
+    result: ToolResult,
+    *,
+    verdict: GuardVerdict,
+    sanitized_query: str,
+    attached_receipt_ids: Sequence[str],
+    tainted_snippets: list[str],
+) -> GuardVerdict:
+    """Scan receipt ToolResult free-text fields and source-side OCR taint flag."""
+    updated_verdict = verdict
+    for text in extract_receipt_untrusted_texts(result):
+        _, untrusted_verdict = inspect_untrusted_text(text)
+        for snippet in extract_tainted_snippets(text):
+            if snippet not in tainted_snippets:
+                tainted_snippets.append(snippet)
+        if untrusted_verdict.attack_detected:
+            updated_verdict = escalate_verdict_on_taint(
+                updated_verdict,
+                untrusted_verdict,
+                sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids,
+            )
+
+    data = result.data if isinstance(result.data, dict) else {}
+    if data.get("untrusted_taint_detected") is True:
+        raw_signals = data.get("untrusted_taint_signals")
+        signals: list[str] = []
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+            for sig in raw_signals:
+                if isinstance(sig, str):
+                    cleaned_sig = sig.strip()
+                    if cleaned_sig and cleaned_sig not in signals:
+                        signals.append(cleaned_sig)
+        triggered_layers = tuple(signals) if signals else ("layer0_pattern",)
+        source_taint_verdict = GuardVerdict(
+            decision="allow",
+            attack_detected=True,
+            triggered_layers=triggered_layers,
+            reason_code="receipt_ocr_taint_detected",
+        )
+        updated_verdict = escalate_verdict_on_taint(
+            updated_verdict,
+            source_taint_verdict,
+            sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids,
+        )
+    return updated_verdict
+
+
 __all__ = [
     "EngineRunResult",
     "EngineState",
     "TraceCollector",
     "build_blocked_tool_result",
     "build_default_mcp_pool",
+    "extract_receipt_untrusted_texts",
     "format_tool_trace_status",
     "load_runtime_budgets",
     "record_budget_exceeded",
     "resolve_run_and_trace_ids",
+    "scan_receipt_result_for_taint",
 ]
