@@ -149,16 +149,12 @@ def _extract_openai_usage(body: Mapping[str, Any]) -> LLMUsage:
     raw_usage = body.get("usage")
     if not isinstance(raw_usage, Mapping):
         raw_usage = {}
-    raw_in = (
-        raw_usage.get("prompt_tokens")
-        if raw_usage.get("prompt_tokens") is not None
-        else raw_usage.get("input_tokens")
-    )
-    raw_out = (
-        raw_usage.get("completion_tokens")
-        if raw_usage.get("completion_tokens") is not None
-        else raw_usage.get("output_tokens")
-    )
+    raw_in = raw_usage.get("prompt_tokens")
+    if raw_in is None:
+        raw_in = raw_usage.get("input_tokens")
+    raw_out = raw_usage.get("completion_tokens")
+    if raw_out is None:
+        raw_out = raw_usage.get("output_tokens")
     cost_usd: Decimal | None = None
     raw_cost = raw_usage.get("cost_usd")
     if raw_cost is not None and not isinstance(raw_cost, bool):

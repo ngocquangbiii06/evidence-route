@@ -9,23 +9,8 @@ from typing import Any
 import httpx
 
 from evidence_route.contracts import LLMClient
-from evidence_route.llm.anthropic import (
-    ANTHROPIC_DEFAULT_EFFORT,
-    ANTHROPIC_DEFAULT_MAX_TOKENS,
-    ANTHROPIC_DEFAULT_MODEL,
-    AnthropicLLMClient,
-    anthropic_cache_params,
-)
-from evidence_route.llm.base import (
-    DEFAULT_BASE_URL,
-    DEFAULT_DATA_VERSION,
-    DEFAULT_HTTP_TIMEOUT_SECONDS,
-    DEFAULT_MAX_RETRIES,
-    DEFAULT_MODEL,
-    DEFAULT_PROMPT_VERSION,
-    FallbackFn,
-    TokenBucketPacer,
-)
+from evidence_route.llm import anthropic as _anthropic
+from evidence_route.llm import base as _base
 from evidence_route.llm.openai_compat import OpenAICompatLLMClient, ReplayLLMClient
 from evidence_route.llm.replay import ReplayStore
 
@@ -62,9 +47,11 @@ def _resolve_anthropic_settings(
     params: Mapping[str, Any] | None,
     max_tokens: int | None,
 ) -> tuple[str, int, dict[str, Any]]:
-    effort = str((params or {}).get("effort") or ANTHROPIC_DEFAULT_EFFORT)
-    resolved_max_tokens = max_tokens if max_tokens is not None else ANTHROPIC_DEFAULT_MAX_TOKENS
-    cache_params = anthropic_cache_params(effort=effort, max_tokens=resolved_max_tokens)
+    effort = str((params or {}).get("effort") or _anthropic.ANTHROPIC_DEFAULT_EFFORT)
+    resolved_max_tokens = (
+        max_tokens if max_tokens is not None else _anthropic.ANTHROPIC_DEFAULT_MAX_TOKENS
+    )
+    cache_params = _anthropic.anthropic_cache_params(effort=effort, max_tokens=resolved_max_tokens)
     return effort, resolved_max_tokens, cache_params
 
 
@@ -77,15 +64,15 @@ def build_default_llm_client(
     api_key: str | None = None,
     params: Mapping[str, Any] | None = None,
     max_tokens: int | None = None,
-    prompt_version: str = DEFAULT_PROMPT_VERSION,
-    data_version: str = DEFAULT_DATA_VERSION,
+    prompt_version: str = _base.DEFAULT_PROMPT_VERSION,
+    data_version: str = _base.DEFAULT_DATA_VERSION,
     replay_only: bool | None = None,
     read_replay: bool = True,
     record_replay: bool | None = None,
-    fallback_fn: FallbackFn | None = None,
-    pacer: TokenBucketPacer | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
-    timeout_seconds: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
+    fallback_fn: _base.FallbackFn | None = None,
+    pacer: _base.TokenBucketPacer | None = None,
+    max_retries: int = _base.DEFAULT_MAX_RETRIES,
+    timeout_seconds: float = _base.DEFAULT_HTTP_TIMEOUT_SECONDS,
     transport: httpx.AsyncBaseTransport | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> LLMClient:
@@ -94,7 +81,9 @@ def build_default_llm_client(
     effective_mode = _resolve_mode(mode, env)
     resolved_store = replay_store if replay_store is not None else ReplayStore()
     provider = resolve_llm_provider(model or env.get("LLM_MODEL"), env)
-    default_model = ANTHROPIC_DEFAULT_MODEL if provider == "anthropic" else DEFAULT_MODEL
+    default_model = (
+        _anthropic.ANTHROPIC_DEFAULT_MODEL if provider == "anthropic" else _base.DEFAULT_MODEL
+    )
     resolved_model = (model or env.get("LLM_MODEL") or default_model).strip()
     resolved_api_key = (
         api_key if api_key is not None else resolve_llm_api_key(provider, env)
@@ -116,14 +105,14 @@ def build_default_llm_client(
             "replay_store": resolved_store,
             "read_replay": bool(read_replay),
             "record_replay": True if record_replay is None else record_replay,
-            "pacer": pacer if pacer is not None else TokenBucketPacer(),
+            "pacer": pacer if pacer is not None else _base.TokenBucketPacer(),
             "max_retries": max_retries,
         }
         if provider == "anthropic":
-            return AnthropicLLMClient(
+            return _anthropic.AnthropicLLMClient(
                 effort=anthropic_effort, max_tokens=anthropic_max_tokens, **shared
             )
-        resolved_base_url = (base_url or env.get("LLM_BASE_URL") or DEFAULT_BASE_URL).strip()
+        resolved_base_url = (base_url or env.get("LLM_BASE_URL") or _base.DEFAULT_BASE_URL).strip()
         return OpenAICompatLLMClient(
             base_url=resolved_base_url,
             params=params,

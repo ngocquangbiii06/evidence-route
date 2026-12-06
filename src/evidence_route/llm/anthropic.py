@@ -94,95 +94,6 @@ def _estimate_cost_usd(model: str, usage: Any) -> Decimal | None:
     return cost.normalize()
 
 
-def _convert_messages_to_anthropic(
-    messages: Sequence[LLMMessage],
-    assistant_blocks: Mapping[tuple[str, ...], list[Any]],
-) -> tuple[str, list[dict[str, Any]]]:
-    system_parts: list[str] = []
-    converted: list[dict[str, Any]] = []
-    pending_results: list[dict[str, Any]] = []
-    open_tool_ids: set[str] = set()
-
-    def flush_results() -> None:
-        if pending_results:
-            converted.append({"role": "user", "content": list(pending_results)})
-            pending_results.clear()
-
-    for msg in messages:
-        if msg.role == "tool":
-            if not msg.tool_call_id or msg.tool_call_id not in open_tool_ids:
-                raise LLMClientError(
-                    "Tool message needs a tool_call_id matching a preceding assistant "
-                    f"tool call (got {msg.tool_call_id!r})."
-                )
-            pending_results.append(
-                {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content}
-            )
-            continue
-        flush_results()
-        if msg.role == "system":
-            if msg.content:
-                system_parts.append(msg.content)
-        elif msg.role == "user":
-            converted.append({"role": "user", "content": msg.content})
-        elif msg.tool_calls:
-            key = tuple(tc.id for tc in msg.tool_calls)
-            open_tool_ids = set(key)
-            raw = assistant_blocks.get(key)
-            if raw is None:
-                raw = [{"type": "text", "text": msg.content}] if msg.content else []
-                raw += [
-                    {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
-                    for tc in msg.tool_calls
-                ]
-            converted.append({"role": "assistant", "content": raw})
-        elif msg.content:
-            converted.append({"role": "assistant", "content": msg.content})
-    flush_results()
-    return "\n\n".join(system_parts), converted
-
-
-def _build_anthropic_request(
-    *,
-    model: str,
-    effort: str,
-    max_tokens: int,
-    messages: Sequence[LLMMessage],
-    tools: Sequence[dict[str, Any]] | None,
-    schema: type[BaseModel] | dict[str, Any] | None,
-    assistant_blocks: Mapping[tuple[str, ...], list[Any]],
-) -> dict[str, Any]:
-    system, converted = _convert_messages_to_anthropic(messages, assistant_blocks)
-    output_config: dict[str, Any] = {"effort": effort}
-    schema_spec = _normalize_schema(schema)
-    if schema_spec is not None:
-        _, schema_dict = schema_spec
-        if _schema_has_open_object(schema_dict):
-            instruction = (
-                "Reply with exactly one JSON object and nothing else (no prose, no code "
-                "fences). It must match this JSON Schema:\n"
-                + json.dumps(schema_dict, ensure_ascii=False, sort_keys=True)
-            )
-            system = f"{system}\n\n{instruction}" if system else instruction
-        else:
-            output_config["format"] = {
-                "type": "json_schema",
-                "schema": anthropic.transform_schema(schema_dict),
-            }
-
-    request: dict[str, Any] = {
-        "model": model,
-        "max_tokens": max_tokens,
-        "messages": converted,
-        "output_config": output_config,
-    }
-    if system:
-        request["system"] = system
-    if tools:
-        request["tools"] = [_convert_tool(tool) for tool in tools]
-    return request
-
-
 class AnthropicLLMClient(_ReplayCachedLLMClient):
     """Claude client via the official ``anthropic`` SDK, with replay cache and pacing.
 
@@ -255,7 +166,48 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
         return self._client
 
     def _convert_messages(self, messages: Sequence[LLMMessage]) -> tuple[str, list[dict[str, Any]]]:
-        return _convert_messages_to_anthropic(messages, self._assistant_blocks)
+        system_parts: list[str] = []
+        converted: list[dict[str, Any]] = []
+        pending_results: list[dict[str, Any]] = []
+        open_tool_ids: set[str] = set()
+
+        def flush_results() -> None:
+            if pending_results:
+                converted.append({"role": "user", "content": list(pending_results)})
+                pending_results.clear()
+
+        for msg in messages:
+            if msg.role == "tool":
+                if not msg.tool_call_id or msg.tool_call_id not in open_tool_ids:
+                    raise LLMClientError(
+                        "Tool message needs a tool_call_id matching a preceding assistant "
+                        f"tool call (got {msg.tool_call_id!r})."
+                    )
+                pending_results.append(
+                    {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content}
+                )
+                continue
+            flush_results()
+            if msg.role == "system":
+                if msg.content:
+                    system_parts.append(msg.content)
+            elif msg.role == "user":
+                converted.append({"role": "user", "content": msg.content})
+            elif msg.tool_calls:
+                key = tuple(tc.id for tc in msg.tool_calls)
+                open_tool_ids = set(key)
+                raw = self._assistant_blocks.get(key)
+                if raw is None:
+                    raw = [{"type": "text", "text": msg.content}] if msg.content else []
+                    raw += [
+                        {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
+                        for tc in msg.tool_calls
+                    ]
+                converted.append({"role": "assistant", "content": raw})
+            elif msg.content:
+                converted.append({"role": "assistant", "content": msg.content})
+        flush_results()
+        return "\n\n".join(system_parts), converted
 
     def _build_request(
         self,
@@ -263,15 +215,35 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
         tools: Sequence[dict[str, Any]] | None,
         schema: type[BaseModel] | dict[str, Any] | None,
     ) -> dict[str, Any]:
-        return _build_anthropic_request(
-            model=self.model,
-            effort=self.effort,
-            max_tokens=self.max_tokens,
-            messages=messages,
-            tools=tools,
-            schema=schema,
-            assistant_blocks=self._assistant_blocks,
-        )
+        system, converted = self._convert_messages(messages)
+        output_config: dict[str, Any] = {"effort": self.effort}
+        schema_spec = _normalize_schema(schema)
+        if schema_spec is not None:
+            _, schema_dict = schema_spec
+            if _schema_has_open_object(schema_dict):
+                instruction = (
+                    "Reply with exactly one JSON object and nothing else (no prose, no code "
+                    "fences). It must match this JSON Schema:\n"
+                    + json.dumps(schema_dict, ensure_ascii=False, sort_keys=True)
+                )
+                system = f"{system}\n\n{instruction}" if system else instruction
+            else:
+                output_config["format"] = {
+                    "type": "json_schema",
+                    "schema": anthropic.transform_schema(schema_dict),
+                }
+
+        request: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "messages": converted,
+            "output_config": output_config,
+        }
+        if system:
+            request["system"] = system
+        if tools:
+            request["tools"] = [_convert_tool(tool) for tool in tools]
+        return request
 
     async def _create(self, request: dict[str, Any]) -> Any:
         if self.pacer is not None:
@@ -360,13 +332,3 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
                 ]
             self._record_replay_payload(cache_key, payload, secrets=(self._api_key,))
         return response
-
-
-__all__ = [
-    "ANTHROPIC_DEFAULT_EFFORT",
-    "ANTHROPIC_DEFAULT_MAX_TOKENS",
-    "ANTHROPIC_DEFAULT_MODEL",
-    "ANTHROPIC_HTTP_TIMEOUT_SECONDS",
-    "AnthropicLLMClient",
-    "anthropic_cache_params",
-]

@@ -14,19 +14,11 @@ from pydantic import BaseModel
 from evidence_route.contracts import LLMMessage, LLMResponse
 from evidence_route.llm import base as _base
 from evidence_route.llm.base import (
-    ClockFn,
-    FallbackFn,
     LLMClientError,
     LLMRateLimitError,
     ReplayCacheMissError,
-    SleepFn,
     TokenBucketPacer,
-    _normalize_client_params,
-    _normalize_schema,
     _ReplayCachedLLMClient,
-    _require_non_empty_str,
-    _require_positive_finite,
-    parse_retry_after,
 )
 from evidence_route.llm.openai_parsers import (
     _parse_openai_response,
@@ -76,26 +68,26 @@ class ReplayLLMClient(_ReplayCachedLLMClient):
         data_version: str = _base.DEFAULT_DATA_VERSION,
         replay_only: bool | None = None,
         record_replay: bool = False,
-        fallback_fn: FallbackFn | None = None,
-        clock: ClockFn | None = None,
+        fallback_fn: _base.FallbackFn | None = None,
+        clock: _base.ClockFn | None = None,
         cache_params: Mapping[str, Any] | None = None,
     ) -> None:
-        self.model = _require_non_empty_str(model, "model")
-        self.prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
-        self.data_version = _require_non_empty_str(data_version, "data_version")
+        self.model = _base._require_non_empty_str(model, "model")
+        self.prompt_version = _base._require_non_empty_str(prompt_version, "prompt_version")
+        self.data_version = _base._require_non_empty_str(data_version, "data_version")
         self.replay_store: ReplayStore = replay_store if replay_store is not None else ReplayStore()
         # cache_params lets the reader use the exact key params of the client that recorded
         # the replies (Claude records without temperature, which it rejects).
         self.params = (
             dict(cache_params)
             if cache_params is not None
-            else _normalize_client_params(params, max_tokens=max_tokens)
+            else _base._normalize_client_params(params, max_tokens=max_tokens)
         )
         self.fallback_fn = fallback_fn
         self.replay_only = (fallback_fn is None) if replay_only is None else bool(replay_only)
         self.read_replay = True
         self.record_replay = bool(record_replay)
-        self._clock: ClockFn = clock if clock is not None else time.monotonic
+        self._clock: _base.ClockFn = clock if clock is not None else time.monotonic
 
     def __repr__(self) -> str:
         return (
@@ -158,22 +150,22 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         timeout_seconds: float = _base.DEFAULT_HTTP_TIMEOUT_SECONDS,
         transport: httpx.AsyncBaseTransport | None = None,
         http_client: httpx.AsyncClient | None = None,
-        clock: ClockFn | None = None,
-        sleep: SleepFn | None = None,
+        clock: _base.ClockFn | None = None,
+        sleep: _base.SleepFn | None = None,
     ) -> None:
-        self._api_key = _require_non_empty_str(api_key, "api_key")
-        self.model = _require_non_empty_str(model, "model")
-        self.prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
-        self.data_version = _require_non_empty_str(data_version, "data_version")
-        cleaned_url = _require_non_empty_str(base_url, "base_url").rstrip("/")
+        self._api_key = _base._require_non_empty_str(api_key, "api_key")
+        self.model = _base._require_non_empty_str(model, "model")
+        self.prompt_version = _base._require_non_empty_str(prompt_version, "prompt_version")
+        self.data_version = _base._require_non_empty_str(data_version, "data_version")
+        cleaned_url = _base._require_non_empty_str(base_url, "base_url").rstrip("/")
         if not cleaned_url.startswith(("http://", "https://")):
             raise ValueError("base_url must start with 'http://' or 'https://'.")
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer.")
-        self.timeout_seconds = _require_positive_finite(timeout_seconds, "timeout_seconds")
+        self.timeout_seconds = _base._require_positive_finite(timeout_seconds, "timeout_seconds")
 
         self.base_url = cleaned_url
-        self.params = _normalize_client_params(params, max_tokens=max_tokens)
+        self.params = _base._normalize_client_params(params, max_tokens=max_tokens)
         self.replay_store = replay_store
         self.read_replay = bool(read_replay)
         self.record_replay = bool(record_replay)
@@ -184,10 +176,10 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         self._transport = transport
         self._external_http_client = http_client
         self._managed_http_client: httpx.AsyncClient | None = None
-        self._clock: ClockFn = (
+        self._clock: _base.ClockFn = (
             clock if clock is not None else (pacer.clock if pacer is not None else time.monotonic)
         )
-        self._sleep: SleepFn = (
+        self._sleep: _base.SleepFn = (
             sleep if sleep is not None else (pacer.sleep if pacer is not None else anyio.sleep)
         )
 
@@ -232,7 +224,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         if tools:
             payload["tools"] = [dict(tool) for tool in tools]
 
-        schema_spec = _normalize_schema(schema)
+        schema_spec = _base._normalize_schema(schema)
         if schema_spec is not None:
             schema_name, schema_dict = schema_spec
             payload["response_format"] = {
@@ -279,7 +271,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
                         )
                     raise LLMClientError(f"{error_msg} (exhausted {self.max_retries} retries)")
 
-                retry_after = parse_retry_after(
+                retry_after = _base.parse_retry_after(
                     response.headers.get("retry-after"),
                     max_delay_seconds=self.max_retry_delay_seconds,
                 )
