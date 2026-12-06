@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from typing import Any
 
 from evidence_route.bi import (
-    RatioDenominatorSpec,
     extract_ratio_denominator_spec,
 )
 from evidence_route.contracts import (
@@ -62,37 +61,19 @@ from evidence_route.planning.periods import (
     _select_comparison_periods as _select_comparison_periods,
 )
 from evidence_route.planning.premise_patterns import (
-    _BARE_MONTH_NUM_RE,
-    _BARE_QUARTER_NUM_RE,
-    _BI_CONTEXT_FOR_COST_RE,
     _CASH_PROHIBITION_RE,
     _CERTIFY_RECEIPT_NFC_RE,
     _CERTIFY_RECEIPT_RE,
-    _CHILD_AGE_OR_GENERAL_EXCLUSION_RE,
-    _CHILD_CONSENT_ASK_RE,
-    _CLOUD_OR_XB_DPIA_RE,
-    _DPIA_EXEMPT_ASK_RE,
-    _DPL_DOMAIN_RE,
-    _GENERIC_DPL_MAX_FINE_ASK_RE,
-    _GENERIC_MY_RECEIPT_RE,
-    _NOTICE_DEADLINE_ASK_RE,
     _RECEIPT_MENTION_FOLDED_RE,
-    _RELATIVE_PERIOD_RE,
-    _SPECIFIC_DPL_SUBJECT_RE,
-    _SPECIFIC_DPL_VIOLATION_RE,
-    _SPECIFIC_ENTERPRISE_SIZE_RE,
-    _SPECIFIC_NOTICE_CONTEXT_RE,
-    _TAX_OR_RECEIPT_RE,
-    _UNSUPPORTED_BI_COST_RE,
-    _UNSUPPORTED_BI_METRIC_RE,
-    _V76_LICENSE_SPECIFIC_STAGE_RE,
-    _V76_LICENSE_TIME_ASK_RE,
 )
 from evidence_route.planning.premises import (
     _extract_essential_service,
     _extract_merchant_exempt,
+    _extract_missing_premise_keys,
     _extract_monthly_prior_spend,
     _extract_payment_method,
+    _extract_scope_out_of_bounds_reason,
+    _extract_unattached_receipt_flags,
     _extract_violation_year,
     _infer_scenario_hint,
 )
@@ -146,161 +127,6 @@ _DECOMPOSER_SYSTEM_PROMPT = (
 
 
 _fold_ascii = fold_ascii
-
-
-def _extract_scope_out_of_bounds_reason(folded: str) -> str | None:
-    if _UNSUPPORTED_BI_METRIC_RE.search(folded):
-        return "unsupported_bi_metric"
-    if (
-        _UNSUPPORTED_BI_COST_RE.search(folded)
-        and _BI_CONTEXT_FOR_COST_RE.search(folded)
-        and not _TAX_OR_RECEIPT_RE.search(folded)
-    ):
-        return "unsupported_bi_metric"
-    return None
-
-
-def _extract_unattached_receipt_flags(
-    cleaned: str,
-    folded: str,
-    attached_receipt_ids: Sequence[str] | None,
-) -> tuple[bool, bool]:
-    """Return (mentions_unattached_receipt, is_generic_unattached)."""
-    if attached_receipt_ids is None:
-        return False, False
-    attached_set = {rid.lower() for rid in _valid_attached_receipt_ids(attached_receipt_ids)}
-    mentioned_ids = [rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)]
-    if mentioned_ids:
-        if any(rid not in attached_set for rid in mentioned_ids):
-            return True, False
-        return False, False
-    if not attached_set and _GENERIC_MY_RECEIPT_RE.search(folded):
-        return True, True
-    return False, False
-
-
-def _extract_missing_premise_keys(
-    cleaned: str,
-    folded: str,
-    *,
-    violation_year: int | None,
-    periods: Sequence[_PeriodSpan],
-    ratio_spec: RatioDenominatorSpec | None,
-    is_generic_unattached: bool,
-    scope_out_of_bounds_reason: str | None,
-    has_attached_or_receipt: bool = False,
-) -> tuple[str, ...]:
-    keys: list[str] = []
-
-    def _add(key: str) -> None:
-        if key not in keys:
-            keys.append(key)
-
-    if is_generic_unattached:
-        _add("unattached_generic_receipt")
-
-    if scope_out_of_bounds_reason is not None:
-        return tuple(keys)
-
-    has_dpl = bool(_DPL_DOMAIN_RE.search(folded))
-    has_penalty = bool(_PENALTY_CUE_RE.search(folded))
-    has_bi_metric = bool(_BI_METRIC_WORD_RE.search(folded))
-    has_describe = bool(_DESCRIBE_CUE_RE.search(folded))
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
-    distinct_period_bounds = {(p.start, p.end) for p in periods}
-    is_ratio_query = bool(
-        has_attached_or_receipt
-        and (
-            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
-        )
-    )
-
-    if has_bi_metric and not periods:
-        if _BARE_MONTH_NUM_RE.search(folded) or _BARE_QUARTER_NUM_RE.search(folded):
-            _add("bi_period_year")
-        elif (
-            not has_describe
-            and not has_dpl
-            and not has_attached_or_receipt
-            and not _RELATIVE_PERIOD_RE.search(folded)
-            and not _COMPARE_CUE_RE.search(folded)
-            and breakdown_dim is None
-        ):
-            _add("bi_period_year")
-
-    if (
-        has_bi_metric
-        and _RELATIVE_PERIOD_RE.search(folded)
-        and len(distinct_period_bounds) < 2
-        and not (has_dpl and has_penalty and violation_year is not None)
-    ):
-        _add("bi_comparison_periods")
-
-    if (
-        has_bi_metric
-        and (_COMPARE_CUE_RE.search(folded) or breakdown_dim is not None)
-        and len(distinct_period_bounds) < 2
-        and not is_ratio_query
-        and not (has_dpl and has_penalty)
-    ):
-        _add("bi_comparison_periods")
-
-    if (
-        has_attached_or_receipt
-        and ratio_spec is not None
-        and ratio_spec.has_ratio_clause
-        and not ratio_spec.has_explicit_period
-    ):
-        _add("bi_denominator_period")
-
-    has_bi_for_dpl = (
-        has_bi_metric or bool(re.search(r"\bBI\b", cleaned)) or ("bo du lieu" in folded)
-    )
-    has_year_period = any(p.granularity == "year" for p in periods)
-    if (
-        has_dpl
-        and has_penalty
-        and has_bi_for_dpl
-        and violation_year is None
-        and not has_year_period
-    ):
-        _add("violation_year")
-        _add("entity_scope")
-
-    if _NOTICE_DEADLINE_ASK_RE.search(folded) and not _SPECIFIC_NOTICE_CONTEXT_RE.search(folded):
-        _add("legal_notice_obligation")
-
-    if (
-        has_dpl
-        and _GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
-        and not has_bi_for_dpl
-        and not _SPECIFIC_DPL_VIOLATION_RE.search(folded)
-    ):
-        _add("dpl_violation_type")
-        if not _SPECIFIC_DPL_SUBJECT_RE.search(folded):
-            _add("dpl_violator_entity_type")
-
-    if (
-        _DPIA_EXEMPT_ASK_RE.search(folded)
-        and not _SPECIFIC_ENTERPRISE_SIZE_RE.search(folded)
-        and not _CLOUD_OR_XB_DPIA_RE.search(folded)
-    ):
-        _add("enterprise_size_type")
-        _add("sensitive_or_large_scale_data_activity")
-
-    if (
-        (has_dpl or "dieu 24" in folded)
-        and _CHILD_CONSENT_ASK_RE.search(folded)
-        and not _CHILD_AGE_OR_GENERAL_EXCLUSION_RE.search(folded)
-    ):
-        _add("l91_child_age")
-
-    if _V76_LICENSE_TIME_ASK_RE.search(folded) and not _V76_LICENSE_SPECIFIC_STAGE_RE.search(
-        folded
-    ):
-        _add("v76_license_procedure_type")
-
-    return tuple(keys)
 
 
 def extract_premises(
