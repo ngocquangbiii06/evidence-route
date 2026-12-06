@@ -25,6 +25,11 @@ from evidence_route.orchestrator.keyword_router import (
     route_by_keywords,
     strip_injection_directives,
 )
+from evidence_route.routing.signals import (
+    EXTRA_BI_SIGNAL_FOLDED_RE,
+    EXTRA_BI_SIGNAL_RE,
+    EXTRA_LEGAL_SIGNAL_RE,
+)
 from evidence_route.shared import domain_signals as _ds
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
@@ -83,70 +88,9 @@ _RECEIPT_KEYWORD_FOLDED_RE = _ds.RECEIPT_KEYWORD_FOLDED_RE
 _GENERIC_RECEIPT_FOLDED_RE = _ds.GENERIC_RECEIPT_FOLDED_RE
 _EXPLICIT_TAX_LAW_OOS_FOLDED_RE = _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE
 
-# Supplementary semantic signals consistent with docs/spec.md §2 and configs/bi_demo.
-EXTRA_BI_SIGNAL_RE = re.compile(
-    r"(?:doanh\s+thu|\brevenue\b|(?-i:\bBI\b)|(?:bộ\s+|trong\s+)?dữ\s+liệu\s+bi\b|"
-    r"bộ\s+dữ\s+liệu|dữ\s+liệu\s+bán\s+hàng|"
-    r"kênh\s+(?:ewallet|banktransfer|card|thanh\s+toán|ví\s+điện\s+tử|chuyển\s+khoản|thẻ)|"
-    r"khu\s+vực\s+(?:central|north|south)|"
-    r"(?:dòng\s+)?sản\s+phẩm\s+(?:enterprise|subscription|pos)|"
-    r"\b(?:region|channel|product)\s*=|"
-    r"phân\s+rã|tăng\s+trưởng|đóng\s+góp\s+ròng|biến\s+động|chênh\s+lệch|"
-    r"\byoy\b|growth\s*%|biên\s+lợi\s+nhuận|gross\s+margin|"
-    r"known_zero|observation\s+status|trạng\s+thái\s+quan\s+sát|"
-    r"phạm\s+vi\s+(?:thời\s+gian|dữ\s+liệu)|"
-    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
-    re.IGNORECASE,
-)
-EXTRA_BI_SIGNAL_FOLDED_RE = re.compile(
-    r"(?:doanh\s+thu|\brevenue\b|bo\s+du\s+lieu|du\s+lieu\s+bi\b|trong\s+bi\b|"
-    r"du\s+lieu\s+ban\s+hang|"
-    r"kenh\s+(?:ewallet|banktransfer|card|thanh\s+toan|vi\s+dien\s+tu|chuyen\s+khoan|the)|"
-    r"khu\s+vuc\s+(?:central|north|south|mien)|mien\s+(?:bac|trung|nam)|"
-    r"(?:dong\s+)?san\s+pham\s+(?:enterprise|subscription|pos)|"
-    r"\b(?:region|channel|product)\s*=|"
-    r"phan\s+ra|tang\s+truong|dong\s+gop\s+rong|bien\s+dong|chenh\s+lech|"
-    r"\byoy\b|growth\s*%|bien\s+loi\s+nhuan|gross\s+margin|"
-    r"\bfy\s*20\d{2}\b|(?:quy|q)\s*[1-4]\s*/\s*20\d{2}|"
-    r"known_zero|observation\s+status|trang\s+thai\s+quan\s+sat|"
-    r"pham\s+vi\s+(?:thoi\s+gian|du\s+lieu)|"
-    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
-)
-
 _EXTRA_BI_SIGNAL_RE = EXTRA_BI_SIGNAL_RE
 _EXTRA_BI_SIGNAL_FOLDED_RE = EXTRA_BI_SIGNAL_FOLDED_RE
 _CHANNEL_EWALLET_LABEL_FOLDED_RE = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE
-
-EXTRA_LEGAL_SIGNAL_RE = re.compile(
-    r"(?:76/vbhn-nhnn|40/2024(?:/tt-nhnn)?|41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
-    r"52/2024(?:/nđ-cp)?|13/2023(?:/nđ-cp)?|91/2025(?:/qh15)?|\bv76\b|\bl91\b|"
-    r"trung\s+gian\s+thanh\s+toán|tổ\s+chức\s+cung\s+ứng|"
-    r"bù\s+trừ\s+điện\s+tử|chuyển\s+mạch\s+tài\s+chính|ký\s+quỹ|thu\s+hộ\s*,?\s*chi\s+hộ|"
-    r"thành\s+viên\s+quyết\s+toán|tài\s+khoản\s+đảm\s+bảo\s+thanh\s+toán|"
-    r"mở\s+ví|liên\s+kết\s+ví|thẻ\s+ghi\s+nợ|căn\s+cước|\bcccd\b|sinh\s+trắc\s+học|số\s+dư\s+ví|"
-    r"bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|dữ\s+liệu\s+nhạy\s+cảm|hạn\s+mức|vượt\s+mức\s+tối\s+đa|"
-    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bprior\s+spend\b|\be-wallet\b|"
-    r"(?<!kênh\s)ví\s+điện\s+tử|cổng\s+dịch\s+vụ\s+công|"
-    r"đơn\s+vị\s+chấp\s+nhận\s+thanh\s+toán|\bđvcntt\b|"
-    r"giấy\s+tờ\s+tùy\s+thân|chủ\s+thể\s+dữ\s+liệu|bên\s+kiểm\s+soát|bên\s+xử\s+lý|bên\s+thứ\s+ba|"
-    r"xuyên\s+biên\s+giới|\bcross[\s-]?border\b|\bpersonal\s+data\b|"
-    r"đánh\s+giá\s+tác\s+động|đgtđ|\bdpia\b|điện\s+toán\s+đám\s+mây|\bcloud\b|"
-    r"thông\s+báo\s+vi\s+phạm|thời\s+hạn\s+(?:phải\s+)?thông\s+báo|72\s*giờ|"
-    r"doanh\s+nghiệp\s+(?:nhỏ|siêu\s+nhỏ|khởi\s+nghiệp)|vụ\s+thanh\s+toán|"
-    r"cục\s+công\s+nghệ\s+thông\s+tin|cục\s+phòng\s*,?\s*chống\s+rửa\s+tiền|sở\s+giao\s+dịch|"
-    r"ngân\s+hàng\s+nhà\s+nước|\bnhnn\b|ngân\s+hàng\s+hợp\s+tác|"
-    r"cấp\s+tín\s+dụng.*ví|trả\s+lãi(?:\s+trên\s+số\s+dư)?|"
-    r"nạp\s+tiền\s+(?:mặt\s+)?vào\s+ví|rút\s+tiền\s+mặt\s+từ\s+ví|"
-    r"mức\s+phạt|trần\s+phạt|xử\s+phạt\s+vi\s+phạm\s+hành\s+chính|"
-    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b|"
-    r"lệ\s+phí|giấy\s+phép|cấp\s+lại\s+giấy\s+phép|sửa\s+đổi\s+giấy\s+phép|thu\s+hồi\s+giấy\s+phép|"
-    r"tên\s+thương\s+mại|gian\s+lận|lừa\s+đảo|điều\s+\d+|khoản\s+\d+|hiệu\s+lực|tuân\s+thủ|"
-    r"sự\s+đồng\s+ý|không\s+đồng\s+ý|rút\s+lại\s+sự\s+đồng\s+ý|sự\s+im\s+lặng|không\s+phản\s+hồi|"
-    r"xóa\s*,?\s*hủy|khôi\s+phục|khử\s+nhận\s+dạng|mã\s+hóa|chuyển\s+giao|công\s+khai|"
-    r"không\s+cần\s+sự\s+đồng\s+ý|trẻ\s+em|"
-    f"{_ds.LEGAL_DPL_VI_TAIL_PATTERN})",
-    re.IGNORECASE,
-)
 
 _EXTRA_LEGAL_SIGNAL_RE = EXTRA_LEGAL_SIGNAL_RE
 _EXTRA_LEGAL_SIGNAL_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
