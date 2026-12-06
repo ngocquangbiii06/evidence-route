@@ -770,7 +770,7 @@ def render_markdown_report(
         lines.extend(
             [
                 "",
-                "## Human Adjudication Comparison (Auto vs. Adjudicated)",
+                "## Blind Adjudication Comparison (Auto vs. Adjudicated)",
                 "",
                 "| Variant | Auto Task Success | Adjudicated Task Success | Delta (Adj - Auto) |",
                 "| --- | ---: | ---: | ---: |",
@@ -798,10 +798,10 @@ def render_markdown_report(
                 [
                     "",
                     (
-                        f"_Blind human adjudication summary: {total_adj} item(s) adjudicated, "
-                        f"{overrides} override(s), auto-human agreement {_fmt_pct(agree_pct)}. "
-                        f"Original automatic scores are preserved unchanged alongside adjudicated "
-                        f"scores._"
+                        f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
+                        f"{overrides} override(s), auto-adjudicator agreement "
+                        f"{_fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
+                        f"alongside adjudicated scores._"
                     ),
                 ]
             )

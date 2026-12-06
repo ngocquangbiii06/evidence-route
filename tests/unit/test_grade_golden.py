@@ -214,7 +214,7 @@ def test_adjudicated_report_differs_only_by_adjudication_sections() -> None:
     auto = (gg.GOLDEN_DIR / "g4_dev.md").read_text(encoding="utf-8").splitlines()
     adjudicated = (gg.GOLDEN_DIR / "g4_dev_adjudicated.md").read_text(encoding="utf-8")
     assert set(auto) <= set(adjudicated.splitlines())
-    assert "Human Adjudication" in adjudicated
+    assert "Blind Adjudication" in adjudicated
 
 
 @pytest.mark.parametrize(("label", "stem", "mutate", "expected_path"), MUTATIONS)

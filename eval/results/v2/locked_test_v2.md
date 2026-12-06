@@ -70,7 +70,7 @@ _Grounding interpretation note: `Grounded Claim Rate` is reported directly along
 | `K_v2` | 465 | 677,733 | 237,327 | $0.1864 | 31.0 / 3567.2 | 2391.0 / 5191.8 | 0 |
 | `M_v1` | 1,001 | 1,060,583 | 321,230 | $0.2667 | 31.0 / 3365.4 | 4117.0 / 7580.3 | 0 |
 
-## Human Adjudication Comparison (Auto vs. Adjudicated)
+## Blind Adjudication Comparison (Auto vs. Adjudicated)
 
 | Variant | Auto Task Success | Adjudicated Task Success | Delta (Adj - Auto) |
 | --- | ---: | ---: | ---: |
@@ -79,7 +79,7 @@ _Grounding interpretation note: `Grounded Claim Rate` is reported directly along
 | `K_v2` | 70.74% (382/540) | 70.19% (379/540) | -0.56 pp |
 | `M_v1` | 45.00% (243/540) | 45.00% (243/540) | 0.00 pp |
 
-_Blind human adjudication summary: 209 item(s) adjudicated, 14 override(s), auto-human agreement 93.30%. Original automatic scores are preserved unchanged alongside adjudicated scores._
+_Blind adjudication summary: 209 item(s) adjudicated (blindly adjudicated by `claude-opus-5-5` without system/variant labels), 14 override(s), auto-adjudicator agreement 93.30%. Original automatic scores are preserved unchanged alongside adjudicated scores._
 
 _Cache vs. live note: This live run recorded 0 cache hits across all variants; latency and cost figures reflect uncached live executions._
 
