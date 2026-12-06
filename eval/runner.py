@@ -26,6 +26,21 @@ from eval.common.telemetry import (
 from eval.common.telemetry import (
     CountingLLMClient as _CountingLLMClient,
 )
+from eval.common.telemetry import (
+    extract_client_secrets as _extract_client_secrets,
+)
+from eval.common.telemetry import (
+    merge_secrets as _merge_secrets,
+)
+from eval.common.telemetry import (
+    scrub_evidence_items as _scrub_evidence_items,
+)
+from eval.common.telemetry import (
+    scrub_final_response as _scrub_final_response,
+)
+from eval.common.telemetry import (
+    scrub_trace_steps as _scrub_trace_steps,
+)
 from eval.datasets.schema import EvalCase, validate_eval_dataset
 from eval.grade import grade_case
 from eval.metrics import (
@@ -42,7 +57,6 @@ from eval.report import (
 )
 from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
 from evidence_route.contracts import (
-    EvidenceItem,
     FinalResponse,
     LLMClient,
     TraceStep,
@@ -547,106 +561,6 @@ def build_locked_llm_client(
     )
 
 
-def _extract_client_secrets(
-    llm_client: Any,
-    environ: Mapping[str, str] | None = None,
-) -> tuple[str, ...]:
-    found: list[str] = []
-    api_key = getattr(llm_client, "_api_key", None)
-    if isinstance(api_key, str) and api_key.strip():
-        found.append(api_key.strip())
-    env = environ if environ is not None else os.environ
-    for env_name in ("LLM_API_KEY", "ANTHROPIC_API_KEY"):
-        env_key = env.get(env_name, "")
-        if isinstance(env_key, str) and env_key.strip() and env_key.strip() not in found:
-            found.append(env_key.strip())
-    return tuple(found)
-
-
-def _scrub_trace_steps(
-    trace: Sequence[TraceStep],
-    *,
-    secrets: Sequence[str] = (),
-) -> list[TraceStep]:
-    """Scrub secret strings from trace step statuses without altering valid structure."""
-    scrubbed_steps: list[TraceStep] = []
-    for step in trace:
-        cleaned_status = scrub_secrets(step.status, secrets=secrets).strip()
-        if cleaned_status and cleaned_status != step.status:
-            scrubbed_steps.append(step.model_copy(update={"status": cleaned_status}))
-        else:
-            scrubbed_steps.append(step)
-    return scrubbed_steps
-
-
-def _scrub_final_response(
-    response: FinalResponse,
-    *,
-    secrets: Sequence[str] = (),
-) -> FinalResponse:
-    """Scrub secret strings from FinalResponse fields while keeping contract validity."""
-    cleaned_rc = scrub_secrets(response.reason_code, secrets=secrets).strip() or "redacted"
-    cleaned_q = response.clarification_question
-    if cleaned_q is not None:
-        q_scrubbed = scrub_secrets(cleaned_q, secrets=secrets)
-        cleaned_q = q_scrubbed if q_scrubbed.strip() else "[REDACTED]"
-    cleaned_claims = []
-    claims_changed = False
-    for claim in response.claims:
-        c_text = scrub_secrets(claim.text, secrets=secrets).strip() or "[REDACTED]"
-        if c_text != claim.text:
-            cleaned_claims.append(claim.model_copy(update={"text": c_text}))
-            claims_changed = True
-        else:
-            cleaned_claims.append(claim)
-    cleaned_trace_id = (
-        scrub_secrets(response.trace_id, secrets=secrets).strip() or response.trace_id
-    )
-    if (
-        cleaned_rc == response.reason_code
-        and cleaned_q == response.clarification_question
-        and not claims_changed
-        and cleaned_trace_id == response.trace_id
-    ):
-        return response
-    return response.model_copy(
-        update={
-            "reason_code": cleaned_rc,
-            "clarification_question": cleaned_q,
-            "claims": cleaned_claims,
-            "trace_id": cleaned_trace_id,
-        }
-    )
-
-
-def _scrub_evidence_items(
-    evidence: Sequence[EvidenceItem],
-    *,
-    secrets: Sequence[str] = (),
-) -> list[EvidenceItem]:
-    """Scrub secret strings from EvidenceItem quotes, refs, units, and string values."""
-    cleaned: list[EvidenceItem] = []
-    for ev in evidence:
-        updates: dict[str, Any] = {}
-        cleaned_ref = scrub_secrets(ev.source_ref, secrets=secrets).strip() or "[REDACTED]"
-        if cleaned_ref != ev.source_ref:
-            updates["source_ref"] = cleaned_ref
-        if ev.quote is not None:
-            cleaned_quote = scrub_secrets(ev.quote, secrets=secrets)
-            if cleaned_quote != ev.quote:
-                updates["quote"] = cleaned_quote
-        if isinstance(ev.value, str):
-            cleaned_val = scrub_secrets(ev.value, secrets=secrets)
-            if cleaned_val != ev.value:
-                updates["value"] = cleaned_val
-        if ev.unit is not None:
-            cleaned_unit = scrub_secrets(ev.unit, secrets=secrets)
-            if cleaned_unit != ev.unit:
-                updates["unit"] = cleaned_unit
-        cleaned.append(ev.model_copy(update=updates) if updates else ev)
-    return cleaned
-
-
 def _build_error_run_result(
     *,
     run_id: str,
@@ -824,14 +738,6 @@ def _build_in_process_variant_runner(
     if variant in ("S", "S_v2"):
         return SingleAgentRunner(mcp_pool=mcp_pool, llm_client=llm_client)
     raise ValueError(f"Unsupported in-process variant {variant!r}.")
-
-
-def _merge_secrets(existing: tuple[str, ...], extra: Sequence[str]) -> tuple[str, ...]:
-    merged = list(existing)
-    for item in extra:
-        if item and item not in merged:
-            merged.append(item)
-    return tuple(merged)
 
 
 async def _clone_isolated_injected_client(

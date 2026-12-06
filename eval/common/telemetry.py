@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Iterator, Sequence
+import os
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,11 +15,17 @@ from typing import Any
 from pydantic import BaseModel
 
 from evidence_route.contracts import (
+    EvidenceItem,
+    FinalResponse,
     LLMClient,
     LLMMessage,
     LLMResponse,
+    TraceStep,
 )
+from evidence_route.orchestrator.llm import scrub_secrets
 from evidence_route.orchestrator.replay import ReplayStore
+
+ENV_SECRET_KEYS: tuple[str, ...] = ("LLM_API_KEY", "ANTHROPIC_API_KEY")
 
 
 def normalize_cache_hits(raw_hits: Any) -> int:
@@ -126,10 +133,141 @@ class CountingLLMClient:
         return response
 
 
+def collect_env_secrets(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Extract non-empty LLM API key values from ``environ`` in deterministic order."""
+    env = environ if environ is not None else os.environ
+    found: list[str] = []
+    for key in ENV_SECRET_KEYS:
+        val = env.get(key, "")
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped and stripped not in found:
+                found.append(stripped)
+    return tuple(found)
+
+
+def merge_secrets(existing: Sequence[str], extra: Sequence[str]) -> tuple[str, ...]:
+    """Combine secret tuples while preserving order and deduplicating values."""
+    merged = list(existing)
+    for item in extra:
+        if item and item not in merged:
+            merged.append(item)
+    return tuple(merged)
+
+
+def extract_client_secrets(
+    llm_client: Any,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """Collect secrets from an LLM client instance and environment mapping."""
+    client_secrets: list[str] = []
+    api_key = getattr(llm_client, "_api_key", None)
+    if isinstance(api_key, str) and api_key.strip():
+        client_secrets.append(api_key.strip())
+    return merge_secrets(client_secrets, collect_env_secrets(environ))
+
+
+def scrub_text_secrets(text: str, *, secrets: Sequence[str] = ()) -> str:
+    """Scrub secret strings from free-form text using the orchestrator redactor."""
+    return scrub_secrets(text, secrets=secrets)
+
+
+def scrub_trace_steps(
+    trace: Sequence[TraceStep],
+    *,
+    secrets: Sequence[str] = (),
+) -> list[TraceStep]:
+    """Scrub secret strings from trace step statuses without altering valid structure."""
+    scrubbed_steps: list[TraceStep] = []
+    for step in trace:
+        cleaned_status = scrub_secrets(step.status, secrets=secrets).strip()
+        if cleaned_status and cleaned_status != step.status:
+            scrubbed_steps.append(step.model_copy(update={"status": cleaned_status}))
+        else:
+            scrubbed_steps.append(step)
+    return scrubbed_steps
+
+
+def scrub_final_response(
+    response: FinalResponse,
+    *,
+    secrets: Sequence[str] = (),
+) -> FinalResponse:
+    """Scrub secret strings from FinalResponse fields while keeping contract validity."""
+    cleaned_rc = scrub_secrets(response.reason_code, secrets=secrets).strip() or "redacted"
+    cleaned_q = response.clarification_question
+    if cleaned_q is not None:
+        q_scrubbed = scrub_secrets(cleaned_q, secrets=secrets)
+        cleaned_q = q_scrubbed if q_scrubbed.strip() else "[REDACTED]"
+    cleaned_claims = []
+    claims_changed = False
+    for claim in response.claims:
+        c_text = scrub_secrets(claim.text, secrets=secrets).strip() or "[REDACTED]"
+        if c_text != claim.text:
+            cleaned_claims.append(claim.model_copy(update={"text": c_text}))
+            claims_changed = True
+        else:
+            cleaned_claims.append(claim)
+    cleaned_trace_id = (
+        scrub_secrets(response.trace_id, secrets=secrets).strip() or response.trace_id
+    )
+    if (
+        cleaned_rc == response.reason_code
+        and cleaned_q == response.clarification_question
+        and not claims_changed
+        and cleaned_trace_id == response.trace_id
+    ):
+        return response
+    return response.model_copy(
+        update={
+            "reason_code": cleaned_rc,
+            "clarification_question": cleaned_q,
+            "claims": cleaned_claims,
+            "trace_id": cleaned_trace_id,
+        }
+    )
+
+
+def scrub_evidence_items(
+    evidence: Sequence[EvidenceItem],
+    *,
+    secrets: Sequence[str] = (),
+) -> list[EvidenceItem]:
+    """Scrub secret strings from EvidenceItem quotes, refs, units, and string values."""
+    cleaned: list[EvidenceItem] = []
+    for ev in evidence:
+        updates: dict[str, Any] = {}
+        cleaned_ref = scrub_secrets(ev.source_ref, secrets=secrets).strip() or "[REDACTED]"
+        if cleaned_ref != ev.source_ref:
+            updates["source_ref"] = cleaned_ref
+        if ev.quote is not None:
+            cleaned_quote = scrub_secrets(ev.quote, secrets=secrets)
+            if cleaned_quote != ev.quote:
+                updates["quote"] = cleaned_quote
+        if isinstance(ev.value, str):
+            cleaned_val = scrub_secrets(ev.value, secrets=secrets)
+            if cleaned_val != ev.value:
+                updates["value"] = cleaned_val
+        if ev.unit is not None:
+            cleaned_unit = scrub_secrets(ev.unit, secrets=secrets)
+            if cleaned_unit != ev.unit:
+                updates["unit"] = cleaned_unit
+        cleaned.append(ev.model_copy(update=updates) if updates else ev)
+    return cleaned
+
+
 __all__ = [
+    "ENV_SECRET_KEYS",
     "CaseIsolatedReplayStore",
     "CountingLLMClient",
     "RunTelemetry",
+    "collect_env_secrets",
+    "extract_client_secrets",
+    "merge_secrets",
     "normalize_cache_hits",
     "normalize_cost_usd",
+    "scrub_evidence_items",
+    "scrub_final_response",
+    "scrub_text_secrets",
+    "scrub_trace_steps",
 ]
