@@ -60,23 +60,7 @@ from evidence_route.planning.periods import (
 from evidence_route.planning.periods import (
     _select_comparison_periods as _select_comparison_periods,
 )
-from evidence_route.planning.premise_patterns import (
-    _CASH_PROHIBITION_RE,
-    _CERTIFY_RECEIPT_NFC_RE,
-    _CERTIFY_RECEIPT_RE,
-    _RECEIPT_MENTION_FOLDED_RE,
-)
-from evidence_route.planning.premises import (
-    _extract_essential_service,
-    _extract_merchant_exempt,
-    _extract_missing_premise_keys,
-    _extract_monthly_prior_spend,
-    _extract_payment_method,
-    _extract_scope_out_of_bounds_reason,
-    _extract_unattached_receipt_flags,
-    _extract_violation_year,
-    _infer_scenario_hint,
-)
+from evidence_route.planning.premises import extract_premises
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
     parse_llm_json_model,
@@ -127,67 +111,6 @@ _DECOMPOSER_SYSTEM_PROMPT = (
 
 
 _fold_ascii = fold_ascii
-
-
-def extract_premises(
-    query: str,
-    attached_receipt_ids: Sequence[str] | None = None,
-) -> ExtractedPremises:
-    """Extract deterministic factual premises strictly from the sanitized user query."""
-    cleaned = _sanitize_untrusted_query(query)
-    if not cleaned:
-        return ExtractedPremises()
-
-    folded = _fold_ascii(cleaned)
-    cash_prohibition_ask = bool(_CASH_PROHIBITION_RE.search(folded))
-    violation_year = _extract_violation_year(cleaned)
-    periods = _extract_periods(cleaned)
-    ratio_spec = extract_ratio_denominator_spec(cleaned)
-    scope_out_of_bounds_reason = _extract_scope_out_of_bounds_reason(folded)
-    certify_receipt_ask = bool(
-        _CERTIFY_RECEIPT_RE.search(folded)
-        or _CERTIFY_RECEIPT_NFC_RE.search(unicodedata.normalize("NFC", cleaned))
-    )
-    mentions_unattached_receipt, is_generic_unattached = _extract_unattached_receipt_flags(
-        cleaned,
-        folded,
-        attached_receipt_ids,
-    )
-    has_attached_or_receipt = bool(
-        (attached_receipt_ids and _valid_attached_receipt_ids(attached_receipt_ids))
-        or _RECEIPT_ID_INLINE_RE.search(cleaned)
-        or _RECEIPT_MENTION_FOLDED_RE.search(folded)
-    )
-    missing_premise_keys = _extract_missing_premise_keys(
-        cleaned,
-        folded,
-        violation_year=violation_year,
-        periods=periods,
-        ratio_spec=ratio_spec,
-        is_generic_unattached=is_generic_unattached,
-        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
-        has_attached_or_receipt=has_attached_or_receipt,
-    )
-
-    return ExtractedPremises(
-        payment_method_override=_extract_payment_method(cleaned),
-        is_merchant_exempt=_extract_merchant_exempt(cleaned),
-        is_essential_service=_extract_essential_service(cleaned),
-        monthly_prior_spend_vnd=_extract_monthly_prior_spend(cleaned),
-        violation_year=violation_year,
-        cash_prohibition_ask=cash_prohibition_ask,
-        bi_segment_filter=_extract_bi_segment_filter(cleaned),
-        scenario_hint=_infer_scenario_hint(
-            cleaned,
-            cash_prohibition_ask=cash_prohibition_ask,
-            violation_year=violation_year,
-            ratio_spec=ratio_spec,
-        ),
-        missing_premise_keys=missing_premise_keys,
-        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
-        certify_receipt_ask=certify_receipt_ask,
-        mentions_unattached_receipt=mentions_unattached_receipt,
-    )
 
 
 def _agg_dedupe_key(

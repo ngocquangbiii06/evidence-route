@@ -8,10 +8,12 @@ from evidence_route.planning.models import (
     ExtractedPremises,
     PaymentMethod,
 )
+from evidence_route.planning.premises import extract_premises
 
 __all__ = [
     "BIDimension",
     "DecompositionResult",
     "ExtractedPremises",
     "PaymentMethod",
+    "extract_premises",
 ]
