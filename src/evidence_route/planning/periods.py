@@ -135,178 +135,126 @@ def _extract_bi_segment_filter(cleaned: str) -> dict[str, list[str]] | None:
     return filters if filters else None
 
 
-def _record_period_span(
-    spans: list[_PeriodSpan],
-    occupied: list[tuple[int, int]],
-    *,
-    start: str,
-    end: str,
-    match: re.Match[str],
-    granularity: PeriodGranularity,
-) -> None:
-    spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity=granularity))
-    occupied.append((match.start(), match.end()))
+class _PeriodAccumulator:
+    """Collects non-overlapping half-open period spans in scan priority order."""
+
+    def __init__(self) -> None:
+        self.spans: list[_PeriodSpan] = []
+        self._occupied: list[tuple[int, int]] = []
+
+    def overlaps(self, match: re.Match[str]) -> bool:
+        return _periods.spans_overlap(match.start(), match.end(), self._occupied)
+
+    def add(
+        self, match: re.Match[str], start: str, end: str, granularity: PeriodGranularity
+    ) -> None:
+        self.spans.append(
+            _PeriodSpan(start=start, end=end, pos=match.start(), granularity=granularity)
+        )
+        self._occupied.append((match.start(), match.end()))
+
+    def add_if_free(
+        self, match: re.Match[str], start: str, end: str, granularity: PeriodGranularity
+    ) -> bool:
+        if self.overlaps(match):
+            return False
+        self.add(match, start, end, granularity)
+        return True
 
 
-def _collect_range_spans(
-    folded: str,
-    masked: str,
-    spans: list[_PeriodSpan],
-    occupied: list[tuple[int, int]],
-) -> None:
+def _collect_range_spans(folded: str, masked: str, acc: _PeriodAccumulator) -> None:
     for match in _ISO_RANGE_RE.finditer(folded):
         p_start, p_end = match.group(1), match.group(2)
         if _is_valid_iso_date(p_start) and _is_valid_iso_date(p_end) and p_start < p_end:
-            _record_period_span(
-                spans, occupied, start=p_start, end=p_end, match=match, granularity="range"
-            )
+            acc.add(match, p_start, p_end, "range")
 
     half_years: list[int] = []
     for match in _HALF_YEAR_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
+        if acc.overlaps(match):
             continue
         year, is_first = _periods.parse_half_year_match(match)
         half_years.append(year)
-        start, end = _periods.half_year_bounds(year, is_first=is_first)
-        _record_period_span(spans, occupied, start=start, end=end, match=match, granularity="range")
+        acc.add(match, *_periods.half_year_bounds(year, is_first=is_first), "range")
 
     if half_years:
         shared_half_year = half_years[0]
         for match in _BARE_HALF_YEAR_RE.finditer(masked):
-            if _periods.spans_overlap(match.start(), match.end(), occupied):
+            if acc.overlaps(match):
                 continue
             half_tag = match.group(1) or match.group(2)
             is_first = half_tag == "dau" if half_tag is not None else match.group(3) == "1"
-            start, end = _periods.half_year_bounds(shared_half_year, is_first=is_first)
-            _record_period_span(
-                spans, occupied, start=start, end=end, match=match, granularity="range"
-            )
+            acc.add(match, *_periods.half_year_bounds(shared_half_year, is_first=is_first), "range")
 
     for match in _WHOLE_DATASET_PERIOD_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        _record_period_span(
-            spans,
-            occupied,
-            start="2025-01-01",
-            end="2026-04-01",
-            match=match,
-            granularity="range",
-        )
+        acc.add_if_free(match, "2025-01-01", "2026-04-01", "range")
 
 
-def _collect_explicit_month_spans(
-    masked: str,
-    spans: list[_PeriodSpan],
-    occupied: list[tuple[int, int]],
-) -> None:
+def _collect_explicit_month_spans(masked: str, acc: _PeriodAccumulator) -> None:
     for match in _MONTH_YEAR_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        parsed_ym = _periods.parse_month_year_match(match)
-        if parsed_ym is not None:
-            start, end = _month_bounds(*parsed_ym)
-            _record_period_span(
-                spans, occupied, start=start, end=end, match=match, granularity="month"
-            )
-
+        if not acc.overlaps(match) and (parsed_ym := _periods.parse_month_year_match(match)):
+            acc.add(match, *_month_bounds(*parsed_ym), "month")
     for match in _EN_MONTH_YEAR_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        start, end = _month_bounds(int(match.group(2)), _EN_MONTHS[match.group(1)])
-        _record_period_span(spans, occupied, start=start, end=end, match=match, granularity="month")
-
+        if not acc.overlaps(match):
+            acc.add(match, *_month_bounds(int(match.group(2)), _EN_MONTHS[match.group(1)]), "month")
     for match in _ISO_YM_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        start, end = _month_bounds(int(match.group(1)), int(match.group(2)))
-        _record_period_span(spans, occupied, start=start, end=end, match=match, granularity="month")
+        if not acc.overlaps(match):
+            acc.add(match, *_month_bounds(int(match.group(1)), int(match.group(2))), "month")
 
 
-def _collect_quarter_spans(
-    masked: str,
-    spans: list[_PeriodSpan],
-    occupied: list[tuple[int, int]],
-) -> None:
+def _collect_quarter_spans(masked: str, acc: _PeriodAccumulator) -> None:
     for match in _QUARTER_YEAR_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
+        if acc.overlaps(match):
             continue
         raw_q = match.group(1)
-        quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
-        start, end = _quarter_bounds(int(match.group(2)), quarter)
-        _record_period_span(
-            spans, occupied, start=start, end=end, match=match, granularity="quarter"
-        )
+        quarter = _ROMAN_TO_QUARTER.get(raw_q) or int(raw_q)
+        acc.add(match, *_quarter_bounds(int(match.group(2)), quarter), "quarter")
 
     # Support shorthand "quý 4 so với quý 1/2025" / "Q2 so với Q1/2025".
-    quarter_years = [int(s.start[:4]) for s in spans if s.granularity == "quarter"]
+    quarter_years = [int(s.start[:4]) for s in acc.spans if s.granularity == "quarter"]
     if not quarter_years:
         return
     shared_q_year = quarter_years[0]
     for match in _BARE_QUARTER_SHORTHAND_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
+        if acc.overlaps(match):
             continue
         raw_q = match.group(1)
-        quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
-        start, end = _quarter_bounds(shared_q_year, quarter)
-        _record_period_span(
-            spans, occupied, start=start, end=end, match=match, granularity="quarter"
-        )
+        quarter = _ROMAN_TO_QUARTER.get(raw_q) or int(raw_q)
+        acc.add(match, *_quarter_bounds(shared_q_year, quarter), "quarter")
 
 
-def _collect_bare_month_and_year_spans(
-    masked: str,
-    spans: list[_PeriodSpan],
-    occupied: list[tuple[int, int]],
-) -> None:
+def _collect_bare_month_and_year_spans(masked: str, acc: _PeriodAccumulator) -> None:
     for match in _BARE_MONTH_YEAR_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        start, end = _month_bounds(int(match.group(2)), int(match.group(1)))
-        _record_period_span(spans, occupied, start=start, end=end, match=match, granularity="month")
+        if not acc.overlaps(match):
+            acc.add(match, *_month_bounds(int(match.group(2)), int(match.group(1))), "month")
 
     # Support shorthand "tháng 02 so với tháng 01/2026" where one month omits the shared year.
-    month_years = [int(s.start[:4]) for s in spans if s.granularity == "month"]
+    month_years = [int(s.start[:4]) for s in acc.spans if s.granularity == "month"]
     if month_years:
         shared_year = month_years[0]
         for match in re.finditer(r"\bthang\s+0?(\d{1,2})\b", masked):
-            if _periods.spans_overlap(match.start(), match.end(), occupied):
-                continue
             month = int(match.group(1))
-            if 1 <= month <= 12:
-                start, end = _month_bounds(shared_year, month)
-                _record_period_span(
-                    spans, occupied, start=start, end=end, match=match, granularity="month"
-                )
+            if not acc.overlaps(match) and 1 <= month <= 12:
+                acc.add(match, *_month_bounds(shared_year, month), "month")
 
     for match in _YEAR_CONTEXT_RE.finditer(masked):
-        if _periods.spans_overlap(match.start(), match.end(), occupied):
-            continue
-        year = int(match.group(1))
-        _record_period_span(
-            spans,
-            occupied,
-            start=f"{year:04d}-01-01",
-            end=f"{year + 1:04d}-01-01",
-            match=match,
-            granularity="year",
-        )
+        if not acc.overlaps(match):
+            year = int(match.group(1))
+            acc.add(match, f"{year:04d}-01-01", f"{year + 1:04d}-01-01", "year")
 
 
 def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
     folded = fold_ascii(cleaned)
-    spans: list[_PeriodSpan] = []
-    occupied: list[tuple[int, int]] = []
+    acc = _PeriodAccumulator()
     # Mask DD/MM/YYYY issue dates and statutory doc numbers before bare MM/YYYY and year checks.
     masked = _ISSUE_DATE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
     masked = _LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
 
-    _collect_range_spans(folded, masked, spans, occupied)
-    _collect_explicit_month_spans(masked, spans, occupied)
-    _collect_quarter_spans(masked, spans, occupied)
-    _collect_bare_month_and_year_spans(masked, spans, occupied)
-    spans.sort(key=lambda item: item.pos)
-    return spans
+    _collect_range_spans(folded, masked, acc)
+    _collect_explicit_month_spans(masked, acc)
+    _collect_quarter_spans(masked, acc)
+    _collect_bare_month_and_year_spans(masked, acc)
+    acc.spans.sort(key=lambda item: item.pos)
+    return acc.spans
 
 
 def _distinct_period_spans(periods: Sequence[_PeriodSpan]) -> list[_PeriodSpan]:
