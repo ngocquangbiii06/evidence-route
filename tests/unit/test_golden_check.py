@@ -1,0 +1,268 @@
+"""Unit tests for the G1 offline golden harness (scripts/golden_check.py)."""
+
+from __future__ import annotations
+
+import copy
+import importlib
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name: str) -> Any:
+    scripts = str(_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    return importlib.import_module(name)
+
+
+common = _load("_golden_common")
+gc = _load("golden_check")
+
+SECRET = "SECRET_QUERY_TEXT_do_not_leak"
+
+
+def _record(case_id: str, variant: str = "M_v2") -> dict[str, Any]:
+    run_id = f"golden_{variant}_{case_id}"
+    return {
+        "run_id": run_id,
+        "trace_id": f"trace_{variant}_{case_id}",
+        "response": {
+            "status": "answered",
+            "reason_code": "ok",
+            "clarification_question": None,
+            "claims": [
+                {"text": f"{SECRET} one", "evidence_ids": ["EV_A", "EV_B"]},
+                {"text": "claim two", "evidence_ids": ["EV_B"]},
+            ],
+        },
+        "evidence": [
+            {"evidence_id": "EV_A", "run_id": run_id, "value": {"decimal": "10"}, "quote": "qa"},
+            {"evidence_id": "EV_B", "run_id": run_id, "value": "x", "quote": "qb"},
+        ],
+        "plan": None,
+        "states_visited": ["route", "delegate", "verify", "respond"],
+        "trace": [
+            {"step": 1, "agent": None, "tool": None, "status": "routed"},
+            {"step": 2, "agent": "bi", "tool": "bi_query", "status": "ok"},
+        ],
+        "dispatched_calls": [
+            {"agent": "bi", "tool": "bi_query", "args": {"year": 2025}, "status": "ok"},
+            {"agent": "legal", "tool": "legal_lookup", "args": {"top_k": 3}, "status": "ok"},
+        ],
+        "policy_decisions": [{"decision": {"action": "answer", "reason_code": "ok"}}],
+        "guard_verdicts": [{"point": "check_output_safety", "result": [{"decision": "allow"}]}],
+    }
+
+
+def _fresh(dataset: str, n: int = 2) -> dict[str, dict[str, Any]]:
+    ids = [f"{dataset}_{i:03d}" for i in range(1, n + 1)]
+    return {v: {cid: _record(cid, v) for cid in ids} for v in common.VARIANTS}
+
+
+def _mutations() -> dict[str, Callable[[dict[str, Any]], None]]:
+    first = "dev_001"
+
+    def rec(d: dict[str, Any]) -> dict[str, Any]:
+        return d["M_v2"][first]
+
+    def swap(lst: list[Any]) -> None:
+        lst[0], lst[1] = lst[1], lst[0]
+
+    return {
+        "args": lambda d: rec(d)["dispatched_calls"][0]["args"].update(year=2024),
+        "ev_value": lambda d: rec(d)["evidence"][1].update(value="y"),
+        "ev_quote": lambda d: rec(d)["evidence"][0].update(quote="other"),
+        "ev_run_id": lambda d: rec(d)["evidence"][0].update(run_id="run_other"),
+        "reason_code": lambda d: rec(d)["response"].update(reason_code="changed"),
+        "policy": lambda d: rec(d)["policy_decisions"][0]["decision"].update(action="abstain"),
+        "claims_order": lambda d: swap(rec(d)["response"]["claims"]),
+        "claim_ev_order": lambda d: swap(rec(d)["response"]["claims"][0]["evidence_ids"]),
+        "trace_order": lambda d: swap(rec(d)["trace"]),
+        "calls_order": lambda d: swap(rec(d)["dispatched_calls"]),
+        "evidence_order": lambda d: swap(rec(d)["evidence"]),
+        "states_order": lambda d: swap(rec(d)["states_visited"]),
+        "missing_case": lambda d: d["K_v2"].pop(first),
+    }
+
+
+def _write_golden(tmp: Path, dataset: str = "dev") -> Path:
+    fresh = _fresh(dataset)
+    tmp.mkdir(parents=True, exist_ok=True)
+    gc.write_dataset(dataset, fresh, tmp)
+    return tmp
+
+
+def _collect_from(fresh_by_dataset: dict[str, Any]) -> Callable[[str], Any]:
+    return lambda name: copy.deepcopy(fresh_by_dataset[name])
+
+
+# --- canonicalizer ---------------------------------------------------------------------------
+
+
+def test_frozenset_sorted_regardless_of_insertion_order() -> None:
+    a = common.canon(frozenset(["receipt", "legal", "bi"]))
+    b = common.canon(frozenset(["bi", "receipt", "legal"]))
+    assert a == b == ["bi", "legal", "receipt"]
+
+
+def test_list_and_tuple_order_is_preserved() -> None:
+    assert common.canon(["b", "a"]) == ["b", "a"]
+    assert common.canon(("b", "a")) == ["b", "a"]
+    assert common.dump_bytes(["a", "b"]) != common.dump_bytes(["b", "a"])
+
+
+def test_decimal_is_tagged_and_normalized() -> None:
+    assert common.canon(Decimal("1000.50")) == {"decimal": "1000.5"}
+    assert common.canon(Decimal("1E+6")) == {"decimal": "1000000"}
+    assert common.canon("1000000") == "1000000"
+
+
+def test_model_with_frozenset_fields_is_hash_seed_invariant() -> None:
+    code = (
+        "import sys, json; sys.path.insert(0, 'scripts');"
+        "import _golden_common as c;"
+        "from evidence_route.contracts import GuardVerdict;"
+        "v = GuardVerdict(allowed_agents=frozenset(['receipt','legal','bi']));"
+        "sys.stdout.write(c.dump_bytes(c.canon(v)).decode('utf-8'))"
+    )
+    outputs: list[str] = []
+    for seed in ("1", "42", "7"):
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": f"src{os.pathsep}."}
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            cwd=_ROOT,
+            env=env,
+            check=True,
+        )
+        outputs.append(proc.stdout)
+    assert len(set(outputs)) == 1
+    assert '"bi"' in outputs[0]
+
+
+# --- byte format -----------------------------------------------------------------------------
+
+
+def test_dump_bytes_is_utf8_lf_without_bom() -> None:
+    data = common.dump_bytes({"k": "Hóa đơn"})
+    assert not data.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" not in data
+    assert data.endswith(b"}\n")
+    assert "Hóa đơn".encode() in data
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"\xef\xbb\xbf{}\n",
+        b"{\r\n}\n",
+        b'{"p": "D:\\\\work\\\\x"}\n',
+        b'{"p": "C:/Users/x"}\n',
+        b'{"p": "a\\\\b"}\n',
+    ],
+)
+def test_format_violations_detected(payload: bytes) -> None:
+    assert common.find_format_violations(payload)
+
+
+def test_format_violations_clean() -> None:
+    assert common.find_format_violations(common.dump_bytes({"a": "http://x/y"})) == []
+
+
+# --- verification of full goldens ------------------------------------------------------------
+
+
+def test_verify_passes_on_untouched_golden(tmp_path: Path) -> None:
+    gdir = _write_golden(tmp_path / "g")
+    assert gc.verify_dataset("dev", _fresh("dev"), gdir) == []
+
+
+@pytest.mark.parametrize("name", sorted(_mutations()))
+def test_mutated_fresh_output_fails_verification(tmp_path: Path, name: str) -> None:
+    gdir = _write_golden(tmp_path / "g")
+    mutated = _fresh("dev")
+    _mutations()[name](mutated)
+    assert gc.verify_dataset("dev", mutated, gdir)
+
+
+@pytest.mark.parametrize("name", ["bom", "crlf"])
+def test_tampered_golden_bytes_fail_verification(tmp_path: Path, name: str) -> None:
+    gdir = _write_golden(tmp_path / "g")
+    path = gdir / "dev.json"
+    raw = path.read_bytes()
+    path.write_bytes(b"\xef\xbb\xbf" + raw if name == "bom" else raw.replace(b"\n", b"\r\n"))
+    assert gc.verify_dataset("dev", _fresh("dev"), gdir)
+
+
+def test_missing_golden_file_fails(tmp_path: Path) -> None:
+    assert gc.verify_dataset("dev", _fresh("dev"), tmp_path)
+
+
+def test_main_exit_codes_with_fake_collector(tmp_path: Path) -> None:
+    data = {n: _fresh(n) for n in ("dev", "dev_tune", "dev_check")}
+    gdir = str(tmp_path / "g")
+    args = ["--golden-dir", gdir]
+    assert gc.main(["--write", *args], collect=_collect_from(data)) == 0
+    assert gc.main(["--verify", *args], collect=_collect_from(data)) == 0
+    _mutations()["reason_code"](data["dev"])
+    assert gc.main(["--verify", *args], collect=_collect_from(data)) == 1
+    only = ["--datasets", "dev_tune"]
+    assert gc.main(["--verify", *args, *only], collect=_collect_from(data)) == 0
+
+
+# --- dev_check is hash-only ------------------------------------------------------------------
+
+
+def test_dev_check_manifest_contains_only_digests(tmp_path: Path) -> None:
+    gdir = tmp_path / "g"
+    gdir.mkdir()
+    gc.write_dataset("dev_check", _fresh("dev_check"), gdir)
+    text = (gdir / "dev_check.sha256.json").read_text(encoding="utf-8")
+    manifest = json.loads(text)
+    assert SECRET not in text
+    assert "claim two" not in text
+    assert set(manifest["digests"]) == set(common.VARIANTS)
+    digest = manifest["digests"]["M_v2"]["dev_check_001"]
+    assert len(digest) == 64
+    assert not (gdir / "dev_check.json").exists()
+
+
+def test_dev_check_mismatch_prints_only_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gdir = tmp_path / "g"
+    gdir.mkdir()
+    gc.write_dataset("dev_check", _fresh("dev_check"), gdir)
+    mutated = _fresh("dev_check")
+    mutated["M_v2"]["dev_check_001"]["response"]["claims"][0]["text"] = SECRET + " changed"
+    mutated["S_v2"].pop("dev_check_002")
+    problems = gc.verify_dataset("dev_check", mutated, gdir)
+    print("\n".join(problems))
+    out = capsys.readouterr()
+    combined = out.out + out.err
+    assert "dev_check M_v2: 1/2 mismatched" in combined
+    assert "dev_check S_v2: 1/2 missing" in combined
+    for forbidden in (SECRET, "claim two", "EV_A", "bi_query", "dev_check_001"):
+        assert forbidden not in combined
+
+
+# --- end-to-end against the committed goldens ------------------------------------------------
+
+
+def test_verify_against_committed_goldens() -> None:
+    golden = _ROOT / "tests" / "golden"
+    for name in ("dev.json", "dev_tune.json", "dev_check.sha256.json"):
+        raw = (golden / name).read_bytes()
+        assert common.find_format_violations(raw) == []
+    assert gc.main(["--verify"]) == 0
