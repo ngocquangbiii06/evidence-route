@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -44,21 +44,98 @@ VOLATILE_KEY_FIELDS: frozenset[str] = frozenset(
 
 _REPLAY_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 
+_EXTRA_SENSITIVE_FIELDS: frozenset[str] = frozenset(
+    {
+        "api-key",
+        "apikey",
+        "secret_key",
+        "secret-key",
+        "access_token",
+        "access-token",
+        "refresh_token",
+        "refresh-token",
+    }
+)
+_ALL_STRIPPED_FIELDS: frozenset[str] = STRIPPED_REPLAY_FIELDS | _EXTRA_SENSITIVE_FIELDS
+
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]{4,}")
+_SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}\b")
+_HEADER_SECRET_RE = re.compile(
+    r"""(?i)(["']?\b(?:authorization|x-api-key|x_api_key|api_key|api-key)\b["']?\s*[:=]\s*)"""
+    r"""(?:"[^"]*"|'[^']*'|Bearer\s+[^\s,;}\]]+|[^\s,;}\]]+)"""
+)
+_HEADERS_BLOCK_RE = re.compile(
+    r"""(?i)(["']?\bheaders\b["']?\s*[:=]\s*)"""
+    r"""(?:\{[^}]*\}|\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)"""
+)
+_OCR_TEXT_RE = re.compile(
+    r"""(?i)(["']?\bocr_text\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
+)
+
 
 def _normalize_field_name(key: Any) -> str:
     return str(key).strip().lower()
 
 
-def _is_stripped_field(key: Any) -> bool:
+def _matches_field_set(key: Any, fields: frozenset[str]) -> bool:
     normalized = _normalize_field_name(key)
-    return normalized in STRIPPED_REPLAY_FIELDS or (
-        normalized.replace("_", "-") in STRIPPED_REPLAY_FIELDS
-    )
+    return normalized in fields or (normalized.replace("_", "-") in fields)
+
+
+def _is_stripped_field(key: Any) -> bool:
+    return _matches_field_set(key, STRIPPED_REPLAY_FIELDS)
+
+
+def _is_sensitive_field(key: Any) -> bool:
+    return _matches_field_set(key, _ALL_STRIPPED_FIELDS)
 
 
 def _is_volatile_or_stripped_field(key: Any) -> bool:
     normalized = _normalize_field_name(key)
     return normalized in VOLATILE_KEY_FIELDS or _is_stripped_field(key)
+
+
+def scrub_secrets(text: str, *, secrets: Sequence[str] = ()) -> str:
+    """Redact API keys, auth headers, bearer tokens, and ocr_text snippets from a string."""
+    scrubbed = text
+    secret_values = sorted(
+        {secret for secret in secrets if isinstance(secret, str) and secret.strip()},
+        key=len,
+        reverse=True,
+    )
+    for secret in secret_values:
+        scrubbed = scrubbed.replace(secret, "[REDACTED]")
+    scrubbed = _HEADERS_BLOCK_RE.sub(r"\1[REDACTED]", scrubbed)
+    scrubbed = _HEADER_SECRET_RE.sub(r"\1[REDACTED]", scrubbed)
+    scrubbed = _BEARER_RE.sub("Bearer [REDACTED]", scrubbed)
+    scrubbed = _OCR_TEXT_RE.sub(r"\1[REDACTED]", scrubbed)
+    scrubbed = _SK_KEY_RE.sub("[REDACTED]", scrubbed)
+    return scrubbed
+
+
+def scrub_replay_payload(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
+    """Remove forbidden fields and redact secret strings before persisting to ReplayStore."""
+    sanitized = sanitize_replay_payload(obj)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, Mapping):
+            cleaned: dict[str, Any] = {}
+            for key, value in node.items():
+                if _is_sensitive_field(key) or scrub_secrets(str(key), secrets=secrets) != str(key):
+                    continue
+                cleaned[str(key)] = _walk(value)
+            return cleaned
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, tuple):
+            return [_walk(item) for item in node]
+        if isinstance(node, str):
+            return scrub_secrets(node, secrets=secrets)
+        if isinstance(node, (bytes, bytearray, memoryview)):
+            return None
+        return node
+
+    return _walk(sanitized)
 
 
 def sanitize_replay_payload(obj: Any) -> Any:

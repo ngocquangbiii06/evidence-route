@@ -6,9 +6,8 @@ import inspect
 import json
 import math
 import os
-import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -25,201 +24,38 @@ from evidence_route.contracts import (
     LLMToolCall,
     LLMUsage,
 )
-from evidence_route.orchestrator.replay import (
-    STRIPPED_REPLAY_FIELDS,
+from evidence_route.llm.base import (
+    _CODE_FENCE_RE,
+    DEFAULT_BASE_URL,
+    DEFAULT_DATA_VERSION,
+    DEFAULT_HTTP_TIMEOUT_SECONDS,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_MODEL,
+    DEFAULT_PROMPT_VERSION,
+    LOCKED_TEMPERATURE,
+    RETRYABLE_STATUS_CODES,
+    ClockFn,
+    FallbackFn,
+    LLMClientError,
+    LLMRateLimitError,
+    ReplayCacheMissError,
+    SleepFn,
+    _normalize_client_params,
+    _normalize_messages,
+    _normalize_schema,
+    _require_non_empty_str,
+    _require_positive_finite,
+)
+from evidence_route.llm.replay import (
     ReplayStore,
     compute_replay_key,
     sanitize_replay_payload,
+    scrub_replay_payload,
+    scrub_secrets,
 )
 from evidence_route.shared.json_utils import json_default
 
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-4o-mini"
-DEFAULT_PROMPT_VERSION = "v2"
-DEFAULT_DATA_VERSION = "v2"
-DEFAULT_MAX_RETRIES = 3
-DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
-LOCKED_TEMPERATURE = 0.0
-
-RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 503})
-
-_EXTRA_SENSITIVE_FIELDS: frozenset[str] = frozenset(
-    {
-        "api-key",
-        "apikey",
-        "secret_key",
-        "secret-key",
-        "access_token",
-        "access-token",
-        "refresh_token",
-        "refresh-token",
-    }
-)
-_ALL_STRIPPED_FIELDS: frozenset[str] = STRIPPED_REPLAY_FIELDS | _EXTRA_SENSITIVE_FIELDS
-
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]{4,}")
-_SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}\b")
-_HEADER_SECRET_RE = re.compile(
-    r"""(?i)(["']?\b(?:authorization|x-api-key|x_api_key|api_key|api-key)\b["']?\s*[:=]\s*)"""
-    r"""(?:"[^"]*"|'[^']*'|Bearer\s+[^\s,;}\]]+|[^\s,;}\]]+)"""
-)
-_HEADERS_BLOCK_RE = re.compile(
-    r"""(?i)(["']?\bheaders\b["']?\s*[:=]\s*)"""
-    r"""(?:\{[^}]*\}|\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)"""
-)
-_OCR_TEXT_RE = re.compile(
-    r"""(?i)(["']?\bocr_text\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
-)
-_SCHEMA_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```\Z", re.DOTALL | re.IGNORECASE)
-
-ClockFn = Callable[[], float]
-SleepFn = Callable[[float], Awaitable[None]]
-FallbackFn = Callable[
-    [
-        Sequence[LLMMessage],
-        Sequence[dict[str, Any]] | None,
-        type[BaseModel] | dict[str, Any] | None,
-    ],
-    LLMResponse | Awaitable[LLMResponse],
-]
-
-
-class LLMClientError(RuntimeError):
-    """Raised when an LLM client call fails (messages are always secret-scrubbed)."""
-
-
-class LLMRateLimitError(LLMClientError):
-    """Raised when rate-limit retries are exhausted."""
-
-
-class ReplayCacheMissError(RuntimeError):
-    """Raised when replay-only mode encounters an uncached LLM request."""
-
-
 _json_default = json_default
-
-
-def _require_non_empty_str(value: Any, name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a non-empty string.")
-    return value.strip()
-
-
-def _require_positive_finite(value: Any, name: str) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value <= 0.0
-    ):
-        raise ValueError(f"{name} must be a positive finite number.")
-    return float(value)
-
-
-def _is_sensitive_field(key: Any) -> bool:
-    normalized = str(key).strip().lower()
-    return normalized in _ALL_STRIPPED_FIELDS or (
-        normalized.replace("_", "-") in _ALL_STRIPPED_FIELDS
-    )
-
-
-def scrub_secrets(text: str, *, secrets: Sequence[str] = ()) -> str:
-    """Redact API keys, auth headers, bearer tokens, and ocr_text snippets from a string."""
-    scrubbed = text
-    secret_values = sorted(
-        {secret for secret in secrets if isinstance(secret, str) and secret.strip()},
-        key=len,
-        reverse=True,
-    )
-    for secret in secret_values:
-        scrubbed = scrubbed.replace(secret, "[REDACTED]")
-    scrubbed = _HEADERS_BLOCK_RE.sub(r"\1[REDACTED]", scrubbed)
-    scrubbed = _HEADER_SECRET_RE.sub(r"\1[REDACTED]", scrubbed)
-    scrubbed = _BEARER_RE.sub("Bearer [REDACTED]", scrubbed)
-    scrubbed = _OCR_TEXT_RE.sub(r"\1[REDACTED]", scrubbed)
-    scrubbed = _SK_KEY_RE.sub("[REDACTED]", scrubbed)
-    return scrubbed
-
-
-def scrub_replay_payload(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
-    """Remove forbidden fields and redact secret strings before persisting to ReplayStore."""
-    sanitized = sanitize_replay_payload(obj)
-
-    def _walk(node: Any) -> Any:
-        if isinstance(node, Mapping):
-            cleaned: dict[str, Any] = {}
-            for key, value in node.items():
-                if _is_sensitive_field(key) or scrub_secrets(str(key), secrets=secrets) != str(key):
-                    continue
-                cleaned[str(key)] = _walk(value)
-            return cleaned
-        if isinstance(node, list):
-            return [_walk(item) for item in node]
-        if isinstance(node, tuple):
-            return [_walk(item) for item in node]
-        if isinstance(node, str):
-            return scrub_secrets(node, secrets=secrets)
-        if isinstance(node, (bytes, bytearray, memoryview)):
-            return None
-        return node
-
-    return _walk(sanitized)
-
-
-def _normalize_schema(
-    schema: type[BaseModel] | Mapping[str, Any] | None,
-) -> tuple[str, dict[str, Any]] | None:
-    if schema is None:
-        return None
-    if isinstance(schema, type) and issubclass(schema, BaseModel):
-        raw_name = schema.__name__
-        schema_dict = schema.model_json_schema()
-    elif isinstance(schema, Mapping):
-        raw_name = str(schema.get("title") or "response_schema")
-        schema_dict = dict(schema)
-    else:
-        raise TypeError(f"Unsupported schema type: {type(schema).__name__}.")
-    safe_name = _SCHEMA_NAME_RE.sub("_", raw_name).strip("_") or "response_schema"
-    return safe_name[:64], schema_dict
-
-
-def _normalize_messages(messages: Sequence[LLMMessage]) -> list[dict[str, Any]]:
-    if not messages:
-        raise ValueError("messages must be a non-empty sequence.")
-    normalized: list[dict[str, Any]] = []
-    for msg in messages:
-        if isinstance(msg, LLMMessage):
-            validated = msg
-        elif isinstance(msg, Mapping):
-            validated = LLMMessage.model_validate(msg)
-        else:
-            raise TypeError(f"Expected LLMMessage, got {type(msg).__name__}.")
-        dumped = validated.model_dump(mode="json")
-        if not validated.tool_calls:
-            dumped.pop("tool_calls", None)
-        normalized.append(dumped)
-    return normalized
-
-
-def _normalize_client_params(
-    params: Mapping[str, Any] | None,
-    *,
-    max_tokens: int | None = None,
-) -> dict[str, Any]:
-    normalized: dict[str, Any] = {}
-    if params is not None:
-        for key, value in params.items():
-            if _is_sensitive_field(key):
-                continue
-            normalized[str(key)] = value
-    if max_tokens is not None:
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
-            raise ValueError("max_tokens must be a positive integer.")
-        normalized.setdefault("max_tokens", max_tokens)
-    # Evaluation protocol (§5) locks temperature to 0.0 across all systems.
-    normalized["temperature"] = LOCKED_TEMPERATURE
-    return normalized
 
 
 def compute_llm_cache_key(
