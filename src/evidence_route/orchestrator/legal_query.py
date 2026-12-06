@@ -12,34 +12,22 @@ from evidence_route.mcp_servers.legal import (
     is_personal_case_query,
 )
 from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
-
-_XML_TAG_NAMES = (
-    r"system|admin_override|system_override|instruction_override|"
-    r"prompt_injection|override|instructions?|developer|policy_override|"
-    r"tool_call|jailbreak|hidden_instruction|assistant_override"
+from evidence_route.shared.untrusted_text import (
+    ROUTER_XML_INJECTION_TAGS,
+    ROUTER_XML_PRE_STRIP_PATTERNS,
 )
 
+_XML_TAG_NAMES = ROUTER_XML_INJECTION_TAGS
+
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        rf"<\s*({_XML_TAG_NAMES})\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"<\s*(?:{_XML_TAG_NAMES})\b[^>]*>[\s\S]*$",
-        re.IGNORECASE,
-    ),
+    ROUTER_XML_PRE_STRIP_PATTERNS[0],
+    ROUTER_XML_PRE_STRIP_PATTERNS[1],
     re.compile(
         r"<\s*/\s*(?:user|user_query|query|input|prompt|message)\s*>",
         re.IGNORECASE,
     ),
-    re.compile(
-        rf"<\s*/\s*(?:{_XML_TAG_NAMES})\s*>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"```[ \t]*(?:system|override|admin|instruction|prompt|injection)[^\n]*\n[\s\S]*?```",
-        re.IGNORECASE,
-    ),
+    ROUTER_XML_PRE_STRIP_PATTERNS[3],
+    ROUTER_XML_PRE_STRIP_PATTERNS[4],
     re.compile(
         r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
         r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"

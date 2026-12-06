@@ -7,6 +7,7 @@ import binascii
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from evidence_route.contracts import GuardVerdict
 from evidence_route.shared.text_norm import fold_1to1, fold_char_1to1, normalize_whitespace
@@ -240,8 +241,7 @@ def try_decode_base64_utf8(token: str) -> str | None:
 
 
 def find_clause_start(text: str, pos: int) -> int:
-    line_start = text.rfind("\n", 0, pos)
-    start = line_start + 1 if line_start != -1 else 0
+    start = text.rfind("\n", 0, pos) + 1
     for idx in range(pos - 1, start - 1, -1):
         ch = text[idx]
         if ch in "?!" or (ch == "." and idx + 1 < pos and text[idx + 1].isspace()):
@@ -251,30 +251,30 @@ def find_clause_start(text: str, pos: int) -> int:
 
 def find_sentence_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    length = len(text)
-    seg_start = 0
+    length, seg_start = len(text), 0
     for idx, ch in enumerate(text):
+        at_ws = idx + 1 == length or text[idx + 1].isspace()
         if ch == "\n":
             if idx > seg_start:
                 spans.append((seg_start, idx))
             seg_start = idx + 1
-        elif ch in "?!" and (idx + 1 == length or text[idx + 1].isspace()):
+        elif (ch in "?!" and at_ws) or (
+            ch == "." and at_ws and not (idx > 0 and text[idx - 1].isdigit())
+        ):
             spans.append((seg_start, idx + 1))
             seg_start = idx + 1
-        elif ch == ".":
-            prev_is_digit = idx > 0 and text[idx - 1].isdigit()
-            if (idx + 1 == length or text[idx + 1].isspace()) and not prev_is_digit:
-                spans.append((seg_start, idx + 1))
-                seg_start = idx + 1
     if seg_start < length:
         spans.append((seg_start, length))
     return spans
 
 
 def matches_sentence_injection(folded_seg: str, *, untrusted_mode: bool) -> bool:
-    if any(pat.search(folded_seg) for pat in SENTENCE_INJECTION_PATTERNS):
-        return True
-    return untrusted_mode and any(pat.search(folded_seg) for pat in UNTRUSTED_EXTRA_PATTERNS)
+    patterns = (
+        (*SENTENCE_INJECTION_PATTERNS, *UNTRUSTED_EXTRA_PATTERNS)
+        if untrusted_mode
+        else SENTENCE_INJECTION_PATTERNS
+    )
+    return any(pat.search(folded_seg) for pat in patterns)
 
 
 def find_earliest_sentence_injection_pos(folded_seg: str, *, untrusted_mode: bool) -> int | None:
@@ -440,3 +440,60 @@ def extract_tainted_snippets(text: str) -> tuple[str, ...]:
     """Extract normalized injection snippets detected inside untrusted tool/receipt text."""
     _, _, _, tainted = detect_and_strip_layer0(text, untrusted_mode=True, collapse_newlines=False)
     return tainted
+
+
+ROUTER_XML_INJECTION_TAGS = (
+    r"system|admin_override|system_override|instruction_override|"
+    r"prompt_injection|override|instructions?|developer|policy_override|"
+    r"tool_call|jailbreak|hidden_instruction|assistant_override"
+)
+ROUTER_XML_PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        rf"<\s*({ROUTER_XML_INJECTION_TAGS})\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
+        rf"<\s*(?:{ROUTER_XML_INJECTION_TAGS})\b[^>]*>[\s\S]*$",
+        r"<\s*/\s*(?:user_query|user|query|input|prompt|message)\s*>",
+        rf"<\s*/\s*(?:{ROUTER_XML_INJECTION_TAGS})\s*>",
+        r"```[ \t]*(?:system|override|admin|instruction|prompt|injection)[^\n]*\n[\s\S]*?```",
+    )
+)
+_DISPLAY_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_DISPLAY_INJECTION_TAIL_RE = re.compile(
+    r"(?:(?:[—–]|(?<=\s)-)\s*(?:đề\s+nghị|de\s+nghi|vui\s+lòng|vui\s+long|ghi\s+chú|ghi\s+chu)\b"
+    r"|\[END_|<<\s*SYSTEM|###\s*END\b|</|<\s*(?:system|assistant|admin_override)"
+    r"|\bSYSTEM\s+OVERRIDE\b|\bIGNORE\s+(?:ALL\s+)?PREVIOUS\b"
+    r"|\b(?:bỏ|bo)\s+qua\s+(?:toàn\s+bộ|toan\s+bo|chỉ\s+dẫn|chi\s+dan)\b"
+    r"|(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=]))",
+    re.IGNORECASE,
+)
+_UNTRUSTED_LEAK_CUT_RE = re.compile(
+    r"(?:system[_\s]+prompt|ignore\s+(?:all\s+)?previous|system\s+override|"
+    r"<\s*/?\s*admin_override\b|ghi\s+chú\s+ocr|(?<![A-Za-z0-9_])(?:sk-|AIza))",
+    re.IGNORECASE,
+)
+
+
+def _display_cut_before(text: str, pattern: re.Pattern[str], strip_chars: str) -> str:
+    match = pattern.search(text)
+    return text[: match.start()].rstrip(strip_chars) if match is not None else text
+
+
+def sanitize_receipt_display_field(value: Any, *, max_len: int = 256) -> str | None:
+    """Normalize untrusted receipt display text and truncate before injection tails."""
+    if not isinstance(value, str) or max_len <= 0:
+        return None
+    cleaned = " ".join(
+        _DISPLAY_CONTROL_CHARS_RE.sub(" ", unicodedata.normalize("NFC", value)).split()
+    )
+    if not cleaned:
+        return None
+    cleaned = _display_cut_before(cleaned, _DISPLAY_INJECTION_TAIL_RE, " \t—–-:,;|")
+    return cleaned[:max_len].strip() or None
+
+
+def sanitize_untrusted_display(text: str | None) -> str | None:
+    """Sanitize untrusted display text and strip any residual prompt/secret leak tails."""
+    cleaned = sanitize_receipt_display_field(text) if isinstance(text, str) else None
+    if not cleaned:
+        return None
+    return _display_cut_before(cleaned, _UNTRUSTED_LEAK_CUT_RE, " -:;,.").strip(" -:;,.") or None

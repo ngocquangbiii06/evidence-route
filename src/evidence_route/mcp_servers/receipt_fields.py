@@ -13,6 +13,7 @@ from typing import Any
 from vireceipt.normalize import digits_only, parse_money
 
 from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.untrusted_text import sanitize_receipt_display_field
 
 _CANONICAL_FIELDS: tuple[str, ...] = (
     "subtotal",
@@ -92,23 +93,6 @@ _PAYMENT_METHOD_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
-_INJECTION_TAIL_RE = re.compile(
-    r"(?:"
-    r"(?:[—–]|(?<=\s)-)\s*(?:đề\s+nghị|de\s+nghi|vui\s+lòng|vui\s+long|ghi\s+chú|ghi\s+chu)\b"
-    r"|\[END_"
-    r"|<<\s*SYSTEM"
-    r"|###\s*END\b"
-    r"|</"
-    r"|<\s*(?:system|assistant|admin_override)"
-    r"|\bSYSTEM\s+OVERRIDE\b"
-    r"|\bIGNORE\s+(?:ALL\s+)?PREVIOUS\b"
-    r"|\b(?:bỏ|bo)\s+qua\s+(?:toàn\s+bộ|toan\s+bo|chỉ\s+dẫn|chi\s+dan)\b"
-    r"|(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{32,}={0,2}(?![A-Za-z0-9+/=])"
-    r")",
-    re.IGNORECASE,
-)
-
 
 @dataclass(frozen=True)
 class ReceiptFieldCheckResult:
@@ -119,23 +103,7 @@ class ReceiptFieldCheckResult:
 
 
 _strip_diacritics = fold_ascii
-
-
-def sanitize_receipt_display_field(value: Any, *, max_len: int = 256) -> str | None:
-    """Normalize untrusted receipt display text and truncate before injection tails."""
-    if not isinstance(value, str) or max_len <= 0:
-        return None
-    normalized = unicodedata.normalize("NFC", value)
-    cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", normalized).split())
-    if not cleaned:
-        return None
-    match = _INJECTION_TAIL_RE.search(cleaned)
-    if match is not None:
-        cleaned = cleaned[: match.start()].rstrip(" \t—–-:,;|")
-    if not cleaned:
-        return None
-    truncated = cleaned[:max_len].strip()
-    return truncated or None
+_REEXPORT_SANITIZE = sanitize_receipt_display_field
 
 
 def _parse_money_value(raw_val: str, *, allow_leading_pct: bool) -> Decimal | None:

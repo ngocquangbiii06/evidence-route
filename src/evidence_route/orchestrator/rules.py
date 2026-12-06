@@ -20,13 +20,13 @@ from evidence_route.contracts import (
     NonEmptyStr,
     ToolResult,
 )
-from evidence_route.mcp_servers.receipt_fields import sanitize_receipt_display_field
 from evidence_route.orchestrator.legal_extract import (
     evaluate_legal_condition_polarity,
     extract_legal_spans,
     normalize_polarity_query,
 )
 from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 
 RULE_EWALLET_MONTHLY_LIMIT = "ewallet_monthly_limit"
 RULE_DPL_CROSS_BORDER_PENALTY_CAP = "dpl_cross_border_penalty_cap"
@@ -44,11 +44,6 @@ DEFAULT_BI_COVERAGE_END = "2026-04-01"
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _COVERAGE_QUOTE_RE = re.compile(r"coverage=\[([^,\]]+),\s*(\d{4}-\d{2}-\d{2})\)")
 _INVALID_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_UNTRUSTED_LEAK_CUT_RE = re.compile(
-    r"(?:system[_\s]+prompt|ignore\s+(?:all\s+)?previous|system\s+override|"
-    r"<\s*/?\s*admin_override\b|ghi\s+chú\s+ocr|(?<![A-Za-z0-9_])(?:sk-|AIza))",
-    re.IGNORECASE,
-)
 
 _ESSENTIAL_RECEIPT_TERMS_RE = re.compile(
     r"\b(?:"
@@ -301,16 +296,7 @@ def _format_legal_ref(source_ref: str) -> str:
     return cleaned
 
 
-def _sanitize_untrusted_display(text: str | None) -> str | None:
-    if not isinstance(text, str):
-        return None
-    cleaned = sanitize_receipt_display_field(text)
-    if not cleaned:
-        return None
-    match = _UNTRUSTED_LEAK_CUT_RE.search(cleaned)
-    if match:
-        cleaned = cleaned[: match.start()].strip(" -:;,.")
-    return cleaned or None
+_sanitize_untrusted_display = sanitize_untrusted_display
 
 
 def _make_calc_evidence_id(rule_tag: str, metric_key: str, digest_input: str) -> str:

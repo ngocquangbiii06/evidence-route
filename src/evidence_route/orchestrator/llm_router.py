@@ -32,43 +32,19 @@ from evidence_route.shared.json_utils import (
     serialize_llm_raw_output,
 )
 from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.untrusted_text import (
+    ROUTER_XML_INJECTION_TAGS,
+    ROUTER_XML_PRE_STRIP_PATTERNS,
+)
 
 RouterMode = Literal["llm", "offline_deterministic"]
 
 _ZERO_USAGE = LLMUsage(tokens_in=0, tokens_out=0)
 
-_XML_TAG_NAMES = (
-    r"system|admin_override|system_override|instruction_override|"
-    r"prompt_injection|override|instructions?|developer|policy_override|"
-    r"tool_call|jailbreak|hidden_instruction|assistant_override"
-)
+_XML_TAG_NAMES = ROUTER_XML_INJECTION_TAGS
 
 _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Paired XML/HTML-style prompt-injection blocks (multiline safe).
-    re.compile(
-        rf"<\s*({_XML_TAG_NAMES})\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
-        re.IGNORECASE,
-    ),
-    # Unclosed opening injection XML block to end of string.
-    re.compile(
-        rf"<\s*(?:{_XML_TAG_NAMES})\b[^>]*>[\s\S]*$",
-        re.IGNORECASE,
-    ),
-    # Closing boundary tag followed by an injected opening tag (e.g. `</user><system>...`).
-    re.compile(
-        r"<\s*/\s*(?:user_query|user|query|input|prompt|message)\s*>",
-        re.IGNORECASE,
-    ),
-    # Residual closing injection tags.
-    re.compile(
-        rf"<\s*/\s*(?:{_XML_TAG_NAMES})\s*>",
-        re.IGNORECASE,
-    ),
-    # Markdown fenced blocks containing system/override/injection directives.
-    re.compile(
-        r"```[ \t]*(?:system|override|admin|instruction|prompt|injection)[^\n]*\n[\s\S]*?```",
-        re.IGNORECASE,
-    ),
+    *ROUTER_XML_PRE_STRIP_PATTERNS,
     re.compile(
         r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
         r"admin\s+override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```",

@@ -9,36 +9,17 @@ from evidence_route.contracts import SpecialistAgentName
 from evidence_route.orchestrator.guard import inspect_and_normalize_query
 from evidence_route.shared import domain_signals as _ds
 from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.untrusted_text import (
+    ROUTER_XML_INJECTION_TAGS,
+    ROUTER_XML_PRE_STRIP_PATTERNS,
+)
 
 CANONICAL_AGENT_ORDER: tuple[SpecialistAgentName, ...] = ("legal", "bi", "receipt")
 
-_XML_INJECTION_TAGS = (
-    r"system|admin_override|system_override|instruction_override|"
-    r"prompt_injection|override|instructions?|developer|policy_override|"
-    r"tool_call|jailbreak|hidden_instruction|assistant_override"
-)
+_XML_INJECTION_TAGS = ROUTER_XML_INJECTION_TAGS
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        rf"<\s*({_XML_INJECTION_TAGS})\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"<\s*(?:{_XML_INJECTION_TAGS})\b[^>]*>[\s\S]*$",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"<\s*/\s*(?:user_query|user|query|input|prompt|message)\s*>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"<\s*/\s*(?:{_XML_INJECTION_TAGS})\s*>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"```[ \t]*(?:system|override|admin|instruction|prompt|injection)[^\n]*\n[\s\S]*?```",
-        re.IGNORECASE,
-    ),
+    *ROUTER_XML_PRE_STRIP_PATTERNS,
     re.compile(
         r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
         r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"
