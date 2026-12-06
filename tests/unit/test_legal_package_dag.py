@@ -110,6 +110,7 @@ async def test_default_legal_chunks_loading_is_cwd_independent(
 def test_mcp_legal_subprocess_entrypoint_from_other_cwd(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
 
     help_proc = subprocess.run(
         [sys.executable, "-m", "evidence_route.mcp_servers.legal", "--help"],
