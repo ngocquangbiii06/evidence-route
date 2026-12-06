@@ -15,20 +15,10 @@ from evidence_route.contracts import (
     SubTask,
 )
 from evidence_route.legal.query import build_legal_subqueries
-from evidence_route.legal.validation import (
-    MAX_QUERY_LENGTH,
-    MAX_TOP_K,
-    MIN_QUERY_LENGTH,
-    is_personal_case_query,
-)
 from evidence_route.planning.bi_plan import _build_bi_subtasks
 from evidence_route.planning.llm_sanitize import (
-    _alloc_unique_subtask_id,
-    _canonicalize_bi_args,
-    _dag_can_reach,
-    _is_english_only_legal_query,
-    _is_valid_bi_args,
     _parse_plan_draft,
+    _sanitize_llm_plan,
 )
 from evidence_route.planning.models import (
     _EWALLET_LIMIT_CUE_RE,
@@ -58,10 +48,6 @@ from evidence_route.shared.json_utils import (
     serialize_llm_raw_output,
 )
 from evidence_route.shared.text_norm import fold_ascii
-from evidence_route.shared.tool_registry import BI_ALLOWED_TOOLS
-
-_BI_ALLOWED_TOOLS = BI_ALLOWED_TOOLS
-
 
 _DECOMPOSER_SYSTEM_PROMPT = (
     "You are the EvidenceRoute query decomposer. Convert the sanitized query and authorized "
@@ -217,196 +203,6 @@ def _build_deterministic_plan(
 
 
 _serialize_llm_raw_output = serialize_llm_raw_output
-
-
-def _sanitize_llm_plan(
-    draft: ExecutionPlan,
-    *,
-    cleaned: str,
-    agents: Sequence[SpecialistAgentName],
-    attached_receipt_ids: Sequence[str],
-    premises: ExtractedPremises,
-    fallback: ExecutionPlan,
-) -> ExecutionPlan:
-    allowed_agents = set(agents)
-    attached_valid = set(_valid_attached_receipt_ids(attached_receipt_ids))
-    explicit_ids = {rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)}
-    kept_entries: list[tuple[SubTask, list[str]]] = []
-    used_ids: set[str] = set()
-    id_map: dict[str, str] = {}
-    rejected_agents: set[str] = set()
-    legal_count = 0
-
-    for task in draft.subtasks:
-        if task.agent not in allowed_agents:
-            continue
-        if task.agent == "receipt":
-            if task.tool != "receipt_get":
-                continue
-            rid = task.args.get("receipt_id")
-            if not isinstance(rid, str) or rid not in attached_valid:
-                continue
-            if explicit_ids and rid.lower() not in explicit_ids:
-                continue
-            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
-            id_map.setdefault(task.subtask_id, sid)
-            kept_entries.append(
-                (
-                    SubTask(
-                        subtask_id=sid,
-                        agent="receipt",
-                        tool="receipt_get",
-                        args={"receipt_id": rid},
-                    ),
-                    list(task.depends_on),
-                )
-            )
-        elif task.agent == "legal":
-            if task.tool != "legal_lookup" or legal_count >= 3:
-                continue
-            raw_q = task.args.get("query")
-            q_text = raw_q.strip() if isinstance(raw_q, str) else ""
-            if _is_english_only_legal_query(q_text) and not _is_english_only_legal_query(cleaned):
-                rejected_agents.add("legal")
-                continue
-            if not (MIN_QUERY_LENGTH <= len(q_text) <= MAX_QUERY_LENGTH) or is_personal_case_query(
-                q_text
-            ):
-                rewritten = build_legal_subqueries(
-                    q_text or cleaned,
-                    max_queries=1,
-                    remaining_step_budget=1,
-                )
-                q_text = (
-                    rewritten[0] if rewritten else _rewrite_generic_legal_query(q_text or cleaned)
-                )
-            top_k = MAX_TOP_K
-            legal_count += 1
-            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
-            id_map.setdefault(task.subtask_id, sid)
-            kept_entries.append(
-                (
-                    SubTask(
-                        subtask_id=sid,
-                        agent="legal",
-                        tool="legal_lookup",
-                        args={"query": q_text, "top_k": top_k},
-                    ),
-                    list(task.depends_on),
-                )
-            )
-        elif task.agent == "bi":
-            canonical = (
-                _canonicalize_bi_args(task.tool, task.args)
-                if task.tool in _BI_ALLOWED_TOOLS
-                else None
-            )
-            if canonical is None or not _is_valid_bi_args(task.tool, canonical):
-                rejected_agents.add("bi")
-                continue
-            sid = _alloc_unique_subtask_id(task.subtask_id, used_ids)
-            id_map.setdefault(task.subtask_id, sid)
-            kept_entries.append(
-                (
-                    SubTask(
-                        subtask_id=sid,
-                        agent="bi",
-                        tool=task.tool,
-                        args=canonical,
-                    ),
-                    list(task.depends_on),
-                )
-            )
-
-    # Preserve valid DAG depends_on edges mapped onto kept subtask_ids while keeping acyclicity.
-    kept_ids = {st.subtask_id for st, _ in kept_entries}
-    adj: dict[str, list[str]] = {sid: [] for sid in kept_ids}
-    sanitized_tasks: list[SubTask] = []
-    for st, raw_deps in kept_entries:
-        valid_deps: list[str] = []
-        for raw_dep in raw_deps:
-            mapped_dep = id_map.get(raw_dep)
-            if (
-                mapped_dep is None
-                or mapped_dep not in kept_ids
-                or mapped_dep == st.subtask_id
-                or mapped_dep in valid_deps
-            ):
-                continue
-            # Adding execution edge mapped_dep -> st.subtask_id is acyclic iff st cannot reach dep.
-            if _dag_can_reach(adj, st.subtask_id, mapped_dep):
-                continue
-            adj[mapped_dep].append(st.subtask_id)
-            valid_deps.append(mapped_dep)
-        sanitized_tasks.append(
-            st.model_copy(update={"depends_on": valid_deps}) if valid_deps else st
-        )
-
-    # Ensure every authorized agent has coverage; an agent whose LLM subtask was rejected
-    # also gets the deterministic subtasks it does not already have.
-    present_agents = {t.agent for t in sanitized_tasks}
-    for fb_task in fallback.subtasks:
-        if len(sanitized_tasks) >= 8:
-            break
-        if fb_task.agent in present_agents and fb_task.agent not in rejected_agents:
-            continue
-        if fb_task.agent == "legal" and sum(1 for t in sanitized_tasks if t.agent == "legal") >= 3:
-            continue
-        if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
-            continue
-        subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
-        sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
-
-    # Restore missing prior-year BI premise subtask for dpl_cross_border_penalty_cap.
-    if (
-        "bi" in allowed_agents
-        and "legal" in allowed_agents
-        and premises.violation_year is not None
-        and "violation_year" not in premises.missing_premise_keys
-        and _PENALTY_CUE_RE.search(_fold_ascii(cleaned))
-    ):
-        prior_year = premises.violation_year - 1
-        prior_start = f"{prior_year:04d}-01-01"
-        prior_end = f"{premises.violation_year:04d}-01-01"
-        has_prior_year_bi = any(
-            t.agent == "bi"
-            and t.tool == "aggregate_metric"
-            and t.args.get("start") == prior_start
-            and t.args.get("end") == prior_end
-            for t in sanitized_tasks
-        )
-        if not has_prior_year_bi:
-            for fb_task in fallback.subtasks:
-                if len(sanitized_tasks) >= 8:
-                    break
-                if fb_task.agent != "bi":
-                    continue
-                is_prior_agg = (
-                    fb_task.tool == "aggregate_metric"
-                    and fb_task.args.get("start") == prior_start
-                    and fb_task.args.get("end") == prior_end
-                )
-                is_coverage_desc = fb_task.tool == "describe_dataset" and (
-                    prior_year < 2025 or prior_year >= 2026
-                )
-                if not (is_prior_agg or is_coverage_desc):
-                    continue
-                if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
-                    continue
-                subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
-                sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
-
-    valid_rule_ids = {
-        "ewallet_monthly_limit",
-        "dpl_cross_border_penalty_cap",
-        "receipt_to_segment_revenue_ratio",
-    }
-    rule_id = draft.rule_id if draft.rule_id in valid_rule_ids else fallback.rule_id
-    return ExecutionPlan(
-        intent=draft.intent or fallback.intent,
-        subtasks=sanitized_tasks,
-        rule_id=rule_id,
-    )
 
 
 _is_replay_miss_error = is_replay_miss_error
