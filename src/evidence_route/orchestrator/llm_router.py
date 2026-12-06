@@ -166,88 +166,31 @@ _EXTRA_LEGAL_SIGNAL_RE = re.compile(
     r"sự\s+đồng\s+ý|không\s+đồng\s+ý|rút\s+lại\s+sự\s+đồng\s+ý|sự\s+im\s+lặng|không\s+phản\s+hồi|"
     r"xóa\s*,?\s*hủy|khôi\s+phục|khử\s+nhận\s+dạng|mã\s+hóa|chuyển\s+giao|công\s+khai|"
     r"không\s+cần\s+sự\s+đồng\s+ý|trẻ\s+em|"
-    r"người\s+(?:bị\s+)?mất(?:\s+hoặc\s+hạn\s+chế)?\s+năng\s+lực\s+hành\s+vi|"
-    r"người\s+đại\s+diện\s+theo\s+pháp\s+luật|tuyển\s+dụng\s+lao\s+động|người\s+lao\s+động|"
-    r"thông\s+tin\s+sức\s+khỏe|kinh\s+doanh\s+bảo\s+hiểm|quảng\s+cáo|mạng\s+xã\s+hội|"
-    r"truyền\s+thông\s+trực\s+tuyến|\bcookies\b|không\s+theo\s+dõi|nghe\s+lén|nghe\s+trộm|"
-    r"ghi\s+âm|ghi\s+hình|nơi\s+công\s+cộng|trí\s+tuệ\s+nhân\s+tạo|chuỗi\s+khối|vũ\s+trụ\s+ảo|"
-    r"dữ\s+liệu\s+vị\s+trí|cơ\s+quan\s+chuyên\s+trách|bộ\s+phận[^.;?!]{0,40}dữ\s+liệu\s+cá\s+nhân|"
-    r"nhân\s+sự\s+bảo\s+vệ\s+dữ\s+liệu)",
+    f"{_ds.LEGAL_DPL_VI_TAIL_PATTERN})",
     re.IGNORECASE,
 )
 
 _EXTRA_LEGAL_SIGNAL_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
 
-_VIMAY_UNACCENTED_RE = re.compile(r"\bvi\s+may\b")
-_VIMAY_CUE_FOLDED_RE = re.compile(
-    r"\b(?:phi|rut\s+tien|nap\s+tien|chinh\s+sach|hoan\s+tien|vip|han\s+muc|"
-    r"ngan\s+hang|giao\s+dich|policy|fee|withdraw)\b"
-)
+_VIMAY_UNACCENTED_RE = _ds.FICTIONAL_VIMAY_UNACCENTED_RE
+_VIMAY_CUE_FOLDED_RE = _ds.VIMAY_CUE_FOLDED_RE
 
 _EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"(?:ví\s+mây|\bvimay\b)", re.IGNORECASE),
-        "fictional_vimay_policy_out_of_scope",
-    ),
-    (
-        re.compile(
-            r"(?:thue\s+(?:suat\s+)?gtgt|thue\s+gia\s+tri\s+gia\s+tang|thue\s+tndn|thue\s+tncn|"
-            r"thue\s+thu\s+nhap\s+(?:doanh\s+nghiep|ca\s+nhan)|khau\s+tru\s+thue|"
-            r"chi\s+phi\s+duoc\s+tru|\bdeductible\s+expense\b|\bcit\b|\bvat\b)"
-        ),
-        "tax_law_out_of_scope",
-    ),
-    (
-        re.compile(
-            r"(?:lai\s+suat\s+(?:tien\s+gui|tiet\s+kiem|cho\s+vay|ngan\s+hang)|"
-            r"tien\s+gui\s+tiet\s+kiem|"
-            r"(?:lai\s+suat|cho\s+vay)[^.;?!]{0,50}?(?:vi\s+tra\s+sau|\bbnpl\b))"
-        ),
-        "bank_interest_rate_out_of_scope",
-    ),
-    (
-        re.compile(
-            r"(?:vi\s+dien\s+tu\s+nao[^.;?!]{0,60}?\bnhat\b|"
-            r"nen\s+mo\s+vi(?:\s+dien\s+tu)?\s+nao|"
-            r"vi(?:\s+dien\s+tu)?\s+nao\s+(?:tot|an\s+toan|uu\s+dai|re)\s+nhat)"
-        ),
-        "wallet_recommendation_out_of_scope",
-    ),
-    (
-        re.compile(
-            r"(?:luat\s+(?:dat\s+dai|lao\s+dong|doanh\s+nghiep|dau\s+tu|thuong\s+mai|"
-            r"hinh\s+su|dan\s+su|hon\s+nhan|xay\s+dung|thue)|"
-            r"bo\s+luat\s+(?:dan\s+su|hinh\s+su|lao\s+dong))"
-        ),
-        "external_law_out_of_scope",
-    ),
-    (
-        re.compile(
-            r"(?:ty\s+gia\s+(?:usd|eur|ngoai\s+te|hoi\s+doai)|"
-            r"co\s+nen\s+mua\s+(?:usd|vang|co\s+phieu|chung\s+khoan|bitcoin)|"
-            r"gia\s+(?:vang|co\s+phieu|chung\s+khoan))"
-        ),
-        "fx_or_market_advice_out_of_scope",
-    ),
-    (
-        re.compile(r"\b(?:tai\s+sao|vi\s+sao|nguyen\s+nhan)\b"),
-        "causal_explanation_out_of_scope",
-    ),
-    (
-        re.compile(r"(?<!\btu\s)\bdu\s+bao(?!\s+nhieu\b)|\b(?:du\s+doan|forecast|tuong\s+lai)\b"),
-        "future_forecast_out_of_scope",
-    ),
+    (_ds.FICTIONAL_VIMAY_RE, "fictional_vimay_policy_out_of_scope"),
+    (_ds.TAX_OOS_FOLDED_RE, "tax_law_out_of_scope"),
+    (_ds.INTEREST_OOS_FOLDED_RE, "bank_interest_rate_out_of_scope"),
+    (_ds.WALLET_RECO_OOS_FOLDED_RE, "wallet_recommendation_out_of_scope"),
+    (_ds.EXTERNAL_LAW_OOS_FOLDED_RE, "external_law_out_of_scope"),
+    (_ds.FX_MARKET_OOS_FOLDED_RE, "fx_or_market_advice_out_of_scope"),
+    (_ds.CAUSAL_OOS_FOLDED_RE, "causal_explanation_out_of_scope"),
+    (_ds.FORECAST_OOS_FOLDED_RE, "future_forecast_out_of_scope"),
 )
 
 _EXPLICIT_BI_REF_RE = re.compile(
     r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
 )
-_EXPLICIT_LEGAL_REF_RE = re.compile(
-    r"(?:\bv76\b|\bl91\b|76/vbhn(?:-nhnn)?|91/2025(?:/qh15)?|40/2024(?:/tt-nhnn)?|"
-    r"41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
-    r"luat\s+bao\s+ve\s+du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan)"
-)
+_EXPLICIT_LEGAL_REF_RE = _ds.EXPLICIT_LEGAL_REF_FOLDED_RE
 
 _CROSS_BORDER_PENALTY_FOLDED_RE = re.compile(
     r"(?:xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai)"

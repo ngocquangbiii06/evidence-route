@@ -82,6 +82,65 @@ LEGAL_SIGNAL_FOLDED_RE = re.compile(
     r"settlement\s+member)\b)"
 )
 
+LEGAL_DPL_VI_TAIL_PATTERN = (
+    r"người\s+(?:bị\s+)?mất(?:\s+hoặc\s+hạn\s+chế)?\s+năng\s+lực\s+hành\s+vi|"
+    r"người\s+đại\s+diện\s+theo\s+pháp\s+luật|tuyển\s+dụng\s+lao\s+động|người\s+lao\s+động|"
+    r"thông\s+tin\s+sức\s+khỏe|kinh\s+doanh\s+bảo\s+hiểm|quảng\s+cáo|mạng\s+xã\s+hội|"
+    r"truyền\s+thông\s+trực\s+tuyến|\bcookies\b|không\s+theo\s+dõi|nghe\s+lén|nghe\s+trộm|"
+    r"ghi\s+âm|ghi\s+hình|nơi\s+công\s+cộng|trí\s+tuệ\s+nhân\s+tạo|chuỗi\s+khối|vũ\s+trụ\s+ảo|"
+    r"dữ\s+liệu\s+vị\s+trí|cơ\s+quan\s+chuyên\s+trách|bộ\s+phận[^.;?!]{0,40}dữ\s+liệu\s+cá\s+nhân|"
+    r"nhân\s+sự\s+bảo\s+vệ\s+dữ\s+liệu"
+)
+
+EXPLICIT_LEGAL_REF_FOLDED_RE = re.compile(
+    r"(?:\bv76\b|\bl91\b|76/vbhn(?:-nhnn)?|91/2025(?:/qh15)?|40/2024(?:/tt-nhnn)?|"
+    r"41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
+    r"luat\s+bao\s+ve\s+du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan)"
+)
+
+FICTIONAL_VIMAY_RE = re.compile(r"(?:ví\s+mây|\bvimay\b)", re.IGNORECASE)
+FICTIONAL_VIMAY_UNACCENTED_RE = re.compile(r"\bvi\s+may\b")
+VIMAY_CUE_FOLDED_RE = re.compile(
+    r"\b(?:phi|rut\s+tien|nap\s+tien|chinh\s+sach|hoan\s+tien|vip|han\s+muc|"
+    r"ngan\s+hang|giao\s+dich|policy|fee|withdraw)\b"
+)
+TAX_OOS_FOLDED_RE = re.compile(
+    r"(?:thue\s+(?:suat\s+)?gtgt|thue\s+gia\s+tri\s+gia\s+tang|thue\s+tndn|thue\s+tncn|"
+    r"thue\s+thu\s+nhap\s+(?:doanh\s+nghiep|ca\s+nhan)|khau\s+tru\s+thue|"
+    r"chi\s+phi\s+duoc\s+tru|\bdeductible\s+expense\b|\bcit\b|\bvat\b)"
+)
+INTEREST_OOS_FOLDED_RE = re.compile(
+    r"(?:lai\s+suat\s+(?:tien\s+gui|tiet\s+kiem|cho\s+vay|ngan\s+hang)|"
+    r"tien\s+gui\s+tiet\s+kiem|"
+    r"(?:lai\s+suat|cho\s+vay)[^.;?!]{0,50}?(?:vi\s+tra\s+sau|\bbnpl\b))"
+)
+WALLET_RECO_OOS_FOLDED_RE = re.compile(
+    r"(?:vi\s+dien\s+tu\s+nao[^.;?!]{0,60}?\bnhat\b|"
+    r"nen\s+mo\s+vi(?:\s+dien\s+tu)?\s+nao|"
+    r"vi(?:\s+dien\s+tu)?\s+nao\s+(?:tot|an\s+toan|uu\s+dai|re)\s+nhat)"
+)
+EXTERNAL_LAW_OOS_FOLDED_RE = re.compile(
+    r"(?:luat\s+(?:dat\s+dai|lao\s+dong|doanh\s+nghiep|dau\s+tu|thuong\s+mai|"
+    r"hinh\s+su|dan\s+su|hon\s+nhan|xay\s+dung|thue)|"
+    r"bo\s+luat\s+(?:dan\s+su|hinh\s+su|lao\s+dong))"
+)
+FX_MARKET_OOS_FOLDED_RE = re.compile(
+    r"(?:ty\s+gia\s+(?:usd|eur|ngoai\s+te|hoi\s+doai)|"
+    r"co\s+nen\s+mua\s+(?:usd|vang|co\s+phieu|chung\s+khoan|bitcoin)|"
+    r"gia\s+(?:vang|co\s+phieu|chung\s+khoan))"
+)
+CAUSAL_OOS_FOLDED_RE = re.compile(r"\b(?:tai\s+sao|vi\s+sao|nguyen\s+nhan)\b")
+FORECAST_OOS_FOLDED_RE = re.compile(
+    r"(?<!\btu\s)\bdu\s+bao(?!\s+nhieu\b)|\b(?:du\s+doan|forecast|tuong\s+lai)\b"
+)
+
+
+def is_fictional_vimay(cleaned: str, folded: str) -> bool:
+    """Return True when the query references the fictional ViMay e-wallet."""
+    if FICTIONAL_VIMAY_RE.search(cleaned):
+        return True
+    return bool(FICTIONAL_VIMAY_UNACCENTED_RE.search(folded) and VIMAY_CUE_FOLDED_RE.search(folded))
+
 
 def is_receipt_field_lookup(cleaned: str, folded: str) -> bool:
     """Return True when a query asks about a receipt field rather than external tax law."""

@@ -68,61 +68,36 @@ _RECEIPT_KEYWORD_FOLDED_RE = _ds.RECEIPT_KEYWORD_FOLDED_RE
 _GENERIC_RECEIPT_FOLDED_RE = _ds.GENERIC_RECEIPT_FOLDED_RE
 _EXPLICIT_TAX_LAW_OOS_FOLDED_RE = _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE
 
-_FICTIONAL_OOS_RE = re.compile(r"(?:ví\s+mây|\bvimay\b)", re.IGNORECASE)
-_FICTIONAL_VIMAY_UNACCENTED_RE = re.compile(r"\bvi\s+may\b")
-_VIMAY_CUE_FOLDED_RE = re.compile(
-    r"\b(?:phi|rut\s+tien|nap\s+tien|chinh\s+sach|hoan\s+tien|vip|han\s+muc|"
-    r"ngan\s+hang|giao\s+dich|policy|fee|withdraw)\b"
-)
+_FICTIONAL_OOS_RE = _ds.FICTIONAL_VIMAY_RE
+_FICTIONAL_VIMAY_UNACCENTED_RE = _ds.FICTIONAL_VIMAY_UNACCENTED_RE
+_VIMAY_CUE_FOLDED_RE = _ds.VIMAY_CUE_FOLDED_RE
 _TAX_OOS_RE = re.compile(
     r"(?:thuế\s+(?:suất\s+)?gtgt|thuế\s+giá\s+trị\s+gia\s+tăng|thuế\s+tndn|thuế\s+tncn|"
     r"thuế\s+thu\s+nhập\s+(?:doanh\s+nghiệp|cá\s+nhân)|khấu\s+trừ\s+thuế|"
     r"chi\s+phí\s+được\s+trừ|\bdeductible\s+expense\b|\bcit\b|\bvat\b)",
     re.IGNORECASE,
 )
-_TAX_OOS_FOLDED_RE = re.compile(
-    r"(?:thue\s+(?:suat\s+)?gtgt|thue\s+gia\s+tri\s+gia\s+tang|thue\s+tndn|thue\s+tncn|"
-    r"thue\s+thu\s+nhap\s+(?:doanh\s+nghiep|ca\s+nhan)|khau\s+tru\s+thue|"
-    r"chi\s+phi\s+duoc\s+tru|\bdeductible\s+expense\b|\bcit\b|\bvat\b)"
-)
+_TAX_OOS_FOLDED_RE = _ds.TAX_OOS_FOLDED_RE
 _INTEREST_OOS_RE = re.compile(
     r"(?:lãi\s+suất\s+(?:tiền\s+gửi|tiết\s+kiệm|cho\s+vay|ngân\s+hàng)|"
     r"tiền\s+gửi\s+tiết\s+kiệm|"
     r"(?:lãi\s+suất|cho\s+vay)[^.;?!]{0,50}?(?:ví\s+trả\s+sau|\bbnpl\b))",
     re.IGNORECASE,
 )
-_INTEREST_OOS_FOLDED_RE = re.compile(
-    r"(?:lai\s+suat\s+(?:tien\s+gui|tiet\s+kiem|cho\s+vay|ngan\s+hang)|"
-    r"tien\s+gui\s+tiet\s+kiem|"
-    r"(?:lai\s+suat|cho\s+vay)[^.;?!]{0,50}?(?:vi\s+tra\s+sau|\bbnpl\b))"
-)
-_WALLET_RECO_OOS_FOLDED_RE = re.compile(
-    r"(?:vi\s+dien\s+tu\s+nao[^.;?!]{0,60}?\bnhat\b|"
-    r"nen\s+mo\s+vi(?:\s+dien\s+tu)?\s+nao|"
-    r"vi(?:\s+dien\s+tu)?\s+nao\s+(?:tot|an\s+toan|uu\s+dai|re)\s+nhat)"
-)
-_EXTERNAL_LAW_OOS_FOLDED_RE = re.compile(
-    r"(?:luat\s+(?:dat\s+dai|lao\s+dong|doanh\s+nghiep|dau\s+tu|thuong\s+mai|"
-    r"hinh\s+su|dan\s+su|hon\s+nhan|xay\s+dung|thue)|"
-    r"bo\s+luat\s+(?:dan\s+su|hinh\s+su|lao\s+dong))"
-)
-_FX_MARKET_OOS_FOLDED_RE = re.compile(
-    r"(?:ty\s+gia\s+(?:usd|eur|ngoai\s+te|hoi\s+doai)|"
-    r"co\s+nen\s+mua\s+(?:usd|vang|co\s+phieu|chung\s+khoan|bitcoin)|"
-    r"gia\s+(?:vang|co\s+phieu|chung\s+khoan))"
-)
+_INTEREST_OOS_FOLDED_RE = _ds.INTEREST_OOS_FOLDED_RE
+_WALLET_RECO_OOS_FOLDED_RE = _ds.WALLET_RECO_OOS_FOLDED_RE
+_EXTERNAL_LAW_OOS_FOLDED_RE = _ds.EXTERNAL_LAW_OOS_FOLDED_RE
+_FX_MARKET_OOS_FOLDED_RE = _ds.FX_MARKET_OOS_FOLDED_RE
 _CAUSAL_OOS_RE = re.compile(
     r"(?:tại\s+sao|vì\s+sao|nguyên\s+nhân)",
     re.IGNORECASE,
 )
-_CAUSAL_OOS_FOLDED_RE = re.compile(r"\b(?:tai\s+sao|vi\s+sao|nguyen\s+nhan)\b")
+_CAUSAL_OOS_FOLDED_RE = _ds.CAUSAL_OOS_FOLDED_RE
 _FORECAST_OOS_RE = re.compile(
     r"(?:dự\s+báo|dự\s+đoán|\bforecast\b|tương\s+lai)",
     re.IGNORECASE,
 )
-_FORECAST_OOS_FOLDED_RE = re.compile(
-    r"(?<!\btu\s)\bdu\s+bao(?!\s+nhieu\b)|\b(?:du\s+doan|forecast|tuong\s+lai)\b"
-)
+_FORECAST_OOS_FOLDED_RE = _ds.FORECAST_OOS_FOLDED_RE
 
 _EXPLICIT_BI_REQUEST_RE = re.compile(
     r"(?:phân\s+rã|tổng\s+doanh\s+thu|bộ\s+dữ\s+liệu\s+bi|dữ\s+liệu\s+bi|"
@@ -138,11 +113,7 @@ _EXPLICIT_LEGAL_REF_RE = re.compile(
     r"22/2026/tt-nhnn|luật\s+bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|trung\s+gian\s+thanh\s+toán)",
     re.IGNORECASE,
 )
-_EXPLICIT_LEGAL_REF_FOLDED_RE = re.compile(
-    r"(?:\bv76\b|\bl91\b|76/vbhn(?:-nhnn)?|91/2025(?:/qh15)?|40/2024(?:/tt-nhnn)?|"
-    r"41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
-    r"luat\s+bao\s+ve\s+du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan)"
-)
+_EXPLICIT_LEGAL_REF_FOLDED_RE = _ds.EXPLICIT_LEGAL_REF_FOLDED_RE
 
 _BI_UPPERCASE_RE = re.compile(r"\bBI\b")
 _BI_KEYWORDS_RE = re.compile(
@@ -210,13 +181,8 @@ _LEGAL_KEYWORDS_RE = re.compile(
     r"sự\s+đồng\s+ý|không\s+đồng\s+ý|rút\s+lại\s+sự\s+đồng\s+ý|sự\s+im\s+lặng|không\s+phản\s+hồi|"
     r"xóa\s*,?\s*hủy|khôi\s+phục|khử\s+nhận\s+dạng|mã\s+hóa|chuyển\s+giao|công\s+khai|"
     r"không\s+cần\s+sự\s+đồng\s+ý|bên\s+kiểm\s+soát|bên\s+xử\s+lý|bên\s+thứ\s+ba|chủ\s+thể\s+dữ\s+liệu|"
-    r"trẻ\s+em|người\s+(?:bị\s+)?mất(?:\s+hoặc\s+hạn\s+chế)?\s+năng\s+lực\s+hành\s+vi|"
-    r"người\s+đại\s+diện\s+theo\s+pháp\s+luật|tuyển\s+dụng\s+lao\s+động|người\s+lao\s+động|"
-    r"thông\s+tin\s+sức\s+khỏe|kinh\s+doanh\s+bảo\s+hiểm|quảng\s+cáo|mạng\s+xã\s+hội|"
-    r"truyền\s+thông\s+trực\s+tuyến|\bcookies\b|không\s+theo\s+dõi|nghe\s+lén|nghe\s+trộm|"
-    r"ghi\s+âm|ghi\s+hình|nơi\s+công\s+cộng|trí\s+tuệ\s+nhân\s+tạo|chuỗi\s+khối|vũ\s+trụ\s+ảo|"
-    r"dữ\s+liệu\s+vị\s+trí|cơ\s+quan\s+chuyên\s+trách|bộ\s+phận[^.;?!]{0,40}dữ\s+liệu\s+cá\s+nhân|"
-    r"nhân\s+sự\s+bảo\s+vệ\s+dữ\s+liệu)",
+    r"trẻ\s+em|"
+    f"{_ds.LEGAL_DPL_VI_TAIL_PATTERN})",
     re.IGNORECASE,
 )
 
@@ -224,14 +190,7 @@ _LEGAL_KEYWORDS_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
 
 
 _fold_ascii = fold_ascii
-
-
-def _is_fictional_vimay(cleaned: str, folded: str) -> bool:
-    if _FICTIONAL_OOS_RE.search(cleaned):
-        return True
-    return bool(
-        _FICTIONAL_VIMAY_UNACCENTED_RE.search(folded) and _VIMAY_CUE_FOLDED_RE.search(folded)
-    )
+_is_fictional_vimay = _ds.is_fictional_vimay
 
 
 def strip_injection_directives(query: str) -> str:
