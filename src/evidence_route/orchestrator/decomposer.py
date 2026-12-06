@@ -26,18 +26,8 @@ from evidence_route.legal.validation import (
     MIN_QUERY_LENGTH,
     is_personal_case_query,
 )
-from evidence_route.planning.bi_plan import (
-    _append_penalty_only_bi,
-    _append_ratio_and_penalty_bi,
-    _BIPlanBuilder,
-    _extract_clause_agg_requests,
-    _extract_extra_revenue_aggregates,
-    _try_append_breakdown_bi,
-    _try_append_compare_bi,
-)
+from evidence_route.planning.bi_plan import _build_bi_subtasks
 from evidence_route.planning.models import (
-    _COMPARE_CUE_RE,
-    _DESCRIBE_CUE_RE,
     _EWALLET_LIMIT_CUE_RE,
     _ISO_DATE_RE,
     _PENALTY_CUE_RE,
@@ -55,9 +45,6 @@ from evidence_route.planning.models import (
 )
 from evidence_route.planning.periods import (
     _detect_breakdown_dimension as _detect_breakdown_dimension,
-)
-from evidence_route.planning.periods import (
-    _distinct_period_spans,
 )
 from evidence_route.planning.periods import (
     _extract_periods as _extract_periods,
@@ -111,173 +98,6 @@ _DECOMPOSER_SYSTEM_PROMPT = (
 
 
 _fold_ascii = fold_ascii
-
-
-def _build_bi_subtasks(
-    cleaned: str,
-    premises: ExtractedPremises,
-    *,
-    has_receipt: bool,
-    has_legal: bool,
-) -> list[SubTask]:
-    folded = _fold_ascii(cleaned)
-    builder = _BIPlanBuilder()
-
-    # Early exits: unsupported metric or missing BI period/comparison premises -> inspect dataset.
-    if premises.scope_out_of_bounds_reason == "unsupported_bi_metric":
-        builder.add_describe()
-        return builder.subtasks
-
-    if (
-        "bi_period_year" in premises.missing_premise_keys
-        or "bi_comparison_periods" in premises.missing_premise_keys
-    ):
-        builder.add_describe()
-        return builder.subtasks
-
-    periods = _extract_periods(cleaned)
-    distinct_periods = _distinct_period_spans(periods)
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
-    wants_describe = bool(_DESCRIBE_CUE_RE.search(folded))
-    ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
-    has_ratio = bool(
-        has_receipt
-        and (
-            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
-        )
-    )
-    has_penalty = bool(
-        has_legal and (_PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
-    )
-
-    if (
-        has_ratio
-        and ratio_spec is not None
-        and not ratio_spec.has_explicit_period
-        and not has_penalty
-    ):
-        builder.add_describe()
-        return builder.subtasks
-
-    if has_penalty and not has_ratio and "violation_year" in premises.missing_premise_keys:
-        builder.add_describe()
-        return builder.subtasks
-
-    # Case 1: Combined receipt-segment ratio AND L91 annual penalty cap (dev_030, dev_tune_067).
-    if has_ratio and has_penalty:
-        _append_ratio_and_penalty_bi(
-            builder, folded, premises, periods, ratio_spec, wants_describe=wants_describe
-        )
-        return builder.subtasks
-
-    # Case 2: L91 cross-border penalty cap (needs prior-year revenue for violation_year).
-    if has_penalty:
-        _append_penalty_only_bi(builder, premises, periods, wants_describe=wants_describe)
-        return builder.subtasks
-
-    # Case 3: breakdown_change across two periods by dimension (+ any extra requested aggregates).
-    if breakdown_dim is not None and _try_append_breakdown_bi(
-        builder,
-        cleaned,
-        premises,
-        periods,
-        distinct_periods,
-        breakdown_dim,
-        wants_describe=wants_describe,
-    ):
-        return builder.subtasks
-
-    # Case 4: compare_periods across two distinct periods (+ any extra requested aggregates).
-    if (
-        not has_ratio
-        and _COMPARE_CUE_RE.search(folded)
-        and _try_append_compare_bi(
-            builder,
-            cleaned,
-            premises,
-            periods,
-            distinct_periods,
-            wants_describe=wants_describe,
-        )
-    ):
-        return builder.subtasks
-
-    # Case 5: Receipt-to-revenue ratio (plus any additional requested aggregate clauses).
-    if (
-        has_ratio
-        and ratio_spec is not None
-        and ratio_spec.has_explicit_period
-        and ratio_spec.period_start is not None
-        and ratio_spec.period_end is not None
-    ):
-        for extra_args in _extract_extra_revenue_aggregates(
-            cleaned,
-            premises,
-            ratio_clause_text=ratio_spec.ratio_clause_text,
-        ):
-            builder.add_agg(extra_args)
-        denom_args: dict[str, Any] = {
-            "metric_id": "Revenue",
-            "start": ratio_spec.period_start,
-            "end": ratio_spec.period_end,
-        }
-        if ratio_spec.filters:
-            denom_args["filters"] = {k: list(v) for k, v in sorted(ratio_spec.filters.items())}
-        builder.add_agg(denom_args)
-        if wants_describe:
-            builder.add_describe()
-        return builder.subtasks
-
-    # Case 6: Pure dataset metadata request without period/metric aggregation.
-    has_metric_query = bool(
-        periods
-        or premises.bi_segment_filter
-        or re.search(r"(?:doanh\s+thu|\brevenue\b|bao\s+nhieu\s+vnd)", folded)
-    )
-    if wants_describe and not has_metric_query:
-        builder.add_describe()
-        return builder.subtasks
-
-    # Case 7: Standard aggregate_metric (emits one per requested distinct period up to budget).
-    max_agg = 5 if wants_describe else 6
-    if len(distinct_periods) >= 2:
-        clause_aggs = _extract_clause_agg_requests(cleaned, premises)
-        emitted_bounds: set[tuple[str, str]] = set()
-        for c_args in clause_aggs:
-            if len(builder.subtasks) >= max_agg:
-                break
-            builder.add_agg(c_args)
-            emitted_bounds.add((str(c_args["start"]), str(c_args["end"])))
-        for span in distinct_periods:
-            if len(builder.subtasks) >= max_agg:
-                break
-            if (span.start, span.end) in emitted_bounds:
-                continue
-            span_args: dict[str, Any] = {
-                "metric_id": "Revenue",
-                "start": span.start,
-                "end": span.end,
-            }
-            if premises.bi_segment_filter:
-                span_args["filters"] = dict(premises.bi_segment_filter)
-            builder.add_agg(span_args)
-    else:
-        if distinct_periods:
-            start, end = distinct_periods[0].start, distinct_periods[0].end
-        else:
-            start, end = "2025-01-01", "2026-01-01"
-        agg_args: dict[str, Any] = {
-            "metric_id": "Revenue",
-            "start": start,
-            "end": end,
-        }
-        if premises.bi_segment_filter:
-            agg_args["filters"] = dict(premises.bi_segment_filter)
-        builder.add_agg(agg_args)
-
-    if wants_describe:
-        builder.add_describe()
-    return builder.subtasks
 
 
 def _select_rule_id(
