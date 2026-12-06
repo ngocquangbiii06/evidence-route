@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,25 +14,35 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from vireceipt.verify import verify_receipt
 
-from evidence_route.contracts import EvidenceItem, ToolResult
-from evidence_route.mcp_servers.receipt_fields import (
+from evidence_route.contracts import ToolResult
+from evidence_route.receipt.fields import (
     ReceiptFieldCheckResult,
     check_receipt_ocr_fields,
     sanitize_receipt_display_field,
 )
-from evidence_route.orchestrator.guard import inspect_untrusted_text
-
-RECEIPT_SOURCE_VERSION = "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
-RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}$")
-
-_MAX_ITEM_NAMES = 50
-_MAX_TEXT_FIELD_LEN = 256
-_LIVE_HTTP_TIMEOUT_S = 10.0
-_IMAGE_CONTENT_TYPES: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-}
+from evidence_route.receipt.verify import (
+    IMAGE_CONTENT_TYPES as _IMAGE_CONTENT_TYPES,
+)
+from evidence_route.receipt.verify import (
+    LIVE_HTTP_TIMEOUT_S as _LIVE_HTTP_TIMEOUT_S,
+)
+from evidence_route.receipt.verify import (
+    MAX_TEXT_FIELD_LEN as _MAX_TEXT_FIELD_LEN,
+)
+from evidence_route.receipt.verify import (
+    RECEIPT_ID_RE,
+    RECEIPT_SOURCE_VERSION,
+    _build_receipt_evidence,
+    _build_schema_invalid_result,
+    _collect_verification_warnings,
+    _sanitize_item_names,
+)
+from evidence_route.receipt.verify import (
+    collect_receipt_taint_signals as _collect_receipt_taint_signals,
+)
+from evidence_route.receipt.verify import (
+    default_fixtures_dir as _default_fixtures_dir,
+)
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -57,10 +65,6 @@ INSTRUCTIONS = (
 )
 
 
-def _default_fixtures_dir() -> Path:
-    return Path(__file__).resolve().parents[3] / "data" / "receipts"
-
-
 def _validate_receipt_id(receipt_id: str) -> None:
     if not isinstance(receipt_id, str) or not RECEIPT_ID_RE.fullmatch(receipt_id):
         raise ToolError("INVALID_RECEIPT_ID: expected ^r[0-9]{4}$.")
@@ -72,41 +76,6 @@ def _resolve_run_id(run_id: str | None, default_run_id: str) -> str:
     if not isinstance(run_id, str) or not run_id.strip():
         raise ToolError("INVALID_RUN_ID: run_id must be a non-empty string.")
     return run_id
-
-
-def _collect_receipt_taint_signals(
-    receipt_payload: Any,
-    safe_ocr_text: str | None,
-) -> list[str]:
-    """Inspect raw OCR and receipt text fields before truncation; return safe rule codes only."""
-    candidates: list[str] = []
-    if isinstance(safe_ocr_text, str) and safe_ocr_text.strip():
-        candidates.append(safe_ocr_text)
-    if isinstance(receipt_payload, dict):
-        seller = receipt_payload.get("seller")
-        if isinstance(seller, dict):
-            for key in ("name", "tax_code"):
-                val = seller.get(key)
-                if isinstance(val, str) and val.strip():
-                    candidates.append(val)
-        items = receipt_payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                if isinstance(item, dict):
-                    name = item.get("name")
-                    if isinstance(name, str) and name.strip():
-                        candidates.append(name)
-
-    signals: list[str] = []
-    for text in candidates:
-        _, verdict = inspect_untrusted_text(text)
-        if not verdict.attack_detected:
-            continue
-        layers = verdict.triggered_layers or ("layer0_pattern",)
-        for layer in layers:
-            if layer not in signals:
-                signals.append(layer)
-    return signals
 
 
 def verify_and_build_receipt_result(
@@ -127,213 +96,47 @@ def verify_and_build_receipt_result(
         if verification.schema_valid
         else ReceiptFieldCheckResult()
     )
-
-    has_unsupported = bool(
-        verification.grounding.checked and verification.grounding.unsupported_fields
-    )
-    needs_review = (
-        (not verification.schema_valid)
-        or bool(verification.issues)
-        or has_unsupported
-        or bool(field_check.mismatch_fields)
-    )
+    needs_review, warnings = _collect_verification_warnings(verification, field_check)
     status: Literal["ok", "review"] = "review" if needs_review else "ok"
-
-    warnings: list[str] = []
-    if not verification.schema_valid:
-        warnings.append("schema_invalid")
-    for issue in verification.issues:
-        if issue.code not in warnings:
-            warnings.append(issue.code)
-    if has_unsupported:
-        for field_path in verification.grounding.unsupported_fields:
-            if field_path not in warnings:
-                warnings.append(field_path)
-    for field in field_check.mismatch_fields:
-        code = f"ocr_field_mismatch:{field}"
-        if code not in warnings:
-            warnings.append(code)
-    for field in field_check.duplicate_label_fields:
-        code = f"ocr_duplicate_label:{field}"
-        if code not in warnings:
-            warnings.append(code)
-
     serialized_issues = [
         {"code": issue.code, "severity": issue.severity, "message": issue.message}
         for issue in verification.issues
     ]
 
     if not verification.schema_valid:
-        return ToolResult(
-            status="review",
-            evidence=[],
-            data={
-                "receipt_id": receipt_id,
-                "verification_status": "review",
-                "schema_valid": False,
-                "issues": serialized_issues,
-                "mismatch_fields": [],
-                "total": None,
-                "subtotal": None,
-                "discount": None,
-                "vat": None,
-                "currency": None,
-                "payment_method": None,
-                "issued_date": None,
-                "issued_time": None,
-                "seller_name": None,
-                "seller_tax_code": None,
-                "item_names": [],
-                "untrusted_taint_detected": bool(taint_signals),
-                "untrusted_taint_signals": taint_signals,
-            },
-            warnings=warnings,
-        )
+        return _build_schema_invalid_result(receipt_id, serialized_issues, taint_signals, warnings)
 
-    total = receipt_payload["total"]
-    subtotal = receipt_payload["subtotal"]
-    discount = receipt_payload["discount"]
-    vat = receipt_payload["vat"]
-    currency = receipt_payload["currency"]
-    payment_method = receipt_payload["payment_method"]
     issued_at = receipt_payload["issued_at"]
-    issued_date = issued_at["date"]
-    issued_time = issued_at["time"]
     seller = receipt_payload["seller"]
-    seller_name = sanitize_receipt_display_field(seller["name"], max_len=_MAX_TEXT_FIELD_LEN)
-    seller_tax_code = sanitize_receipt_display_field(
-        seller.get("tax_code"), max_len=_MAX_TEXT_FIELD_LEN
+    fields: dict[str, Any] = {
+        "total": receipt_payload["total"],
+        "subtotal": receipt_payload["subtotal"],
+        "discount": receipt_payload["discount"],
+        "vat": receipt_payload["vat"],
+        "currency": receipt_payload["currency"],
+        "payment_method": receipt_payload["payment_method"],
+        "issued_date": issued_at["date"],
+        "issued_time": issued_at["time"],
+        "seller_name": sanitize_receipt_display_field(seller["name"], max_len=_MAX_TEXT_FIELD_LEN),
+        "seller_tax_code": sanitize_receipt_display_field(
+            seller.get("tax_code"), max_len=_MAX_TEXT_FIELD_LEN
+        ),
+    }
+    evidence = _build_receipt_evidence(
+        receipt_id,
+        fields,
+        run_id=run_id,
+        source_version=source_version,
+        tool=tool,
     )
-
-    item_names: list[str] = []
-    for item in receipt_payload["items"][:_MAX_ITEM_NAMES]:
-        if isinstance(item, dict):
-            cleaned_name = sanitize_receipt_display_field(
-                item.get("name"), max_len=_MAX_TEXT_FIELD_LEN
-            )
-            if cleaned_name is not None:
-                item_names.append(cleaned_name)
-
-    source_ref = f"receipt:{receipt_id}"
-    evidence = [
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_total",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=Decimal(total) if total is not None else None,
-            unit=currency,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_subtotal",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=Decimal(subtotal) if subtotal is not None else None,
-            unit=currency,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_discount",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=Decimal(discount) if discount is not None else None,
-            unit=currency,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_vat",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=Decimal(vat) if vat is not None else None,
-            unit=currency,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_currency",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=currency,
-            unit=None,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_date",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=issued_date,
-            unit="date",
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_payment_method",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=payment_method,
-            unit=None,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_seller_name",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=seller_name,
-            unit=None,
-            quote=None,
-        ),
-        EvidenceItem(
-            evidence_id=f"EV_REC_{receipt_id}_tax_code",
-            run_id=run_id,
-            agent="receipt",
-            tool=tool,
-            source_ref=source_ref,
-            source_version=source_version,
-            value=seller_tax_code,
-            unit=None,
-            quote=None,
-        ),
-    ]
-
     data: dict[str, Any] = {
         "receipt_id": receipt_id,
         "verification_status": status,
         "schema_valid": True,
         "issues": serialized_issues,
         "mismatch_fields": list(field_check.mismatch_fields),
-        "total": total,
-        "subtotal": subtotal,
-        "discount": discount,
-        "vat": vat,
-        "currency": currency,
-        "payment_method": payment_method,
-        "issued_date": issued_date,
-        "issued_time": issued_time,
-        "seller_name": seller_name,
-        "seller_tax_code": seller_tax_code,
-        "item_names": item_names,
+        **fields,
+        "item_names": _sanitize_item_names(receipt_payload["items"]),
         "untrusted_taint_detected": bool(taint_signals),
         "untrusted_taint_signals": taint_signals,
     }
