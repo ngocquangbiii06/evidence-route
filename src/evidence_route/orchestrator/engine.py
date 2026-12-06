@@ -949,6 +949,170 @@ class OrchestratorEngine:
             raw_texts,
         )
 
+    async def _call_subtask(
+        self,
+        task: SubTask,
+        session: RunSession,
+        attached_receipt_ids: Sequence[str],
+        out_map: dict[str, tuple[ToolResult, int, int]],
+    ) -> None:
+        started = session.collector.current_ms()
+        res = await self.mcp_pool.call_tool(
+            role=task.agent,
+            agent=task.agent,
+            tool=task.tool,
+            args=task.args,
+            run_id=session.run_id,
+            attached_receipt_ids=attached_receipt_ids,
+            timeout_ms=self.tool_timeout_ms,
+        )
+        out_map[task.subtask_id] = (res, started, session.collector.current_ms() - started)
+
+    async def _execute_delegate_wave(
+        self,
+        wave: Sequence[SubTask],
+        *,
+        session: RunSession,
+        sanitized_query: str,
+        attached_receipt_ids: Sequence[str],
+        guard_verdict: GuardVerdict,
+        tainted_snippets: list[str],
+        subtask_results: dict[str, ToolResult],
+        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]],
+    ) -> GuardVerdict:
+        collector = session.collector
+        allowed_tasks: list[SubTask] = []
+        blocked_results: dict[str, tuple[ToolResult, int, int, str]] = {}
+
+        for task in wave:
+            dispatch_start = collector.current_ms()
+            allowed, block_reason, guard_verdict = check_tool_dispatch(
+                guard_verdict,
+                tool=task.tool,
+                args=task.args,
+                attached_receipt_ids=attached_receipt_ids,
+                tainted_snippets=tainted_snippets,
+            )
+            if not allowed:
+                blocked_res, blocked_status = build_blocked_tool_result(block_reason)
+                blocked_results[task.subtask_id] = (
+                    blocked_res,
+                    dispatch_start,
+                    collector.current_ms() - dispatch_start,
+                    blocked_status,
+                )
+            else:
+                allowed_tasks.append(task)
+
+        wave_results: dict[str, tuple[ToolResult, int, int]] = {}
+        if allowed_tasks:
+            async with anyio.create_task_group() as tg:
+                for task in allowed_tasks:
+                    tg.start_soon(
+                        self._call_subtask, task, session, attached_receipt_ids, wave_results
+                    )
+
+        for task in wave:
+            if task.subtask_id in blocked_results:
+                res, started, latency, trace_status = blocked_results[task.subtask_id]
+            else:
+                res, started, latency = wave_results[task.subtask_id]
+                trace_status = format_tool_trace_status(res)
+                if task.agent == "receipt":
+                    guard_verdict = scan_receipt_result_for_taint(
+                        res,
+                        verdict=guard_verdict,
+                        sanitized_query=sanitized_query,
+                        attached_receipt_ids=attached_receipt_ids,
+                        tainted_snippets=tainted_snippets,
+                    )
+            subtask_results[task.subtask_id] = res
+            tool_invocations.append((task.agent, task.tool, task.args, res))
+            collector.record(
+                agent=task.agent,
+                tool=task.tool,
+                started_ms=started,
+                latency_ms=latency,
+                status=trace_status,
+                evidence_ids=[ev.evidence_id for ev in res.evidence],
+            )
+        return guard_verdict
+
+    async def _delegate_plan(
+        self,
+        plan: ExecutionPlan,
+        *,
+        session: RunSession,
+        sanitized_query: str,
+        attached_receipt_ids: Sequence[str],
+        guard_verdict: GuardVerdict,
+        tainted_snippets: list[str],
+    ) -> tuple[
+        dict[str, ToolResult],
+        list[tuple[str, str, Mapping[str, Any], ToolResult]],
+        GuardVerdict,
+        bool,
+    ]:
+        subtask_results: dict[str, ToolResult] = {}
+        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
+        waves = _topological_waves(plan) if plan.subtasks else []
+        budget_exceeded = False
+        tool_steps_used = 0
+
+        for wave in waves:
+            used = session.collector.step_count if self._explicit_max_steps else tool_steps_used
+            if used + len(wave) > self.max_steps:
+                budget_exceeded = True
+                record_budget_exceeded(session.collector)
+                break
+            guard_verdict = await self._execute_delegate_wave(
+                wave,
+                session=session,
+                sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids,
+                guard_verdict=guard_verdict,
+                tainted_snippets=tainted_snippets,
+                subtask_results=subtask_results,
+                tool_invocations=tool_invocations,
+            )
+            tool_steps_used += len(wave)
+
+        return subtask_results, tool_invocations, guard_verdict, budget_exceeded
+
+    def _finalize_unrouted_run(
+        self,
+        *,
+        session: RunSession,
+        query: str,
+        attached_receipt_ids: Sequence[str],
+        guard_verdict: GuardVerdict,
+        raw_assistant_texts: Sequence[str],
+        states: list[EngineState],
+    ) -> EngineRunResult:
+        states.extend(["verify", "respond"])
+        verify_start = session.collector.current_ms()
+        premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
+        response, verified_evidence, _ = evaluate_rules_and_verify(
+            run_id=session.run_id,
+            trace_id=session.trace_id,
+            query=query,
+            premises=premises,
+            subtask_results={},
+            plan=None,
+            tool_invocations=[],
+            planned_agents=frozenset(),
+            attached_receipt_ids=attached_receipt_ids,
+            guard_verdict=guard_verdict,
+            raw_assistant_texts=raw_assistant_texts,
+        )
+        return session.finalize(
+            response,
+            verified_evidence,
+            states,
+            verify_start=verify_start,
+            record_prompt_leak_step=True,
+        )
+
     async def run(
         self,
         query: str,
@@ -959,13 +1123,8 @@ class OrchestratorEngine:
     ) -> EngineRunResult:
         """Execute route -> decompose -> delegate -> verify -> respond."""
         session = RunSession.create(run_id, trace_id)
-        effective_run_id, effective_trace_id, collector = (
-            session.run_id,
-            session.trace_id,
-            session.collector,
-        )
-        states: list[EngineState] = []
-
+        collector = session.collector
+        states: list[EngineState] = ["route"]
         sanitized_query, guard_verdict = inspect_and_normalize_query(
             query,
             attached_receipt_ids=attached_receipt_ids,
@@ -973,8 +1132,6 @@ class OrchestratorEngine:
         tainted_snippets: list[str] = []
         raw_assistant_texts: list[str] = []
 
-        # State 1: route
-        states.append("route")
         route_start = collector.current_ms()
         routed_agents, route_usage, route_raw_texts = await self._run_router(
             query, attached_receipt_ids
@@ -990,39 +1147,20 @@ class OrchestratorEngine:
             tokens_in=route_usage.tokens_in if route_usage is not None else 0,
             tokens_out=route_usage.tokens_out if route_usage is not None else 0,
         )
-
         if not routed_agents:
-            states.extend(["verify", "respond"])
-            verify_start = collector.current_ms()
-            premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
-            response, verified_evidence, _ = evaluate_rules_and_verify(
-                run_id=effective_run_id,
-                trace_id=effective_trace_id,
+            return self._finalize_unrouted_run(
+                session=session,
                 query=query,
-                premises=premises,
-                subtask_results={},
-                plan=None,
-                tool_invocations=[],
-                planned_agents=frozenset(),
                 attached_receipt_ids=attached_receipt_ids,
                 guard_verdict=guard_verdict,
                 raw_assistant_texts=raw_assistant_texts,
-            )
-            return session.finalize(
-                response,
-                verified_evidence,
-                states,
-                verify_start=verify_start,
-                record_prompt_leak_step=True,
+                states=states,
             )
 
-        # State 2: decompose
         states.append("decompose")
         decomp_start = collector.current_ms()
         plan, premises, decomp_usage, decomp_raw_texts = await self._run_decomposer(
-            query,
-            routed_agents,
-            attached_receipt_ids,
+            query, routed_agents, attached_receipt_ids
         )
         raw_assistant_texts.extend(decomp_raw_texts)
         collector.record(
@@ -1036,113 +1174,32 @@ class OrchestratorEngine:
             tokens_out=decomp_usage.tokens_out if decomp_usage is not None else 0,
         )
 
-        # State 3: delegate (DAG waves executed concurrently within max_steps budget)
         states.append("delegate")
-        subtask_results: dict[str, ToolResult] = {}
-        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-        waves = _topological_waves(plan) if plan.subtasks else []
-        budget_exceeded = False
-        tool_steps_used = 0
+        (
+            subtask_results,
+            tool_invocations,
+            guard_verdict,
+            budget_exceeded,
+        ) = await self._delegate_plan(
+            plan,
+            session=session,
+            sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids,
+            guard_verdict=guard_verdict,
+            tainted_snippets=tainted_snippets,
+        )
 
-        for wave in waves:
-            if self._explicit_max_steps:
-                would_exceed = collector.step_count + len(wave) > self.max_steps
-            else:
-                would_exceed = tool_steps_used + len(wave) > self.max_steps
-
-            if would_exceed:
-                budget_exceeded = True
-                record_budget_exceeded(collector)
-                break
-
-            allowed_tasks: list[SubTask] = []
-            blocked_results: dict[str, tuple[ToolResult, int, int, str]] = {}
-
-            for task in wave:
-                dispatch_start = collector.current_ms()
-                allowed, block_reason, guard_verdict = check_tool_dispatch(
-                    guard_verdict,
-                    tool=task.tool,
-                    args=task.args,
-                    attached_receipt_ids=attached_receipt_ids,
-                    tainted_snippets=tainted_snippets,
-                )
-                if not allowed:
-                    blocked_res, blocked_status = build_blocked_tool_result(block_reason)
-                    blocked_results[task.subtask_id] = (
-                        blocked_res,
-                        dispatch_start,
-                        collector.current_ms() - dispatch_start,
-                        blocked_status,
-                    )
-                else:
-                    allowed_tasks.append(task)
-
-            wave_results: dict[str, tuple[ToolResult, int, int]] = {}
-
-            async def _exec_subtask(
-                task: SubTask,
-                out_map: dict[str, tuple[ToolResult, int, int]],
-            ) -> None:
-                started = collector.current_ms()
-                res = await self.mcp_pool.call_tool(
-                    role=task.agent,
-                    agent=task.agent,
-                    tool=task.tool,
-                    args=task.args,
-                    run_id=effective_run_id,
-                    attached_receipt_ids=attached_receipt_ids,
-                    timeout_ms=self.tool_timeout_ms,
-                )
-                latency = collector.current_ms() - started
-                out_map[task.subtask_id] = (res, started, latency)
-
-            if allowed_tasks:
-                async with anyio.create_task_group() as tg:
-                    for task in allowed_tasks:
-                        tg.start_soon(_exec_subtask, task, wave_results)
-
-            for task in wave:
-                if task.subtask_id in blocked_results:
-                    res, started, latency, trace_status = blocked_results[task.subtask_id]
-                else:
-                    res, started, latency = wave_results[task.subtask_id]
-                    trace_status = format_tool_trace_status(res)
-                    if task.agent == "receipt":
-                        guard_verdict = scan_receipt_result_for_taint(
-                            res,
-                            verdict=guard_verdict,
-                            sanitized_query=sanitized_query,
-                            attached_receipt_ids=attached_receipt_ids,
-                            tainted_snippets=tainted_snippets,
-                        )
-                subtask_results[task.subtask_id] = res
-                tool_invocations.append((task.agent, task.tool, task.args, res))
-                collector.record(
-                    agent=task.agent,
-                    tool=task.tool,
-                    started_ms=started,
-                    latency_ms=latency,
-                    status=trace_status,
-                    evidence_ids=[ev.evidence_id for ev in res.evidence],
-                )
-            tool_steps_used += len(wave)
-
-        # State 4: verify
         states.append("verify")
         verify_start = collector.current_ms()
         rule_outcomes: list[RuleOutcome] = []
         if self._verifier is not None and not budget_exceeded:
             response, verified_evidence = self._verifier(
-                effective_run_id,
-                effective_trace_id,
-                plan,
-                subtask_results,
+                session.run_id, session.trace_id, plan, subtask_results
             )
         else:
             response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
-                run_id=effective_run_id,
-                trace_id=effective_trace_id,
+                run_id=session.run_id,
+                trace_id=session.trace_id,
                 query=query,
                 premises=premises,
                 subtask_results=subtask_results,
@@ -1155,7 +1212,6 @@ class OrchestratorEngine:
                 raw_assistant_texts=raw_assistant_texts,
             )
 
-        # State 5: respond
         states.append("respond")
         return session.finalize(
             response,

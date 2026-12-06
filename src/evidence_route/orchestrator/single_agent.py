@@ -350,6 +350,33 @@ def _resolve_flat_agg_period(
     return "2025-01-01", "2026-01-01"
 
 
+def _build_flat_comparison_call(
+    cleaned: str,
+    folded: str,
+    periods: Sequence[PeriodSpan],
+    premises: ExtractedPremises,
+    *,
+    has_ratio: bool,
+) -> tuple[str, dict[str, Any]] | None:
+    breakdown_dim = _detect_breakdown_dimension(cleaned)
+    if breakdown_dim is not None:
+        comp = _select_comparison_periods(cleaned, periods)
+        if comp is not None:
+            return "breakdown_change", _build_period_comparison_args(
+                comp,
+                dimension=breakdown_dim,
+                segment_filter=premises.bi_segment_filter,
+            )
+    if not has_ratio and _COMPARE_CUE_FOLDED_RE.search(folded):
+        comp = _select_comparison_periods(cleaned, periods)
+        if comp is not None:
+            return "compare_periods", _build_period_comparison_args(
+                comp,
+                segment_filter=premises.bi_segment_filter,
+            )
+    return None
+
+
 def _build_flat_bi_call(
     cleaned: str,
     premises: ExtractedPremises,
@@ -366,7 +393,6 @@ def _build_flat_bi_call(
 
     folded = fold_ascii(cleaned)
     periods = _extract_periods(cleaned)
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
     ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
     has_ratio = bool(
         has_receipt
@@ -378,22 +404,9 @@ def _build_flat_bi_call(
     if has_ratio and ratio_spec is not None and not ratio_spec.has_explicit_period:
         return "describe_dataset", {}
 
-    if breakdown_dim is not None:
-        comp = _select_comparison_periods(cleaned, periods)
-        if comp is not None:
-            return "breakdown_change", _build_period_comparison_args(
-                comp,
-                dimension=breakdown_dim,
-                segment_filter=premises.bi_segment_filter,
-            )
-
-    if not has_ratio and _COMPARE_CUE_FOLDED_RE.search(folded):
-        comp = _select_comparison_periods(cleaned, periods)
-        if comp is not None:
-            return "compare_periods", _build_period_comparison_args(
-                comp,
-                segment_filter=premises.bi_segment_filter,
-            )
+    comp_call = _build_flat_comparison_call(cleaned, folded, periods, premises, has_ratio=has_ratio)
+    if comp_call is not None:
+        return comp_call
 
     if (
         has_ratio
@@ -718,8 +731,7 @@ class SingleAgentRunner:
         """Run single-agent multi-turn LLM tool loop (or offline flat fallback) + verifier."""
         session = RunSession.create(run_id, trace_id)
         sanitized_query, guard_verdict = inspect_and_normalize_query(
-            query,
-            attached_receipt_ids=attached_receipt_ids,
+            query, attached_receipt_ids=attached_receipt_ids
         )
         cleaned = sanitize_untrusted_query(query)
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
@@ -731,19 +743,14 @@ class SingleAgentRunner:
             sanitized_query=sanitized_query,
             guard_verdict=guard_verdict,
         )
-
         if await self._run_llm_tool_loop(state, cleaned=cleaned, valid_attached=valid_attached):
             await self._run_offline_flat_fallback(
-                state,
-                cleaned=cleaned,
-                premises=premises,
-                valid_attached=valid_attached,
+                state, cleaned=cleaned, premises=premises, valid_attached=valid_attached
             )
 
         states: list[EngineState] = (
             ["delegate", "verify", "respond"] if state.tool_invocations else ["verify", "respond"]
         )
-
         verify_start = session.collector.current_ms()
         response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
             run_id=session.run_id,
@@ -759,7 +766,6 @@ class SingleAgentRunner:
             budget_exceeded_reason="max_steps_exceeded" if state.budget_exceeded else None,
             raw_assistant_texts=state.raw_assistant_texts,
         )
-
         if (
             not state.tool_invocations
             and response.status == "abstained"
@@ -780,7 +786,6 @@ class SingleAgentRunner:
             collector=session.collector,
             verify_start=verify_start,
         )
-
         return session.finalize(
             response,
             verified_evidence,
