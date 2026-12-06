@@ -8,11 +8,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from evidence_route.contracts import Claim, EvidenceItem, ToolResult
+from evidence_route.contracts import EvidenceItem, ToolResult
 from evidence_route.rules.common import (
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-    RULES_SOURCE_VERSION,
     RuleOutcome,
+    _abstain_outcome,
     _clean_decimal,
     _extract_bi_coverage_end,
     _extract_bi_coverage_start,
@@ -20,7 +20,8 @@ from evidence_route.rules.common import (
     _extract_bi_revenue,
     _format_vnd,
     _full_calendar_year,
-    _make_calc_evidence_id,
+    _make_calc_evidence,
+    _make_derived_claim,
     _parse_premises,
     _ParsedPremises,
     _select_legal_evidence,
@@ -182,33 +183,32 @@ def _build_dpl_penalty_outcome(
         legal_result, doc_prefix="L91", article="8", clauses=("4", "5")
     )
     digest_base = f"{run_id}:{prior_year_revenue}:{five_pct}:{cap}"
-    five_pct_ev = EvidenceItem(
-        evidence_id=_make_calc_evidence_id("dpl", "five_pct", digest_base),
-        run_id=run_id,
-        agent="rules",
-        tool="rules.dpl_cross_border_penalty_cap",
-        source_ref="L91 Điều 8 khoản 4",
-        source_version=RULES_SOURCE_VERSION,
-        value=five_pct,
+    tool_name = "rules.dpl_cross_border_penalty_cap"
+    five_pct_ev = _make_calc_evidence(
+        run_id,
+        "dpl",
+        "five_pct",
+        digest_base,
+        tool_name,
+        "L91 Điều 8 khoản 4",
+        five_pct,
+        f"five_pct_revenue_vnd = 5% * {prior_year_revenue} = {five_pct} VND",
         unit="VND",
-        quote=f"five_pct_revenue_vnd = 5% * {prior_year_revenue} = {five_pct} VND",
     )
-    cap_ev = EvidenceItem(
-        evidence_id=_make_calc_evidence_id("dpl", "cap", digest_base),
-        run_id=run_id,
-        agent="rules",
-        tool="rules.dpl_cross_border_penalty_cap",
-        source_ref="L91 Điều 8 khoản 4-5",
-        source_version=RULES_SOURCE_VERSION,
-        value=cap,
+    cap_ev = _make_calc_evidence(
+        run_id,
+        "dpl",
+        "cap",
+        digest_base,
+        tool_name,
+        "L91 Điều 8 khoản 4-5",
+        cap,
+        f"max_penalty_cap_vnd = max({five_pct}, {floor}) = {cap} VND",
         unit="VND",
-        quote=f"max_penalty_cap_vnd = max({five_pct}, {floor}) = {cap} VND",
     )
 
-    rev_fmt = _format_vnd(prior_year_revenue)
-    five_pct_fmt = _format_vnd(five_pct)
-    floor_fmt = _format_vnd(floor)
-    cap_fmt = _format_vnd(cap)
+    rev_fmt, five_pct_fmt = _format_vnd(prior_year_revenue), _format_vnd(five_pct)
+    floor_fmt, cap_fmt = _format_vnd(floor), _format_vnd(cap)
     cmp_phrase = (
         f"thấp hơn mức sàn tối thiểu {floor_fmt}"
         if floor_applied
@@ -219,18 +219,15 @@ def _build_dpl_penalty_outcome(
         f"{five_pct_fmt}, {cmp_phrase} theo L91 Điều 8 khoản 5; "
         f"do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là {cap_fmt}."
     )
-    evidence_ids = [
-        five_pct_ev.evidence_id,
-        cap_ev.evidence_id,
-        *(ev.evidence_id for ev in bi_evs),
-        *(ev.evidence_id for ev in legal_evs),
-    ]
-    claim = Claim(
-        claim_id=f"claim_{RULE_DPL_CROSS_BORDER_PENALTY_CAP}",
-        kind="derived",
-        text=claim_text,
-        evidence_ids=list(dict.fromkeys(evidence_ids)),
-        rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
+    claim = _make_derived_claim(
+        RULE_DPL_CROSS_BORDER_PENALTY_CAP,
+        claim_text,
+        [
+            five_pct_ev.evidence_id,
+            cap_ev.evidence_id,
+            *(ev.evidence_id for ev in bi_evs),
+            *(ev.evidence_id for ev in legal_evs),
+        ],
     )
     return RuleOutcome(
         status="ok",
@@ -255,19 +252,11 @@ def evaluate_dpl_cross_border_penalty_cap(
         return coverage_issue
 
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
-        return RuleOutcome(
-            status="abstained",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="legal_evidence_missing",
-        )
+        return _abstain_outcome(RULE_DPL_CROSS_BORDER_PENALTY_CAP, "legal_evidence_missing")
 
     prior_year_revenue, bi_evs = _extract_bi_revenue(bi_result)
     if prior_year_revenue is None or prior_year_revenue < 0 or not bi_evs:
-        return RuleOutcome(
-            status="abstained",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="bi_revenue_unavailable",
-        )
+        return _abstain_outcome(RULE_DPL_CROSS_BORDER_PENALTY_CAP, "bi_revenue_unavailable")
 
     return _build_dpl_penalty_outcome(
         run_id=run_id,

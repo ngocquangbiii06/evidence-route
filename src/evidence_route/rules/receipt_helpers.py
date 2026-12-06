@@ -11,6 +11,7 @@ from typing import Any
 from evidence_route.contracts import EvidenceItem, ToolResult
 from evidence_route.rules.common import (
     RuleOutcome,
+    _abstain_outcome,
     _format_decimal_plain,
     _has_warning,
     _normalize_payment_method,
@@ -104,36 +105,15 @@ def _fill_receipt_fields_from_data(vals: dict[str, Any], data: dict[str, Any]) -
 def _extract_receipt_fields(receipt_result: ToolResult) -> _ReceiptFields:
     data = receipt_result.data if isinstance(receipt_result.data, dict) else {}
     receipt_id = data.get("receipt_id") if isinstance(data.get("receipt_id"), str) else None
-    vals: dict[str, Any] = {
-        "total": None,
-        "subtotal": None,
-        "discount": None,
-        "vat": None,
-        "payment_method": None,
-        "issued_date": None,
-        "seller_name": None,
-        "tax_code": None,
-    }
-
+    vals: dict[str, Any] = dict.fromkeys(
+        (*_DECIMAL_RECEIPT_FIELDS, "payment_method", "issued_date", "seller_name", "tax_code")
+    )
     for ev in receipt_result.evidence:
         if not receipt_id and ev.source_ref.startswith("receipt:"):
             receipt_id = ev.source_ref.split(":", 1)[1].strip()
         _apply_evidence_receipt_field(vals, ev)
-
     _fill_receipt_fields_from_data(vals, data)
-
-    return _ReceiptFields(
-        receipt_id=receipt_id,
-        total=vals["total"],
-        subtotal=vals["subtotal"],
-        discount=vals["discount"],
-        vat=vals["vat"],
-        payment_method=vals["payment_method"],
-        issued_date=vals["issued_date"],
-        seller_name=vals["seller_name"],
-        tax_code=vals["tax_code"],
-        evidence=list(receipt_result.evidence),
-    )
+    return _ReceiptFields(receipt_id=receipt_id, evidence=list(receipt_result.evidence), **vals)
 
 
 def _select_receipt_premise_eids(receipt_result: ToolResult) -> list[str]:
@@ -216,8 +196,4 @@ def build_receipt_review_outcome(
             ).replace("Hóa đơn  ", "Hóa đơn "),
             missing_premises=["receipt_total"],
         )
-    return RuleOutcome(
-        status="abstained",
-        rule_id=rule_id,
-        reason_code="receipt_requires_review",
-    )
+    return _abstain_outcome(rule_id, "receipt_requires_review")
