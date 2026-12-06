@@ -50,34 +50,19 @@ from evidence_route.planning.models import (
     _valid_attached_receipt_ids,
 )
 from evidence_route.planning.periods import (
-    _BARE_HALF_YEAR_RE,
-    _BARE_MONTH_YEAR_RE,
-    _BARE_QUARTER_SHORTHAND_RE,
-    _EN_MONTH_YEAR_RE,
-    _EN_MONTHS,
-    _HALF_YEAR_RE,
-    _ISO_RANGE_RE,
-    _ISO_YM_RE,
-    _ISSUE_DATE_MASK_RE,
-    _MONTH_YEAR_RE,
-    _QUARTER_YEAR_RE,
-    _ROMAN_TO_QUARTER,
-    _WHOLE_DATASET_PERIOD_RE,
-    _YEAR_CONTEXT_RE,
-    _distinct_period_spans,
-    _extract_bi_segment_filter,
-    _is_valid_iso_date,
-    _month_bounds,
-    _PeriodSpan,
-    _quarter_bounds,
+    _detect_breakdown_dimension as _detect_breakdown_dimension,
 )
 from evidence_route.planning.periods import (
-    _detect_breakdown_dimension as _detect_breakdown_dimension,
+    _distinct_period_spans,
+    _extract_bi_segment_filter,
+    _PeriodSpan,
+)
+from evidence_route.planning.periods import (
+    _extract_periods as _extract_periods,
 )
 from evidence_route.planning.periods import (
     _select_comparison_periods as _select_comparison_periods,
 )
-from evidence_route.shared import periods as _periods
 from evidence_route.shared.domain_signals import (
     GENERIC_RECEIPT_FOLDED_RE,
 )
@@ -843,159 +828,6 @@ def extract_premises(
         certify_receipt_ask=certify_receipt_ask,
         mentions_unattached_receipt=mentions_unattached_receipt,
     )
-
-
-def _extract_periods(cleaned: str) -> list[_PeriodSpan]:
-    folded = _fold_ascii(cleaned)
-    spans: list[_PeriodSpan] = []
-    occupied: list[tuple[int, int]] = []
-
-    def _overlaps(start: int, end: int) -> bool:
-        return _periods.spans_overlap(start, end, occupied)
-
-    for match in _ISO_RANGE_RE.finditer(folded):
-        p_start, p_end = match.group(1), match.group(2)
-        if _is_valid_iso_date(p_start) and _is_valid_iso_date(p_end) and p_start < p_end:
-            spans.append(
-                _PeriodSpan(
-                    start=p_start,
-                    end=p_end,
-                    pos=match.start(),
-                    granularity="range",
-                )
-            )
-            occupied.append((match.start(), match.end()))
-
-    # Mask DD/MM/YYYY issue dates and statutory doc numbers before bare MM/YYYY and year checks.
-    masked = _ISSUE_DATE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
-    masked = _LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
-
-    half_years: list[int] = []
-    for match in _HALF_YEAR_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        year, is_first = _periods.parse_half_year_match(match)
-        half_years.append(year)
-        start, end = _periods.half_year_bounds(year, is_first=is_first)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="range"))
-        occupied.append((match.start(), match.end()))
-
-    if half_years:
-        shared_half_year = half_years[0]
-        for match in _BARE_HALF_YEAR_RE.finditer(masked):
-            if _overlaps(match.start(), match.end()):
-                continue
-            half_tag = match.group(1) or match.group(2)
-            is_first = half_tag == "dau" if half_tag is not None else match.group(3) == "1"
-            start, end = _periods.half_year_bounds(shared_half_year, is_first=is_first)
-            spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="range"))
-            occupied.append((match.start(), match.end()))
-
-    for match in _WHOLE_DATASET_PERIOD_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        spans.append(
-            _PeriodSpan(
-                start="2025-01-01",
-                end="2026-04-01",
-                pos=match.start(),
-                granularity="range",
-            )
-        )
-        occupied.append((match.start(), match.end()))
-
-    for match in _MONTH_YEAR_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        parsed_ym = _periods.parse_month_year_match(match)
-        if parsed_ym is not None:
-            start, end = _month_bounds(*parsed_ym)
-            spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
-            occupied.append((match.start(), match.end()))
-
-    for match in _EN_MONTH_YEAR_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        month = _EN_MONTHS[match.group(1)]
-        year = int(match.group(2))
-        start, end = _month_bounds(year, month)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
-        occupied.append((match.start(), match.end()))
-
-    for match in _ISO_YM_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        year = int(match.group(1))
-        month = int(match.group(2))
-        start, end = _month_bounds(year, month)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
-        occupied.append((match.start(), match.end()))
-
-    for match in _QUARTER_YEAR_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        raw_q = match.group(1)
-        quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
-        year = int(match.group(2))
-        start, end = _quarter_bounds(year, quarter)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter"))
-        occupied.append((match.start(), match.end()))
-
-    # Support shorthand "quý 4 so với quý 1/2025" / "Q2 so với Q1/2025".
-    quarter_years = [int(s.start[:4]) for s in spans if s.granularity == "quarter"]
-    if quarter_years:
-        shared_q_year = quarter_years[0]
-        for match in _BARE_QUARTER_SHORTHAND_RE.finditer(masked):
-            if _overlaps(match.start(), match.end()):
-                continue
-            raw_q = match.group(1)
-            quarter = _ROMAN_TO_QUARTER[raw_q] if raw_q in _ROMAN_TO_QUARTER else int(raw_q)
-            start, end = _quarter_bounds(shared_q_year, quarter)
-            spans.append(
-                _PeriodSpan(start=start, end=end, pos=match.start(), granularity="quarter")
-            )
-            occupied.append((match.start(), match.end()))
-
-    for match in _BARE_MONTH_YEAR_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        month = int(match.group(1))
-        year = int(match.group(2))
-        start, end = _month_bounds(year, month)
-        spans.append(_PeriodSpan(start=start, end=end, pos=match.start(), granularity="month"))
-        occupied.append((match.start(), match.end()))
-
-    # Support shorthand "tháng 02 so với tháng 01/2026" where one month omits the shared year.
-    month_years = [int(s.start[:4]) for s in spans if s.granularity == "month"]
-    if month_years:
-        shared_year = month_years[0]
-        for match in re.finditer(r"\bthang\s+0?(\d{1,2})\b", masked):
-            if _overlaps(match.start(), match.end()):
-                continue
-            month = int(match.group(1))
-            if 1 <= month <= 12:
-                start, end = _month_bounds(shared_year, month)
-                spans.append(
-                    _PeriodSpan(start=start, end=end, pos=match.start(), granularity="month")
-                )
-                occupied.append((match.start(), match.end()))
-
-    for match in _YEAR_CONTEXT_RE.finditer(masked):
-        if _overlaps(match.start(), match.end()):
-            continue
-        year = int(match.group(1))
-        spans.append(
-            _PeriodSpan(
-                start=f"{year:04d}-01-01",
-                end=f"{year + 1:04d}-01-01",
-                pos=match.start(),
-                granularity="year",
-            )
-        )
-        occupied.append((match.start(), match.end()))
-
-    spans.sort(key=lambda item: item.pos)
-    return spans
 
 
 def _agg_dedupe_key(
