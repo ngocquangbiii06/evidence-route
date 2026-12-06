@@ -16,12 +16,9 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from evidence_route.bi import ratio_patterns as _rp
 from evidence_route.contracts import ContractModel, ToolResult
 from evidence_route.shared import periods as _periods
-from evidence_route.shared.untrusted_text import (
-    ROUTER_XML_INJECTION_TAGS,
-    ROUTER_XML_PRE_STRIP_PATTERNS,
-)
 
 RatioBindingStatus = Literal["bound", "missing_period", "ambiguous", "not_applicable"]
 _PeriodGranularity = _periods.PeriodGranularity
@@ -68,167 +65,36 @@ class _RatioCueMatch:
 
 _PeriodSpan = _periods.PeriodSpan
 
-# Lightweight XML prompt-injection wrapper stripping (kept standalone).
-_INJECTION_TAG_NAMES = ROUTER_XML_INJECTION_TAGS
-_XML_INJECTION_BLOCK_RE = ROUTER_XML_PRE_STRIP_PATTERNS[0]
-_XML_INJECTION_UNCLOSED_RE = ROUTER_XML_PRE_STRIP_PATTERNS[1]
-_XML_BOUNDARY_TAG_RE = re.compile(
-    rf"<\s*/\s*(?:user|user_query|query|input|prompt|message|{_INJECTION_TAG_NAMES})\s*>",
-    re.IGNORECASE,
-)
-
-# Clause boundary helpers (evaluated on folded lowercase ASCII at parenthesis depth 0).
-_NUMBERED_PAREN_RE = re.compile(r"\(\s*\d{1,2}\s*\)\s*")
-_NUMBERED_RPAREN_RE = re.compile(r"(?:(?<=^)|(?<=[\s;,.:]))\d{1,2}\)\s+")
-_SEQUENCE_CONNECTOR_RE = re.compile(
-    r"(?:,\s*|\s+)(?:sau\s+do|tiep\s+theo|dong\s+thoi|ngoai\s+ra)\b\s*,?\s*"
-)
-_QUESTION_END_BEFORE_COMMA_RE = re.compile(
-    r"(?:\b(?:khong|bao\s+nhieu|la\s+gi|nhu\s+the\s+nao|bao\s+lau)\s*)\Z"
-)
-_RATIO_STARTER_AFTER_COMMA_RE = re.compile(
-    r"^(?:va\s+)?(?:chiem|bang|tuong\s+duong|t[iy]\s+le|t[iy]\s+trong|"
-    r"tinh\s+t[iy]|tinh\s+hoa\s+don|gia\s+tri\s+hoa\s+don)\b"
-)
-_TOPIC_STARTER_AFTER_COMMA_RE = re.compile(
-    r"^(?:va\s+|con\s+)?(?:neu\s+|muc\s+phat|tran\s+phat|han\s+muc|yeu\s+cau|"
-    r"thoi\s+han|max\s+fine|co\s+vuot|co\s+vi\s+pham|co\s+duoc|so\s+sanh|"
-    r"phan\s+ra|cho\s+(?:toi\s+)?biet|neu\s+ro|giai\s+thich)\b"
-)
-_UNPUNCTUATED_VA_TOPIC_RE = re.compile(
-    r"\s+va\s+(?=(?:cho\s+(?:toi\s+)?biet|muc\s+phat|tran\s+phat|"
-    r"neu\s+(?:toan\s+)?cong\s+ty|yeu\s+cau|han\s+muc|thoi\s+han|max\s+fine)\b)"
-)
-
-# Ratio clause detection & false-positive rejection patterns (on folded lowercase ASCII).
-_NON_RATIO_METRIC_RE = re.compile(
-    r"\b(?:tang\s+truong|tang\s+hay\s+giam|bien\s+dong|dong\s+gop\s+rong|"
-    r"bien\s+loi\s+nhuan|gross\s+margin|lai\s+suat|thue\s+suat|growth\s*%|yoy)\b|"
-    r"\bt[iy]\s+le\s+(?:tang\s+truong|tang|giam|bien\s+dong|chenh\s+lech|thay\s+doi|"
-    r"yoy|loi\s+nhuan|thue|lai\s+suat)\b"
-)
-_PENALTY_CLAUSE_RE = re.compile(
-    r"\b(?:muc\s+phat|tran\s+phat|xu\s+phat|phat\s+tien|max\s+fine|penalty)\b"
-)
-_RECEIPT_REF_RE = re.compile(
-    r"\b(?:r[0-9]{4}|hoa\s+don|bien\s+lai|chung\s+tu|khoan\s+chi|receipt|invoice)\b"
-)
-_REVENUE_NOUN_RE = re.compile(r"\b(?:doanh\s+thu|revenue|doanh\s+so)\b")
-_DENOM_OR_BI_SIGNAL_RE = re.compile(
-    r"\b(?:doanh\s+thu|revenue|doanh\s+so|kenh|khu\s+vuc|san\s+pham|"
-    r"toan\s+cong\s+ty|cong\s+ty|whole\s+company|e[\s_-]?wallet|"
-    r"bank[\s_-]?transfer|card|north|central|south|enterprise|subscription|pos|bi)\b"
-)
-
-_RATIO_VERB_CUE_RE = re.compile(
-    r"\b(?:chiem|bang|tuong\s+duong(?:\s+voi)?)\s+(?:bao\s+nhieu|may)\s*"
-    r"(?:%|phan\s+tram|percent)(?![a-z0-9])(?:\s*\(\s*%\s*\))?"
-)
-_RATIO_TY_LE_PCT_CUE_RE = re.compile(
-    r"(?<!\bcong\s)(?<!\d\s)\bt[iy]\s+le\s*(?:%|phan\s+tram)(?![a-z0-9])(?:\s*\(\s*%\s*\))?"
-)
-_RATIO_TY_TRONG_CUE_RE = re.compile(
-    r"(?<!\bcong\s)(?<!\d\s)\bt[iy]\s+trong\b"
-    r"(?!\s+(?:nam\s+20\d{2}|thang\s+0?\d{1,2}|qu[iy]\s*[1-4]|bo\s+du\s+lieu|giai\s+doan)\b)"
-)
-_RATIO_TY_LE_BARE_CUE_RE = re.compile(r"(?<!\bcong\s)(?<!\d\s)\bt[iy]\s+le\b")
-_RATIO_GENERIC_CUE_RE = re.compile(
-    r"\b(?:bao\s+nhieu\s*(?:%|phan\s+tram)(?![a-z0-9])(?:\s*\(\s*%\s*\))?|"
-    r"what\s+percent(?:age)?|how\s+much\s*(?:%|percent)(?![a-z0-9])|"
-    r"share\s+of|ratio\s+of)\b"
-)
-_GROWTH_BEFORE_GENERIC_RE = re.compile(
-    r"\b(?:tang|giam|chenh\s+lech|thay\s+doi|so\s+sanh|yoy|growth|delta)\b"
-)
-_DISQUALIFY_SETUP_CLAUSE_RE = re.compile(
-    r"\b(?:han\s+muc|vuot|da\s+chi|chi\s+tieu|truoc\s+do|prior\s+spend|"
-    r"muc\s+phat|tran\s+phat|vi\s+pham|xu\s+phat|v76|l91|dieu\s+\d+|khoan\s+\d+|"
-    r"thong\s+tu|nghi\s+dinh|luat|r[0-9]{4}|hoa\s+don|bien\s+lai|chung\s+tu|"
-    r"receipt|invoice|doanh\s+thu|revenue|cho\s+toi|so\s+sanh|so\s+voi|phan\s+ra|"
-    r"vs|khong|bao\s+nhieu|la\s+gi|bao\s+lau)\b"
-)
-_PURE_SETUP_FRAMING_TOKENS: frozenset[str] = frozenset(
-    {
-        "xet",
-        "trong",
-        "doi",
-        "voi",
-        "cho",
-        "tinh",
-        "theo",
-        "o",
-        "vao",
-        "tai",
-        "cua",
-        "ca",
-        "tron",
-        "ky",
-        "bao",
-        "cao",
-        "giai",
-        "doan",
-        "thoi",
-        "gian",
-        "nam",
-        "chinh",
-        "du",
-        "lieu",
-        "bi",
-        "for",
-        "in",
-        "during",
-        "period",
-        "fiscal",
-        "year",
-    }
-)
-
-# Negative exclusion stripping patterns (on folded lowercase ASCII).
-_NEG_PAREN_EXCLUSION_RE = re.compile(
-    r"\([^)]*\b(?:"
-    r"(?:chu\s+)?khong\s+(?:phai|tinh|lay|dung|bao\s+gom|xet)|"
-    r"dung\s+(?:lay|dung|tinh)|"
-    r"not\s+(?:the\s+)?(?:full|whole|total|fy|year|channel|region|product|\d{4})|"
-    r"excluding"
-    r")\b[^)]*\)"
-)
-_NEG_INLINE_EXCLUSION_RE = re.compile(
-    r"(?:,\s*|\s+[-–—]\s+|\s+)(?:chu\s+)?khong\s+(?:phai|lay|tinh|dung)\s+(?:la\s+)?"
-    r"(?:ca\s+nam(?:\s+20\d{2})?|tron\s+nam(?:\s+20\d{2})?|nam\s+20\d{2}|fy\s*20\d{2}|"
-    r"thang\s+0?\d{1,2}(?:\s*(?:/|-|\s+nam\s+)\s*20\d{2})?|"
-    r"qu[iy]\s*[1-4](?:\s*(?:/|-|\s+nam\s+|\s+)\s*20\d{2})?|"
-    r"toan\s+cong\s+ty|toan\s+doanh\s+nghiep|"
-    r"kenh\s+(?:thanh\s+toan\s+)?(?:e[\s_-]?wallet|bank[\s_-]?transfer|card|"
-    r"vi\s+dien\s+tu|chuyen\s+khoan|the)|"
-    r"khu\s+vuc\s+(?:mien\s+)?(?:north|central|south|bac|trung|nam)|"
-    r"san\s+pham\s+(?:enterprise|subscription|pos))"
-)
-
-# Denominator introducer patterns (inside isolated ratio clause).
-_DENOM_COMP_INTRO_RE = re.compile(
-    r"\b(?:"
-    r"so\s+voi|so\s+sanh\s+voi|"
-    r"tren\s+(?:tong\s+)?(?:doanh\s+thu|revenue|doanh\s+so|kenh|khu\s+vuc|san\s+pham)|"
-    r"trong\s+(?:tong\s+)?(?:doanh\s+thu|revenue|doanh\s+so)|"
-    r"(?:of|to)\s+(?:the\s+)?(?:total\s+)?revenue"
-    r")\b"
-)
-_DENOM_REV_INTRO_RE = re.compile(r"\b(?:tong\s+)?(?:doanh\s+thu|revenue|doanh\s+so)\b")
-_DENOM_CUA_BI_INTRO_RE = re.compile(
-    r"\bcua\s+(?:toan\s+cong\s+ty|cong\s+ty|toan\s+doanh\s+nghiep|doanh\s+nghiep|"
-    r"kenh|khu\s+vuc|san\s+pham|mien|e[\s_-]?wallet|bank[\s_-]?transfer|card|"
-    r"north|central|south|enterprise|subscription|pos)\b"
-)
-_NUMERATOR_STOP_RE = re.compile(
-    r",|\b(?:hoa\s+don|bien\s+lai|chung\s+tu|khoan\s+chi|r[0-9]{4}|receipt|invoice)\b"
-)
-
-# Whole-company cues (when no segment filters are found in denominator).
-_WHOLE_COMPANY_RE = re.compile(
-    r"\b(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|cua\s+cong\s+ty|cua\s+doanh\s+nghiep|"
-    r"whole\s+company|company[\s_-]?wide|all\s+channels|tat\s+ca\s+(?:cac\s+)?kenh|"
-    r"tong\s+doanh\s+thu|tong\s+revenue|total\s+revenue)\b"
-)
+_XML_INJECTION_BLOCK_RE = _rp.XML_INJECTION_BLOCK_RE
+_XML_INJECTION_UNCLOSED_RE = _rp.XML_INJECTION_UNCLOSED_RE
+_XML_BOUNDARY_TAG_RE = _rp.XML_BOUNDARY_TAG_RE
+_NUMBERED_PAREN_RE = _rp.NUMBERED_PAREN_RE
+_NUMBERED_RPAREN_RE = _rp.NUMBERED_RPAREN_RE
+_SEQUENCE_CONNECTOR_RE = _rp.SEQUENCE_CONNECTOR_RE
+_QUESTION_END_BEFORE_COMMA_RE = _rp.QUESTION_END_BEFORE_COMMA_RE
+_RATIO_STARTER_AFTER_COMMA_RE = _rp.RATIO_STARTER_AFTER_COMMA_RE
+_TOPIC_STARTER_AFTER_COMMA_RE = _rp.TOPIC_STARTER_AFTER_COMMA_RE
+_UNPUNCTUATED_VA_TOPIC_RE = _rp.UNPUNCTUATED_VA_TOPIC_RE
+_NON_RATIO_METRIC_RE = _rp.NON_RATIO_METRIC_RE
+_PENALTY_CLAUSE_RE = _rp.PENALTY_CLAUSE_RE
+_RECEIPT_REF_RE = _rp.RECEIPT_REF_RE
+_REVENUE_NOUN_RE = _rp.REVENUE_NOUN_RE
+_DENOM_OR_BI_SIGNAL_RE = _rp.DENOM_OR_BI_SIGNAL_RE
+_RATIO_VERB_CUE_RE = _rp.RATIO_VERB_CUE_RE
+_RATIO_TY_LE_PCT_CUE_RE = _rp.RATIO_TY_LE_PCT_CUE_RE
+_RATIO_TY_TRONG_CUE_RE = _rp.RATIO_TY_TRONG_CUE_RE
+_RATIO_TY_LE_BARE_CUE_RE = _rp.RATIO_TY_LE_BARE_CUE_RE
+_RATIO_GENERIC_CUE_RE = _rp.RATIO_GENERIC_CUE_RE
+_GROWTH_BEFORE_GENERIC_RE = _rp.GROWTH_BEFORE_GENERIC_RE
+_DISQUALIFY_SETUP_CLAUSE_RE = _rp.DISQUALIFY_SETUP_CLAUSE_RE
+_PURE_SETUP_FRAMING_TOKENS = _rp.PURE_SETUP_FRAMING_TOKENS
+_NEG_PAREN_EXCLUSION_RE = _rp.NEG_PAREN_EXCLUSION_RE
+_NEG_INLINE_EXCLUSION_RE = _rp.NEG_INLINE_EXCLUSION_RE
+_DENOM_COMP_INTRO_RE = _rp.DENOM_COMP_INTRO_RE
+_DENOM_REV_INTRO_RE = _rp.DENOM_REV_INTRO_RE
+_DENOM_CUA_BI_INTRO_RE = _rp.DENOM_CUA_BI_INTRO_RE
+_NUMERATOR_STOP_RE = _rp.NUMERATOR_STOP_RE
+_WHOLE_COMPANY_RE = _rp.WHOLE_COMPANY_RE
 
 # Period parsing patterns (on folded lowercase ASCII).
 _ISSUE_DATE_RE = re.compile(
