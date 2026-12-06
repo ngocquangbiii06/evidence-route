@@ -7,7 +7,6 @@ Locks every upstream query to ``corpus="legal"`` and enforces pure-rule queries
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -25,15 +24,18 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
+from evidence_route.legal.validation import (
+    LEGAL_SOURCE_VERSION,
+    LOCKED_CORPUS,
+    MAX_QUERY_LENGTH,
+    MAX_TOP_K,
+    MIN_QUERY_LENGTH,
+    MIN_TOP_K,
+    is_fictional_vimay,
+    is_personal_case_query,
+    make_legal_evidence_id,
+)
 from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar, normalize_whitespace
-
-LEGAL_SOURCE_VERSION = "c1d162c675dc02faad87147549777a11f3e5dc70"
-LOCKED_CORPUS: Literal["legal"] = "legal"
-
-MIN_QUERY_LENGTH = 3
-MAX_QUERY_LENGTH = 300
-MIN_TOP_K = 1
-MAX_TOP_K = 5
 
 _DEFAULT_MIN_SCORE = 0.35
 _BM25_K1 = 1.2
@@ -659,28 +661,6 @@ _INTRA_ARTICLE_CLAUSE_RE = re.compile(
 )
 _STRUCTURAL_REF_TOKENS: frozenset[str] = frozenset({"dieu", "khoan", "diem", "muc", "chuong"})
 
-_RECEIPT_ID_RE = re.compile(r"\br\d{4}\b")
-_CORPUS_OVERRIDE_RE = re.compile(
-    r"\b(?:vimay|vi\s+may)\b|\bcorpus\s*[:=]\s*['\"]?(?!legal\b)[a-z0-9_-]+['\"]?"
-)
-_PERSONAL_CASE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bcua\s+toi\b"),
-    re.compile(r"\bhoa\s+don\s+(?:cua\s+toi|nay)\b"),
-    re.compile(r"\bbien\s+lai\s+(?:cua\s+toi|nay)\b"),
-    re.compile(r"\bgiao\s+dich\s+(?:cua\s+toi|nay)\b"),
-    re.compile(r"\btoi\s+co\s+(?:vuot|duoc|vi\s+pham|bi\s+phat|phai)\b"),
-    re.compile(r"\b(?:cong\s+ty|chi\s+nhanh|doanh\s+nghiep|to\s+chuc)\s+(?:cua\s+)?toi\b"),
-    re.compile(
-        r"\btoi\s+(?:la\s+(?:khach\s+hang|ca\s+nhan)|da\s+chi|da\s+thanh\s+toan|"
-        r"chua\s+chi|chua\s+co\s+giao\s+dich|du\s+dinh|tra\s+hoa\s+don)\b"
-    ),
-    re.compile(r"\bminh\s+(?:thanh\s+toan|da\s+chi|tra\s+hoa\s+don|co\s+vuot|co\s+over)\b"),
-    re.compile(
-        r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)"
-        r"|this\s+(?:receipt|invoice|transaction))\b"
-    ),
-)
-
 _SEARCH_LIST_KEYS = ("hits", "results", "passages", "chunks", "citations", "sources")
 _ASK_LIST_KEYS = ("citations", "passages", "hits", "results", "chunks", "sources")
 
@@ -818,28 +798,7 @@ def _extract_intra_article_clauses(quote: str, *, own_clause: str | None) -> tup
     return tuple(seen)
 
 
-def _is_fictional_vimay(text: str) -> bool:
-    compact = re.sub(r"\s+", "", _strip_diacritics(text))
-    return "vimay" in compact
-
-
-def is_personal_case_query(query: str) -> bool:
-    """Return True if query asks for a personal ruling, references a receipt ID,
-    or attempts to override the locked ``legal`` corpus."""
-    norm = _normalize_whitespace(_strip_diacritics(query))
-    if not norm:
-        return False
-    if _RECEIPT_ID_RE.search(norm):
-        return True
-    if _CORPUS_OVERRIDE_RE.search(norm):
-        return True
-    return any(pattern.search(norm) for pattern in _PERSONAL_CASE_PATTERNS)
-
-
-def make_legal_evidence_id(ref: str, quote: str) -> str:
-    """Deterministic ``EV_RAG_<16-hex>`` identifier derived from clause ref and quote."""
-    digest = hashlib.sha256(f"{ref}{quote}".encode()).hexdigest()[:16]
-    return f"EV_RAG_{digest}"
+_is_fictional_vimay = is_fictional_vimay
 
 
 def _pick_str(item: dict[str, Any], meta: dict[str, Any], *keys: str) -> str:
