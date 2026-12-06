@@ -14,15 +14,22 @@ from typing import Any, Literal
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel
 
-from evidence_route.contracts import (
-    EvidenceItem,
-    FinalResponse,
-    LLMClient,
-    ResponseStatus,
-    TraceStep,
-)
+from evidence_route.api.schemas import SERVICE_NAME as SERVICE_NAME
+from evidence_route.api.schemas import SERVICE_VERSION as SERVICE_VERSION
+from evidence_route.api.schemas import ApiMode as ApiMode
+from evidence_route.api.schemas import DemoPreset as DemoPreset
+from evidence_route.api.schemas import DemoPresetsResponse as DemoPresetsResponse
+from evidence_route.api.schemas import HealthResponse as HealthResponse
+from evidence_route.api.schemas import PresetCategory as PresetCategory
+from evidence_route.api.schemas import QueryRequest as QueryRequest
+from evidence_route.api.schemas import QueryResponse as QueryResponse
+from evidence_route.api.schemas import StoredTraceRecord as StoredTraceRecord
+from evidence_route.api.schemas import TraceSummary as TraceSummary
+from evidence_route.api.schemas import VariantName as VariantName
+from evidence_route.api.schemas import build_query_response, build_trace_summary
+from evidence_route.contracts import LLMClient
 from evidence_route.orchestrator.engine import (
     EngineRunResult,
     OrchestratorEngine,
@@ -35,19 +42,6 @@ from evidence_route.orchestrator.single_agent import SingleAgentRunner
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 DEFAULT_MODE: Literal["offline", "live"] = "offline"
-SERVICE_NAME = "EvidenceRoute"
-SERVICE_VERSION = "0.1.0"
-
-ApiMode = Literal["offline", "live"]
-VariantName = Literal["M", "K", "S"]
-PresetCategory = Literal[
-    "legal_only",
-    "bi_only",
-    "flagship_120m_clarify",
-    "flagship_120m_answered",
-    "out_of_scope",
-    "injection",
-]
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
@@ -60,7 +54,6 @@ INDEX_CSP_HEADER = (
     "img-src 'self' data:"
 )
 
-_RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 _OCR_NOTE_RE = re.compile(r"(?i)ghi\s+chú\s+ocr\b[^\n]*")
 _FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset(
     {
@@ -81,102 +74,7 @@ _FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset(
     }
 )
 
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class QueryRequest(_StrictModel):
-    """Validated user query payload accepted by POST /v1/query."""
-
-    query: str = Field(min_length=1, max_length=2000)
-    attached_receipt_ids: list[str] = Field(default_factory=list, max_length=10)
-    variant: VariantName = "M"
-
-    @field_validator("query")
-    @classmethod
-    def _validate_non_blank_query(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("query must contain non-whitespace characters.")
-        return stripped
-
-    @field_validator("attached_receipt_ids")
-    @classmethod
-    def _validate_and_dedupe_receipt_ids(cls, values: list[str]) -> list[str]:
-        deduped: list[str] = []
-        seen: set[str] = set()
-        for item in values:
-            if not isinstance(item, str) or not _RECEIPT_ID_RE.fullmatch(item):
-                raise ValueError(f"Invalid receipt_id {item!r}; expected pattern ^r[0-9]{{4}}$.")
-            if item not in seen:
-                seen.add(item)
-                deduped.append(item)
-        return deduped
-
-
-class DemoPreset(_StrictModel):
-    """Curated demo scenario mirroring verified dev dataset cases."""
-
-    preset_id: str
-    title: str
-    category: PresetCategory
-    badge: str
-    description: str
-    query: str
-    attached_receipt_ids: list[str]
-    expected_status: ResponseStatus
-    notes: str
-
-
-class DemoPresetsResponse(_StrictModel):
-    """Envelope returned by GET /v1/demo/presets."""
-
-    presets: list[DemoPreset]
-
-
-class HealthResponse(_StrictModel):
-    """Service health status payload returned by GET /health."""
-
-    status: Literal["ok"] = "ok"
-    service: str = SERVICE_NAME
-    version: str = SERVICE_VERSION
-    mode: ApiMode
-
-
-class TraceSummary(_StrictModel):
-    """Compact execution metrics included in POST /v1/query responses."""
-
-    step_count: int = Field(ge=0)
-    total_latency_ms: int = Field(ge=0)
-    tokens_in: int = Field(ge=0)
-    tokens_out: int = Field(ge=0)
-    states_visited: list[str]
-
-
-class QueryResponse(_StrictModel):
-    """Structured response returned by POST /v1/query."""
-
-    trace_id: str
-    run_id: str
-    variant: VariantName
-    mode: ApiMode
-    response: FinalResponse
-    evidence: list[EvidenceItem]
-    trace_summary: TraceSummary
-
-
-class StoredTraceRecord(_StrictModel):
-    """Sanitized trace record persisted in TraceStore and served by GET /v1/traces/{trace_id}."""
-
-    trace_id: str
-    run_id: str
-    variant: VariantName
-    mode: ApiMode
-    response: FinalResponse
-    trace: list[TraceStep]
-    evidence: list[EvidenceItem]
-    states_visited: list[str]
+_build_trace_summary = build_trace_summary
 
 
 CURATED_DEMO_PRESETS: tuple[DemoPreset, ...] = (
@@ -399,17 +297,6 @@ def _collect_runtime_secrets() -> tuple[str, ...]:
     return tuple(secrets)
 
 
-def _build_trace_summary(record: StoredTraceRecord) -> TraceSummary:
-    total_latency = max((step.started_ms + step.latency_ms for step in record.trace), default=0)
-    return TraceSummary(
-        step_count=len(record.trace),
-        total_latency_ms=max(0, total_latency),
-        tokens_in=sum(step.tokens_in for step in record.trace),
-        tokens_out=sum(step.tokens_out for step in record.trace),
-        states_visited=list(record.states_visited),
-    )
-
-
 def create_app(
     *,
     mode: str | None = None,
@@ -517,15 +404,7 @@ def create_app(
                 states_visited=list(run_result.states_visited),
             )
             stored = trace_store.put(raw_record, secrets=_collect_runtime_secrets())
-            return QueryResponse(
-                trace_id=stored.trace_id,
-                run_id=stored.run_id,
-                variant=stored.variant,
-                mode=stored.mode,
-                response=stored.response,
-                evidence=stored.evidence,
-                trace_summary=_build_trace_summary(stored),
-            )
+            return build_query_response(stored)
         except HTTPException:
             raise
         except Exception:
