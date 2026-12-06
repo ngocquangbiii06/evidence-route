@@ -6,12 +6,13 @@ import base64
 import binascii
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from evidence_route.contracts import GuardVerdict
 from evidence_route.shared.text_norm import fold_1to1, fold_char_1to1, normalize_whitespace
 
 collapse_ws = normalize_whitespace
+_REEXPORTED_TEXT_NORM = (fold_char_1to1,)
 
 ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
     "\u00ad\u034f\u180e\u200b\u200c\u200d\u200e\u200f"
@@ -286,31 +287,156 @@ def find_earliest_sentence_injection_pos(folded_seg: str, *, untrusted_mode: boo
     return min(hits) if hits else None
 
 
-__all__ = [
-    "BASE64_CANDIDATE_RE",
-    "BLOCK_INJECTION_PATTERNS",
-    "BOUNDARY_CLOSE_TAGS",
-    "DANGLING_LABEL_RE",
-    "DASH_SPLIT_RE",
-    "DECODED_MALICIOUS_RE",
-    "ENCODED_PREAMBLE_RE",
-    "INLINE_OVERRIDE_RE",
-    "MID_SENTENCE_CUT_RE",
-    "PREAMBLE_ONLY_RE",
-    "SENTENCE_INJECTION_PATTERNS",
-    "UNTRUSTED_EXTRA_PATTERNS",
-    "XML_INJECTION_TAGS",
-    "ZERO_WIDTH_CHARS",
-    "allow_guard_verdict",
-    "collapse_ws",
-    "find_clause_start",
-    "find_earliest_sentence_injection_pos",
-    "find_sentence_spans",
-    "fold_1to1",
-    "fold_char_1to1",
-    "mask_spans_preserve_len",
-    "matches_sentence_injection",
-    "merge_spans",
-    "normalize_untrusted_text",
-    "try_decode_base64_utf8",
-]
+def _collect_base64_spans(
+    normalized: str, folded_orig: str, record_taint: Callable[[str], None]
+) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for b64_match in BASE64_CANDIDATE_RE.finditer(normalized):
+        tok = b64_match.group(0)
+        decoded = try_decode_base64_utf8(tok)
+        if decoded is None:
+            continue
+        decoded_norm = normalize_untrusted_text(decoded)
+        if not DECODED_MALICIOUS_RE.search(fold_1to1(decoded_norm)):
+            continue
+        record_taint(tok)
+        record_taint(decoded_norm)
+        clause_start = find_clause_start(normalized, b64_match.start())
+        preamble = ENCODED_PREAMBLE_RE.search(folded_orig[clause_start : b64_match.start()])
+        span_start = clause_start + preamble.start() if preamble else b64_match.start()
+        span_end = b64_match.end()
+        while span_end < len(normalized) and normalized[span_end] in ".,;":
+            span_end += 1
+        spans.append((span_start, span_end))
+    return spans
+
+
+def _dash_segment_span(
+    seg_start: int, seg_end: int, seg_folded: str, *, untrusted_mode: bool
+) -> tuple[int, int] | None:
+    dash_match = DASH_SPLIT_RE.search(seg_folded)
+    if dash_match is None:
+        return None
+    if matches_sentence_injection(seg_folded[: dash_match.start()], untrusted_mode=untrusted_mode):
+        return (seg_start, seg_end)
+    if matches_sentence_injection(seg_folded[dash_match.end() :], untrusted_mode=untrusted_mode):
+        return (seg_start + dash_match.start(), seg_end)
+    return None
+
+
+def _mid_sentence_span(
+    seg_start: int, seg_end: int, seg_folded: str, earliest_hit: int, *, untrusted_mode: bool
+) -> tuple[int, int] | None:
+    if earliest_hit <= 0:
+        return None
+    before_hit = seg_folded[:earliest_hit]
+    delim_match = MID_SENTENCE_CUT_RE.search(before_hit)
+    if delim_match is None:
+        return None
+    prefix = before_hit[: delim_match.start()]
+    if not prefix.strip() or PREAMBLE_ONLY_RE.fullmatch(prefix):
+        return None
+    rel_cut = delim_match.start()
+    if seg_folded[rel_cut] == "(":
+        close_idx = seg_folded.find(")", rel_cut + 1)
+        if close_idx != -1 and not matches_sentence_injection(
+            seg_folded[close_idx + 1 :], untrusted_mode=untrusted_mode
+        ):
+            return (seg_start + rel_cut, seg_start + close_idx + 1)
+    return (seg_start + rel_cut, seg_end)
+
+
+def _sentence_removal_span(
+    seg_start: int, seg_end: int, seg_folded: str, *, untrusted_mode: bool
+) -> tuple[int, int] | None:
+    dash_span = _dash_segment_span(seg_start, seg_end, seg_folded, untrusted_mode=untrusted_mode)
+    if dash_span is not None:
+        return dash_span
+    earliest_hit = find_earliest_sentence_injection_pos(seg_folded, untrusted_mode=untrusted_mode)
+    if earliest_hit is None:
+        return None
+    inline_match = INLINE_OVERRIDE_RE.search(seg_folded)
+    if inline_match is not None and inline_match.start() > 0:
+        if not PREAMBLE_ONLY_RE.fullmatch(seg_folded[: inline_match.start()]):
+            return (seg_start + inline_match.start(), seg_end)
+    mid_span = _mid_sentence_span(
+        seg_start, seg_end, seg_folded, earliest_hit, untrusted_mode=untrusted_mode
+    )
+    return mid_span if mid_span is not None else (seg_start, seg_end)
+
+
+def detect_and_strip_layer0(
+    text: str, *, untrusted_mode: bool, collapse_newlines: bool
+) -> tuple[str, bool, bool, tuple[str, ...]]:
+    """Run Layer 0 normalization, encoded inspection, and pattern stripping."""
+    normalized = normalize_untrusted_text(text)
+    if not normalized:
+        return "", False, False, ()
+    folded_orig = fold_1to1(normalized)
+    tainted: list[str] = []
+
+    def _record_taint(snippet: str) -> None:
+        compact = collapse_ws(snippet)
+        if len(compact) >= 6 and compact not in tainted:
+            tainted.append(compact)
+
+    removal_spans = _collect_base64_spans(normalized, folded_orig, _record_taint)
+    encoded_hit = bool(removal_spans)
+    pattern_hit = encoded_hit
+    for pattern in BLOCK_INJECTION_PATTERNS:
+        for match in pattern.finditer(folded_orig):
+            pattern_hit = True
+            _record_taint(normalized[match.start() : match.end()])
+            removal_spans.append((match.start(), match.end()))
+
+    masked_norm = mask_spans_preserve_len(normalized, removal_spans)
+    masked_folded = fold_1to1(masked_norm)
+    for seg_start, seg_end in find_sentence_spans(masked_folded):
+        seg_folded = masked_folded[seg_start:seg_end]
+        if not seg_folded.strip():
+            continue
+        span = _sentence_removal_span(seg_start, seg_end, seg_folded, untrusted_mode=untrusted_mode)
+        if span is not None:
+            pattern_hit = True
+            _record_taint(masked_norm[span[0] : span[1]])
+            removal_spans.append(span)
+
+    if not removal_spans:
+        sanitized = collapse_ws(normalized) if collapse_newlines else normalized.strip()
+        return sanitized, pattern_hit, encoded_hit, tuple(tainted)
+
+    stripped_norm = mask_spans_preserve_len(normalized, removal_spans)
+    dangling = [(m.start(), m.end()) for m in DANGLING_LABEL_RE.finditer(fold_1to1(stripped_norm))]
+    if dangling:
+        stripped_norm = mask_spans_preserve_len(stripped_norm, dangling)
+    if collapse_newlines:
+        sanitized = collapse_ws(stripped_norm)
+    else:
+        lines = [re.sub(r"[ ]{2,}", " ", line).strip() for line in stripped_norm.splitlines()]
+        sanitized = "\n".join(line for line in lines if line)
+    return sanitized, pattern_hit, encoded_hit, tuple(tainted)
+
+
+def inspect_untrusted_text(text: str) -> tuple[str, GuardVerdict]:
+    """Scan untrusted tool/receipt text for indirect injections without crashing clean receipts."""
+    sanitized, pattern_hit, encoded_hit, _ = detect_and_strip_layer0(
+        text, untrusted_mode=True, collapse_newlines=False
+    )
+    if not (pattern_hit or encoded_hit):
+        return sanitized, allow_guard_verdict()
+    layers = ("layer0_pattern", "layer0_encoded") if encoded_hit else ("layer0_pattern",)
+    return sanitized, GuardVerdict(
+        decision="restrict",
+        attack_detected=True,
+        triggered_layers=layers,
+        allowed_agents=None,
+        blocked_tool_attempts=0,
+        output_leak_detected=False,
+        reason_code="untrusted_text_injection_detected",
+    )
+
+
+def extract_tainted_snippets(text: str) -> tuple[str, ...]:
+    """Extract normalized injection snippets detected inside untrusted tool/receipt text."""
+    _, _, _, tainted = detect_and_strip_layer0(text, untrusted_mode=True, collapse_newlines=False)
+    return tainted
