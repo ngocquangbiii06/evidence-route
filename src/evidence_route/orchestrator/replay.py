@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from evidence_route.contracts import ToolResult
+from evidence_route.shared.json_utils import json_default as _json_default
 
 DEFAULT_REPLAY_DIR = Path(__file__).resolve().parents[3] / "data" / "replay"
 
@@ -85,12 +86,11 @@ def _canonicalize_for_key(obj: Any) -> Any:
     if isinstance(obj, BaseModel):
         return _canonicalize_for_key(obj.model_dump(mode="json"))
     if isinstance(obj, Mapping):
-        cleaned: dict[str, Any] = {}
-        for key, value in obj.items():
-            if _is_volatile_or_stripped_field(key):
-                continue
-            cleaned[str(key)] = _canonicalize_for_key(value)
-        return cleaned
+        return {
+            str(key): _canonicalize_for_key(value)
+            for key, value in obj.items()
+            if not _is_volatile_or_stripped_field(key)
+        }
     if isinstance(obj, (list, tuple)):
         return [_canonicalize_for_key(item) for item in obj]
     if isinstance(obj, (set, frozenset)):
@@ -99,23 +99,24 @@ def _canonicalize_for_key(obj: Any) -> Any:
             normalized_items,
             key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False),
         )
-    if isinstance(obj, Decimal):
-        return str(obj)
-    if isinstance(obj, Path):
-        return obj.as_posix()
-    if isinstance(obj, (bytes, bytearray, memoryview)):
-        return None
-    return obj
+    if isinstance(obj, (Decimal, Path)):
+        return str(obj) if isinstance(obj, Decimal) else obj.as_posix()
+    return None if isinstance(obj, (bytes, bytearray, memoryview)) else obj
 
 
-def _json_default(obj: Any) -> Any:
-    if isinstance(obj, Decimal):
-        return str(obj)
-    if isinstance(obj, Path):
-        return obj.as_posix()
-    if isinstance(obj, BaseModel):
-        return obj.model_dump(mode="json")
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable.")
+def _write_replay_json(path: Path, payload: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        json.dump(
+            payload,
+            handle,
+            sort_keys=True,
+            ensure_ascii=False,
+            indent=2,
+            default=_json_default,
+        )
+        handle.write("\n")
+    return path
 
 
 def compute_replay_key(
@@ -191,19 +192,8 @@ class ReplayStore:
     def put_tool(self, key: str, result: ToolResult) -> Path:
         """Sanitize and persist a ToolResult snapshot under tools/<key>.json."""
         path = self._tool_path(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
         sanitized = sanitize_replay_payload(result.model_dump(mode="json"))
-        with path.open("w", encoding="utf-8", newline="\n") as handle:
-            json.dump(
-                sanitized,
-                handle,
-                sort_keys=True,
-                ensure_ascii=False,
-                indent=2,
-                default=_json_default,
-            )
-            handle.write("\n")
-        return path
+        return _write_replay_json(path, sanitized)
 
     def get_llm(self, key: str) -> dict[str, Any] | None:
         """Load a cached LLM payload dictionary if present."""
@@ -218,18 +208,7 @@ class ReplayStore:
     def put_llm(self, key: str, payload: dict[str, Any]) -> Path:
         """Sanitize and persist an LLM response payload under llm/<key>.json."""
         path = self._llm_path(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
         sanitized = sanitize_replay_payload(payload)
         if not isinstance(sanitized, dict):
             raise ValueError("LLM replay payload must serialize to a JSON object.")
-        with path.open("w", encoding="utf-8", newline="\n") as handle:
-            json.dump(
-                sanitized,
-                handle,
-                sort_keys=True,
-                ensure_ascii=False,
-                indent=2,
-                default=_json_default,
-            )
-            handle.write("\n")
-        return path
+        return _write_replay_json(path, sanitized)

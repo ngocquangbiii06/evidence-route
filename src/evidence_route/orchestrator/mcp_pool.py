@@ -6,7 +6,6 @@ import inspect
 import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -22,6 +21,7 @@ from evidence_route.orchestrator.replay import (
     ReplayStore,
     compute_replay_key,
 )
+from evidence_route.shared.json_utils import json_default as _json_default
 
 DEFAULT_AGENTS_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "agents.yaml"
 DEFAULT_TOOL_TIMEOUT_MS = 10_000
@@ -88,14 +88,6 @@ def load_agent_allowlists(
         timeout_ms = int(budgets["tool_timeout_ms"])
 
     return role_allowlists, agent_tools, timeout_ms
-
-
-def _json_default(obj: Any) -> Any:
-    if isinstance(obj, Decimal):
-        return str(obj)
-    if isinstance(obj, Path):
-        return obj.as_posix()
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable.")
 
 
 def _extract_call_tool_result(call_result: types.CallToolResult) -> tuple[bool, Any]:
@@ -389,14 +381,7 @@ class MCPToolPool:
             cached = self.replay_store.get_tool(replay_key, run_id=run_id)
             if cached is not None:
                 return cached
-            if self.replay_only:
-                return ToolResult(
-                    status="error",
-                    evidence=[],
-                    data={"replay_key": replay_key},
-                    warnings=["REPLAY_CACHE_MISS"],
-                )
-        elif self.replay_only:
+        if self.replay_only:
             return ToolResult(
                 status="error",
                 evidence=[],
