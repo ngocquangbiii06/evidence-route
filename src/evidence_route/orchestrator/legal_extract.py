@@ -10,191 +10,26 @@ from evidence_route.legal.extract_patterns import (
     _BOOLEAN_QUERY_CUE_RE,
     _EXEMPT_QUERY_POLARITY_RE,
     _NEGATED_COMPETENCE_RE,
-    _NEGATED_PRIOR_CONSENT_RE,
-    _NEGATED_PRIOR_DPIA_RE,
     _OBLIGATION_QUERY_POLARITY_RE,
     _ORDINARY_NON_CARVEOUT_RE,
     _POLARITY_EN_EXPANSIONS,
     _POLARITY_VN_SYNONYMS,
 )
+from evidence_route.legal.polarity import (
+    _evaluate_direct_exemption,
+    _evaluate_enumerated_inclusion,
+    _evaluate_without_consent_list,
+)
 from evidence_route.legal.polarity_rules import (
     _evaluate_article_prohibited_acts,
     _evaluate_permitted_list_or_option,
     _evaluate_prohibition_clause,
-    _has_strong_topical_overlap,
     _polarity_tokens,
 )
 from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
 
 _strip_diacritics = fold_ascii
 _normalize_whitespace = normalize_whitespace
-
-
-def _evaluate_direct_exemption(q_folded: str, quote_folded: str) -> bool | None:
-    """Evaluate direct non-list exemptions (L91:Điều 21 k6, Điều 39 k1-k2, Điều 5 k4)."""
-    if ", tru " in quote_folded or "bao gom:" in quote_folded:
-        return None
-
-    asks_exempt = bool(_EXEMPT_QUERY_POLARITY_RE.search(q_folded))
-    asks_obligation = bool(_OBLIGATION_QUERY_POLARITY_RE.search(q_folded)) and not asks_exempt
-
-    # L91:Điều 21 khoản 6 — competent state agencies exempt from processing DPIA.
-    if (
-        "co quan nha nuoc" in quote_folded
-        and "khong phai thuc hien" in quote_folded
-        and "danh gia tac dong" in quote_folded
-    ):
-        if "co quan nha nuoc" in q_folded and (
-            "danh gia tac dong" in q_folded or "dieu 21" in q_folded
-        ):
-            if _NEGATED_COMPETENCE_RE.search(q_folded):
-                return True if asks_obligation else False
-            if asks_exempt:
-                return True
-            if asks_obligation:
-                return False
-
-    # L91:Điều 39 khoản 1 — Decree 13/2023 transition: no need to re-obtain consent/agreement.
-    if "13/2023" in quote_folded and "khong phai xin dong y lai" in quote_folded:
-        if ("13/2023" in q_folded or "nghi dinh 13" in q_folded) and re.search(
-            r"(?:dong\s+y\s+lai|thoa\s+thuan\s+lai|tiep\s+tuc\s+thuc\s+hien)", q_folded
-        ):
-            negated_prior_consent = bool(_NEGATED_PRIOR_CONSENT_RE.search(q_folded))
-            asks_continue = bool(re.search(r"tiep\s+tuc\s+thuc\s+hien", q_folded))
-            if asks_exempt or (asks_continue and not asks_obligation):
-                return False if negated_prior_consent else True
-            if asks_obligation or re.search(r"co\s+can\s+xin", q_folded):
-                return True if negated_prior_consent else False
-
-    # L91:Điều 39 khoản 2 — Decree 13/2023 DPIA filings continue to be used without re-filing.
-    if (
-        "13/2023" in quote_folded
-        and "tiep tuc duoc su dung va khong phai lap ho so" in quote_folded
-    ):
-        if (
-            ("13/2023" in q_folded or "nghi dinh 13" in q_folded)
-            and ("danh gia tac dong" in q_folded or "ho so" in q_folded)
-            and "cap nhat" not in q_folded
-        ):
-            negated_prior_dpia = bool(_NEGATED_PRIOR_DPIA_RE.search(q_folded))
-            asks_continue = bool(re.search(r"tiep\s+tuc(?:\s+duoc)?\s+su\s+dung", q_folded))
-            if asks_exempt or (asks_continue and not asks_obligation):
-                return False if negated_prior_dpia else True
-            if asks_obligation or re.search(r"co\s+can\s+lap", q_folded):
-                return True if negated_prior_dpia else False
-
-    # L91:Điều 5 khoản 4 — no duplicate risk assessment under Data Law.
-    if "khong phai thuc hien danh gia rui ro" in quote_folded:
-        if "danh gia rui ro" in q_folded or "phap luat ve du lieu" in q_folded:
-            if asks_exempt:
-                return True
-            if asks_obligation:
-                return False
-
-    return None
-
-
-def _evaluate_without_consent_list(q_folded: str, quote_folded: str) -> bool | None:
-    """Evaluate without-consent enumerated lists (L91:Điều 19 khoản 1, L91:Điều 32 khoản 1)."""
-    if not re.search(r"(?:su\s+)?dong\s+y", q_folded):
-        return None
-
-    header_match = re.search(
-        r"^(?P<head>.+?khong\s+can\s+(?:co\s+)?su\s+dong\s+y[^:]{0,120}?)"
-        r"(?:bao\s+gom|trong\s+cac\s+truong\s+hop\s+sau\s+day)\s*:",
-        quote_folded,
-    )
-    if header_match is None:
-        return None
-
-    asks_without_consent_allowed = bool(
-        re.search(
-            r"(?:khong\s+can\s+(?:co\s+)?(?:su\s+)?dong\s+y|"
-            r"ma\s+khong\s+(?:can|co)\s+(?:su\s+)?dong\s+y|"
-            r"duoc\s+mien\s+(?:xin\s+)?(?:su\s+)?dong\s+y)",
-            q_folded,
-        )
-    )
-    asks_consent_required = (not asks_without_consent_allowed) and bool(
-        re.search(
-            r"(?:co\s+can|can\s+phai|co\s+phai\s+(?:co|xin|duoc)|"
-            r"co\s+bat\s+buoc\s+(?:phai\s+)?(?:co|xin))\s+(?:co\s+)?(?:su\s+)?dong\s+y",
-            q_folded,
-        )
-    )
-    if not asks_without_consent_allowed and not asks_consent_required:
-        return None
-
-    head = header_match.group("head")
-    is_public_recording = "ghi am" in head or "ghi hinh" in head
-    if is_public_recording:
-        if not re.search(
-            r"(?:ghi\s+am|ghi\s+hinh|noi\s+cong\s+cong|hoat\s+dong\s+cong\s+cong)", q_folded
-        ):
-            return None
-        # Guard against harming honor/dignity/reputation (violates point b condition).
-        harm_match = re.search(r"(?:lam\s+)?ton\s+hai\s+(?:den\s+)?danh\s+du", q_folded)
-        if harm_match is not None:
-            harm_prefix = q_folded[max(0, harm_match.start() - 20) : harm_match.start()]
-            if not re.search(r"\bkhong\b", harm_prefix):
-                return None
-
-    body = quote_folded[header_match.end() :]
-    point_matches = list(re.finditer(r"(?:^|\s)[a-z]\)\s*", body))
-    if not point_matches:
-        return None
-
-    for idx, pm in enumerate(point_matches):
-        start = pm.end()
-        end = point_matches[idx + 1].start() if idx + 1 < len(point_matches) else len(body)
-        point_text = body[start:end].strip(" ;.")
-        if re.fullmatch(
-            r"(?:cac\s+)?truong\s+hop\s+khac\s+theo\s+quy\s+dinh\s+cua\s+phap\s+luat", point_text
-        ):
-            continue
-        if _has_strong_topical_overlap(q_folded, point_text):
-            return True if asks_without_consent_allowed else False
-
-    return None
-
-
-def _evaluate_enumerated_inclusion(q_folded: str, quote_folded: str) -> bool | None:
-    """Evaluate whether a queried item appears in a statutory 'gồm: ...' inclusion list."""
-    if re.search(r"khong\s+phai\s+thuc\s+hien", quote_folded):
-        return None
-    list_match = re.search(
-        r"(?:giao\s+dich\s+thanh\s+toan|bao)\s*gom\s*:\s*([^.]+?)(?:;\s*nhung\b|$)",
-        quote_folded,
-    )
-    if list_match is None:
-        return None
-
-    query_item_match = re.search(
-        r"(?:bao\s+gom|thuoc\s+nhom(?:\s+(?:giao\s+dich|thanh\s+toan))?)\s+([^?.,;]+)",
-        q_folded,
-    )
-    if query_item_match is None:
-        return None
-
-    item_phrase = re.sub(r"\b(?:hay\s+khong|khong)\s*$", "", query_item_match.group(1)).strip()
-    q_item_tokens = _polarity_tokens(item_phrase)
-    if not q_item_tokens:
-        return None
-
-    entries = [part.strip() for part in list_match.group(1).split(";") if part.strip()]
-    for entry in entries:
-        entry_tokens = _polarity_tokens(entry)
-        overlap = q_item_tokens & entry_tokens
-        if not overlap:
-            continue
-        if len(q_item_tokens) == 1 and overlap == q_item_tokens:
-            return True
-        if len(overlap) >= 2 and (len(overlap) / len(q_item_tokens)) >= 0.6:
-            return True
-
-    if len(q_item_tokens) >= 2:
-        return False
-    return None
 
 
 def _evaluate_exemption_list(q_folded: str, quote_folded: str) -> bool | None:
