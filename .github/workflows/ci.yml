@@ -61,8 +61,6 @@ jobs:
       - name: Test
         run: |
           uv run --python 3.12 pytest -q
-          git worktree remove --force "D:/er-v1-freeze" 2>/dev/null || true
-          rm -rf "D:"
 
       - name: G1 offline equivalence
         env:

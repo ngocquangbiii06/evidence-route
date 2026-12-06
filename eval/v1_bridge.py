@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
@@ -25,7 +26,9 @@ if TYPE_CHECKING:
 
 V1_FREEZE_TAG = "v1-freeze"
 V1_FREEZE_COMMIT_PREFIX = "d93b628"
-DEFAULT_V1_WORKTREE_DIR = Path("D:/er-v1-freeze")
+DEFAULT_V1_WORKTREE_DIR = Path(
+    os.environ.get("EVIDENCE_ROUTE_V1_WORKTREE_DIR") or Path(tempfile.gettempdir(), "er-v1-freeze")
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MAX_NDJSON_LINE_BYTES = 16 * 1024 * 1024
@@ -45,9 +48,7 @@ def _run_git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def verify_v1_freeze_checkout(
-    checkout_dir: Path,
-    *,
-    expected_prefix: str = V1_FREEZE_COMMIT_PREFIX,
+    checkout_dir: Path, *, expected_prefix: str = V1_FREEZE_COMMIT_PREFIX
 ) -> str:
     """Verify that ``checkout_dir`` is pinned to ``v1-freeze`` (not ``main`` or another SHA)."""
     resolved = Path(checkout_dir).resolve()
@@ -79,10 +80,9 @@ def verify_v1_freeze_checkout(
 
 
 def ensure_v1_freeze_worktree(
-    repo_root: Path,
-    worktree_dir: Path = DEFAULT_V1_WORKTREE_DIR,
+    repo_root: Path, worktree_dir: Path = DEFAULT_V1_WORKTREE_DIR
 ) -> Path:
-    """Reuse or create a detached ``v1-freeze`` worktree on a short Windows-safe path."""
+    """Reuse or create a detached ``v1-freeze`` worktree from env or tempdir."""
     root = Path(repo_root).resolve()
     target = Path(worktree_dir)
 

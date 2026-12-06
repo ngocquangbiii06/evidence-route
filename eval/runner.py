@@ -1681,7 +1681,7 @@ def parse_args(
         default=None,
         help=(
             "Path for the detached v1-freeze git worktree used by M_v1 "
-            f"(default: {DEFAULT_V1_WORKTREE_DIR.as_posix()})."
+            "(default: $EVIDENCE_ROUTE_V1_WORKTREE_DIR or <tempdir>/er-v1-freeze)."
         ),
     )
     parser.add_argument(
