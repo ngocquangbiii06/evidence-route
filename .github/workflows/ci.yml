@@ -13,6 +13,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -32,7 +35,10 @@ jobs:
         run: uv run --python 3.12 pyright
 
       - name: Test
-        run: uv run --python 3.12 pytest -q
+        run: |
+          uv run --python 3.12 pytest -q
+          git worktree remove --force "D:/er-v1-freeze" 2>/dev/null || true
+          rm -rf "D:"
 
       - name: Validate dev dataset schemas
         run: |
