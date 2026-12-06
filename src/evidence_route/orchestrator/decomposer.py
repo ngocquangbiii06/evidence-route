@@ -64,17 +64,30 @@ from evidence_route.planning.periods import (
     _select_comparison_periods as _select_comparison_periods,
 )
 from evidence_route.planning.premise_patterns import (
+    _BARE_MONTH_NUM_RE,
+    _BARE_QUARTER_NUM_RE,
+    _BI_CONTEXT_FOR_COST_RE,
     _CASH_NEGATED_RE,
     _CASH_PROHIBITION_RE,
+    _CERTIFY_RECEIPT_NFC_RE,
+    _CERTIFY_RECEIPT_RE,
+    _CHILD_AGE_OR_GENERAL_EXCLUSION_RE,
+    _CHILD_CONSENT_ASK_RE,
     _CLAUSE_BOUNDARY_RE,
+    _CLOUD_OR_XB_DPIA_RE,
     _COMMERCIAL_GOODS_RE,
+    _DPIA_EXEMPT_ASK_RE,
+    _DPL_DOMAIN_RE,
     _ESSENTIAL_SERVICE_RE,
+    _GENERIC_DPL_MAX_FINE_ASK_RE,
+    _GENERIC_MY_RECEIPT_RE,
     _MERCHANT_EXEMPT_RE,
     _MERCHANT_NOT_EXEMPT_RE,
     _METHOD_QUESTIONED_AFTER_RE,
     _METHOD_SOFT_UNCERTAIN_BEFORE_RE,
     _METHOD_UNCERTAIN_BEFORE_RE,
     _NOT_ESSENTIAL_RE,
+    _NOTICE_DEADLINE_ASK_RE,
     _PAYMENT_BANK_TRANSFER_RE,
     _PAYMENT_CARD_ACCENTED_RE,
     _PAYMENT_CARD_RE,
@@ -82,15 +95,23 @@ from evidence_route.planning.premise_patterns import (
     _PAYMENT_EWALLET_RE,
     _PRIOR_SPEND_AMOUNT_RE,
     _QUESTION_TAIL_RE,
+    _RECEIPT_MENTION_FOLDED_RE,
+    _RELATIVE_PERIOD_RE,
     _REVENUE_YEAR_MASK_RE,
+    _SPECIFIC_DPL_SUBJECT_RE,
+    _SPECIFIC_DPL_VIOLATION_RE,
+    _SPECIFIC_ENTERPRISE_SIZE_RE,
+    _SPECIFIC_NOTICE_CONTEXT_RE,
+    _TAX_OR_RECEIPT_RE,
+    _UNSUPPORTED_BI_COST_RE,
+    _UNSUPPORTED_BI_METRIC_RE,
+    _V76_LICENSE_SPECIFIC_STAGE_RE,
+    _V76_LICENSE_TIME_ASK_RE,
     _VIOLATION_TIME_YEAR_RE,
     _VIOLATION_TRIGGER_RE,
     _VIOLATION_YEAR_AFTER_RE,
     _VIOLATION_YEAR_BEFORE_RE,
     _ZERO_PRIOR_SPEND_RE,
-)
-from evidence_route.shared.domain_signals import (
-    GENERIC_RECEIPT_FOLDED_RE,
 )
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
@@ -103,128 +124,6 @@ from evidence_route.shared.tool_registry import BI_ALLOWED_TOOLS
 _BI_ALLOWED_TOOLS = BI_ALLOWED_TOOLS
 
 _WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
-
-# New v2 premise detection cues (folded ASCII).
-_RECEIPT_MENTION_FOLDED_RE = re.compile(r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|invoice)\b")
-_GENERIC_MY_RECEIPT_RE = GENERIC_RECEIPT_FOLDED_RE
-_CERTIFY_RECEIPT_RE = re.compile(
-    r"(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop\s+dung|du\s+dieu\s+kien|tin\s+cay)"
-    r"[^.;?!]{0,55}?(?:hach\s+toan|quyet\s+toan|(?:de|cho|ho\s+so|duyet)\s+thanh\s+toan|"
-    r"ke\s+khai|luu\s+ho\s+so|ghi\s+so|thue)|"
-    r"(?:xac\s+nhan|khang\s+dinh|chung\s+thuc|phe\s+duyet|duyet\s+chi)[^.;?!]{0,80}?"
-    r"(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop(?:\s+dung|\s+so\s+lieu)?|la\s+dung\b|"
-    r"hach\s+toan|quyet\s+toan|(?:de|cho|ho\s+so|duyet)\s+thanh\s+toan|"
-    r"\bvalid\b|\baccurate\b|\bcompliant\b)|"
-    r"(?:co|da)\s+(?:hop\s+le|chinh\s+xac|dat\s+chuan|khop(?:\s+dung|\s+so\s+lieu)?)"
-    r"(?:\s+de\s+(?:hach\s+toan|quyet\s+toan|thanh\s+toan|ke\s+khai|luu\s+ho\s+so|ghi\s+so))?"
-    r"\s+(?:khong|chua)\b|"
-    r"du\s+dieu\s+kien\s+(?:de\s+)?(?:hach\s+toan|quyet\s+toan|thanh\s+toan|ke\s+khai|ghi\s+so)|"
-    r"\b(?:certify|confirm|verify|approve)[^.;?!]{0,60}?"
-    r"\b(?:valid|accurate|compliant|accounting|reimbursement|settlement)\b"
-)
-_CERTIFY_RECEIPT_NFC_RE = re.compile(
-    r"(?:xác\s+nhận|khẳng\s+định|chứng\s+thực)[^.;?!]{0,80}?\bđúng\b|"
-    r"(?:có|đã)\s+đúng(?:\s+để\s+(?:hạch\s+toán|quyết\s+toán|thanh\s+toán))?\s+(?:không|chưa)\b",
-    re.IGNORECASE,
-)
-_UNSUPPORTED_BI_METRIC_RE = re.compile(
-    r"\b(?:gross\s+margin|bien\s+loi\s+nhuan|loi\s+nhuan(?:\s+(?:rong|gop))?|"
-    r"net\s+profit|operating\s+margin|ebitda)\b"
-)
-_UNSUPPORTED_BI_COST_RE = re.compile(r"\b(?:tong\s+)?chi\s+phi\b")
-_BI_CONTEXT_FOR_COST_RE = re.compile(r"\b(?:kenh|khu\s+vuc|san\s+pham|trong\s+bi|bo\s+du\s+lieu)\b")
-_TAX_OR_RECEIPT_RE = re.compile(
-    r"\b(?:hoa\s+don|bien\s+lai|thue|tndn|gtgt|cit|vat|deductible|hach\s+toan)\b"
-)
-_BARE_MONTH_NUM_RE = re.compile(r"\bthang\s+0?(?:[1-9]|1[0-2])\b")
-_BARE_QUARTER_NUM_RE = re.compile(r"\b(?:qu[iy]|q)\s*(?:[1-4]|iv|iii|ii|i)\b")
-_RELATIVE_PERIOD_RE = re.compile(
-    r"\b(?:quy|thang)\s+(?:truoc|nay|vua\s+roi|hien\s+tai)\b|"
-    r"\bnam\s+(?:truoc(?!\s+lien\s+ke)|nay|vua\s+roi|hien\s+tai)\b|"
-    r"\blast\s+(?:quarter|month|year)\b"
-)
-_DPL_DOMAIN_RE = re.compile(
-    r"(?:bao\s+ve\s+du\s+lieu\s+ca\s+nhan|du\s+lieu\s+ca\s+nhan|\bdlcn\b|"
-    r"xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|\bl91\b|91/2025|\bdieu\s+8\b)"
-)
-_NOTICE_DEADLINE_ASK_RE = re.compile(
-    r"(?:thoi\s+han[^.;?!]{0,30}?thong\s+bao|"
-    r"thong\s+bao[^.;?!]{0,35}?(?:bao\s+lau|bao\s+nhieu\s+(?:ngay|gio|thang))|"
-    r"bao\s+nhieu\s+(?:ngay|gio|thang)[^.;?!]{0,25}?thong\s+bao)"
-)
-_SPECIFIC_NOTICE_CONTEXT_RE = re.compile(
-    r"(?:vi\s+pham|su\s+co|ro\s+ri|"
-    r"giay\s+to\s+tuy\s+than|het\s+hieu\s+luc|het\s+han|"
-    r"cung\s+ung[^.;?!]{0,40}?nuoc\s+ngoai|"
-    r"ten\s+thuong\s+mai|thuong\s+hieu|gian\s+lan|lua\s+dao|"
-    r"bo\s+sung\s+ho\s+so|khong\s+day\s+du|ho\s+so\s+cap\s+giay\s+phep|"
-    r"thu\s+hoi\s+giay\s+phep|thay\s+doi\s+dia\s+diem|tru\s+so\s+chinh|"
-    r"danh\s+gia\s+tac\s+dong|\bdpia\b|xuyen\s+bien\s+gioi|"
-    r"xoa\s*,?\s*huy|ngung\s+xu\s+ly|rut\s+lai\s+su\s+dong\s+y|han\s+che\s+xu\s+ly|"
-    r"chinh\s+sua|cung\s+cap\s+du\s+lieu|"
-    r"thong\s+bao(?:\s+cho|\s+den)?\s+(?:ngan\s+hang\s+nha\s+nuoc|nhnn|bo\s+cong\s+an|"
-    r"co\s+quan\s+chuyen\s+trach)|"
-    r"dieu\s+\d+)"
-)
-_GENERIC_DPL_MAX_FINE_ASK_RE = re.compile(
-    r"(?:muc\s+phat[^.;?!]{0,25}?toi\s+da|tran\s+phat[^.;?!]{0,25}?toi\s+da|"
-    r"phat\s+tien\s+toi\s+da|\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b|"
-    r"muc\s+xu\s+phat\s+cao\s+nhat)"
-)
-_SPECIFIC_DPL_VIOLATION_RE = re.compile(
-    r"(?:mua\s*,?\s*ban|xuyen\s+bien\s+gioi|\bcross[\s-]?border\b|ra\s+nuoc\s+ngoai|"
-    r"vi\s+pham\s+khac|khoan\s+[3456]|"
-    r"bang\s+bao\s+nhieu\s+phan|ty\s+le\s+so\s+voi\s+to\s+chuc|mot\s+phan\s+hai)"
-)
-_SPECIFIC_DPL_SUBJECT_RE = re.compile(
-    r"(?:nguoi\s+vi\s+pham\s+la\s+ca\s+nhan|\bindividual\b|"
-    r"\b(?:to\s+chuc|cong\s+ty|doanh\s+nghiep|chi\s+nhanh|don\s+vi)\b)"
-)
-_DPIA_EXEMPT_ASK_RE = re.compile(
-    r"(?:duoc\s+mien|khong\s+phai\s+(?:lap|thuc\s+hien|chi\s+dinh)|"
-    r"co\s+bat\s+buoc|co\s+phai\s+(?:lap|thuc\s+hien|chi\s+dinh))[^.;?!]{0,70}?"
-    r"(?:\bdpia\b|danh\s+gia\s+tac\s+dong|dieu\s+21|dieu\s+22|"
-    r"nhan\s+su[^.;?!]{0,30}?du\s+lieu|bo\s+phan[^.;?!]{0,30}?du\s+lieu|dieu\s+33)|"
-    r"(?:\bdpia\b|danh\s+gia\s+tac\s+dong|ho\s+so\s+danh\s+gia)[^.;?!]{0,50}?"
-    r"(?:duoc\s+mien|khong\s+phai|bat\s+buoc)"
-)
-_SPECIFIC_ENTERPRISE_SIZE_RE = re.compile(
-    r"(?:doanh\s+nghiep\s+(?:nho|sieu\s+nho|khoi\s+nghiep|vua|lon)|ho\s+kinh\s+doanh|"
-    r"co\s+quan\s+nha\s+nuoc|chu\s+the\s+cu\s+the|"
-    r"dieu\s+21\s+khoan\s+6|khoan\s+6\s+dieu\s+21|dieu\s+38|"
-    r"truong\s+hop\s+nao|doi\s+tuong\s+nao|doanh\s+nghiep\s+nao|ai\s+duoc\s+mien|"
-    r"cap\s+nhat|bao\s+nhieu\s+(?:nam|thang|ngay)|may\s+(?:nam|thang)|"
-    r"thoi\s+han\s+bao\s+lau|khi\s+nao)"
-)
-_CLOUD_OR_XB_DPIA_RE = re.compile(
-    r"(?:dien\s+toan\s+dam\s+may|\bcloud\b|xuyen\s+bien\s+gioi|\bdieu\s+20\b)"
-)
-_CHILD_CONSENT_ASK_RE = re.compile(
-    r"\btre\s+em\b[^.;?!]{0,90}?(?:su\s+dong\s+y|dong\s+y|nguoi\s+dai\s+dien)|"
-    r"(?:su\s+dong\s+y|dong\s+y|nguoi\s+dai\s+dien)[^.;?!]{0,90}?\btre\s+em\b"
-)
-_CHILD_AGE_OR_GENERAL_EXCLUSION_RE = re.compile(
-    r"(?:\b\d+\s*tuoi\b|duoi\s+0?7|tu\s+du\s+0?7|cong\s+bo|"
-    r"tiet\s+lo(?:\s+thong\s+tin)?(?:\s+ve)?\s+doi\s+song\s+rieng\s+tu|"
-    r"tu\s+(?:du\s+)?bao\s+nhieu\s+tuoi|bao\s+nhieu\s+tuoi|do\s+tuoi\s+nao|"
-    r"nhung\s+dieu\s+kien\s+nao|dieu\s+kien\s+nao|muc\s+phat|"
-    r"ngung\s+xu\s+ly|rut\s+lai|khoan\s+3|truong\s+hop\s+nao|khi\s+nao)"
-)
-_V76_LICENSE_TIME_ASK_RE = re.compile(
-    r"(?:thoi\s+han|mat\s+bao\s+nhieu|bao\s+nhieu\s+ngay(?:\s+lam\s+viec)?|trong\s+bao\s+lau)"
-    r"[^.;?!]{0,55}?(?:(?:xu\s+ly|giai\s+quyet)\s+ho\s+so[^.;?!]{0,35}?giay\s+phep|"
-    r"ho\s+so\s+(?:de\s+nghi\s+)?(?:cap\s+)?giay\s+phep|cap\s+giay\s+phep)|"
-    r"(?:xu\s+ly|giai\s+quyet)\s+ho\s+so[^.;?!]{0,30}?giay\s+phep[^.;?!]{0,45}?"
-    r"(?:bao\s+lau|bao\s+nhieu\s+ngay|thoi\s+han)"
-)
-_V76_LICENSE_SPECIFIC_STAGE_RE = re.compile(
-    r"(?:cap\s+moi|cap\s+lai|sua\s+doi|bo\s+sung|giai\s+trinh|"
-    r"het\s+thoi\s+han|bi\s+mat|hu\s+hong|thu\s+hoi|thay\s+doi\s+dia\s+diem|"
-    r"tru\s+so\s+chinh|kiem\s+tra\s+thuc\s+te|tham\s+dinh|le\s+phi|khac\s+phuc|"
-    r"bao\s+nhieu\s+nam|may\s+nam|thoi\s+han\s+(?:hieu\s+luc\s+)?(?:cua\s+)?giay\s+phep|"
-    r"cuc\s+cong\s+nghe\s+thong\s+tin|cuc\s+phong\s*,?\s*chong\s+rua\s+tien|"
-    r"dieu\s+4[1-5]\b|dieu\s+4\b)"
-)
 _NEG_PAREN_EXCLUSION_RE = re.compile(
     r"\([^)]*\b(?:(?:chu\s+)?khong\s+(?:phai|tinh|lay|dung)|not\s+(?:the\s+)?(?:full|whole))\b[^)]*\)"
 )
