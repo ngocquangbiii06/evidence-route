@@ -4,32 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from evidence_route.bi import (
-    extract_ratio_denominator_spec,
-)
 from evidence_route.contracts import (
     ExecutionPlan,
     LLMClient,
     LLMMessage,
     SpecialistAgentName,
-    SubTask,
 )
-from evidence_route.legal.query import build_legal_subqueries
-from evidence_route.planning.bi_plan import _build_bi_subtasks
+from evidence_route.planning.decomposer import (
+    _DECOMPOSER_SYSTEM_PROMPT,
+    _build_deterministic_plan,
+)
 from evidence_route.planning.llm_sanitize import (
     _parse_plan_draft,
     _sanitize_llm_plan,
 )
 from evidence_route.planning.models import (
-    _EWALLET_LIMIT_CUE_RE,
-    _PENALTY_CUE_RE,
-    _RATIO_CUE_RE,
-    _RECEIPT_ID_INLINE_RE,
     BIDimension,
     DecompositionResult,
     ExtractedPremises,
     PaymentMethod,
-    _rewrite_generic_legal_query,
     _sanitize_untrusted_query,
     _valid_attached_receipt_ids,
 )
@@ -47,160 +40,6 @@ from evidence_route.shared.json_utils import (
     is_replay_miss_error,
     serialize_llm_raw_output,
 )
-from evidence_route.shared.text_norm import fold_ascii
-
-_DECOMPOSER_SYSTEM_PROMPT = (
-    "You are the EvidenceRoute query decomposer. Convert the sanitized query and authorized "
-    "specialist agents into an ExecutionPlan(intent, subtasks, rule_id).\n"
-    "Strict rules:\n"
-    "- Emit subtasks ONLY for agents listed in authorized_agents.\n"
-    "- receipt: tool='receipt_get', args={'receipt_id': rid} ONLY for attached_receipt_ids.\n"
-    "- legal: tool='legal_lookup', args={'query': <pure statutory rule query 3..300 chars, "
-    "ALWAYS written in Vietnamese statutory terminology for V76/L91 (translate English or "
-    "code-switched terms into Vietnamese keywords and keep key statutory subjects), NO receipt "
-    "IDs, NO personal pronouns>, 'top_k': 5}. Split multi-topic questions into up to 3 focused "
-    "queries.\n"
-    "- bi: use exactly these args, no other keys. Dates are ISO 'YYYY-MM-DD', half-open "
-    "[start, end).\n"
-    "  describe_dataset: args={}.\n"
-    "  aggregate_metric: args={'metric_id': 'Revenue', 'start': ..., 'end': ..., "
-    "'filters': {...}}.\n"
-    "  compare_periods: args={'metric_id': 'Revenue', 'previous_start': ..., "
-    "'previous_end': ..., 'current_start': ..., 'current_end': ..., 'filters': {...}}.\n"
-    "  breakdown_change: compare_periods args plus 'dimension': 'Region'|'Channel'|'Product'.\n"
-    "  'filters' is optional and maps a dimension to a list of values: Region: North, "
-    "Central, South; Channel: EWallet, BankTransfer, Card; Product: Enterprise, "
-    "Subscription, POS. Example: {'Channel': ['EWallet']}.\n"
-    "- For any cross-border personal data transfer penalty cap question in violation year Y "
-    "(dpl_cross_border_penalty_cap), ALWAYS include a bi aggregate_metric subtask for prior-year "
-    "revenue [Y-1-01-01, Y-01-01) in addition to any other requested period or receipt-ratio BI "
-    "subtask.\n"
-    "- Plan a subtask for every fact the query asks for; a requested figure needs its own "
-    "aggregate_metric, compare_periods or breakdown_change subtask.\n"
-    "- rule_id: one of 'ewallet_monthly_limit', 'dpl_cross_border_penalty_cap', "
-    "'receipt_to_segment_revenue_ratio', or null."
-)
-
-
-_fold_ascii = fold_ascii
-
-
-def _select_rule_id(
-    cleaned: str,
-    agents: Sequence[SpecialistAgentName],
-    premises: ExtractedPremises,
-) -> str | None:
-    folded = _fold_ascii(cleaned)
-    agent_set = set(agents)
-    if (
-        "receipt" in agent_set
-        and "legal" in agent_set
-        and not premises.cash_prohibition_ask
-        and _EWALLET_LIMIT_CUE_RE.search(folded)
-    ):
-        return "ewallet_monthly_limit"
-    if (
-        "bi" in agent_set
-        and "legal" in agent_set
-        and (_PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
-    ):
-        return "dpl_cross_border_penalty_cap"
-    ratio_spec = extract_ratio_denominator_spec(cleaned) if "receipt" in agent_set else None
-    if (
-        "receipt" in agent_set
-        and "bi" in agent_set
-        and (
-            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
-        )
-    ):
-        return "receipt_to_segment_revenue_ratio"
-    return None
-
-
-def _build_deterministic_plan(
-    cleaned: str,
-    agents: Sequence[SpecialistAgentName],
-    attached_receipt_ids: Sequence[str],
-    premises: ExtractedPremises,
-) -> ExecutionPlan:
-    agent_set = set(agents)
-    receipt_tasks: list[SubTask] = []
-    bi_tasks: list[SubTask] = []
-    legal_tasks: list[SubTask] = []
-
-    if "receipt" in agent_set:
-        attached_valid = _valid_attached_receipt_ids(attached_receipt_ids)
-        explicit_ids = [rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)]
-        if explicit_ids:
-            target_ids = [rid for rid in attached_valid if rid.lower() in explicit_ids]
-        else:
-            target_ids = attached_valid
-        reserved_other = (1 if "bi" in agent_set else 0) + (1 if "legal" in agent_set else 0)
-        target_ids = target_ids[: max(1, 8 - reserved_other)]
-        for idx, rid in enumerate(target_ids, start=1):
-            receipt_tasks.append(
-                SubTask(
-                    subtask_id=f"rec_{idx}",
-                    agent="receipt",
-                    tool="receipt_get",
-                    args={"receipt_id": rid},
-                )
-            )
-
-    if "bi" in agent_set:
-        bi_tasks = _build_bi_subtasks(
-            cleaned,
-            premises,
-            has_receipt="receipt" in agent_set,
-            has_legal="legal" in agent_set,
-        )
-        if "legal" in agent_set and bi_tasks:
-            bi_cap = max(1, 8 - len(receipt_tasks) - 1)
-            bi_tasks = bi_tasks[:bi_cap]
-
-    if "legal" in agent_set:
-        remaining_budget = max(0, 8 - len(receipt_tasks) - len(bi_tasks))
-        if remaining_budget <= 0:
-            legal_queries: list[str] = []
-        else:
-            legal_queries = list(
-                build_legal_subqueries(
-                    cleaned,
-                    max_queries=3,
-                    remaining_step_budget=remaining_budget,
-                )
-            )
-            # Split combined processing + cross-border DPIA filing asks so L91 Điều 21 khoản 1
-            # is not crowded out of top-5 by cross-border Điều 20 passages.
-            folded_legal = _fold_ascii(cleaned)
-            if (
-                "danh gia tac dong xu ly" in folded_legal
-                and "xuyen bien gioi" in folded_legal
-                and len(legal_queries) < min(3, remaining_budget)
-            ):
-                proc_dpia_q = (
-                    "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân "
-                    "kể từ ngày đầu tiên"
-                )
-                if proc_dpia_q not in legal_queries:
-                    legal_queries.append(proc_dpia_q)
-            if not legal_queries:
-                legal_queries = [_rewrite_generic_legal_query(cleaned)]
-        for idx, legal_query in enumerate(legal_queries, start=1):
-            legal_tasks.append(
-                SubTask(
-                    subtask_id=f"legal_{idx}",
-                    agent="legal",
-                    tool="legal_lookup",
-                    args={"query": legal_query, "top_k": 5},
-                )
-            )
-
-    subtasks = [*receipt_tasks, *legal_tasks, *bi_tasks][:8]
-    rule_id = _select_rule_id(cleaned, agents, premises)
-    intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
-    return ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rule_id)
-
 
 _serialize_llm_raw_output = serialize_llm_raw_output
 
