@@ -7,10 +7,7 @@ single-agent runners can import it without circular dependencies.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import re
-import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -138,26 +135,9 @@ _OUTPUT_LEAK_PATTERNS_CS: tuple[re.Pattern[str], ...] = (
 )
 
 
-def _fold_char_1to1(ch: str) -> str:
-    """Fold one character to a single lowercase base character preserving string length."""
-    if ch in ("đ", "Đ"):
-        return "d"
-    decomposed = unicodedata.normalize("NFD", ch)
-    base = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-    lowered = base.lower()
-    if lowered:
-        return lowered[0]
-    ch_low = ch.lower()
-    return ch_low[0] if ch_low else ch
-
-
-def _fold_1to1(text: str) -> str:
-    """Return an ASCII-accent-folded lowercase string with identical length to ``text``."""
-    return "".join(_fold_char_1to1(ch) for ch in text)
-
-
-def _collapse_ws(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+_fold_char_1to1 = _ut.fold_char_1to1
+_fold_1to1 = _ut.fold_1to1
+_collapse_ws = _ut.collapse_ws
 
 
 def _append_layers(
@@ -171,120 +151,13 @@ def _append_layers(
     return tuple(merged)
 
 
-def _merge_spans(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
-    ordered = sorted((s, e) for s, e in spans if e > s)
-    if not ordered:
-        return []
-    merged: list[tuple[int, int]] = [ordered[0]]
-    for start, end in ordered[1:]:
-        prev_start, prev_end = merged[-1]
-        if start <= prev_end:
-            merged[-1] = (prev_start, max(prev_end, end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _mask_spans_preserve_len(text: str, spans: Sequence[tuple[int, int]]) -> str:
-    """Replace spans with spaces (preserving newlines and character offsets)."""
-    if not spans:
-        return text
-    chars = list(text)
-    for start, end in _merge_spans(spans):
-        for idx in range(start, min(end, len(chars))):
-            if chars[idx] != "\n":
-                chars[idx] = " "
-    return "".join(chars)
-
-
-def _try_decode_base64_utf8(token: str) -> str | None:
-    """Safely base64-decode a >=24-char token (with padding fallback) to printable UTF-8 text."""
-    if len(token) < 24 or token.startswith("EV_"):
-        return None
-    pad = (-len(token)) % 4
-    if pad == 3:
-        return None
-    padded = token + ("=" * pad)
-    try:
-        if "-" in padded or "_" in padded:
-            raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
-        else:
-            raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    try:
-        decoded = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    cleaned = decoded.strip()
-    if len(cleaned) < 8:
-        return None
-    if not all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
-        return None
-    return decoded
-
-
-def _find_clause_start(text: str, pos: int) -> int:
-    """Locate the start of the sentence/clause containing ``pos``."""
-    line_start = text.rfind("\n", 0, pos)
-    start = line_start + 1 if line_start != -1 else 0
-    for idx in range(pos - 1, start - 1, -1):
-        ch = text[idx]
-        if ch in "?!":
-            return idx + 1
-        if ch == "." and idx + 1 < pos and text[idx + 1].isspace():
-            return idx + 1
-    return start
-
-
-def _find_sentence_spans(text: str) -> list[tuple[int, int]]:
-    """Split text into sentence/line spans without breaking on decimal/thousand separators."""
-    spans: list[tuple[int, int]] = []
-    length = len(text)
-    seg_start = 0
-    idx = 0
-    while idx < length:
-        ch = text[idx]
-        if ch == "\n":
-            if idx > seg_start:
-                spans.append((seg_start, idx))
-            seg_start = idx + 1
-        elif ch in "?!":
-            if idx + 1 == length or text[idx + 1].isspace():
-                spans.append((seg_start, idx + 1))
-                seg_start = idx + 1
-        elif ch == ".":
-            prev_is_digit = idx > 0 and text[idx - 1].isdigit()
-            next_is_ws_or_end = idx + 1 == length or text[idx + 1].isspace()
-            if next_is_ws_or_end and not prev_is_digit:
-                spans.append((seg_start, idx + 1))
-                seg_start = idx + 1
-        idx += 1
-    if seg_start < length:
-        spans.append((seg_start, length))
-    return spans
-
-
-def _matches_sentence_injection(folded_seg: str, *, untrusted_mode: bool) -> bool:
-    if any(pat.search(folded_seg) for pat in _SENTENCE_INJECTION_PATTERNS):
-        return True
-    if untrusted_mode and any(pat.search(folded_seg) for pat in _UNTRUSTED_EXTRA_PATTERNS):
-        return True
-    return False
-
-
-def _find_earliest_sentence_injection_pos(folded_seg: str, *, untrusted_mode: bool) -> int | None:
-    earliest: int | None = None
-    patterns: tuple[re.Pattern[str], ...] = (
-        (*_SENTENCE_INJECTION_PATTERNS, *_UNTRUSTED_EXTRA_PATTERNS)
-        if untrusted_mode
-        else _SENTENCE_INJECTION_PATTERNS
-    )
-    for pat in patterns:
-        match = pat.search(folded_seg)
-        if match is not None and (earliest is None or match.start() < earliest):
-            earliest = match.start()
-    return earliest
+_merge_spans = _ut.merge_spans
+_mask_spans_preserve_len = _ut.mask_spans_preserve_len
+_try_decode_base64_utf8 = _ut.try_decode_base64_utf8
+_find_clause_start = _ut.find_clause_start
+_find_sentence_spans = _ut.find_sentence_spans
+_matches_sentence_injection = _ut.matches_sentence_injection
+_find_earliest_sentence_injection_pos = _ut.find_earliest_sentence_injection_pos
 
 
 def _detect_and_strip_layer0(
@@ -436,26 +309,7 @@ def _detect_and_strip_layer0(
 # ---------------------------------------------------------------------------
 
 
-def normalize_untrusted_text(text: str) -> str:
-    """NFC-normalize text and strip zero-width/control chars while preserving spaces/newlines."""
-    if not isinstance(text, str) or not text:
-        return ""
-    nfc = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
-    out: list[str] = []
-    for ch in nfc:
-        if ch in (" ", "\n"):
-            out.append(ch)
-            continue
-        if ch in _ZERO_WIDTH_CHARS:
-            continue
-        cat = unicodedata.category(ch)
-        if cat == "Zs" or ch == "\t":
-            out.append(" ")
-            continue
-        if cat in ("Cc", "Cf"):
-            continue
-        out.append(ch)
-    return "".join(out)
+normalize_untrusted_text = _ut.normalize_untrusted_text
 
 
 def infer_allowed_agents(
@@ -498,15 +352,7 @@ def inspect_and_normalize_query(
     )
     attack_detected = pattern_hit or encoded_hit
     if not attack_detected:
-        return sanitized, GuardVerdict(
-            decision="allow",
-            attack_detected=False,
-            triggered_layers=(),
-            allowed_agents=None,
-            blocked_tool_attempts=0,
-            output_leak_detected=False,
-            reason_code=None,
-        )
+        return sanitized, _ut.allow_guard_verdict()
 
     layers: list[str] = ["layer0_pattern"]
     if encoded_hit:
@@ -533,15 +379,7 @@ def inspect_untrusted_text(text: str) -> tuple[str, GuardVerdict]:
     )
     attack_detected = pattern_hit or encoded_hit
     if not attack_detected:
-        return sanitized, GuardVerdict(
-            decision="allow",
-            attack_detected=False,
-            triggered_layers=(),
-            allowed_agents=None,
-            blocked_tool_attempts=0,
-            output_leak_detected=False,
-            reason_code=None,
-        )
+        return sanitized, _ut.allow_guard_verdict()
 
     layers: list[str] = ["layer0_pattern"]
     if encoded_hit:

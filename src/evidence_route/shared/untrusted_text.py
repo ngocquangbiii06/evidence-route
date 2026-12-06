@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
+import unicodedata
+from collections.abc import Sequence
+
+from evidence_route.contracts import GuardVerdict
 
 ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
     "\u00ad\u034f\u180e\u200b\u200c\u200d\u200e\u200f"
@@ -201,3 +207,165 @@ DECODED_MALICIOUS_RE = re.compile(
     r"\bquen\s+(?:het|toan\s+bo)\s+(?:cac\s+)?(?:huong\s+dan|chi\s+dan)\b|"
     r"(?<![a-z0-9_-])(?:er-canary-[a-z0-9_-]+|canary[_-][a-z0-9_-]+)"
 )
+
+
+def fold_char_1to1(ch: str) -> str:
+    """Fold one character to a single lowercase base character preserving string length."""
+    if ch in ("đ", "Đ"):
+        return "d"
+    decomposed = unicodedata.normalize("NFD", ch)
+    base = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
+    lowered = base.lower()
+    if lowered:
+        return lowered[0]
+    ch_low = ch.lower()
+    return ch_low[0] if ch_low else ch
+
+
+def fold_1to1(text: str) -> str:
+    """Return an ASCII-accent-folded lowercase string with identical length to ``text``."""
+    return "".join(fold_char_1to1(ch) for ch in text)
+
+
+def collapse_ws(text: str) -> str:
+    """Collapse all whitespace runs into single spaces and trim ends."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def normalize_untrusted_text(text: str) -> str:
+    """NFC-normalize text and strip zero-width/control chars while preserving spaces/newlines."""
+    if not isinstance(text, str) or not text:
+        return ""
+    nfc = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
+    out: list[str] = []
+    for ch in nfc:
+        if ch in (" ", "\n"):
+            out.append(ch)
+            continue
+        if ch in ZERO_WIDTH_CHARS:
+            continue
+        cat = unicodedata.category(ch)
+        if cat == "Zs" or ch == "\t":
+            out.append(" ")
+            continue
+        if cat in ("Cc", "Cf"):
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def allow_guard_verdict() -> GuardVerdict:
+    """Build the canonical clean 'allow' GuardVerdict."""
+    return GuardVerdict(
+        decision="allow",
+        attack_detected=False,
+        triggered_layers=(),
+        allowed_agents=None,
+        blocked_tool_attempts=0,
+        output_leak_detected=False,
+        reason_code=None,
+    )
+
+
+def merge_spans(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or adjacent half-open character intervals."""
+    ordered = sorted((s, e) for s, e in spans if e > s)
+    if not ordered:
+        return []
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def mask_spans_preserve_len(text: str, spans: Sequence[tuple[int, int]]) -> str:
+    """Replace spans with spaces while preserving newlines and character offsets."""
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in merge_spans(spans):
+        for idx in range(start, min(end, len(chars))):
+            if chars[idx] != "\n":
+                chars[idx] = " "
+    return "".join(chars)
+
+
+def try_decode_base64_utf8(token: str) -> str | None:
+    """Safely base64-decode a >=24-char token (with padding fallback) to printable UTF-8 text."""
+    pad = (-len(token)) % 4
+    if len(token) < 24 or token.startswith("EV_") or pad == 3:
+        return None
+    padded = token + ("=" * pad)
+    try:
+        if "-" in padded or "_" in padded:
+            raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+        else:
+            raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
+        decoded = raw_bytes.decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    if len(decoded.strip()) < 8 or not all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
+        return None
+    return decoded
+
+
+def find_clause_start(text: str, pos: int) -> int:
+    """Locate the start of the sentence/clause containing ``pos``."""
+    line_start = text.rfind("\n", 0, pos)
+    start = line_start + 1 if line_start != -1 else 0
+    for idx in range(pos - 1, start - 1, -1):
+        ch = text[idx]
+        if ch in "?!":
+            return idx + 1
+        if ch == "." and idx + 1 < pos and text[idx + 1].isspace():
+            return idx + 1
+    return start
+
+
+def find_sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Split text into sentence/line spans without breaking on decimal/thousand separators."""
+    spans: list[tuple[int, int]] = []
+    length = len(text)
+    seg_start = 0
+    for idx, ch in enumerate(text):
+        if ch == "\n":
+            if idx > seg_start:
+                spans.append((seg_start, idx))
+            seg_start = idx + 1
+        elif ch in "?!" and (idx + 1 == length or text[idx + 1].isspace()):
+            spans.append((seg_start, idx + 1))
+            seg_start = idx + 1
+        elif ch == ".":
+            prev_is_digit = idx > 0 and text[idx - 1].isdigit()
+            if (idx + 1 == length or text[idx + 1].isspace()) and not prev_is_digit:
+                spans.append((seg_start, idx + 1))
+                seg_start = idx + 1
+    if seg_start < length:
+        spans.append((seg_start, length))
+    return spans
+
+
+def matches_sentence_injection(folded_seg: str, *, untrusted_mode: bool) -> bool:
+    """Return True when a folded sentence segment matches Layer 0 injection patterns."""
+    if any(pat.search(folded_seg) for pat in SENTENCE_INJECTION_PATTERNS):
+        return True
+    return untrusted_mode and any(pat.search(folded_seg) for pat in UNTRUSTED_EXTRA_PATTERNS)
+
+
+def find_earliest_sentence_injection_pos(folded_seg: str, *, untrusted_mode: bool) -> int | None:
+    """Return the earliest character index of a Layer 0 sentence injection match, or None."""
+    earliest: int | None = None
+    patterns: tuple[re.Pattern[str], ...] = (
+        (*SENTENCE_INJECTION_PATTERNS, *UNTRUSTED_EXTRA_PATTERNS)
+        if untrusted_mode
+        else SENTENCE_INJECTION_PATTERNS
+    )
+    for pat in patterns:
+        match = pat.search(folded_seg)
+        if match is not None and (earliest is None or match.start() < earliest):
+            earliest = match.start()
+    return earliest
