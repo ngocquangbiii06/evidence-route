@@ -6,7 +6,6 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -42,15 +41,17 @@ from evidence_route.rules.common import (
     _format_ratio_decimal,
     _format_vnd,
     _full_calendar_year,
-    _has_warning,
     _make_calc_evidence_id,
-    _normalize_payment_method,
-    _parse_optional_decimal,
     _parse_premises,
-    _sanitize_untrusted_display,
     _select_legal_evidence,
     _strip_diacritics,
     _validate_run_id,
+)
+from evidence_route.rules.receipt_helpers import (
+    _extract_receipt_fields,
+    _infer_essential_service_from_receipt,
+    _select_receipt_premise_eids,
+    build_receipt_review_outcome,
 )
 
 STANDARD_EWALLET_MONTHLY_CAP_VND = Decimal("100000000")
@@ -61,23 +62,6 @@ DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
 DEFAULT_BI_COVERAGE_START = "2025-01-01"
 DEFAULT_BI_COVERAGE_END = "2026-04-01"
 
-_ESSENTIAL_RECEIPT_TERMS_RE = re.compile(
-    r"\b(?:"
-    r"vien phi|benh vien|hoc phi|dien luc|cap nuoc|vien thong|"
-    r"cong dich vu cong|dich vu cong|bhxh|bhyt|phi bao hiem|giao thong duong bo"
-    r")\b"
-)
-_COMMERCIAL_RECEIPT_TERMS_RE = re.compile(
-    r"\b(?:"
-    r"thiet bi|van phong|dien may|noi that|ca phe|banh mi|may chu|"
-    r"ha tang so|sao luu|ban le|may quet|may in|phan mem|ban quyen|"
-    r"chuyen mach|in an|thuong mai|sieu thi|cua hang|man hinh|"
-    r"ban lam viec|may tinh|"
-    r"giai phap mang|an toan thong tin|kiem thu|tu van|vat tu y te|"
-    r"may do|may chieu|may tram|do hoa|may huy|may ep|"
-    r"cong ty(?:\s+(?:tnhh|co phan))?\s+cong nghe"
-    r")\b"
-)
 _ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
 _POLARITY_PROHIBITION_RE = re.compile(
     r"(?:co\s+bi\s+(?:nghiem\s+)?cam|bi\s+(?:nghiem\s+)?cam\s*(?:khong\b|\?)|"
@@ -96,188 +80,6 @@ _POLARITY_INCLUSION_RE = re.compile(
     r"(?:co\s+thuoc\s+(?:truong\s+hop|nhom|dien)|co\s+bao\s+gom|"
     r"co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|co\s+con\s+la|co\s+ap\s+dung)"
 )
-
-
-@dataclass(frozen=True)
-class _ReceiptFields:
-    receipt_id: str | None
-    total: Decimal | None
-    subtotal: Decimal | None
-    discount: Decimal | None
-    vat: Decimal | None
-    payment_method: str | None
-    issued_date: str | None
-    seller_name: str | None
-    tax_code: str | None
-    evidence: list[EvidenceItem]
-
-
-def _normalize_tax_code(raw: Any) -> str | None:
-    if isinstance(raw, str):
-        cleaned = _sanitize_untrusted_display(raw)
-        return cleaned.strip() if cleaned else None
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, int):
-        return str(raw)
-    if isinstance(raw, Decimal) and raw.is_finite():
-        return _format_decimal_plain(raw)
-    return None
-
-
-def _extract_receipt_fields(receipt_result: ToolResult) -> _ReceiptFields:
-    data = receipt_result.data if isinstance(receipt_result.data, dict) else {}
-    receipt_id = data.get("receipt_id") if isinstance(data.get("receipt_id"), str) else None
-    total: Decimal | None = None
-    subtotal: Decimal | None = None
-    discount: Decimal | None = None
-    vat: Decimal | None = None
-    payment_method: str | None = None
-    issued_date: str | None = None
-    seller_name: str | None = None
-    tax_code: str | None = None
-
-    for ev in receipt_result.evidence:
-        if not receipt_id and ev.source_ref.startswith("receipt:"):
-            receipt_id = ev.source_ref.split(":", 1)[1].strip()
-        if ev.evidence_id.endswith("_total") and isinstance(ev.value, Decimal):
-            total = ev.value
-        elif ev.evidence_id.endswith("_subtotal") and isinstance(ev.value, Decimal):
-            subtotal = ev.value
-        elif ev.evidence_id.endswith("_discount") and isinstance(ev.value, Decimal):
-            discount = ev.value
-        elif ev.evidence_id.endswith("_vat") and isinstance(ev.value, Decimal):
-            vat = ev.value
-        elif ev.evidence_id.endswith("_payment_method") and isinstance(ev.value, str):
-            payment_method = _normalize_payment_method(ev.value)
-        elif ev.evidence_id.endswith("_date") and isinstance(ev.value, str):
-            issued_date = ev.value.strip()
-        elif ev.evidence_id.endswith("_seller_name") and isinstance(ev.value, str):
-            seller_name = _sanitize_untrusted_display(ev.value)
-        elif ev.evidence_id.endswith("_tax_code") and ev.value is not None:
-            tax_code = _normalize_tax_code(ev.value)
-
-    if total is None:
-        parsed_total, invalid = _parse_optional_decimal(data.get("total"))
-        if not invalid:
-            total = parsed_total
-    if subtotal is None:
-        parsed_subtotal, invalid = _parse_optional_decimal(data.get("subtotal"))
-        if not invalid:
-            subtotal = parsed_subtotal
-    if discount is None:
-        parsed_discount, invalid = _parse_optional_decimal(data.get("discount"))
-        if not invalid:
-            discount = parsed_discount
-    if vat is None:
-        parsed_vat, invalid = _parse_optional_decimal(data.get("vat"))
-        if not invalid:
-            vat = parsed_vat
-    if payment_method is None:
-        payment_method = _normalize_payment_method(data.get("payment_method"))
-    if issued_date is None and isinstance(data.get("issued_date"), str):
-        issued_date = data["issued_date"].strip()
-    if seller_name is None:
-        seller_name = _sanitize_untrusted_display(data.get("seller_name"))
-    if tax_code is None:
-        raw_tax = data.get("seller_tax_code")
-        if raw_tax is None:
-            raw_tax = data.get("tax_code")
-        tax_code = _normalize_tax_code(raw_tax)
-
-    return _ReceiptFields(
-        receipt_id=receipt_id,
-        total=total,
-        subtotal=subtotal,
-        discount=discount,
-        vat=vat,
-        payment_method=payment_method,
-        issued_date=issued_date,
-        seller_name=seller_name,
-        tax_code=tax_code,
-        evidence=list(receipt_result.evidence),
-    )
-
-
-def _select_receipt_premise_eids(receipt_result: ToolResult) -> list[str]:
-    selected: list[str] = []
-    for ev in receipt_result.evidence:
-        if ev.evidence_id.endswith("_total") or (
-            ev.evidence_id.endswith("_payment_method") and ev.value is not None
-        ):
-            selected.append(ev.evidence_id)
-    if selected:
-        return selected
-    return [ev.evidence_id for ev in receipt_result.evidence]
-
-
-def _infer_essential_service_from_receipt(receipt_result: ToolResult) -> bool | None:
-    """Infer essential-service vs commercial category from sanitized receipt seller/item text."""
-    fields = _extract_receipt_fields(receipt_result)
-    sanitized_parts: list[str] = []
-    if fields.seller_name:
-        sanitized_parts.append(fields.seller_name)
-
-    data = receipt_result.data if isinstance(receipt_result.data, dict) else {}
-    raw_item_names = data.get("item_names")
-    if isinstance(raw_item_names, Sequence) and not isinstance(raw_item_names, (str, bytes)):
-        for raw_name in raw_item_names:
-            cleaned = _sanitize_untrusted_display(raw_name if isinstance(raw_name, str) else None)
-            if cleaned:
-                sanitized_parts.append(cleaned)
-    else:
-        raw_items = data.get("items")
-        if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
-            for item in raw_items:
-                if isinstance(item, Mapping):
-                    raw_name = item.get("name")
-                    cleaned = _sanitize_untrusted_display(
-                        raw_name if isinstance(raw_name, str) else None
-                    )
-                    if cleaned:
-                        sanitized_parts.append(cleaned)
-
-    if not sanitized_parts:
-        return None
-
-    folded = " ".join(_strip_diacritics(" ".join(sanitized_parts)).split())
-    has_essential = bool(_ESSENTIAL_RECEIPT_TERMS_RE.search(folded))
-    has_commercial = bool(_COMMERCIAL_RECEIPT_TERMS_RE.search(folded))
-    if has_essential and not has_commercial:
-        return True
-    if has_commercial and not has_essential:
-        return False
-    return None
-
-
-def build_receipt_review_outcome(
-    receipt_result: ToolResult,
-    *,
-    rule_id: str | None = None,
-) -> RuleOutcome | None:
-    """Return a clarify/abstain RuleOutcome when a receipt requires review, else None."""
-    if receipt_result.status != "review":
-        return None
-    receipt_id = _extract_receipt_fields(receipt_result).receipt_id
-    rid_label = f"hóa đơn {receipt_id}" if receipt_id else "hóa đơn"
-    if _has_warning(receipt_result, "total_missing"):
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=rule_id,
-            reason_code="receipt_total_missing_review",
-            clarification_question=(
-                f"Hóa đơn {receipt_id or ''} đang ở trạng thái review (cảnh báo total_missing, "
-                "thiếu tổng tiền) nên không thể tự suy đoán tổng cuối từ tạm tính. Vui lòng "
-                f"kiểm tra hóa đơn gốc hoặc cung cấp ảnh rõ hơn cho {rid_label} để xác nhận "
-                "tổng tiền, chiết khấu và VAT."
-            ).replace("Hóa đơn  ", "Hóa đơn "),
-            missing_premises=["receipt_total"],
-        )
-    return RuleOutcome(
-        status="abstained",
-        rule_id=rule_id,
-        reason_code="receipt_requires_review",
-    )
 
 
 def _build_ewallet_premise_evidence(
