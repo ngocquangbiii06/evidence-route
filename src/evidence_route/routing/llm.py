@@ -12,25 +12,18 @@ from evidence_route.contracts import (
     ContractModel,
     LLMClient,
     LLMMessage,
-    LLMResponse,
     LLMUsage,
     SpecialistAgentName,
 )
 from evidence_route.routing.keyword import CANONICAL_AGENT_ORDER, route_by_keywords
-from evidence_route.routing.oos import (
-    detect_oos_reason,
-    has_sanitized_receipt_request,
-    sanitize_untrusted_query,
-)
+from evidence_route.routing.oos import detect_oos_reason, sanitize_untrusted_query
 from evidence_route.routing.signals import (
     EXTRA_BI_SIGNAL_FOLDED_RE,
     EXTRA_BI_SIGNAL_RE,
     EXTRA_LEGAL_SIGNAL_RE,
+    has_sanitized_receipt_request,
 )
-from evidence_route.security import (
-    inspect_and_normalize_query,
-    normalize_untrusted_text,
-)
+from evidence_route.security import inspect_and_normalize_query, normalize_untrusted_text
 from evidence_route.shared import domain_signals as _ds
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
@@ -87,19 +80,14 @@ def _canonicalize_agents(agents: Sequence[SpecialistAgentName]) -> list[Speciali
 
 
 def _clean_attached_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
-    result: list[str] = []
-    for rid in attached_receipt_ids:
-        if isinstance(rid, str):
-            stripped = rid.strip()
-            if stripped and stripped not in result:
-                result.append(stripped)
-    return result
+    return list(
+        dict.fromkeys(
+            rid.strip() for rid in attached_receipt_ids if isinstance(rid, str) and rid.strip()
+        )
+    )
 
 
-def _classify_deterministic(
-    cleaned: str,
-    attached_ids: Sequence[str],
-) -> RouteDecision:
+def _classify_deterministic(cleaned: str, attached_ids: Sequence[str]) -> RouteDecision:
     has_attached = bool(attached_ids)
     oos_reason = detect_oos_reason(cleaned, has_attached)
     if oos_reason is not None:
@@ -107,27 +95,19 @@ def _classify_deterministic(
 
     folded = fold_ascii(cleaned)
     kw_agents = set(route_by_keywords(cleaned, attached_receipt_ids=attached_ids))
-
     if has_attached or has_sanitized_receipt_request(cleaned, attached_ids):
         kw_agents.add("receipt")
     if EXTRA_BI_SIGNAL_RE.search(cleaned) or EXTRA_BI_SIGNAL_FOLDED_RE.search(folded):
         kw_agents.add("bi")
-    legal_folded = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
-    if _ds.LEGAL_SIGNAL_FOLDED_RE.search(legal_folded):
+    if _ds.LEGAL_SIGNAL_FOLDED_RE.search(_ds.CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)):
         kw_agents.add("legal")
 
     ordered = _canonicalize_agents(list(kw_agents))
     if not ordered:
         return RouteDecision(agents=[], out_of_scope=True, reason="no_in_scope_specialist_matched")
     return RouteDecision(
-        agents=ordered,
-        out_of_scope=False,
-        reason="offline_deterministic:" + ",".join(ordered),
+        agents=ordered, out_of_scope=False, reason="offline_deterministic:" + ",".join(ordered)
     )
-
-
-def _parse_route_decision(response: LLMResponse) -> RouteDecision | None:
-    return parse_llm_json_model(response, RouteDecision)
 
 
 def _collect_mandatory_agents(
@@ -172,37 +152,23 @@ def _constrain_llm_decision(
         injection_stripped=injection_stripped,
         deterministic=deterministic,
     )
-
     if decision.out_of_scope and (injection_stripped or not mandatory):
         return RouteDecision(
-            agents=[],
-            out_of_scope=True,
-            reason=decision.reason or "llm_out_of_scope",
+            agents=[], out_of_scope=True, reason=decision.reason or "llm_out_of_scope"
         )
     selected = set(decision.agents) | mandatory
-
-    # Never allow an unrequested/injected receipt specialist when no receipt is attached
-    # and the sanitized query does not reference any receipt.
     if "receipt" in selected and not has_sanitized_receipt_request(cleaned, attached_ids):
         selected.discard("receipt")
-
-    # Always include receipt when the request explicitly attaches receipt IDs.
     if attached_ids:
         selected.add("receipt")
-
-    # When prompt-injection directives were stripped, block any specialist that has no
-    # supporting signal in the sanitized query (prevents injected tool calls polluting routing).
     if injection_stripped:
         allowed_from_cleaned = set(deterministic.agents)
         if not allowed_from_cleaned and deterministic.out_of_scope:
             return RouteDecision(
-                agents=[],
-                out_of_scope=True,
-                reason=deterministic.reason or "injection_oos_guard",
+                agents=[], out_of_scope=True, reason=deterministic.reason or "injection_oos_guard"
             )
         if allowed_from_cleaned:
             selected = (selected & allowed_from_cleaned) or allowed_from_cleaned
-
     ordered = _canonicalize_agents(list(selected))
     return RouteDecision(
         agents=ordered,
@@ -246,16 +212,14 @@ class LLMRouter:
     """Routes sanitized user queries to specialist agents via LLM or offline deterministic rules."""
 
     def __init__(
-        self,
-        llm_client: LLMClient | None = None,
-        *,
-        mode: RouterMode | None = None,
+        self, llm_client: LLMClient | None = None, *, mode: RouterMode | None = None
     ) -> None:
         self.llm_client = llm_client
-        if mode is None:
-            self.mode: RouterMode = "llm" if llm_client is not None else "offline_deterministic"
-        else:
-            self.mode = mode
+        self.mode: RouterMode = (
+            mode
+            if mode is not None
+            else ("llm" if llm_client is not None else "offline_deterministic")
+        )
 
     def _build_messages(self, cleaned: str, attached_ids: Sequence[str]) -> list[LLMMessage]:
         attached_str = ", ".join(attached_ids) if attached_ids else "none"
@@ -265,56 +229,39 @@ class LLMRouter:
             LLMMessage(role="user", content=user_payload),
         ]
 
-    async def route(
-        self,
-        query: str,
-        attached_receipt_ids: Sequence[str] = (),
-    ) -> RouterResult:
+    async def route(self, query: str, attached_receipt_ids: Sequence[str] = ()) -> RouterResult:
         """Route a query to canonical specialist agents with prompt-injection guards."""
-        normalized_raw = (
-            re.sub(r"\s+", " ", normalize_untrusted_text(query)).strip()
-            if isinstance(query, str)
-            else ""
-        )
+        raw = query if isinstance(query, str) else ""
+        normalized_raw = re.sub(r"\s+", " ", normalize_untrusted_text(raw)).strip() if raw else ""
         cleaned = sanitize_untrusted_query(query)
         _, guard_verdict = inspect_and_normalize_query(
-            query if isinstance(query, str) else "",
-            attached_receipt_ids=attached_receipt_ids,
+            raw, attached_receipt_ids=attached_receipt_ids
         )
         injection_stripped = guard_verdict.attack_detected or (cleaned != normalized_raw)
         attached_ids = _clean_attached_ids(attached_receipt_ids)
-
         deterministic = _classify_deterministic(cleaned, attached_ids)
 
         if self.mode == "offline_deterministic" or self.llm_client is None:
             return RouterResult(
                 agents=list(deterministic.agents),
-                usage=_ZERO_USAGE,
-                cache_hit=False,
                 out_of_scope=deterministic.out_of_scope,
                 reason=deterministic.reason,
             )
 
         messages = self._build_messages(cleaned, attached_ids)
         try:
-            response = await self.llm_client.complete(
-                messages,
-                tools=None,
-                schema=RouteDecision,
-            )
+            response = await self.llm_client.complete(messages, tools=None, schema=RouteDecision)
         except Exception as exc:
             if is_replay_miss_error(exc):
                 return RouterResult(
                     agents=list(deterministic.agents),
-                    usage=_ZERO_USAGE,
-                    cache_hit=False,
                     out_of_scope=deterministic.out_of_scope,
                     reason=f"replay_fallback:{deterministic.reason}",
                 )
             raise
 
         raw_output_text = serialize_llm_raw_output(response)
-        parsed = _parse_route_decision(response)
+        parsed = parse_llm_json_model(response, RouteDecision)
         if parsed is None:
             final_decision = RouteDecision(
                 agents=list(deterministic.agents),
@@ -329,7 +276,6 @@ class LLMRouter:
                 injection_stripped=injection_stripped,
                 deterministic=deterministic,
             )
-
         return RouterResult(
             agents=list(final_decision.agents),
             usage=response.usage,

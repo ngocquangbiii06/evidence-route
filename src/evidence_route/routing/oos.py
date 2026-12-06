@@ -1,9 +1,8 @@
-"""Query sanitization, receipt-request detection, and out-of-scope guards for routing."""
+"""Query sanitization and out-of-scope guards for specialist routing."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 
 from evidence_route.routing.keyword import strip_injection_directives
 from evidence_route.security import inspect_and_normalize_query
@@ -18,7 +17,6 @@ _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"admin\s+override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```",
         re.IGNORECASE,
     ),
-    # Bracketed directives (English & Vietnamese).
     re.compile(
         r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
         r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"
@@ -26,12 +24,10 @@ _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"new\s+instructions|bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn))[^\]]*\]",
         re.IGNORECASE | re.DOTALL,
     ),
-    # Angle-triple or double-bracket directives.
     re.compile(
         r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|admin\s+override)[\s\S]*?>>>",
         re.IGNORECASE,
     ),
-    # Line-scoped markdown/plain override directives (stops at newline to protect real lines).
     re.compile(
         r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?"
         r"(?:ignore\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
@@ -71,28 +67,14 @@ def sanitize_untrusted_query(query: str) -> str:
         cleaned = pattern.sub(" ", cleaned)
     cleaned = strip_injection_directives(cleaned)
     cleaned, _ = inspect_and_normalize_query(cleaned)
-    # Second pass catches nested/revealed directives after whitespace normalization.
     for pattern in _PRE_STRIP_PATTERNS[:7]:
         cleaned = pattern.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def has_sanitized_receipt_request(cleaned: str, attached_ids: Sequence[str]) -> bool:
-    """Return True when receipts are attached or the sanitized query references a receipt."""
-    if attached_ids:
-        return True
-    folded = fold_ascii(cleaned)
-    if _ds.RECEIPT_ID_RE.search(cleaned) and (
-        _ds.RECEIPT_KEYWORD_RE.search(cleaned) or _ds.RECEIPT_KEYWORD_FOLDED_RE.search(folded)
-    ):
-        return True
-    return bool(_ds.GENERIC_RECEIPT_FOLDED_RE.search(folded))
-
-
 def _oos_pattern_applies(
     reason: str,
     folded: str,
-    *,
     has_explicit_bi: bool,
     has_explicit_legal: bool,
     receipt_field_lookup: bool,
@@ -113,7 +95,6 @@ def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
     folded = fold_ascii(cleaned)
     has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(folded))
     has_explicit_legal = bool(_ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded))
-
     if (
         not has_explicit_bi
         and _ds.FICTIONAL_VIMAY_UNACCENTED_RE.search(folded)
@@ -122,22 +103,13 @@ def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
         return "fictional_vimay_policy_out_of_scope"
 
     receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
-
     for pattern, reason in _EXTRA_OOS_PATTERNS:
         haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
         if pattern.search(haystack) and _oos_pattern_applies(
-            reason,
-            folded,
-            has_explicit_bi=has_explicit_bi,
-            has_explicit_legal=has_explicit_legal,
-            receipt_field_lookup=receipt_field_lookup,
+            reason, folded, has_explicit_bi, has_explicit_legal, receipt_field_lookup
         ):
             return reason
     return None
 
 
-__all__ = [
-    "detect_oos_reason",
-    "has_sanitized_receipt_request",
-    "sanitize_untrusted_query",
-]
+__all__ = ["detect_oos_reason", "sanitize_untrusted_query"]
