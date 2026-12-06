@@ -37,7 +37,6 @@ from evidence_route.rules.common import (
     _format_bi_scope_desc,
     _format_decimal_plain,
     _format_legal_ref,
-    _format_month_from_iso,
     _format_ratio_decimal,
     _format_vnd,
     _full_calendar_year,
@@ -47,15 +46,21 @@ from evidence_route.rules.common import (
     _strip_diacritics,
     _validate_run_id,
 )
+from evidence_route.rules.ewallet import (
+    ESSENTIAL_EWALLET_MONTHLY_CAP_VND,
+    STANDARD_EWALLET_MONTHLY_CAP_VND,
+    _build_ewallet_premise_evidence,
+    _clarify_missing_payment_method,
+    _validate_ewallet_inputs,
+)
 from evidence_route.rules.receipt_helpers import (
     _extract_receipt_fields,
-    _infer_essential_service_from_receipt,
-    _select_receipt_premise_eids,
     build_receipt_review_outcome,
 )
+from evidence_route.rules.receipt_helpers import (
+    _infer_essential_service_from_receipt as _infer_essential_service_from_receipt,
+)
 
-STANDARD_EWALLET_MONTHLY_CAP_VND = Decimal("100000000")
-ESSENTIAL_EWALLET_MONTHLY_CAP_VND = Decimal("300000000")
 DPL_REVENUE_RATE = Decimal("0.05")
 DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
 
@@ -82,28 +87,6 @@ _POLARITY_INCLUSION_RE = re.compile(
 )
 
 
-def _build_ewallet_premise_evidence(
-    *,
-    run_id: str,
-    digest_input: str,
-    clause_ref: str,
-    premises: list[tuple[str, str, str]],
-) -> EvidenceItem:
-    """Record which premises a derived e-wallet verdict used and where each one came from."""
-    quote = "; ".join(f"{name}={value} [{source}]" for name, value, source in premises)
-    return EvidenceItem(
-        evidence_id=_make_calc_evidence_id("ewallet", "premises", digest_input),
-        run_id=run_id,
-        agent="rules",
-        tool="rules.ewallet_monthly_limit",
-        source_ref=clause_ref,
-        source_version=RULES_SOURCE_VERSION,
-        value=None,
-        unit=None,
-        quote=quote,
-    )
-
-
 def evaluate_ewallet_monthly_limit(
     *,
     run_id: str,
@@ -112,95 +95,28 @@ def evaluate_ewallet_monthly_limit(
     premises: Mapping[str, Any] | BaseModel | None = None,
 ) -> RuleOutcome:
     """Deterministically evaluate personal e-wallet monthly limit compliance under V76 Điều 26."""
-    _validate_run_id(run_id)
-    parsed = _parse_premises(premises)
-
-    review_outcome = build_receipt_review_outcome(
-        receipt_result,
-        rule_id=RULE_EWALLET_MONTHLY_LIMIT,
+    ctx, early_outcome = _validate_ewallet_inputs(
+        run_id=run_id,
+        receipt_result=receipt_result,
+        legal_result=legal_result,
+        premises=premises,
     )
-    if review_outcome is not None:
-        return review_outcome
+    if early_outcome is not None or ctx is None:
+        assert early_outcome is not None
+        return early_outcome
+    if ctx.effective_method is None:
+        return _clarify_missing_payment_method(ctx)
 
-    rec_fields = _extract_receipt_fields(receipt_result)
-    receipt_id = rec_fields.receipt_id
-    receipt_total = rec_fields.total
-    rec_method = rec_fields.payment_method
-    issued_date = rec_fields.issued_date
-    if receipt_result.status != "ok" or receipt_total is None or receipt_total < 0:
-        return RuleOutcome(
-            status="abstained",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="receipt_unavailable",
-        )
-
-    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
-        return RuleOutcome(
-            status="abstained",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="legal_evidence_missing",
-        )
-
-    rid_text = receipt_id or "đính kèm"
-    total_fmt = _format_vnd(receipt_total)
-    month_str = _format_month_from_iso(issued_date)
-    month_suffix = f" {month_str}" if month_str else ""
-
-    effective_method = parsed.payment_method_override or rec_method
-    method_premise = (
-        "payment_method",
-        str(effective_method),
-        "user_stated" if parsed.payment_method_override else "receipt",
-    )
-    rec_eids = _select_receipt_premise_eids(receipt_result)
-    resolved_essential = (
-        parsed.is_essential_service
-        if parsed.is_essential_service is not None
-        else _infer_essential_service_from_receipt(receipt_result)
-    )
-
-    # 1. Missing payment method (e.g. flagship r0001 with payment_method=None)
-    if effective_method is None:
-        missing: list[str] = ["payment_method"]
-        question_parts: list[str] = [
-            f"(1) phương thức thanh toán dự kiến cho hóa đơn {rid_text} "
-            "(ví điện tử, chuyển khoản, thẻ hay tiền mặt)"
-        ]
-        idx = 2
-        if parsed.is_merchant_exempt is None:
-            missing.append("is_merchant_exempt")
-            question_parts.append(
-                f"({idx}) khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận "
-                "thanh toán (ĐVCNTT) thuộc diện miễn trừ theo V76 Điều 26 khoản 1 hay không"
-            )
-            idx += 1
-        if parsed.monthly_prior_spend_vnd is None:
-            missing.append("monthly_prior_spend_vnd")
-            question_parts.append(
-                f"({idx}) tổng giá trị giao dịch ví điện tử đã thực hiện trước đó trong "
-                f"tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
-            )
-            idx += 1
-        if resolved_essential is None:
-            missing.append("is_essential_service")
-            question_parts.append(
-                f"({idx}) giao dịch này thuộc nhóm dịch vụ thiết yếu/đặc thù (viện phí, học phí, "
-                "điện, nước, viễn thông, dịch vụ công...) áp dụng hạn mức bổ sung "
-                "300.000.000 VND/tháng theo V76 Điều 26 khoản 3 hay hàng hóa, dịch vụ thông "
-                "thường áp dụng hạn mức 100.000.000 VND/tháng theo V76 Điều 26 khoản 1"
-            )
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="missing_ewallet_premises",
-            clarification_question=(
-                f"Chưa thể kết luận hạn mức ví điện tử vì hóa đơn {rid_text} ({total_fmt}) "
-                "không ghi phương thức thanh toán (payment_method = null). Vui lòng làm rõ: "
-                + "; ".join(question_parts)
-                + "."
-            ),
-            missing_premises=missing,
-        )
+    parsed = ctx.parsed
+    receipt_total = ctx.receipt_total
+    rid_text = ctx.rid_text
+    total_fmt = ctx.total_fmt
+    month_suffix = ctx.month_suffix
+    effective_method = ctx.effective_method
+    method_premise = ctx.method_premise
+    rec_eids = ctx.rec_eids
+    resolved_essential = ctx.resolved_essential
+    legal_result = ctx.legal_result
 
     # 2. Non-ewallet payment does not count toward personal e-wallet cap under V76 Điều 26 khoản 1
     if effective_method != "e_wallet":
