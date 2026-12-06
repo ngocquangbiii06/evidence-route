@@ -12,7 +12,6 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 from typing import Any
 
 import anyio
@@ -32,6 +31,7 @@ from evidence_route.orchestrator.replay import (
     compute_replay_key,
     sanitize_replay_payload,
 )
+from evidence_route.shared.json_utils import json_default
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -97,14 +97,7 @@ class ReplayCacheMissError(RuntimeError):
     """Raised when replay-only mode encounters an uncached LLM request."""
 
 
-def _json_default(obj: Any) -> Any:
-    if isinstance(obj, Decimal):
-        return str(obj)
-    if isinstance(obj, Path):
-        return obj.as_posix()
-    if isinstance(obj, BaseModel):
-        return obj.model_dump(mode="json")
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable.")
+_json_default = json_default
 
 
 def _is_sensitive_field(key: Any) -> bool:

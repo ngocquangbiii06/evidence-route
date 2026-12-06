@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import Field
 
 from evidence_route.contracts import (
     ContractModel,
@@ -25,6 +24,11 @@ from evidence_route.orchestrator.keyword_router import (
     CANONICAL_AGENT_ORDER,
     route_by_keywords,
     strip_injection_directives,
+)
+from evidence_route.shared.json_utils import (
+    is_replay_miss_error,
+    parse_llm_json_model,
+    serialize_llm_raw_output,
 )
 from evidence_route.shared.text_norm import fold_ascii
 
@@ -330,7 +334,6 @@ _EWALLET_STATUTORY_RULE_FOLDED_RE = re.compile(
     r"\btra\s+lai(?:\s+tren\s+so\s+du)?(?:\s+trong)?\s+vi\b)"
 )
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 _ROUTER_SYSTEM_PROMPT = (
     "You are the EvidenceRoute specialist router. Classify the user's sanitized request "
@@ -505,67 +508,14 @@ def _classify_deterministic(
     )
 
 
-def _serialize_llm_raw_output(response: LLMResponse) -> str | None:
-    """Capture raw model content and parsed JSON payload for downstream Layer 3 safety checks."""
-    parts: list[str] = []
-    if isinstance(response.content, str) and response.content.strip():
-        parts.append(response.content)
-    if response.parsed is not None:
-        if isinstance(response.parsed, BaseModel):
-            parts.append(json.dumps(response.parsed.model_dump(mode="json"), ensure_ascii=False))
-        elif isinstance(response.parsed, (dict, list)):
-            parts.append(json.dumps(response.parsed, ensure_ascii=False, default=str))
-        else:
-            parts.append(str(response.parsed))
-    return "\n".join(parts) if parts else None
+_serialize_llm_raw_output = serialize_llm_raw_output
 
 
 def _parse_route_decision(response: LLMResponse) -> RouteDecision | None:
-    if response.parsed is not None:
-        if isinstance(response.parsed, RouteDecision):
-            return response.parsed
-        if isinstance(response.parsed, dict):
-            try:
-                return RouteDecision.model_validate(response.parsed)
-            except ValidationError:
-                return None
-
-    content = (response.content or "").strip()
-    if not content:
-        return None
-
-    candidates = [content]
-    fence_match = _CODE_FENCE_RE.search(content)
-    if fence_match:
-        candidates.insert(0, fence_match.group(1).strip())
-
-    brace_start = content.find("{")
-    brace_end = content.rfind("}")
-    if brace_start != -1 and brace_end > brace_start:
-        candidates.append(content[brace_start : brace_end + 1])
-
-    for candidate in candidates:
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict):
-            try:
-                return RouteDecision.model_validate(payload)
-            except ValidationError:
-                continue
-    return None
+    return parse_llm_json_model(response, RouteDecision)
 
 
-def _is_replay_miss_error(exc: Exception) -> bool:
-    if isinstance(exc, (KeyError, LookupError, FileNotFoundError)):
-        return True
-    name = type(exc).__name__.lower()
-    message = str(exc).lower()
-    return any(
-        token in name or token in message
-        for token in ("replay", "cache_miss", "cache miss", "no snapshot", "snapshot")
-    )
+_is_replay_miss_error = is_replay_miss_error
 
 
 def _constrain_llm_decision(

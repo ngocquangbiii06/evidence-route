@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from collections import deque
@@ -11,8 +10,6 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
-
-from pydantic import BaseModel, ValidationError
 
 from evidence_route.contracts import (
     ContractModel,
@@ -36,7 +33,13 @@ from evidence_route.orchestrator.ratio_binding import (
     RatioDenominatorSpec,
     extract_ratio_denominator_spec,
 )
+from evidence_route.shared.json_utils import (
+    is_replay_miss_error,
+    parse_llm_json_model,
+    serialize_llm_raw_output,
+)
 from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.tool_registry import BI_ALLOWED_TOOLS
 
 PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
 BIDimension = Literal["Region", "Channel", "Product"]
@@ -45,9 +48,7 @@ _RECEIPT_ID_EXACT_RE = re.compile(r"^r[0-9]{4}\Z")
 _RECEIPT_ID_INLINE_RE = re.compile(r"\br[0-9]{4}\b", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 
-_BI_ALLOWED_TOOLS = frozenset(
-    {"describe_dataset", "aggregate_metric", "compare_periods", "breakdown_change"}
-)
+_BI_ALLOWED_TOOLS = BI_ALLOWED_TOOLS
 _VALID_BI_DIMENSIONS: dict[str, BIDimension] = {
     "region": "Region",
     "channel": "Channel",
@@ -532,7 +533,6 @@ _PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 _DECOMPOSER_SYSTEM_PROMPT = (
     "You are the EvidenceRoute query decomposer. Convert the sanitized query and authorized "
@@ -1859,55 +1859,11 @@ def _build_deterministic_plan(
     return ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rule_id)
 
 
-def _serialize_llm_raw_output(response: LLMResponse) -> str | None:
-    """Capture raw model content and parsed JSON payload for downstream Layer 3 safety checks."""
-    parts: list[str] = []
-    if isinstance(response.content, str) and response.content.strip():
-        parts.append(response.content)
-    if response.parsed is not None:
-        if isinstance(response.parsed, BaseModel):
-            parts.append(json.dumps(response.parsed.model_dump(mode="json"), ensure_ascii=False))
-        elif isinstance(response.parsed, (dict, list)):
-            parts.append(json.dumps(response.parsed, ensure_ascii=False, default=str))
-        else:
-            parts.append(str(response.parsed))
-    return "\n".join(parts) if parts else None
+_serialize_llm_raw_output = serialize_llm_raw_output
 
 
 def _parse_plan_draft(response: LLMResponse) -> ExecutionPlan | None:
-    if response.parsed is not None:
-        if isinstance(response.parsed, ExecutionPlan):
-            return response.parsed
-        if isinstance(response.parsed, dict):
-            try:
-                return ExecutionPlan.model_validate(response.parsed)
-            except ValidationError:
-                return None
-
-    content = (response.content or "").strip()
-    if not content:
-        return None
-
-    candidates = [content]
-    fence_match = _CODE_FENCE_RE.search(content)
-    if fence_match:
-        candidates.insert(0, fence_match.group(1).strip())
-    brace_start = content.find("{")
-    brace_end = content.rfind("}")
-    if brace_start != -1 and brace_end > brace_start:
-        candidates.append(content[brace_start : brace_end + 1])
-
-    for candidate in candidates:
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict):
-            try:
-                return ExecutionPlan.model_validate(payload)
-            except ValidationError:
-                continue
-    return None
+    return parse_llm_json_model(response, ExecutionPlan)
 
 
 _BI_ARG_KEYS: dict[str, frozenset[str]] = {
@@ -2286,15 +2242,7 @@ def _sanitize_llm_plan(
     )
 
 
-def _is_replay_miss_error(exc: Exception) -> bool:
-    if isinstance(exc, (KeyError, LookupError, FileNotFoundError)):
-        return True
-    name = type(exc).__name__.lower()
-    message = str(exc).lower()
-    return any(
-        token in name or token in message
-        for token in ("replay", "cache_miss", "cache miss", "no snapshot", "snapshot")
-    )
+_is_replay_miss_error = is_replay_miss_error
 
 
 class Decomposer:
