@@ -7,14 +7,12 @@ import copy
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, contextmanager
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol, cast
@@ -22,6 +20,12 @@ from typing import Any, Literal, Protocol, cast
 import anyio
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from eval.common.telemetry import (
+    CaseIsolatedReplayStore as _CaseIsolatedReplayStore,
+)
+from eval.common.telemetry import (
+    CountingLLMClient as _CountingLLMClient,
+)
 from eval.datasets.schema import EvalCase, validate_eval_dataset
 from eval.grade import grade_case
 from eval.metrics import (
@@ -41,8 +45,6 @@ from evidence_route.contracts import (
     EvidenceItem,
     FinalResponse,
     LLMClient,
-    LLMMessage,
-    LLMResponse,
     TraceStep,
 )
 from evidence_route.mcp_servers.receipt import build_receipt_server
@@ -543,101 +545,6 @@ def build_locked_llm_client(
         pacer=resolved_pacer,
         environ=env,
     )
-
-
-class _CaseIsolatedReplayStore(ReplayStore):
-    """ReplayStore scoping LLM cache keys by (active_case_id, call_seq) via SHA-256."""
-
-    def __init__(self, base_dir: Path | str | None = None) -> None:
-        super().__init__(base_dir=base_dir)
-        self._active_case_id: str | None = None
-        self._call_seq: int = 0
-        self._pending_get_key: str | None = None
-
-    def set_active_case(self, case_id: str) -> None:
-        self._active_case_id = case_id
-        self._call_seq = 0
-        self._pending_get_key = None
-
-    def _scoped_key(self, key: str, seq: int) -> str:
-        if not self._active_case_id:
-            return key
-        raw = f"{self._active_case_id}\0{seq}\0{key}".encode()
-        return hashlib.sha256(raw).hexdigest()
-
-    def get_llm(self, key: str) -> dict[str, Any] | None:
-        self._call_seq += 1
-        self._pending_get_key = key
-        scoped = self._scoped_key(key, self._call_seq)
-        result = super().get_llm(scoped)
-        if result is not None:
-            self._pending_get_key = None
-        return result
-
-    def put_llm(self, key: str, payload: dict[str, Any]) -> Path:
-        if self._pending_get_key == key:
-            self._pending_get_key = None
-        else:
-            self._call_seq += 1
-            self._pending_get_key = None
-        scoped = self._scoped_key(key, self._call_seq)
-        return super().put_llm(scoped, payload)
-
-
-@dataclass
-class _RunTelemetry:
-    calls: int = 0
-    cache_hits: int = 0
-    cost_usd: float = 0.0
-
-
-class _CountingLLMClient:
-    """Shared LLMClient wrapper recording per-run cache hits and exact reported USD cost."""
-
-    def __init__(self, inner: LLMClient) -> None:
-        self.inner = inner
-        self.total_calls = 0
-        self.total_cache_hits = 0
-        self.total_cost_usd = 0.0
-        self._active_run: _RunTelemetry | None = None
-
-    @contextmanager
-    def capture(self) -> Iterator[_RunTelemetry]:
-        if self._active_run is not None:
-            raise RuntimeError("Concurrent telemetry capture on _CountingLLMClient is unsupported.")
-        telemetry = _RunTelemetry()
-        self._active_run = telemetry
-        try:
-            yield telemetry
-        finally:
-            self._active_run = None
-
-    async def complete(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
-    ) -> LLMResponse:
-        response = await self.inner.complete(messages, tools=tools, schema=schema)
-        is_cached = bool(getattr(response, "cache_hit", getattr(response, "cached", False)))
-
-        raw_cost = response.usage.cost_usd
-        call_cost = float(raw_cost) if raw_cost is not None else 0.0
-        if not math.isfinite(call_cost) or call_cost < 0.0:
-            call_cost = 0.0
-
-        self.total_calls += 1
-        if is_cached:
-            self.total_cache_hits += 1
-        self.total_cost_usd = math.fsum((self.total_cost_usd, call_cost))
-
-        if self._active_run is not None:
-            self._active_run.calls += 1
-            if is_cached:
-                self._active_run.cache_hits += 1
-            self._active_run.cost_usd = math.fsum((self._active_run.cost_usd, call_cost))
-
-        return response
 
 
 def _extract_client_secrets(
