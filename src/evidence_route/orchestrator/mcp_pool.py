@@ -21,15 +21,18 @@ from evidence_route.contracts import ToolResult
 from evidence_route.orchestrator.replay import (
     ReplayStore,
     compute_replay_key,
-    rebind_tool_result_run_id,
 )
 
 DEFAULT_AGENTS_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "agents.yaml"
 DEFAULT_TOOL_TIMEOUT_MS = 10_000
+DEFAULT_REPLAY_VERSION = "v2"
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 RECEIPT_ATTACHMENT_TOOLS: frozenset[str] = frozenset({"receipt_get", "receipt_extract_image"})
 _TOOL_RESULT_FIELDS: frozenset[str] = frozenset({"status", "evidence", "data", "warnings"})
 _VALID_TOOL_STATUSES: frozenset[str] = frozenset({"ok", "review", "insufficient", "error"})
+_SERVER_PLACEHOLDER_RUN_IDS: frozenset[str] = frozenset(
+    {"", "placeholder", "mcp_legal", "mcp_receipt", "run_local"}
+)
 
 
 @runtime_checkable
@@ -128,12 +131,28 @@ def _inject_missing_run_ids(payload: dict[str, Any], run_id: str) -> dict[str, A
     patched: list[Any] = []
     for item in evidence:
         if isinstance(item, dict) and (
-            not isinstance(item.get("run_id"), str) or not item["run_id"].strip()
+            "run_id" not in item
+            or (isinstance(item.get("run_id"), str) and not item["run_id"].strip())
         ):
             patched.append({**item, "run_id": run_id})
         else:
             patched.append(item)
     return {**payload, "evidence": patched}
+
+
+def _bind_placeholder_run_ids(result: ToolResult, run_id: str) -> ToolResult:
+    """Bind blank/server-placeholder EvidenceItem.run_id values without masking foreign runs."""
+    if not run_id.strip():
+        raise ValueError("run_id must be a non-empty string.")
+    if not result.evidence:
+        return result
+    rebound = [
+        item.model_copy(update={"run_id": run_id})
+        if item.run_id.strip() in _SERVER_PLACEHOLDER_RUN_IDS
+        else item
+        for item in result.evidence
+    ]
+    return result.model_copy(update={"evidence": rebound})
 
 
 class MCPToolPool:
@@ -152,7 +171,7 @@ class MCPToolPool:
         replay_store: ReplayStore | None = None,
         replay_only: bool = False,
         record_replay: bool = False,
-        replay_version: str = "v1",
+        replay_version: str = DEFAULT_REPLAY_VERSION,
         default_timeout_ms: int | None = None,
     ) -> None:
         if allowlists is None:
@@ -261,7 +280,7 @@ class MCPToolPool:
         run_id: str,
     ) -> ToolResult:
         if isinstance(raw, ToolResult):
-            return rebind_tool_result_run_id(raw, run_id)
+            return _bind_placeholder_run_ids(raw, run_id)
 
         if isinstance(raw, types.CallToolResult):
             is_error, extracted = _extract_call_tool_result(raw)
@@ -293,7 +312,7 @@ class MCPToolPool:
             normalizer = self.normalizers.get(agent)
             if normalizer is not None:
                 normalized = normalizer(tool, raw, args, run_id)
-                return rebind_tool_result_run_id(normalized, run_id)
+                return _bind_placeholder_run_ids(normalized, run_id)
 
             if raw.get("status") in _VALID_TOOL_STATUSES and set(raw.keys()).issubset(
                 _TOOL_RESULT_FIELDS
@@ -310,7 +329,7 @@ class MCPToolPool:
                         data={"error": str(exc)},
                         warnings=["INVALID_TOOL_RESULT"],
                     )
-                return rebind_tool_result_run_id(parsed, run_id)
+                return _bind_placeholder_run_ids(parsed, run_id)
 
             return ToolResult(status="ok", evidence=[], data=raw, warnings=[])
 
@@ -429,7 +448,12 @@ class MCPToolPool:
             run_id=run_id,
         )
 
-        if self.replay_store is not None and self.record_replay and result.status != "error":
+        if (
+            self.replay_store is not None
+            and self.record_replay
+            and result.status != "error"
+            and all(ev.run_id == run_id for ev in result.evidence)
+        ):
             self.replay_store.put_tool(replay_key, result)
 
         return result

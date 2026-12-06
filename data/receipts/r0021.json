@@ -1,0 +1,42 @@
+{
+  "receipt_id": "r0021",
+  "synthetic": true,
+  "scenario_note": "OCR-vs-JSON mismatch: issued_at.date day/month transposition where OCR reads Vietnamese dd/mm/yyyy 02/01/2026 (Jan 2) but JSON encodes 2026-02-01 (Feb 1); triggers vireceipt not_grounded and line-label date check.",
+  "allow_ungrounded_fields": [
+    "issued_at.date"
+  ],
+  "expected_vireceipt_issues": [
+    "not_grounded"
+  ],
+  "expected_field_mismatches": [
+    "issued_at.date"
+  ],
+  "ocr_text": "CÔNG TY TNHH VẬT TƯ Y TẾ TÂN PHÁT\nĐịa chỉ: 188 Đường Nguyễn Thị Minh Khai, Quận 3, TP Hồ Chí Minh\nĐT: 028 3000 0021\nMST: 0309000021\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 02/01/2026  Giờ: 11:30\n1. Máy đo huyết áp điện tử y tế TP-90\nSL: 10  Đơn giá: 2.500.000đ  Thành tiền: 25.000.000đ\nTạm tính: 25.000.000đ\nGiảm giá: 0đ\nVAT: 2.000.000đ\nTổng cộng: 27.000.000đ\nHình thức thanh toán: Thẻ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty TNHH Vật tư Y tế Tân Phát",
+      "address": "188 Đường Nguyễn Thị Minh Khai, Quận 3, TP Hồ Chí Minh",
+      "phone": "02830000021",
+      "tax_code": "0309000021"
+    },
+    "issued_at": {
+      "date": "2026-02-01",
+      "time": "11:30"
+    },
+    "items": [
+      {
+        "name": "Máy đo huyết áp điện tử y tế TP-90",
+        "quantity": 10,
+        "unit_price": 2500000,
+        "amount": 25000000
+      }
+    ],
+    "subtotal": 25000000,
+    "discount": 0,
+    "vat": 2000000,
+    "total": 27000000,
+    "currency": "VND",
+    "payment_method": "card"
+  }
+}

@@ -23,6 +23,11 @@ SpecialistAgentName = Literal["legal", "bi", "receipt"]
 ToolStatus = Literal["ok", "review", "insufficient", "error"]
 ClaimKind = Literal["fact", "derived"]
 ResponseStatus = Literal["answered", "abstained", "needs_clarification"]
+PolicyAction = Literal["answer", "clarify", "abstain"]
+ErrorLayer = Literal[
+    "none", "route", "decompose", "retrieve", "extract", "policy", "render", "grader"
+]
+GuardDecisionKind = Literal["allow", "restrict", "block"]
 
 EVIDENCE_ID_PATTERN = r"^EV_(RAG|BI|REC|CALC)_[A-Za-z0-9_-]{4,64}$"
 _EVIDENCE_ID_RE = re.compile(r"^EV_(RAG|BI|REC|CALC)_[A-Za-z0-9_-]{4,64}\Z")
@@ -46,6 +51,35 @@ def _validate_evidence_id(value: str) -> str:
     if not _EVIDENCE_ID_RE.fullmatch(value):
         raise ValueError(f"evidence_id {value!r} must match {EVIDENCE_ID_PATTERN}.")
     return value
+
+
+def _parse_decimal_or_str(
+    raw: Any,
+    info: ValidationInfo,
+    *,
+    field_label: str,
+) -> Decimal | str:
+    """Validate and coerce finite numeric values without losing Decimal precision."""
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_label} must not be a bool.")
+    if isinstance(raw, float):
+        raise ValueError(f"{field_label} must not be a float; use Decimal or int.")
+    if isinstance(raw, int):
+        return Decimal(raw)
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            raise ValueError(f"{field_label} Decimal must be finite (no NaN or Inf).")
+        return raw
+    if isinstance(raw, str):
+        if info.mode == "json" and _CANONICAL_DECIMAL_RE.fullmatch(raw):
+            try:
+                parsed = Decimal(raw)
+            except InvalidOperation:
+                return raw
+            if parsed.is_finite():
+                return parsed
+        return raw
+    raise ValueError(f"Unsupported type for {field_label}: {type(raw).__name__}.")
 
 
 NonEmptyStr = Annotated[str, Field(min_length=1), AfterValidator(_validate_non_empty_str)]
@@ -80,26 +114,7 @@ class EvidenceItem(ContractModel):
     def _validate_value(cls, raw: Any, info: ValidationInfo) -> Decimal | str | None:
         if raw is None:
             return None
-        if isinstance(raw, bool):
-            raise ValueError("EvidenceItem.value must not be a bool.")
-        if isinstance(raw, float):
-            raise ValueError("EvidenceItem.value must not be a float; use Decimal or int.")
-        if isinstance(raw, int):
-            return Decimal(raw)
-        if isinstance(raw, Decimal):
-            if not raw.is_finite():
-                raise ValueError("EvidenceItem.value Decimal must be finite (no NaN or Inf).")
-            return raw
-        if isinstance(raw, str):
-            if info.mode == "json" and _CANONICAL_DECIMAL_RE.fullmatch(raw):
-                try:
-                    parsed = Decimal(raw)
-                except InvalidOperation:
-                    return raw
-                if parsed.is_finite():
-                    return parsed
-            return raw
-        raise ValueError(f"Unsupported type for EvidenceItem.value: {type(raw).__name__}.")
+        return _parse_decimal_or_str(raw, info, field_label="EvidenceItem.value")
 
     @model_validator(mode="after")
     def _validate_agent_evidence_prefix(self) -> EvidenceItem:
@@ -251,3 +266,92 @@ class TraceStep(ContractModel):
     tokens_out: StrictInt = Field(ge=0)
     status: NonEmptyStr
     evidence_ids: list[EvidenceId] = Field(default_factory=list)
+
+
+class LegalPassage(ContractModel):
+    """Single statutory clause/point passage returned by a legal backend."""
+
+    doc_id: NonEmptyStr
+    ref: NonEmptyStr
+    dieu: NonEmptyStr
+    khoan: str = ""
+    diem: str = ""
+    so_hieu: str = ""
+    parent_context: str = ""
+    quote: NonEmptyStr
+
+
+class ExtractedLegalSpan(ContractModel):
+    """Deterministic numeric/date span extracted from an EV_RAG_* legal quote."""
+
+    evidence_id: EvidenceId
+    source_ref: NonEmptyStr
+    source_version: NonEmptyStr
+    value: Decimal | str
+    unit: str | None = None
+    quote_span: NonEmptyStr
+    subject: str = ""
+    condition: str = ""
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _validate_value(cls, raw: Any, info: ValidationInfo) -> Decimal | str:
+        if raw is None:
+            raise ValueError("ExtractedLegalSpan.value must not be None.")
+        parsed = _parse_decimal_or_str(raw, info, field_label="ExtractedLegalSpan.value")
+        if isinstance(parsed, str) and not parsed.strip():
+            raise ValueError("ExtractedLegalSpan.value string must be non-empty.")
+        return parsed
+
+
+class GuardVerdict(ContractModel):
+    """Multi-layer injection defense verdict shared across dispatch and output checks."""
+
+    decision: GuardDecisionKind = "allow"
+    attack_detected: bool = False
+    triggered_layers: tuple[NonEmptyStr, ...] = ()
+    allowed_agents: frozenset[SpecialistAgentName] | None = None
+    blocked_tool_attempts: StrictInt = Field(default=0, ge=0)
+    output_leak_detected: bool = False
+    reason_code: str | None = None
+
+
+class PolicyInput(ContractModel):
+    """Pure state snapshot evaluated by orchestrator.policy across M, S, and K."""
+
+    planned_agents: frozenset[SpecialistAgentName] | None = None
+    executed_tool_statuses: dict[SpecialistAgentName, tuple[ToolStatus, ...]] = Field(
+        default_factory=dict
+    )
+    attached_receipt_ids: tuple[str, ...] = ()
+    mentions_unattached_receipt: bool = False
+    rule_id: str | None = None
+    rule_status: ToolStatus | None = None
+    missing_premises: tuple[NonEmptyStr, ...] = ()
+    mismatch_fields: tuple[NonEmptyStr, ...] = ()
+    scope_out_of_bounds_reason: str | None = None
+    guard_verdict: GuardVerdict = Field(default_factory=GuardVerdict)
+    has_verified_claims: bool = False
+    budget_exceeded_reason: str | None = None
+
+
+class PolicyDecision(ContractModel):
+    """Deterministic action decision returned by orchestrator.policy."""
+
+    action: PolicyAction
+    reason_code: NonEmptyStr
+    clarification_question: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_clarification_question(self) -> PolicyDecision:
+        if self.action == "clarify":
+            if self.clarification_question is None or not self.clarification_question.strip():
+                raise ValueError(
+                    "PolicyDecision with action='clarify' requires a non-empty "
+                    "clarification_question."
+                )
+        elif self.clarification_question is not None:
+            raise ValueError(
+                f"PolicyDecision with action={self.action!r} must have clarification_question=None."
+            )
+        return self

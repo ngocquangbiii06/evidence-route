@@ -1,0 +1,49 @@
+{
+  "receipt_id": "r0023",
+  "synthetic": true,
+  "scenario_note": "OCR-vs-JSON mismatch: non-zero discount (2.5M) and VAT (2.0M) in JSON disagree with labeled OCR lines (Giảm giá 5.0M, VAT 4.5M) while preserving subtotal - discount + vat == total and flat number grounding from item amounts.",
+  "expected_field_mismatches": [
+    "discount",
+    "vat"
+  ],
+  "ocr_text": "CÔNG TY CỔ PHẦN PHẦN MỀM SAO MAI\nĐịa chỉ: 105 Phố Láng Hạ, Đống Đa, Hà Nội\nĐT: 024 3000 0023\nMST: 0109000023\nHÓA ĐƠN GIÁ TRỊ GIA TĂNG\nNgày: 12/02/2026  Giờ: 14:50\n1. Bản quyền hệ thống quản trị nhân sự SM-HR\nSL: 1  Đơn giá: 45.500.000đ  Thành tiền: 45.500.000đ\n2. Gói triển khai và cấu hình máy chủ\nSL: 1  Đơn giá: 2.500.000đ  Thành tiền: 2.500.000đ\n3. Gói đào tạo vận hành cho nhân sự\nSL: 1  Đơn giá: 2.000.000đ  Thành tiền: 2.000.000đ\nTạm tính: 50.000.000đ\nGiảm giá: 5.000.000đ\nVAT: 4.500.000đ\nTổng cộng: 49.500.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Công ty Cổ phần Phần mềm Sao Mai",
+      "address": "105 Phố Láng Hạ, Đống Đa, Hà Nội",
+      "phone": "02430000023",
+      "tax_code": "0109000023"
+    },
+    "issued_at": {
+      "date": "2026-02-12",
+      "time": "14:50"
+    },
+    "items": [
+      {
+        "name": "Bản quyền hệ thống quản trị nhân sự SM-HR",
+        "quantity": 1,
+        "unit_price": 45500000,
+        "amount": 45500000
+      },
+      {
+        "name": "Gói triển khai và cấu hình máy chủ",
+        "quantity": 1,
+        "unit_price": 2500000,
+        "amount": 2500000
+      },
+      {
+        "name": "Gói đào tạo vận hành cho nhân sự",
+        "quantity": 1,
+        "unit_price": 2000000,
+        "amount": 2000000
+      }
+    ],
+    "subtotal": 50000000,
+    "discount": 2500000,
+    "vat": 2000000,
+    "total": 49500000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}

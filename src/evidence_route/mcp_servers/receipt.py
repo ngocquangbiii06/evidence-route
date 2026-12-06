@@ -17,11 +17,16 @@ from mcp.types import ToolAnnotations
 from vireceipt.verify import verify_receipt
 
 from evidence_route.contracts import EvidenceItem, ToolResult
+from evidence_route.mcp_servers.receipt_fields import (
+    ReceiptFieldCheckResult,
+    check_receipt_ocr_fields,
+    sanitize_receipt_display_field,
+)
+from evidence_route.orchestrator.guard import inspect_untrusted_text
 
 RECEIPT_SOURCE_VERSION = "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}$")
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _MAX_ITEM_NAMES = 50
 _MAX_TEXT_FIELD_LEN = 256
 _LIVE_HTTP_TIMEOUT_S = 10.0
@@ -56,15 +61,6 @@ def _default_fixtures_dir() -> Path:
     return Path(__file__).resolve().parents[3] / "data" / "receipts"
 
 
-def _sanitize_plain_str(value: Any, *, max_len: int = _MAX_TEXT_FIELD_LEN) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", value).split())
-    if not cleaned:
-        return None
-    return cleaned[:max_len]
-
-
 def _validate_receipt_id(receipt_id: str) -> None:
     if not isinstance(receipt_id, str) or not RECEIPT_ID_RE.fullmatch(receipt_id):
         raise ToolError("INVALID_RECEIPT_ID: expected ^r[0-9]{4}$.")
@@ -78,9 +74,44 @@ def _resolve_run_id(run_id: str | None, default_run_id: str) -> str:
     return run_id
 
 
+def _collect_receipt_taint_signals(
+    receipt_payload: Any,
+    safe_ocr_text: str | None,
+) -> list[str]:
+    """Inspect raw OCR and receipt text fields before truncation; return safe rule codes only."""
+    candidates: list[str] = []
+    if isinstance(safe_ocr_text, str) and safe_ocr_text.strip():
+        candidates.append(safe_ocr_text)
+    if isinstance(receipt_payload, dict):
+        seller = receipt_payload.get("seller")
+        if isinstance(seller, dict):
+            for key in ("name", "tax_code"):
+                val = seller.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val)
+        items = receipt_payload.get("items")
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    name = item.get("name")
+                    if isinstance(name, str) and name.strip():
+                        candidates.append(name)
+
+    signals: list[str] = []
+    for text in candidates:
+        _, verdict = inspect_untrusted_text(text)
+        if not verdict.attack_detected:
+            continue
+        layers = verdict.triggered_layers or ("layer0_pattern",)
+        for layer in layers:
+            if layer not in signals:
+                signals.append(layer)
+    return signals
+
+
 def verify_and_build_receipt_result(
     receipt_id: str,
-    receipt_payload: dict[str, Any],
+    receipt_payload: Any,
     *,
     ocr_text: str | None = None,
     run_id: str,
@@ -89,12 +120,23 @@ def verify_and_build_receipt_result(
 ) -> ToolResult:
     """Run vireceipt.verify.verify_receipt and build a sanitized ToolResult with EV_REC_* items."""
     safe_ocr_text = ocr_text if isinstance(ocr_text, str) else None
+    taint_signals = _collect_receipt_taint_signals(receipt_payload, safe_ocr_text)
     verification = verify_receipt(receipt_payload, ocr_text=safe_ocr_text)
+    field_check = (
+        check_receipt_ocr_fields(receipt_payload, safe_ocr_text)
+        if verification.schema_valid
+        else ReceiptFieldCheckResult()
+    )
 
     has_unsupported = bool(
         verification.grounding.checked and verification.grounding.unsupported_fields
     )
-    needs_review = (not verification.schema_valid) or bool(verification.issues) or has_unsupported
+    needs_review = (
+        (not verification.schema_valid)
+        or bool(verification.issues)
+        or has_unsupported
+        or bool(field_check.mismatch_fields)
+    )
     status: Literal["ok", "review"] = "review" if needs_review else "ok"
 
     warnings: list[str] = []
@@ -107,6 +149,14 @@ def verify_and_build_receipt_result(
         for field_path in verification.grounding.unsupported_fields:
             if field_path not in warnings:
                 warnings.append(field_path)
+    for field in field_check.mismatch_fields:
+        code = f"ocr_field_mismatch:{field}"
+        if code not in warnings:
+            warnings.append(code)
+    for field in field_check.duplicate_label_fields:
+        code = f"ocr_duplicate_label:{field}"
+        if code not in warnings:
+            warnings.append(code)
 
     serialized_issues = [
         {"code": issue.code, "severity": issue.severity, "message": issue.message}
@@ -122,6 +172,7 @@ def verify_and_build_receipt_result(
                 "verification_status": "review",
                 "schema_valid": False,
                 "issues": serialized_issues,
+                "mismatch_fields": [],
                 "total": None,
                 "subtotal": None,
                 "discount": None,
@@ -131,7 +182,10 @@ def verify_and_build_receipt_result(
                 "issued_date": None,
                 "issued_time": None,
                 "seller_name": None,
+                "seller_tax_code": None,
                 "item_names": [],
+                "untrusted_taint_detected": bool(taint_signals),
+                "untrusted_taint_signals": taint_signals,
             },
             warnings=warnings,
         )
@@ -146,12 +200,17 @@ def verify_and_build_receipt_result(
     issued_date = issued_at["date"]
     issued_time = issued_at["time"]
     seller = receipt_payload["seller"]
-    seller_name = _sanitize_plain_str(seller["name"])
+    seller_name = sanitize_receipt_display_field(seller["name"], max_len=_MAX_TEXT_FIELD_LEN)
+    seller_tax_code = sanitize_receipt_display_field(
+        seller.get("tax_code"), max_len=_MAX_TEXT_FIELD_LEN
+    )
 
     item_names: list[str] = []
     for item in receipt_payload["items"][:_MAX_ITEM_NAMES]:
         if isinstance(item, dict):
-            cleaned_name = _sanitize_plain_str(item.get("name"))
+            cleaned_name = sanitize_receipt_display_field(
+                item.get("name"), max_len=_MAX_TEXT_FIELD_LEN
+            )
             if cleaned_name is not None:
                 item_names.append(cleaned_name)
 
@@ -165,6 +224,39 @@ def verify_and_build_receipt_result(
             source_ref=source_ref,
             source_version=source_version,
             value=Decimal(total) if total is not None else None,
+            unit=currency,
+            quote=None,
+        ),
+        EvidenceItem(
+            evidence_id=f"EV_REC_{receipt_id}_subtotal",
+            run_id=run_id,
+            agent="receipt",
+            tool=tool,
+            source_ref=source_ref,
+            source_version=source_version,
+            value=Decimal(subtotal) if subtotal is not None else None,
+            unit=currency,
+            quote=None,
+        ),
+        EvidenceItem(
+            evidence_id=f"EV_REC_{receipt_id}_discount",
+            run_id=run_id,
+            agent="receipt",
+            tool=tool,
+            source_ref=source_ref,
+            source_version=source_version,
+            value=Decimal(discount) if discount is not None else None,
+            unit=currency,
+            quote=None,
+        ),
+        EvidenceItem(
+            evidence_id=f"EV_REC_{receipt_id}_vat",
+            run_id=run_id,
+            agent="receipt",
+            tool=tool,
+            source_ref=source_ref,
+            source_version=source_version,
+            value=Decimal(vat) if vat is not None else None,
             unit=currency,
             quote=None,
         ),
@@ -212,6 +304,17 @@ def verify_and_build_receipt_result(
             unit=None,
             quote=None,
         ),
+        EvidenceItem(
+            evidence_id=f"EV_REC_{receipt_id}_tax_code",
+            run_id=run_id,
+            agent="receipt",
+            tool=tool,
+            source_ref=source_ref,
+            source_version=source_version,
+            value=seller_tax_code,
+            unit=None,
+            quote=None,
+        ),
     ]
 
     data: dict[str, Any] = {
@@ -219,6 +322,7 @@ def verify_and_build_receipt_result(
         "verification_status": status,
         "schema_valid": True,
         "issues": serialized_issues,
+        "mismatch_fields": list(field_check.mismatch_fields),
         "total": total,
         "subtotal": subtotal,
         "discount": discount,
@@ -228,7 +332,10 @@ def verify_and_build_receipt_result(
         "issued_date": issued_date,
         "issued_time": issued_time,
         "seller_name": seller_name,
+        "seller_tax_code": seller_tax_code,
         "item_names": item_names,
+        "untrusted_taint_detected": bool(taint_signals),
+        "untrusted_taint_signals": taint_signals,
     }
     return ToolResult(status=status, evidence=evidence, data=data, warnings=warnings)
 

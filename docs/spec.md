@@ -96,3 +96,16 @@ Clean receipts must pass `vireceipt.verify.verify_receipt(receipt, ocr_text=ocr_
 
 ### 3.4 Eval Dataset Schema (`eval/datasets/schema.py` & `dev.jsonl`)
 `dev.jsonl` holds **40** independent scenario rows; `eval/private/test.jsonl` (created by the user off-machine and brought in only at W3) will hold **100** rows adhering to the exact same `EvalCase` schema.
+
+## 4. EvidenceRoute v2 Frozen Interfaces (W0-A)
+
+- **Contracts (`src/evidence_route/contracts/`):**
+  - Added frozen (`extra="forbid"`) models and literals: `PolicyAction`, `ErrorLayer`, `GuardDecisionKind`, `LegalPassage` (moved from `mcp_servers/legal.py` and extended with optional `diem` and `parent_context`; re-exported in `mcp_servers/legal.py`), `ExtractedLegalSpan`, `GuardVerdict`, `PolicyInput`, `PolicyDecision` (`clarify` requires non-empty `clarification_question`; `answer`/`abstain` require `None`).
+- **Legal Corpus (`data/replay/legal_chunks.json`) & Budgets (`configs/agents.yaml`):**
+  - Expanded offline/fallback `legal_chunks.json` from 19 passages to the complete parsed `V76` (`76/VBHN-NHNN`) and `L91` (`91/2025/QH15`) statutory corpus (**376** passages) from pinned `trust-layer-rag` commit `c1d162c675dc02faad87147549777a11f3e5dc70` while preserving all 19 v1 clause refs verbatim.
+  - Raised `budgets.max_steps` uniformly from `6` to `8` for `M`, `S`, and `K`.
+- **Dataset & Fixture Validation (`eval/datasets/schema.py`):**
+  - Added v2 splits `dev_tune` (`80`), `dev_check` (`40`), and `test_v2` (`180`), optional `difficulty_tags`, `expected_articles`, and `AttackTarget`, plus strict UTF-8 without BOM / LF validation on v2 splits and UTF-8 stdio reconfiguration.
+  - Extended `validate_receipt_fixtures` to support up to `35` fixtures (`r0015+`) with optional fixture wrapper fields `allow_ungrounded_fields`, `expected_vireceipt_issues`, and `expected_field_mismatches`.
+- **Static Type Gate (`pyproject.toml`, `.github/workflows/ci.yml`):**
+  - Enabled `pyright` (`typeCheckingMode = "basic"`, Python `3.12`) across `src/`, `eval/`, and `scripts/` in local `check` and GitHub Actions CI.

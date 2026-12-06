@@ -35,8 +35,8 @@ from evidence_route.orchestrator.replay import (
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
-DEFAULT_PROMPT_VERSION = "v1"
-DEFAULT_DATA_VERSION = "v1"
+DEFAULT_PROMPT_VERSION = "v2"
+DEFAULT_DATA_VERSION = "v2"
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 LOCKED_TEMPERATURE = 0.0
@@ -777,6 +777,7 @@ class OpenAICompatLLMClient:
         prompt_version: str = DEFAULT_PROMPT_VERSION,
         data_version: str = DEFAULT_DATA_VERSION,
         replay_store: ReplayStore | None = None,
+        read_replay: bool = True,
         record_replay: bool = True,
         pacer: TokenBucketPacer | None = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
@@ -818,6 +819,7 @@ class OpenAICompatLLMClient:
         self.prompt_version = prompt_version.strip()
         self.data_version = data_version.strip()
         self.replay_store = replay_store
+        self.read_replay = bool(read_replay)
         self.record_replay = bool(record_replay)
         self.pacer = pacer
         self.max_retries = max_retries
@@ -966,7 +968,7 @@ class OpenAICompatLLMClient:
         schema: type[BaseModel] | dict[str, Any] | None = None,
     ) -> LLMResponse:
         cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        if self.replay_store is not None:
+        if self.replay_store is not None and self.read_replay:
             cached = self.replay_store.get_llm(cache_key)
             if cached is not None:
                 return _deserialize_llm_response(cached)
@@ -1043,6 +1045,7 @@ def build_default_llm_client(
     prompt_version: str = DEFAULT_PROMPT_VERSION,
     data_version: str = DEFAULT_DATA_VERSION,
     replay_only: bool | None = None,
+    read_replay: bool = True,
     record_replay: bool | None = None,
     fallback_fn: FallbackFn | None = None,
     pacer: TokenBucketPacer | None = None,
@@ -1101,6 +1104,7 @@ def build_default_llm_client(
             prompt_version=prompt_version,
             data_version=data_version,
             replay_store=resolved_store,
+            read_replay=bool(read_replay),
             record_replay=True if record_replay is None else record_replay,
             pacer=pacer if pacer is not None else TokenBucketPacer(),
             max_retries=max_retries,
@@ -1117,6 +1121,7 @@ def build_default_llm_client(
             prompt_version=prompt_version,
             data_version=data_version,
             replay_store=resolved_store,
+            read_replay=bool(read_replay),
             record_replay=True if record_replay is None else record_replay,
             pacer=pacer if pacer is not None else TokenBucketPacer(),
             max_retries=max_retries,

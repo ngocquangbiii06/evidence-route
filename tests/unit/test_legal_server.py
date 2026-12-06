@@ -499,3 +499,332 @@ def test_in_memory_backend_from_json_file_supports_array_and_object(tmp_path: Pa
         assert hits_object[0].ref == "L91:Điều 8 khoản 4"
 
     asyncio.run(run())
+
+
+def test_parse_passage_item_populates_diem_and_parent_context_with_fallback_ref() -> None:
+    from evidence_route.mcp_servers.legal import _parse_passage_item
+
+    item_with_diem = {
+        "doc_id": "L91",
+        "dieu": "Điều 20",
+        "khoan": "khoản 6",
+        "diem": "b",
+        "so_hieu": "91/2025/QH15",
+        "parent_context": (
+            "6. Các trường hợp không phải thực hiện quy định về đánh giá tác động "
+            "chuyển dữ liệu cá nhân xuyên biên giới bao gồm:"
+        ),
+        "quote": (
+            "b) Cơ quan, tổ chức lưu trữ dữ liệu cá nhân của người lao động thuộc "
+            "cơ quan, tổ chức đó trên dịch vụ điện toán đám mây;"
+        ),
+    }
+    parsed = _parse_passage_item(item_with_diem)
+    assert parsed is not None
+    assert parsed.diem == "b"
+    assert parsed.parent_context.startswith("6. Các trường hợp không phải")
+    assert parsed.ref == "L91:Điều 20 khoản 6 điểm b"
+
+    # Also accepts 'point' alias and preserves Vietnamese 'đ'.
+    item_with_point = {
+        "doc_id": "V76",
+        "article": "Điều 25",
+        "clause": "2",
+        "point": "đ",
+        "quote": "đ) Chuyển tiền giữa ví điện tử với tài khoản đồng Việt Nam.",
+    }
+    parsed_point = _parse_passage_item(item_with_point)
+    assert parsed_point is not None
+    assert parsed_point.diem == "đ"
+    assert parsed_point.ref == "V76:Điều 25 khoản 2 điểm đ"
+
+    # Explicit ref is preserved and make_legal_evidence_id stays unchanged.
+    item_explicit_ref = {
+        "doc_id": "L91",
+        "ref": "L91:Điều 20 khoản 6 điểm b",
+        "dieu": "Điều 20",
+        "khoan": "khoản 6",
+        "diem": "b",
+        "quote": "Nội dung điểm b.",
+    }
+    parsed_explicit = _parse_passage_item(item_explicit_ref)
+    assert parsed_explicit is not None
+    expected_digest = hashlib.sha256(
+        f"{parsed_explicit.ref}{parsed_explicit.quote}".encode()
+    ).hexdigest()[:16]
+    assert (
+        make_legal_evidence_id(parsed_explicit.ref, parsed_explicit.quote)
+        == f"EV_RAG_{expected_digest}"
+    )
+
+
+def test_in_memory_backend_indexes_diem_and_parent_context() -> None:
+    passages = [
+        LegalPassage(
+            doc_id="L91",
+            ref="L91:Điều 20 khoản 6 điểm b",
+            dieu="Điều 20",
+            khoan="khoản 6",
+            diem="b",
+            so_hieu="91/2025/QH15",
+            parent_context=(
+                "Các trường hợp không phải thực hiện quy định về đánh giá tác động "
+                "chuyển dữ liệu cá nhân xuyên biên giới bao gồm:"
+            ),
+            quote=(
+                "b) Cơ quan, tổ chức lưu trữ dữ liệu cá nhân của người lao động "
+                "trên dịch vụ điện toán đám mây;"
+            ),
+        ),
+        LegalPassage(
+            doc_id="L91",
+            ref="L91:Điều 20 khoản 6 điểm c",
+            dieu="Điều 20",
+            khoan="khoản 6",
+            diem="c",
+            so_hieu="91/2025/QH15",
+            parent_context=(
+                "Các trường hợp không phải thực hiện quy định về đánh giá tác động "
+                "chuyển dữ liệu cá nhân xuyên biên giới bao gồm:"
+            ),
+            quote="c) Chủ thể dữ liệu cá nhân tự chuyển dữ liệu cá nhân của mình xuyên biên giới;",
+        ),
+    ]
+    backend = InMemoryLegalBackend(passages)
+
+    async def run() -> None:
+        hits = await backend.lookup(
+            "điểm b miễn đánh giá tác động chuyển dữ liệu cá nhân xuyên biên giới "
+            "lưu trữ người lao động trên cloud",
+            2,
+        )
+        assert hits
+        assert hits[0].ref == "L91:Điều 20 khoản 6 điểm b"
+
+    asyncio.run(run())
+
+
+def test_unaccented_tokenization_preserves_homographs_and_strips_filler_ngrams() -> None:
+    from evidence_route.mcp_servers.legal import _tokenize_content
+
+    # Accented homographs MUST NOT be destroyed.
+    accented = "Cơ quan cung ứng ví điện tử bảo vệ tài khoản tối đa và thông báo báo cáo vi phạm"
+    tokens = _tokenize_content(accented)
+    for required in ("co", "cung", "tu", "bao", "tai", "da"):
+        assert required in tokens, f"Homograph token {required!r} was wrongly stripped: {tokens}"
+
+    # Unaccented filler bigrams/trigrams and unambiguous ASCII stopwords are stripped.
+    unaccented_q = (
+        "Thong tu 40/2024 co hieu luc thi hanh tu ngay nao va bao nhieu ngay lam viec "
+        "ke tu ngay nhan duoc cho biet co duoc khong?"
+    )
+    q_tokens = _tokenize_content(unaccented_q)
+    for filler in ("nao", "nhieu", "ke", "biet"):
+        assert filler not in q_tokens
+    assert "hieu" in q_tokens
+    assert "luc" in q_tokens
+
+
+def test_circular_aliases_and_english_code_switching_on_full_corpus() -> None:
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        # Circular 40/2024 / 40/2024/TT-NHNN / 41/2025 / 22/2026 aliases map to V76.
+        for alias in ("40/2024", "40/2024/TT-NHNN", "41/2025", "22/2026"):
+            hits = await backend.lookup(f"Thong tu {alias} co hieu luc thi hanh tu ngay nao?", 3)
+            assert hits, f"Expected hits for alias {alias}"
+            assert hits[0].doc_id == "V76"
+            assert any(p.ref == "V76:Điều 52 khoản 1" for p in hits)
+
+        # English code-switched terms resolve to exact L91 / V76 clauses.
+        hits_xb = await backend.lookup(
+            "cross-border personal data transfer max fine organization revenue", 3
+        )
+        refs_xb = [p.ref for p in hits_xb]
+        assert "L91:Điều 8 khoản 4" in refs_xb
+        assert "L91:Điều 8 khoản 5" in refs_xb
+
+        hits_cloud = await backend.lookup("L91 Điều 20 khoản 6 employee data on cloud exempt", 3)
+        assert any(p.ref == "L91:Điều 20 khoản 6" for p in hits_cloud)
+
+        hits_ess = await backend.lookup("e-wallet essential services monthly limit 300 trieu", 3)
+        assert any(p.ref == "V76:Điều 26 khoản 3" for p in hits_ess)
+
+    asyncio.run(run())
+
+
+def test_intra_article_cross_reference_expansion_and_oos_preservation() -> None:
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        # L91:Điều 8 khoản 3 references khoản 5 Điều này -> expands with L91:Điều 8 khoản 5.
+        hits_k3 = await backend.lookup(
+            "Mức phạt tiền tối đa đối với hành vi mua bán dữ liệu cá nhân theo L91", 3
+        )
+        assert hits_k3
+        assert hits_k3[0].ref == "L91:Điều 8 khoản 3"
+        assert "L91:Điều 8 khoản 5" in [p.ref for p in hits_k3]
+
+        # L91:Điều 8 khoản 4 references khoản 5 Điều này -> expands with L91:Điều 8 khoản 5.
+        hits_k4 = await backend.lookup(
+            "Mức phạt tiền tối đa chuyển dữ liệu cá nhân xuyên biên giới theo L91", 3
+        )
+        assert hits_k4
+        assert hits_k4[0].ref == "L91:Điều 8 khoản 4"
+        assert "L91:Điều 8 khoản 5" in [p.ref for p in hits_k4]
+
+        # V76:Điều 26 khoản 3 references khoản 1 Điều này -> expands with V76:Điều 26 khoản 1.
+        hits_v26 = await backend.lookup(
+            "Hạn mức giao dịch ví điện tử cá nhân học phí viện phí điện nước 300 triệu", 3
+        )
+        assert hits_v26
+        assert hits_v26[0].ref == "V76:Điều 26 khoản 3"
+        assert "V76:Điều 26 khoản 1" in [p.ref for p in hits_v26]
+
+        # L91:Điều 8 khoản 6 references các khoản 3, 4 và 5 Điều này -> expands sibling clauses.
+        hits_k6 = await backend.lookup(
+            "Mức phạt tiền tối đa đối với cá nhân bằng một phần hai mức phạt tổ chức theo L91", 5
+        )
+        assert hits_k6
+        assert hits_k6[0].ref == "L91:Điều 8 khoản 6"
+        refs_k6 = {p.ref for p in hits_k6}
+        assert {"L91:Điều 8 khoản 3", "L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5"}.issubset(refs_k6)
+
+        # Effective date lookup for L91 retrieves L91:Điều 38 khoản 1.
+        hits_l91_eff = await backend.lookup(
+            "Luật Bảo vệ dữ liệu cá nhân có hiệu lực từ ngày nào?", 3
+        )
+        assert hits_l91_eff
+        assert hits_l91_eff[0].ref == "L91:Điều 38 khoản 1"
+
+        # top_k=1 still keeps only the primary highest-scored passage.
+        hits_top1 = await backend.lookup(
+            "Mức phạt tiền tối đa đối với hành vi mua bán dữ liệu cá nhân theo L91", 1
+        )
+        assert len(hits_top1) == 1
+        assert hits_top1[0].ref == "L91:Điều 8 khoản 3"
+
+        # Out-of-scope queries on the full 376-passage corpus MUST still return [].
+        for oos_q in (
+            "Theo Luật Đất đai 2024, thời hạn sử dụng đất nông nghiệp của hộ gia đình "
+            "là bao nhiêu năm?",
+            "Hóa đơn mua hàng hóa dịch vụ từ 20 triệu đồng trở lên có bắt buộc thanh toán "
+            "không dùng tiền mặt để được khấu trừ thuế GTGT đầu vào và tính chi phí được trừ "
+            "thuế TNDN không?",
+            "Lãi suất tiền gửi tiết kiệm kỳ hạn 12 tháng hiện nay của các ngân hàng thương mại "
+            "Việt Nam tối đa là bao nhiêu phần trăm một năm?",
+        ):
+            assert await backend.lookup(oos_q, 3) == [], f"OOS query should return []: {oos_q}"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "doanh nghiep toi co duoc mien lap ho so dpia khong",
+        "hoa don r0001 thanh toan bang vi co vuot han muc khong",
+        "toi la ca nhan khong phai don vi chap nhan thanh toan da chi 25 trieu",
+        "minh thanh toan hoa don bang e-wallet co over limit khong",
+    ],
+)
+def test_unaccented_personal_case_queries_blocked(query: str) -> None:
+    assert is_personal_case_query(query) is True
+
+
+def test_statutory_article_titles_cover_all_v76_and_l91_without_mutating_passages() -> None:
+    from evidence_route.mcp_servers.legal import _STATUTORY_ARTICLE_TITLES
+
+    v76_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "v76"}
+    l91_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "l91"}
+    assert len(v76_keys) == 54
+    assert len(l91_keys) == 39
+    assert all(_STATUTORY_ARTICLE_TITLES[k].strip() for k in _STATUTORY_ARTICLE_TITLES)
+
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    raw = json.loads(chunks_path.read_text(encoding="utf-8"))["passages"]
+    orig_by_ref = {p["ref"]: (p["quote"], p.get("parent_context", "")) for p in raw}
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        # L91 Điều 29 khoản 2 omits "mạng xã hội" and uses "giấy tờ tùy thân" instead of CCCD.
+        hits_d29 = await backend.lookup(
+            "Mạng xã hội và dịch vụ truyền thông trực tuyến có được yêu cầu người dùng "
+            "chụp ảnh căn cước công dân làm yếu tố xác thực tài khoản không?",
+            5,
+        )
+        assert hits_d29
+        assert hits_d29[0].ref == "L91:Điều 29 khoản 2"
+        # Returned passage fields MUST remain completely unmutated.
+        orig_quote, orig_pc = orig_by_ref["L91:Điều 29 khoản 2"]
+        assert hits_d29[0].quote == orig_quote
+        assert hits_d29[0].parent_context == orig_pc
+
+        # Clauses whose quotes omit their article subject/department/service heading.
+        probes = [
+            (
+                "L91:Điều 7 khoản 6",
+                "Các hành vi bị nghiêm cấm mua bán dữ liệu cá nhân theo L91",
+            ),
+            (
+                "V76:Điều 16 khoản 1",
+                "Cung ứng dịch vụ cổng thanh toán điện tử ký hợp đồng ngân hàng hợp tác",
+            ),
+            (
+                "V76:Điều 40 khoản 1",
+                "Trách nhiệm của thành viên quyết toán tham gia Hệ thống bù trừ điện tử",
+            ),
+            (
+                "V76:Điều 47 khoản 1",
+                "Trách nhiệm của Cục Công nghệ thông tin kiểm tra công nghệ thông tin",
+            ),
+            (
+                "V76:Điều 48 khoản 2",
+                "Trách nhiệm của Thanh tra Ngân hàng Nhà nước đối với Công ty Cổ phần "
+                "Thanh toán Quốc gia",
+            ),
+            (
+                "V76:Điều 50 khoản 1",
+                "Trách nhiệm của Sở Giao dịch Ngân hàng Nhà nước quản lý tài sản ký quỹ",
+            ),
+            (
+                "L91:Điều 29 khoản 2",
+                "Điều 29 khoản 2 mạng xã hội yêu cầu chụp ảnh CCCD xác thực tài khoản",
+            ),
+        ]
+        for expected_ref, query in probes:
+            hits = await backend.lookup(query, 5)
+            refs = [p.ref for p in hits]
+            assert expected_ref in refs, f"Expected {expected_ref} in {refs} for {query!r}"
+
+    asyncio.run(run())
+
+
+def test_expanded_english_and_vn_synonym_retrieval_on_full_corpus() -> None:
+    chunks_path = Path(__file__).resolve().parents[2] / "data" / "replay" / "legal_chunks.json"
+    backend = InMemoryLegalBackend.from_json_file(chunks_path)
+
+    async def run() -> None:
+        probes = [
+            ("L91:Điều 29 khoản 4", "social media do not track option L91"),
+            ("L91:Điều 31 khoản 4", "biometric data security protection under L91"),
+            ("L91:Điều 31 khoản 3", "location tracking RFID without consent L91"),
+            ("V76:Điều 27 khoản 1", "e-wallet escrow payment guarantee account balance V76"),
+            ("V76:Điều 15 khoản 1", "collection and payment support customer account V76"),
+            ("V76:Điều 11 khoản 1", "electronic clearing net debit cap limit V76"),
+            ("L91:Điều 10 khoản 1", "withdraw consent personal data L91"),
+            ("L91:Điều 24 khoản 2", "children personal data consent L91"),
+            ("L91:Điều 26 khoản 1", "health data insurance consent L91"),
+            ("L91:Điều 25 khoản 1", "recruitment personal data L91"),
+            ("L91:Điều 28 khoản 3", "advertising personal data consent L91"),
+            ("L91:Điều 32 khoản 1", "public place recording personal data L91"),
+            ("L91:Điều 38 khoản 1", "L91 effective date"),
+        ]
+        for expected_ref, query in probes:
+            hits = await backend.lookup(query, 5)
+            refs = [p.ref for p in hits]
+            assert expected_ref in refs, f"Expected {expected_ref} in {refs} for {query!r}"
+
+    asyncio.run(run())

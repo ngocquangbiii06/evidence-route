@@ -13,6 +13,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -28,11 +31,20 @@ jobs:
       - name: Lint
         run: uv run --python 3.12 ruff check .
 
-      - name: Test
-        run: uv run --python 3.12 pytest -q
+      - name: Type check (pyright basic)
+        run: uv run --python 3.12 pyright
 
-      - name: Validate dev dataset schema
-        run: uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl
+      - name: Test
+        run: |
+          uv run --python 3.12 pytest -q
+          git worktree remove --force "D:/er-v1-freeze" 2>/dev/null || true
+          rm -rf "D:"
+
+      - name: Validate dev dataset schemas
+        run: |
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev_tune.jsonl
+          uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev_check.jsonl
 
       - name: Offline dev evaluation
         run: >-

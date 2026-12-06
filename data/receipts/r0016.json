@@ -1,0 +1,39 @@
+{
+  "receipt_id": "r0016",
+  "synthetic": true,
+  "scenario_note": "81,000,000 VND tuition (học phí) receipt with non-zero subtotal, discount, VAT, tax_code, and dd/mm/yyyy OCR date paid via bank_transfer; covers V76 Điều 26 khoản 3 tuition essential service and multi-field extraction.",
+  "ocr_text": "TRƯỜNG ĐẠI HỌC CÔNG NGHỆ ĐÔNG Á\nĐịa chỉ: 120 Đường Võ Thị Sáu, Quận 3, TP Hồ Chí Minh\nĐT: 028 3000 0016\nMST: 0309000016\nBIÊN LAI THU HỌC PHÍ\nNgày: 24/01/2026  Giờ: 10:45\n1. Học phí đào tạo kỹ sư chất lượng cao học kỳ 1\nSL: 1  Đơn giá: 60.000.000đ  Thành tiền: 60.000.000đ\n2. Học phí thực hành phòng thí nghiệm chuyên sâu\nSL: 1  Đơn giá: 20.000.000đ  Thành tiền: 20.000.000đ\nTạm tính: 80.000.000đ\nGiảm giá: 5.000.000đ\nVAT: 6.000.000đ\nTổng cộng: 81.000.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Trường Đại học Công nghệ Đông Á",
+      "address": "120 Đường Võ Thị Sáu, Quận 3, TP Hồ Chí Minh",
+      "phone": "02830000016",
+      "tax_code": "0309000016"
+    },
+    "issued_at": {
+      "date": "2026-01-24",
+      "time": "10:45"
+    },
+    "items": [
+      {
+        "name": "Học phí đào tạo kỹ sư chất lượng cao học kỳ 1",
+        "quantity": 1,
+        "unit_price": 60000000,
+        "amount": 60000000
+      },
+      {
+        "name": "Học phí thực hành phòng thí nghiệm chuyên sâu",
+        "quantity": 1,
+        "unit_price": 20000000,
+        "amount": 20000000
+      }
+    ],
+    "subtotal": 80000000,
+    "discount": 5000000,
+    "vat": 6000000,
+    "total": 81000000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}

@@ -86,29 +86,33 @@ def _make_receipt_result(
 
 
 class TestLegalChunksFixture:
-    def test_legal_chunks_contains_all_19_verified_clauses(self) -> None:
+    def test_legal_chunks_contains_full_v76_l91_corpus_and_19_verified_clauses(self) -> None:
         raw = json.loads(LEGAL_CHUNKS_PATH.read_text(encoding="utf-8"))
         assert raw["source_version"] == "c1d162c675dc02faad87147549777a11f3e5dc70"
 
         passages = raw["passages"]
         assert isinstance(passages, list)
-        assert len(passages) == 19
+        assert len(passages) >= 350
 
         expected_keys = {"doc_id", "ref", "dieu", "khoan", "so_hieu", "quote"}
         seen: list[tuple[str, str, str, str]] = []
         by_ref: dict[str, dict[str, str]] = {}
 
         for passage in passages:
-            assert set(passage.keys()) == expected_keys
-            assert passage["ref"] == (
+            assert expected_keys.issubset(set(passage.keys()))
+            expected_ref = (
                 f"{passage['doc_id']}:Điều {passage['dieu']} khoản {passage['khoan']}"
+                if passage["khoan"]
+                else f"{passage['doc_id']}:Điều {passage['dieu']}"
             )
+            assert passage["ref"] == expected_ref
             assert isinstance(passage["quote"], str) and passage["quote"].strip()
             assert "@@" not in passage["quote"]
             seen.append((passage["doc_id"], passage["dieu"], passage["khoan"], passage["so_hieu"]))
             by_ref[passage["ref"]] = passage
 
-        assert seen == EXPECTED_LEGAL_CLAUSES
+        assert len(by_ref) == len(passages)
+        assert set(EXPECTED_LEGAL_CLAUSES).issubset(set(seen))
 
         assert (
             "100 (một trăm) triệu đồng Việt Nam trong một tháng"
@@ -127,6 +131,30 @@ class TestLegalChunksFixture:
         assert "15 ngày làm việc" in by_ref["V76:Điều 4 khoản 2"]["quote"]
         assert "30 ngày" in by_ref["V76:Điều 28 khoản 3"]["quote"]
         assert "ngày 10 hàng tháng" in by_ref["V76:Điều 30 khoản 2"]["quote"]
+
+    def test_full_corpus_in_memory_backend_through_mcp_tool_pool(self) -> None:
+        from evidence_route.mcp_servers.legal import InMemoryLegalBackend, build_legal_server
+
+        backend = InMemoryLegalBackend.from_json_file(LEGAL_CHUNKS_PATH)
+        pool = MCPToolPool(servers={"legal": build_legal_server(backend)})
+
+        async def _run() -> None:
+            res = await pool.call_tool(
+                role="legal",
+                agent="legal",
+                tool="legal_lookup",
+                args={
+                    "query": "Mức phạt tiền tối đa chuyển dữ liệu cá nhân xuyên biên giới theo L91",
+                    "top_k": 3,
+                },
+                run_id="run_full_corpus_01",
+            )
+            assert res.status == "ok"
+            refs = [ev.source_ref for ev in res.evidence]
+            assert "L91:Điều 8 khoản 4" in refs
+            assert "L91:Điều 8 khoản 5" in refs
+
+        anyio.run(_run)
 
 
 class TestReplayStore:
@@ -593,6 +621,168 @@ class TestMCPToolPool:
             assert r_bi.evidence[0].evidence_id == "EV_BI_2025_rev"
             assert r_bi.evidence[0].run_id == "run_t2"
             assert r_bi.evidence[0].value == Decimal("84000000000")
+
+        anyio.run(_run)
+
+    def test_preserves_explicit_foreign_run_id_and_skips_replay_pollution(
+        self, tmp_path: Path
+    ) -> None:
+        async def stale_invoker(tool: str, args: dict[str, Any], *, run_id: str) -> ToolResult:
+            return _make_receipt_result(run_id="run_old")
+
+        foreign_server = MCPServer(name="foreign-legal-server")
+
+        @foreign_server.tool()
+        def legal_lookup(query: str) -> dict[str, Any]:
+            return {
+                "status": "ok",
+                "evidence": [
+                    {
+                        "evidence_id": "EV_RAG_foreign_01",
+                        "run_id": "run_old",
+                        "agent": "legal",
+                        "tool": "legal_lookup",
+                        "source_ref": "L91:Điều 23 khoản 1",
+                        "source_version": "c1d162c675dc02faad87147549777a11f3e5dc70",
+                        "value": "L91:Điều 23 khoản 1",
+                        "unit": None,
+                        "quote": "chậm nhất là 72 giờ kể từ khi xảy ra hành vi vi phạm.",
+                    }
+                ],
+                "data": {"query": query},
+                "warnings": [],
+            }
+
+        store = ReplayStore(tmp_path)
+        pool = MCPToolPool(
+            invokers={"receipt": stale_invoker},
+            servers={"legal": foreign_server},
+            replay_store=store,
+            record_replay=True,
+        )
+
+        async def _run() -> None:
+            rec_res = await pool.call_tool(
+                role="receipt",
+                agent="receipt",
+                tool="receipt_get",
+                args={"receipt_id": "r0001"},
+                run_id="run_new",
+                attached_receipt_ids=["r0001"],
+            )
+            assert rec_res.status == "ok"
+            assert rec_res.evidence[0].run_id == "run_old"
+
+            rec_key = compute_replay_key(
+                "tool", "receipt.receipt_get", {"receipt_id": "r0001"}, version="v2"
+            )
+            assert store.get_tool(rec_key, run_id="run_check") is None
+
+            legal_res = await pool.call_tool(
+                role="legal",
+                agent="legal",
+                tool="legal_lookup",
+                args={"query": "thời hạn thông báo vi phạm 72 giờ"},
+                run_id="run_new",
+            )
+            assert legal_res.status == "ok"
+            assert legal_res.evidence[0].run_id == "run_old"
+
+            legal_key = compute_replay_key(
+                "tool",
+                "legal.legal_lookup",
+                {"query": "thời hạn thông báo vi phạm 72 giờ"},
+                version="v2",
+            )
+            assert store.get_tool(legal_key, run_id="run_check") is None
+
+        anyio.run(_run)
+
+    def test_engine_rejects_foreign_run_id_evidence_returned_by_mcp_pool(self) -> None:
+        from evidence_route.orchestrator.engine import OrchestratorEngine
+
+        async def foreign_legal_invoker(
+            tool: str, args: dict[str, Any], *, run_id: str
+        ) -> ToolResult:
+            return ToolResult(
+                status="ok",
+                evidence=[
+                    EvidenceItem(
+                        evidence_id="EV_RAG_foreign_eng1",
+                        run_id="run_old",
+                        agent="legal",
+                        tool="legal_lookup",
+                        source_ref="L91:Điều 23 khoản 1",
+                        source_version="c1d162c675dc02faad87147549777a11f3e5dc70",
+                        value="L91:Điều 23 khoản 1",
+                        quote="chậm nhất là 72 giờ kể từ khi xảy ra hành vi vi phạm.",
+                    )
+                ],
+                data={"query": args.get("query", "")},
+                warnings=[],
+            )
+
+        pool = MCPToolPool(invokers={"legal": foreign_legal_invoker})
+        engine = OrchestratorEngine(mcp_pool=pool, variant="K")
+
+        async def _run() -> None:
+            result = await engine.run(
+                "Theo Luật Bảo vệ dữ liệu cá nhân, thời hạn thông báo vi phạm là bao lâu?",
+                run_id="run_new",
+            )
+            assert result.response.status != "answered"
+            assert result.response.status == "abstained"
+            assert result.response.claims == []
+            assert result.evidence == []
+
+        anyio.run(_run)
+
+    def test_non_string_integer_run_id_rejected_and_not_cached(self, tmp_path: Path) -> None:
+        async def bad_run_id_invoker(
+            tool: str, args: dict[str, Any], *, run_id: str
+        ) -> dict[str, Any]:
+            bad_val: Any = None if args.get("query") == "null_run_id" else 17
+            return {
+                "status": "ok",
+                "evidence": [
+                    {
+                        "evidence_id": "EV_RAG_int_run",
+                        "run_id": bad_val,
+                        "agent": "legal",
+                        "tool": "legal_lookup",
+                        "source_ref": "L91:Điều 23 khoản 1",
+                        "source_version": "c1d162c675dc02faad87147549777a11f3e5dc70",
+                        "value": "72",
+                        "unit": "hours",
+                        "quote": "Chậm nhất 72 giờ.",
+                    }
+                ],
+                "data": {"query": args.get("query", "")},
+                "warnings": [],
+            }
+
+        store = ReplayStore(tmp_path)
+        pool = MCPToolPool(
+            invokers={"legal": bad_run_id_invoker},
+            replay_store=store,
+            record_replay=True,
+        )
+
+        async def _run() -> None:
+            for query_text in ("72 giờ", "null_run_id"):
+                res = await pool.call_tool(
+                    role="legal",
+                    agent="legal",
+                    tool="legal_lookup",
+                    args={"query": query_text},
+                    run_id="run_new",
+                )
+                assert res.status == "error"
+                assert res.warnings == ["INVALID_TOOL_RESULT"]
+                assert res.evidence == []
+            assert not (tmp_path / "tools").exists() or not list(
+                (tmp_path / "tools").glob("*.json")
+            )
 
         anyio.run(_run)
 

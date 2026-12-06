@@ -196,7 +196,7 @@ async def test_all_40_dev_cases_across_m_k_and_s_offline() -> None:
     assert m_passed == 40
     assert k_passed >= 35
     assert 0 < s_passed < m_passed
-    assert runner_s.max_steps == engine_m.max_steps == 6
+    assert runner_s.max_steps == engine_m.max_steps == 8
     assert SINGLE_AGENT_ROLE in pool.allowlists
     assert pool.allowlists[SINGLE_AGENT_ROLE] == {
         "legal_lookup",
@@ -213,7 +213,7 @@ async def test_engine_records_llm_tokens_and_fair_tool_budget_on_all_three() -> 
     cases = {case.case_id: case for case in _load_dev_cases()}
     pool = build_default_mcp_pool()
 
-    # dev_030 has 5 tool subtasks (1 receipt + 2 legal + 2 BI); default max_steps=6 covers tools.
+    # dev_030 has 5 tool subtasks (1 receipt + 2 legal + 2 BI); default max_steps=8 covers tools.
     case_30 = cases["dev_030"]
     engine_default = OrchestratorEngine(pool, variant="M")
     res_30 = await engine_default.run(

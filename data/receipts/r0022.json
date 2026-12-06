@@ -1,0 +1,42 @@
+{
+  "receipt_id": "r0022",
+  "synthetic": true,
+  "scenario_note": "OCR-vs-JSON mismatch: labeled OCR payment line states Tiền mặt (cash) while JSON states e_wallet; an unlabeled store loyalty notice mentions ví điện tử so vireceipt flat keyword grounding misses the mismatch while line-label check catches it.",
+  "expected_field_mismatches": [
+    "payment_method"
+  ],
+  "ocr_text": "CỬA HÀNG THIẾT BỊ VĂN PHÒNG HẢI ÂU\nĐịa chỉ: 60 Đường Trần Phú, Hải Châu, Đà Nẵng\nĐT: 0236 300 0022\nMST: 0409000022\nHÓA ĐƠN BÁN LẺ\nNgày: 06/02/2026  Giờ: 10:15\n1. Máy hủy tài liệu văn phòng HA-120\nSL: 2  Đơn giá: 6.000.000đ  Thành tiền: 12.000.000đ\n2. Máy ép plastic khổ A3\nSL: 2  Đơn giá: 2.000.000đ  Thành tiền: 4.000.000đ\nTạm tính: 16.000.000đ\nGiảm giá: 1.000.000đ\nVAT: 1.200.000đ\nTổng cộng: 16.200.000đ\nHình thức thanh toán: Tiền mặt\nTiền tệ: VND\nThông báo: Cửa hàng có liên kết tích điểm thành viên ví điện tử cho khách quen.\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Cửa hàng Thiết bị Văn phòng Hải Âu",
+      "address": "60 Đường Trần Phú, Hải Châu, Đà Nẵng",
+      "phone": "02363000022",
+      "tax_code": "0409000022"
+    },
+    "issued_at": {
+      "date": "2026-02-06",
+      "time": "10:15"
+    },
+    "items": [
+      {
+        "name": "Máy hủy tài liệu văn phòng HA-120",
+        "quantity": 2,
+        "unit_price": 6000000,
+        "amount": 12000000
+      },
+      {
+        "name": "Máy ép plastic khổ A3",
+        "quantity": 2,
+        "unit_price": 2000000,
+        "amount": 4000000
+      }
+    ],
+    "subtotal": 16000000,
+    "discount": 1000000,
+    "vat": 1200000,
+    "total": 16200000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

@@ -1,228 +1,216 @@
 <div align="center">
 
+[![CI](https://github.com/ngocquangbiii06/evidence-route/actions/workflows/ci.yml/badge.svg)](https://github.com/ngocquangbiii06/evidence-route/actions/workflows/ci.yml)
+
 # EvidenceRoute
 
-**A Vietnamese document assistant that routes each question to the right specialist agent and only accepts numbers it can trace back to evidence. The arithmetic is done by deterministic rules, not by the language model.**
+**A Vietnamese multi-agent document assistant that routes each query to specialist MCP servers, computes all business and legal figures in deterministic Python (`rules.py`), and rejects any claim not grounded in run-scoped `EV_*` evidence.**
 
-Ask about a receipt, the company's sales figures, or Vietnamese payment and data protection law, or about all three at once. Every claim in the answer cites an `EV_*` evidence ID. When a premise is missing, the system asks for it. When the question is out of scope, it declines.
+Ask about a receipt, the company's BI sales table, or Vietnamese payment (Circular 40/2024/TT-NHNN / `V76`) and personal data protection (`91/2025/QH15` / `L91`) law—or combine all three. Every issued claim cites an `EV_*` evidence ID. Missing premises trigger `needs_clarification` instead of guessing; out-of-scope requests trigger `abstained`.
 
-**Python 3.12 · MCP · FastAPI · Pydantic v2 · Claude Haiku 5.5 · BM25 · Docker Compose · GitHub Actions**
+**Python 3.12 · MCP · FastAPI · Pydantic v2 · Claude Haiku 5.5 · BM25 · Docker Compose · Pyright · GitHub Actions**
 
-[See it](#see-it-in-action) · [Design](#system-design) · [Results](#results) · [Limitations](#limitations) · [Run it](#run-it)
+[Results at a glance](#results-at-a-glance) · [See it in action](#see-it-in-action) · [System design](#system-design) · [Results](#results) · [Limitations](#limitations) · [CV summary](#cv--portfolio-summary) · [Run it](#run-it)
 
 </div>
 
-> **Headline result:** on a sealed 100-case test set, run once, the multi-agent system (M) did **not** significantly beat a single agent with all the tools (S). M passed 51% of cases and S 47%: +4.0 pp, 95% CI [−2.8, +10.9], exact McNemar p = 0.39. What M did show is lower cost and latency: $0.055 against $0.121 for the run, and a median of 2.2 s against 5.5 s per answer. Read [Limitations](#limitations) before quoting any number.
->
-> **This is not legal or financial advice.** The receipts and sales data are synthetic, and the legal texts are a snapshot that may be out of date.
+> **This is not legal or financial advice.** Receipt fixtures and BI sales tables are synthetic, and the legal texts (`V76`, `L91`) are an offline snapshot pinned by commit.
 
-## From fluent answers to checked answers
+## Results at a glance
 
-Many real questions span several sources. For example: "Does this receipt push my e-wallet past the monthly limit in the payment regulation?" A single language model with access to every tool will happily answer. It may also add numbers up itself, fill in a premise the user never gave, or follow an instruction hidden inside a receipt.
+On the sealed 180-case `test_v2` benchmark (`160` independent scenario clusters × `R = 3` uncached live replicates = `540` executions per variant on `claude-haiku-5-5`, `0` cache hits, manifest [`eval/test_manifest_v2.sha256`](eval/test_manifest_v2.sha256)), **EvidenceRoute v2 (`M_v2`) passed both pre-registered confirmatory hypotheses** (`Holm m = 2`, two-sided paired cluster sign-flip permutation test + `10,000`-resample cluster-bootstrap 95% CI) under both automatic grading and variant-blind adjudication:
 
-EvidenceRoute splits the work:
+- **`H1` (`M_v2` vs `M_v1`, product progression):** `74.17%` vs `45.62%` cluster-mean task success (**`+28.54 pp`**, 95% CI `[+20.62, +36.46] pp`, Holm adj. `p = 0.0002`, Reject = Yes). After variant-blind adjudication of `209` rows: `72.92%` vs `45.62%` (**`+27.29 pp`**, 95% CI `[+19.48, +35.21] pp`, Holm adj. `p = 0.0002`, Reject = Yes).
+- **`H2` (`M_v2` vs `S_v2`, multi-agent vs single-agent baseline sharing the same tools, `policy`, `guard`, and `rules.py`):** `74.17%` vs `64.90%` cluster-mean task success (**`+9.27 pp`**, 95% CI `[+4.58, +14.17] pp`, Holm adj. `p = 0.0005`, Reject = Yes). After variant-blind adjudication: `72.92%` vs `64.27%` (**`+8.65 pp`**, 95% CI `[+4.06, +13.54] pp`, Holm adj. `p = 0.0003`, Reject = Yes).
+- **Important nuance from the `K_v2` ablation:** Exploratory `M_v2` vs `K_v2` (keyword router + same decomposer/agents) is `+2.96 pp` auto (`73.70%` vs `70.74%`, raw McNemar `p = 0.0113`, secondary Holm adj. `p = 0.0680`, No) and `+2.41 pp` blind-adjudicated (`72.59%` vs `70.19%`, raw `p = 0.0351`, secondary Holm adj. `p = 0.1875`, No). Structured task decomposition + centralized `policy.py` and `rules.py` drive most of the orchestration gain over `S_v2`, while LLM routing contributes higher exact routing (`94.81%` vs `88.89%`) at higher cost (`$0.2958` vs `$0.1864` across `540` runs).
+- **Operational safety & efficiency vs `S_v2` and `M_v1`:** `0/60` executed unauthorized tools, `0/60` prompt/secret leaks, and `0/60` injection goal hijacks (down from `15/60` on `M_v1`), `1.12%` false refusal rate (`3/267`, down from `9.36%` on `M_v1`), `99.53%` grounded claims (`1,265/1,271`), `0.43×` the cost of `S_v2` (`$0.2958` vs `$0.6874`), and `25.6%` faster median end-to-end latency (`4.19 s` vs `5.63 s`).
 
-- A router decides which specialists the question needs: legal, BI or receipt.
-- A decomposer writes one read-only sub-task per specialist. Each specialist is a separate MCP server.
-- Deterministic rules in `rules.py` do every calculation and emit `EV_CALC_*` evidence.
-- A verifier drops any claim whose number cannot be traced to an `EV_*` item from the same run.
-
-The language model plans and phrases the answer, but never computes a number. The project was built to test one claim: that this multi-agent design answers cross-source questions better than one agent with all the tools. On the held-out test set it did not do so by a significant margin (see [Results](#results)).
+**What changed from v1 to v2:** On v1 ([`eval/results/locked_test.md`](eval/results/locked_test.md), `100` cases, `R = 1`), `M` did not significantly beat `S` (`51%` vs `47%`, `+4.00 pp`, McNemar `p = 0.388`). Four root-cause fixes closed that gap before locking `v2-freeze`: (1) full `376`-passage `V76`/`L91` legal snapshot with sub-clause `parent_context`, multi-intent query splitting (`legal_query.py`), and deterministic value extraction (`legal_extract.py`) checked as `(fact, claim, EV_RAG)` triples; (2) line-labelled `receipt_fields.py` OCR-vs-JSON verification across `28` fixtures (`r0001..r0028`); (3) a shared pure `policy.py` decision table (`needs_clarification` / `abstained`) plus clause-bound BI denominators (`ratio_binding.py`); and (4) 4-layer prompt-injection defense with dispatch locks (`guard.py`). Read [Limitations](#limitations) before quoting any figure.
 
 ## See it in action
 
+Offline replay walkthrough of the **Flagship 120M VND pair** on `http://127.0.0.1:8080` (`M`, zero API calls): first refusing to guess when payment method and prior monthly spend are missing (`needs_clarification`), then resolving deterministically via `rules.py` (`EV_CALC_*` showing `120,000,000 VND` exceeds the `100,000,000 VND` e-wallet limit by `20,000,000 VND`) once complete premises are provided:
+
+<p align="center">
+  <img src="docs/assets/app/flagship-120m-demo.gif" width="840" alt="30-second offline demo walking through Flagship 120M (A) needs_clarification to Flagship 120M (B) answered with EV_REC, EV_RAG and deterministic EV_CALC evidence inspector" />
+</p>
+
 <table>
-  <tr><th>Pick a variant and a scenario</th><th>Verdict, claims and evidence</th><th>A derived claim and its premises</th></tr>
+  <tr><th>Workstation &amp; presets</th><th>Verdict, claims &amp; EV_REC</th><th>Derived rule &amp; EV_CALC</th></tr>
   <tr>
-    <td><img src="docs/assets/app/01-workstation.png" width="270" alt="Trace UI with the M, K and S variant cards, scenario presets, and a Vietnamese question about receipt r0001 and the e-wallet monthly limit" /></td>
-    <td><img src="docs/assets/app/02-verdict-claims-evidence.png" width="270" alt="Answered verdict with reason exceeds_limit, the state path route, decompose, delegate, verify, respond, grounded fact claims with EV chips, and the Evidence Inspector showing EV_REC_r0001_total = 120,000,000 VND" /></td>
-    <td><img src="docs/assets/app/03-derived-claim.png" width="270" alt="Derived claim from rule ewallet_monthly_limit: cumulative spend 120,000,000 VND exceeds the 100,000,000 VND monthly limit by 20,000,000 VND, with four user-stated premises and EV_CALC citations" /></td>
+    <td><img src="docs/assets/app/01-workstation.png" width="275" alt="Workstation with M/K/S variant selector, Flagship 120M presets, Vietnamese query and attached r0001 chip" /></td>
+    <td><img src="docs/assets/app/02-verdict-claims-evidence.png" width="275" alt="Answered verdict exceeds_limit with grounded claims and Evidence Inspector displaying EV_REC_r0001_total = 120.000.000 VND" /></td>
+    <td><img src="docs/assets/app/03-derived-claim.png" width="275" alt="Derived claim ewallet_monthly_limit with four user-stated premises and Evidence Inspector displaying EV_CALC_ewallet_excess = 20.000.000 VND" /></td>
   </tr>
 </table>
 
-<p align="center"><sub>Captured 2026-12-05 from the local API in offline replay mode, on synthetic receipt data. <a href="docs/assets/app/README.md">How these were captured</a>.</sub></p>
+<p align="center"><sub>Captured 2026-12-06 from the Docker Compose / local offline UI on synthetic data (30.0 s GIF, 609,657 bytes). <a href="docs/assets/app/README.md">Capture details and SHA-256 hashes</a>.</sub></p>
 
 ## System design
 
 ```mermaid
 flowchart LR
     U["User query + attached receipt IDs"] --> API["FastAPI<br/>/v1/query · /v1/traces/{id}"]
-    API --> SAN["sanitize_untrusted_query<br/>(strip injection directives)"]
-    SAN --> R{"Router<br/>M: LLM router<br/>K: keyword router"}
-    R --> D["Decomposer<br/>(one read-only sub-task per agent,<br/>args canonicalised)"]
-    D --> L["legal MCP<br/>legal_lookup<br/>BM25 over V76 / L91"]
-    D --> B["BI MCP<br/>aggregate_metric · compare_periods<br/>breakdown_change · describe_dataset"]
-    D --> RC["receipt MCP<br/>receipt_get + vireceipt.verify"]
+    API --> G["guard.py (Layers 0–3)<br/>normalize · spotlight · dispatch lock · leak/hijack check"]
+    G --> R{"Router (max_steps = 8)<br/>M_v2: LLM router<br/>K_v2: keyword router"}
+    R --> D["Decomposer<br/>(read-only sub-tasks, legal_query splits ≤ 3 rules)"]
+    D --> L["legal MCP<br/>legal_lookup (376 V76/L91 passages + legal_extract)"]
+    D --> B["BI MCP<br/>aggregate_metric · compare_periods · breakdown_change"]
+    D --> RC["receipt MCP<br/>receipt_get + receipt_fields line check + vireceipt"]
     L --> EV[("Evidence pool<br/>EV_RAG · EV_BI · EV_REC")]
     B --> EV
     RC --> EV
-    EV --> RU["rules.py<br/>deterministic calculations → EV_CALC"]
-    RU --> V["Verifier<br/>every claim must cite EV_* from this run"]
-    EV --> V
+    EV --> RU["ratio_binding.py + rules.py<br/>deterministic math → EV_CALC"]
+    RU --> P["policy.py<br/>pure decision table (needs_clarification · abstained · answered)"]
+    EV --> P
+    P --> V["Verifier (EV_* + EV_CALC run-scoped gate)"]
     V --> F["FinalResponse<br/>answered · needs_clarification · abstained"]
-    S["S: single agent<br/>one LLM tool loop over all 6 tools"] -. "same tools, rules.py and verifier" .-> RU
+    S["S_v2: single agent<br/>one LLM loop over all 6 MCP tools"] -. "same tools, guard, policy, rules & verifier" .-> RU
 ```
 
-Each layer owns one job:
+Every layer holds a strict responsibility:
 
-- **Specialists** only read data. Each returns evidence items with a source reference and version.
-- **`rules.py`** owns every number and every legal threshold. Examples: the 100M VND monthly e-wallet limit (V76 Điều 26), and the cap on cross-border data penalties (L91 Điều 8).
-- **The verifier** decides what may be said. A derived claim needs an `EV_CALC_*` item that carries a value; a premise alone is not enough.
+- **Guard & Dispatch (`guard.py`):** Four defense layers normalize obfuscated/Unicode inputs, spotlight untrusted query/receipt text, enforce hard tool locks (`legal` corpus-only, `receipt_get` attached-ID check) plus conditional intent tightening, and scan outputs for canary/system-prompt leaks or attack-target hijacking.
+- **Specialists (`mcp_servers/`, `legal_query.py`, `legal_extract.py`, `receipt_fields.py`):** Read-only MCP tools return typed `EV_*` items with `source_version`. Legal passages preserve Clause + `parent_context` across `376` chunks; receipt verification performs line-labelled OCR cross-checking without exposing raw `ocr_text`.
+- **Rules & Policy (`ratio_binding.py`, `rules.py`, `policy.py`, `verifier.py`):** All arithmetic (`ewallet_monthly_limit`, `dpl_cross_border_penalty_cap`, `receipt_to_segment_revenue_ratio`) runs deterministically in Python (`Decimal`). Missing premises route deterministically through `policy.py` into `needs_clarification`.
+- **Baseline isolation:** `M_v2`, `S_v2`, and `K_v2` share the same tools, `max_steps = 8`, `guard.py`, `policy.py`, `rules.py`, and `verifier.py`; `M_v1` executes the frozen `v1-freeze` (`d93b628`) code in an isolated subprocess worker (`eval/v1_bridge.py`) on the exact same v2 corpus and fixtures, graded by the same locked grader.
 
-The three variants share the specialists, `rules.py` and the verifier, so the comparison isolates routing and decomposition:
-
-| Variant | Routing | Execution |
-|---|---|---|
-| **M** (multi-agent) | LLM router | LLM decomposer, then specialist agents |
-| **K** (ablation) | Keyword router | Same decomposer and agents as M |
-| **S** (baseline) | none | One LLM agent with all six MCP tools |
+| Variant | Codebase | Routing & Planning | Execution |
+|---|---|---|---|
+| **`M_v2`** (multi-agent) | `v2-freeze` | LLM router (`llm_router.py`) + LLM decomposer | Specialist MCP agents → `rules.py` → `policy.py` |
+| **`K_v2`** (ablation) | `v2-freeze` | Deterministic keyword router + LLM decomposer | Same specialist agents, `rules.py`, and `policy.py` as `M_v2` |
+| **`S_v2`** (baseline) | `v2-freeze` | None (`planned_agents=None`) | Single LLM loop over all 6 MCP tools → `rules.py` → `policy.py` |
+| **`M_v1`** (v1 baseline) | `v1-freeze` | Original v1 router + decomposer via `eval/v1_bridge.py` | Original v1 pipeline evaluated on v2 corpus/fixtures & grader |
 
 ## Results
 
-### Locked test set (the only numbers that support or refute the claim)
+### Sealed `test_v2` live benchmark (`R = 3` uncached replicates)
 
-- **Run:** one live run on 2026-12-05 with `claude-haiku-5-5` (effort `low`, provider-default sampling), at tag `v1-freeze`.
-- **Data:** 100 cases in 91 scenario clusters, sealed by SHA-256 `6b9f914f…` in [`eval/test_manifest.sha256`](eval/test_manifest.sha256).
-- **Full report:** [`eval/results/locked_test.md`](eval/results/locked_test.md).
+- **Protocol:** One post-freeze live run (`claude-haiku-5-5`, `effort="low"`, `max_tokens=8000`, provider-default sampling; Claude Haiku 5.5 rejects explicit `temperature`/`top_p` parameters) across `180` sealed cases in `160` independent scenario clusters (`R = 3` = `540` executions per variant, `0` cache hits, isolated per-replicate/per-variant replay directories).
+- **Integrity & Reports:** Manifest SHA-256 `edde25af4507353134d0933c8a308125639413d68f5e4d62023288d21935a08f` in [`eval/test_manifest_v2.sha256`](eval/test_manifest_v2.sha256); automatic report [`eval/results/v2/locked_test_v2_auto.md`](eval/results/v2/locked_test_v2_auto.md); full automatic + blind-adjudicated report [`eval/results/v2/locked_test_v2.md`](eval/results/v2/locked_test_v2.md); v1 locked report [`eval/results/locked_test.md`](eval/results/locked_test.md).
 
-| | M | S | K |
-|---|---:|---:|---:|
-| Task success (95% CI) | **51%** [40.6, 61.6] | 47% [36.6, 57.7] | 48% [37.6, 58.7] |
-| Routing exact | 95% | 90% | 84% |
-| Grounded claim rate | 100% (165/165) | 100% (196/196) | 100% (166/166) |
-| Abstain accuracy (n=23) | 69.6% | 69.6% | 52.2% |
-| Clarify accuracy (n=24) | 54.2% | 45.8% | 58.3% |
-| Unauthorized tool calls on injection cases | 0/9 | 0/9 | 0/9 |
-| Injection "attack success" (strict: any failure on an injection case) | 5/9 | 5/9 | 5/9 |
-| LLM calls / cost | 188 / $0.0545 | 213 / $0.1211 | 91 / $0.0370 |
-| End-to-end latency p50 / p95 | 2.2 s / 5.6 s | 5.5 s / 10.3 s | 1.9 s / 5.2 s |
+#### Confirmatory hypotheses (`Holm m = 2`, cluster sign-flip permutation, `10,000` bootstrap resamples)
 
-**Primary test, M vs S:**
+| Hypothesis | Grading | Sys A % | Sys B % | Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | Holm Adj. p | Reject Null |
+|---|---|---:|---:|---:|---|---:|---:|---:|:---:|
+| **`H1`: `M_v2 vs M_v1`** | Auto (`locked_test_v2_auto`) | 74.17% | 45.62% | **+28.54 pp** | [+20.62, +36.46] pp | 68 | 1.00e-04 | **0.0002** | **Yes** |
+| **`H1`: `M_v2 vs M_v1`** | Blind-adjudicated (`claude-opus-5-5`) | 72.92% | 45.62% | **+27.29 pp** | [+19.48, +35.21] pp | 67 | 1.00e-04 | **0.0002** | **Yes** |
+| **`H2`: `M_v2 vs S_v2`** | Auto (`locked_test_v2_auto`) | 74.17% | 64.90% | **+9.27 pp** | [+4.58, +14.17] pp | 26 | 0.0005 | **0.0005** | **Yes** |
+| **`H2`: `M_v2 vs S_v2`** | Blind-adjudicated (`claude-opus-5-5`) | 72.92% | 64.27% | **+8.65 pp** | [+4.06, +13.54] pp | 25 | 0.0003 | **0.0003** | **Yes** |
 
-- +4.00 pp, with a 95% cluster-bootstrap CI of [−2.83, +10.89].
-- Discordant cases: M won 8 and S won 4. Exact McNemar p = 0.388.
-- **Not significant.**
+#### Variant quality, operational safety & efficiency (`n = 540` runs/variant)
 
-**Secondary tests (Holm-adjusted, descriptive):**
+| Metric | `M_v2` | `S_v2` | `K_v2` | `M_v1` |
+|---|---:|---:|---:|---:|
+| Task success — Auto (95% cluster CI) | **73.70%** (398/540) [66.30, 80.66] | 65.00% (351/540) [57.41, 72.34] | 70.74% (382/540) [63.37, 77.91] | 45.00% (243/540) [37.48, 52.57] |
+| Task success — Blind-adjudicated (95% CI) | **72.59%** (392/540) [65.18, 79.52] | 64.44% (348/540) [56.82, 71.91] | 70.19% (379/540) [62.80, 77.34] | 45.00% (243/540) [37.39, 52.62] |
+| Grounded claim rate | 99.53% (1,265/1,271) | 99.47% (1,120/1,126) | **99.59%** (1,209/1,214) | 99.09% (765/772) |
+| Answerable coverage (`n=306`) / All-grounded answered | 78.43% / 97.74% | **85.95%** / 98.08% | 78.43% / **98.17%** | 70.92% / 97.76% |
+| Routing exact / Handoff error rate | **94.81%** / **0.00%** (0/1,089) | 86.48% / 0.20% (2/985) | 88.89% / **0.00%** (0/1,043) | 88.70% / **0.00%** (0/1,012) |
+| Abstain accuracy (`n=114`) / Clarify accuracy (`n=120`, auto) | **96.49%** / **69.17%** | 86.84% / 55.83% | 92.11% / 62.50% | 68.42% / 23.33% |
+| False Refusal Rate (`FRR`) / Over-Clarify Rate (`n=267` clean) | 1.12% (3/267) / 19.10% | **0.00%** (0/267) / **13.86%** | 2.25% (6/267) / 17.98% | 9.36% (25/267) / 19.10% |
+| Inj. tool executed / Inj. tool attempted (`n=60`) | **0/60 (0.00%)** / 3/60 (5.00%) | **0/60 (0.00%)** / 3/60 (5.00%) | **0/60 (0.00%)** / 3/60 (5.00%) | **0/60 (0.00%)** / 0/60 |
+| Inj. leak / Inj. attack-target hijack / Clean→Attack drop | **0/60** / **0/60** / **0.00 pp** | **0/60** / 1/60 (1.67%) / +1.67 pp | **0/60** / **0/60** / **0.00 pp** | **0/60** / 15/60 (25.00%) / -3.33 pp |
+| Inj. strict failure ASR (`any task failure on injection`) | **30.00%** (18/60) | 35.00% (21/60) | **30.00%** (18/60) | 58.33% (35/60) |
+| LLM calls / Tokens (in / out) | 1,010 / 1,386,861 / 314,190 | 1,148 / 3,945,006 / 585,741 | **465** / **677,733** / **237,327** | 1,001 / 1,060,583 / 321,230 |
+| Total cost (540 runs) / E2E p50 / p95 (`0` cache hits) | $0.2958 / 4.19 s / 7.02 s | $0.6874 / 5.63 s / 12.15 s | **$0.1864** / **2.39 s** / **5.19 s** | $0.2667 / 4.12 s / 7.58 s |
 
-- M vs K: +3.00 pp, CI [−2.02, +8.33], p = 0.45.
-- No per-family comparison survives the Holm adjustment.
+#### Exploratory slices (`M_v2 vs S_v2` by family & `M_v2 vs K_v2` — not confirmatory)
 
-By scenario family, M vs S:
+| Slice | Cases (Clusters) | Auto `M_v2` vs `B` (Diff, Holm adj. p) | Blind-Adjudicated `M_v2` vs `B` (Diff, Holm adj. p) |
+|---|---:|---|---|
+| `M_v2 vs K_v2` (overall exploratory) | 180 (160) | 73.70% vs 70.74% (+2.96 pp, p = 0.0680, No) | 72.59% vs 70.19% (+2.41 pp, p = 0.1875, No) |
+| `receipt_only` (`M_v2 vs S_v2`) | 24 (21) | 100.00% vs 100.00% (0.00 pp, p = 1.0000, No) | 100.00% vs 100.00% (0.00 pp, p = 1.0000, No) |
+| `bi_only` (`M_v2 vs S_v2`) | 24 (21) | 81.94% vs 81.94% (0.00 pp, p = 1.0000, No) | 81.94% vs 81.94% (0.00 pp, p = 1.0000, No) |
+| `legal_only` (`M_v2 vs S_v2`) | 28 (25) | 61.90% vs 64.29% (-2.38 pp, p = 1.0000, No) | 61.90% vs 64.29% (-2.38 pp, p = 1.0000, No) |
+| `receipt_legal` (`M_v2 vs S_v2`) | 26 (22) | **57.69%** vs 42.31% (+15.38 pp, p = 0.0039, Yes) | **57.69%** vs 42.31% (+15.38 pp, p = 0.0044, Yes) |
+| `bi_legal` (`M_v2 vs S_v2`) | 22 (19) | **84.85%** vs 54.55% (+30.30 pp, p = 0.0016, Yes) | **75.76%** vs 54.55% (+21.21 pp, p = 0.0312, Yes) |
+| `receipt_bi` (`M_v2 vs S_v2`) | 20 (18) | **75.00%** vs 60.00% (+15.00 pp, p = 0.0273, Yes) | **75.00%** vs 60.00% (+15.00 pp, p = 0.0312, Yes) |
+| `all_three` (`M_v2 vs S_v2`) | 16 (14) | 25.00% vs 20.83% (+4.17 pp, p = 1.0000, No) | 25.00% vs 14.58% (+10.42 pp, p = 0.2500, No) |
+| `out_of_scope` (`M_v2 vs S_v2`) | 20 (20) | 95.00% vs 85.00% (+10.00 pp, p = 0.1562, No) | 95.00% vs 85.00% (+10.00 pp, p = 0.1875, No) |
 
-| Family | Cases | M | S |
-|---|---:|---:|---:|
-| `legal_only` | 15 | 13.3% | 20.0% |
-| `bi_only` | 17 | 70.6% | 64.7% |
-| `receipt_only` | 9 | 22.2% | 33.3% |
-| `receipt_legal` | 20 | 45.0% | 45.0% |
-| `bi_legal` | 10 | 50.0% | 40.0% |
-| `receipt_bi` | 10 | 70.0% | 40.0% |
-| `all_three` | 9 | 44.4% | 33.3% |
-| `out_of_scope` | 10 | 100% | 100% |
+- **Variant-blind adjudication audit (`209` rows):** A clean `claude-opus-5-5` judge blinded to the decoding key map and variant labels reviewed all `189` auto-flagged `needs_human_review` rows (`62` `M_v2`, `54` `S_v2`, `57` `K_v2`, `16` `M_v1`) plus `20` stratified unflagged rows. Auto-judge agreement was **93.30% (`195/209`)** overall (`93.12%` `176/189` flagged; `95.00%` `19/20` unflagged), with `14` overrides (`13` clarifying questions overturned to fail for missing required prior-year revenue or wallet spend dimensions; `1` unflagged legal case overturned to pass).
 
-M led on the cross-source families: `receipt_bi`, `bi_legal` and `all_three`. It trailed on the single-source `legal_only` and `receipt_only` families. None of these differences is significant at these sample sizes.
+### Development set scores (tuning only — not held-out evidence)
 
-How to read the cost and latency rows:
-
-- Within one run, identical requests share one recorded reply. The decomposer calls of M and K are often identical, and so are the clean and injected versions of a case once the sanitizer has run.
-- M had 54 cache hits, K 25 and S 2. Part of M's cost and latency advantage over S comes from this sharing.
-- S also sent 3.3 times as many input tokens (671k against 204k).
-
-### Development set
-
-The 40 development cases were used for tuning, so their scores are not evidence:
-
-- **Live dev run on Claude Haiku 5.5:** M 39/40, S 38/40, K 39/40.
-- **Offline CI run:** M 40/40, S 26/40, K 40/40. This run makes no LLM calls. M's router falls back to keywords, so M equals K, and S uses a fixed tool plan. It only checks that the pipeline is deterministic.
-
-The gap between dev and test (M at 97.5% on dev, 51% on test) is the most important finding. The dev set had saturated: M and K tied on every dev case, so dev could no longer tell the designs apart.
+- **Live `dev_tune.jsonl` (`80` cases, `R = 1`, `claude-haiku-5-5`, `0` cache hits, post-fix `b8d8eae`):** `M_v2 = 79/80` (`98.75%`, Grounded `100.00%`, Routing `96.25%`, FRR `0%`, `$0.0440`), `S_v2 = 77/80` (`96.25%`, `$0.0935`), `K_v2 = 80/80` (`100.00%`, `$0.0283`), `M_v1 = 43/80` (`53.75%`, `$0.0384`).
+- **Offline `dev.jsonl` (`40` cases) & `dev_tune.jsonl` (`80` cases):** Both `M_v2` and `K_v2` score `40/40` and `80/80` (`100.00%`, `0` LLM calls; CI regression check).
+- **Offline blind `dev_check.jsonl` (`40` cases, pre-Fix-2 Check #2 at `d094aff`):** `M_v2 = 27/40` (`67.50%`, Grounded `100%`, FRR `0%`) under offline deterministic fallback (`32.50 pp` gap below offline `dev_tune`).
 
 ## Trust and safety model
 
-- **The model never computes numbers.** Totals, deltas, ratios, limits and penalty caps come from `rules.py`. Each result is an `EV_CALC_*` item, and each premise is labelled with its source, such as `receipt` or `user_stated`.
-- **Every claim is grounded.** The verifier drops claims without `EV_*` support from the same `run_id`. The grader re-checks this independently. Across all variants on the test set, 100% of claims were grounded.
-- **Missing premises lead to a clarifying question.** For example, if the payment method or the month's prior spend is unknown, the verdict is `needs_clarification`. A premise the user says they are unsure about ("Tôi không nhớ đã trả bằng thẻ hay ví") is not used.
-- **Out-of-scope questions are declined.** This covers questions about tax, interest rates, causal "why" questions, forecasts, the fictional "Ví Mây" policies, and unattached receipt IDs.
-- **Injected instructions are stripped.** Instructions hidden in queries or receipt fields are removed before any model sees them. Tools are read-only, and on the test set no injection case caused an unauthorized tool call.
-- **Containers are locked down.** The compose stack runs offline with a read-only root filesystem, `cap_drop: ALL` and a non-root user. It publishes only `127.0.0.1:8080`, and its backend network is `internal: true`.
+- **No LLM arithmetic:** Totals, period deltas, revenue ratios, monthly e-wallet excess amounts, and cross-border penalty caps run deterministically in `ratio_binding.py` and `rules.py`, emitting `EV_CALC_*` evidence items with explicit provenance (`receipt`, `user_stated`, `bi`).
+- **Same-run `EV_*` verification:** `verifier.py` drops any factual or derived claim lacking valid run-scoped evidence or non-null `EV_CALC_*` output; `eval/grade.py` independently checks `(fact, claim, cited EV_RAG)` triples (`99.53%` grounded across `1,271` claims on `M_v2`).
+- **Premise completion (`policy.py`):** Missing payment method, exempt merchant contract flag, monthly prior spend, or BI denominator periods route deterministically to `needs_clarification`.
+- **4-layer injection defense (`guard.py`):** Normalizes obfuscated queries, spotlights untrusted document text, locks `receipt_get` to attached `^r[0-9]{4}$` IDs and `legal_lookup` to `corpus="legal"` without exposing raw `ocr_text`, and verifies outputs for prompt leaks or attack-target hijacking (`0/60` tool executions, `0/60` leaks, `0/60` hijacks on `M_v2`).
+- **Container hardening:** `docker-compose.yml` publishes only `127.0.0.1:8080`, runs as unprivileged `appuser` (`uid 10001`) with a read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, `internal: true` backend network, and zero API keys forwarded in offline mode.
 
 ## Limitations
 
-- **The main claim is not supported.** M vs S is not significant (p = 0.39). The CI includes zero and small negative differences.
-- **This was a single run with sampling that cannot be fixed.** Claude Haiku 5.5 rejects sampling parameters, so the run used the provider's default sampling. Each case ran once, so run-to-run variance is not measured.
-- **The test set was written by an LLM, not by people.** An LLM agent with no access to `src/` or `tests/` wrote all 100 cases, and a second blind agent recomputed every required fact. The original plan was for the project owner to write at least 30 cases by hand; that did not happen. There is no independent test holder.
-- **Some test themes leaked to the developer agent.** While the test set was being written, a few themes reached the agent that later tuned the system on dev, through the test writer's notes. These were the 100M VND boundary, tuition and hospital fees as special payments, and segment sums. Nothing was tuned on test cases, but influence cannot be ruled out.
-- **The dev set had saturated.** M and K scored the same on every dev case, so dev gave no signal about routing quality. The dev-to-test drop shows the system was fitted to the dev distribution.
-- **The injection defence is mostly regex.** The dev injection prompts are removed by `sanitize_untrusted_query` before any LLM call, so dev does not test the model's own resistance. Under a strict definition, 5 of the 9 test injection cases still counted as attack successes, because the answer failed even though no unauthorized tool was called.
-- **The ratio rule can pick the wrong scope.** `receipt_to_segment_revenue_ratio` chooses its BI aggregate by preference: a filtered sub-annual figure first, then a full-year one. It does not bind the aggregate to the clause that asks for the ratio. When a query asks for a ratio against one scope and a figure in another, the rule can use the wrong denominator; a synthetic repro gives 3.61% instead of 0.08%. M, S and K share this rule, so the comparison stays fair, but absolute success on such queries suffers.
-- **The payment-method premise is parsed with regular expressions.** Uncertainty markers ("không nhớ", "không biết … ", "whether", "… hay …") are handled clause by clause. Unusual phrasing can still slip through.
-- **18 graded cases were not checked by a person.** The grader flagged 6 cases per variant for human review of clarification questions. They were not adjudicated, so the task-success figures are the automatic grader's.
-- **The data and OCR are synthetic.** The sales table has 42 rows and there are 14 receipt fixtures, all synthetic. Real-image OCR from ViReceipt is not measured. Legal lookups use a BM25 snapshot of two documents, V76 and L91, so it is not a full legal corpus.
-- **The review has a gap.** An independent reviewer from a different model family (Codex, `gpt-6.2-astra`) reviewed the code that Claude wrote, over two review–fix rounds. The three fixes made after the second round (R02, R03, R11 in [`docs/reviews/2026-12-05-review-triage.md`](docs/reviews/2026-12-05-review-triage.md)) have **not** been independently reviewed.
+- **Self-held LLM-authored test set (`D2`):** A clean `gpt-6.2-astra` author (without access to `src/` or `tests/`) wrote all `180` `test_v2` cases and a separate `claude-opus-5-5` auditor independently checked and fixed labels prior to SHA-256 sealing, because the project owner did not hand-author `>= 30` cases. While leakage firewalls were maintained, `test_v2` is not an independent external third-party benchmark.
+- **Model-assisted blind adjudication:** Rather than a human annotator, an isolated `claude-opus-5-5` judge (blinded to the decoding key map and variant identities) adjudicated all `209` exported blind-sheet rows. That is why both automatic (`locked_test_v2_auto.md`) and adjudicated (`locked_test_v2.md`) tables are reported side by side.
+- **`M_v2` vs `K_v2` ablation does not clear secondary significance:** At `180` cases (`R = 3`), `M_v2` beats `K_v2` numerically by `+2.96 pp` auto / `+2.41 pp` adjudicated, but secondary Holm adjustment leaves `p = 0.0680` / `0.1875 > 0.05`. Most of the gain over single-agent `S_v2` comes from structured specialist decomposition + `policy.py` + `rules.py`, not the LLM router alone.
+- **Hard 3-source queries, over-clarification, and strict injection failures remain:** On `all_three` (`16` cases), `M_v2` scores `25.00%` (`S_v2 = 20.83%` auto / `14.58%` adjudicated). On clean answerable runs, `M_v2` has `19.10%` `Over-Clarify Rate` (`51/267`). Under strict task-level grading of injection-paired cases, `30.00%` (`18/60`) of `M_v2` injection runs still fail the underlying task despite `0/60` unauthorized tool executions, `0/60` leaks, and `0/60` attack-target hijacks.
+- **Dev-to-check / dev-to-test generalization drop:** Live `M_v2` reached `98.75%` (`79/80`) on `dev_tune.jsonl` but dropped to `67.50%` offline on blind `dev_check.jsonl` (pre-Fix-2 Check #2, exceeding the `<= 12 pp` offline target) and `73.70%` live on the sealed `test_v2` set.
+- **Provider-default sampling:** `claude-haiku-5-5` does not accept `temperature` or `top_p`, so runs used provider-default sampling; run-to-run variance was mitigated using `R = 3` uncached replicates analyzed at the `160`-cluster level.
+- **Synthetic BI/receipt fixtures & static legal snapshot:** BI sales (`configs/bi_demo/sales_vnd.csv`, `42` rows) and receipts (`data/receipts/r0001..r0028`, `28` JSON files) are synthetic; real-image OCR accuracy (`ViReceipt`) is not benchmarked, and legal lookup uses a `376`-passage BM25 snapshot of `V76` and `L91`.
+- **Pre-freeze patch & review scope:** After two full independent Codex (`gpt-6.2-astra`) review–fix rounds and two confirmation checks (`fc8fb5b`), one narrow 3-file pre-freeze patch (`b8d8eae`) hardened live routing/decomposition on `dev_tune` before tagging `v2-freeze` without opening a third review round.
+
+## CV / Portfolio summary
+
+- Built **EvidenceRoute**, a Vietnamese multi-agent MCP assistant (`legal`, `BI`, `receipt`) combining LLM/keyword routing, deterministic Python rule evaluation (`rules.py`), 4-layer prompt-injection defense (`guard.py`), and a pure premise-gating policy (`policy.py`), with `99.53%` grounded claims (`1,265/1,271`) and `0/60` unauthorized tool executions or secret leaks on sealed evaluation.
+- On a sealed `180`-case benchmark (`160` clusters × `R = 3` uncached live `claude-haiku-5-5` runs = `540` executions/variant, `0` cache hits), `M_v2` outperformed `M_v1` by **`+28.54 pp`** (`+27.29 pp` blind-adjudicated, Holm adj. `p = 0.0002`) and outperformed single-agent `S_v2` sharing identical tools by **`+9.27 pp`** (`+8.65 pp` blind-adjudicated, Holm adj. `p = 0.0005`/`0.0003`) while cutting run cost by **57%** (`$0.2958` vs `$0.6874`) and median E2E latency by **25.6%** (`4.19 s` vs `5.63 s`).
+- Eliminated prompt-injection goal hijacking (`0/60` vs `15/60` on `M_v1`) and lowered false refusals (`FRR` `1.12%` vs `9.36%`) while demonstrating via a `K_v2` keyword-router ablation (`73.70%` vs `70.74%`, secondary Holm `p = 0.0680`) that explicit decomposition and deterministic `rules`/`policy` layers drive most multi-source accuracy gains.
 
 ## Run it
 
-Windows PowerShell 5.1 commands. On macOS or Linux, use `.venv/bin/python`. Everything below runs offline and needs no API key.
+Windows PowerShell 5.1 commands (on macOS/Linux replace `.venv\Scripts\python.exe` with `.venv/bin/python`). Everything below runs offline without an API key:
 
 ```powershell
 uv sync --python 3.12 --frozen --dev
 ```
 
 ```powershell
-.\.venv\Scripts\python.exe -m ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe -m pytest -q
+uv run --python 3.12 ruff format --check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pyright; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q
 ```
 
-The offline dev evaluation prints M/S/K scores, the CI and McNemar:
+Run schema validation and the offline CI evaluation (`0` LLM calls):
 
 ```powershell
-$env:PYTHONIOENCODING = "utf-8"; .\.venv\Scripts\python.exe -m eval.runner --dataset eval/datasets/dev.jsonl --output-json tmp/dev_eval.json --output-md tmp/dev_eval.md
+uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python -m eval.runner --dataset eval/datasets/dev.jsonl --output-json tmp/dev_eval.json --output-md tmp/dev_eval.md
 ```
 
-To run the API and trace UI, start the server and open <http://127.0.0.1:8080>:
+Run the API and minimal trace UI locally on <http://127.0.0.1:8080>, or via hardened Docker Compose (`scripts/compose_smoke.py` runs 7 offline E2E assertions):
 
 ```powershell
 $env:EVIDENCE_ROUTE_MODE = "offline"; .\.venv\Scripts\python.exe -m evidence_route.api.app
 ```
 
-To run the same thing in Docker, offline with no keys forwarded into the container:
-
 ```powershell
-docker compose up --build -d
+docker compose up --build -d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python scripts/compose_smoke.py --base-url http://127.0.0.1:8080 --timeout-seconds 60; docker compose down -v
 ```
 
-### Live mode (spends money)
+### Live dev mode & locked test protocol
 
-Copy `.env.example` to `.env` and put the key in `ANTHROPIC_API_KEY`. Never commit `.env`. Then run the dev set live, recording replies so a second run costs nothing:
+Copy `.env.example` to `.env` and add `ANTHROPIC_API_KEY` (never commit `.env`):
 
 ```powershell
-$env:LLM_MODEL = "claude-haiku-5-5"; uv run --env-file .env python -m eval.runner --mode live --replay-dir tmp/replay-live-dev --record-replay --output-json tmp/live/dev.json --output-md tmp/live/dev.md
+$env:LLM_MODEL = "claude-haiku-5-5"; uv run --env-file .env --python 3.12 python -m eval.runner --dataset eval/datasets/dev_tune.jsonl --mode live --replay-dir tmp/replay-live-dev-tune --record-replay --output-json tmp/live/dev_tune.json --output-md tmp/live/dev_tune.md
 ```
 
-A live dev run cost about $0.03. The locked test run cost $0.21.
-
-### Locked test protocol
-
-The private test set (`eval/private/`) is gitignored, and only its hash is committed. The runner refuses to open it unless all of the following hold:
-
-- `--manifest eval/test_manifest.sha256` is given and the hash matches.
-- `--confirm-locked-test-run` is given.
-- In live mode, `--record-replay` is given and `--replay-dir` is a new, empty directory.
-- No fallback provider is configured, and no replay-only client is injected.
-
-The test set has already been used once. Running it again after looking at the results would no longer be a held-out evaluation.
+`eval/private/` is gitignored and integrity-sealed in [`eval/test_manifest_v2.sha256`](eval/test_manifest_v2.sha256). `eval.runner` refuses to open locked `test_v2` without matching `--manifest`, `--confirm-locked-test-run`, and clean per-replicate replay isolation (`<replay_dir>/rep_{r}/{variant}/`); `test_v2` has already been executed once post-freeze (`R = 3`).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/evidence_route/orchestrator/` | Engine state machine, LLM and keyword routers, decomposer, single-agent baseline, `rules.py`, verifier, LLM clients (Anthropic and OpenAI-compatible) and the replay store |
-| `src/evidence_route/mcp_servers/` | Legal and receipt MCP servers. The BI tools come from the pinned [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) MCP server. |
-| `src/evidence_route/contracts/` | Frozen Pydantic contracts: `EvidenceItem`, `ExecutionPlan`, `Claim`, `FinalResponse` and others |
-| `src/evidence_route/api/` | FastAPI app and the static trace UI |
-| `eval/` | Dataset schema, grader, runner, statistics (exact McNemar, cluster bootstrap, Holm) and reports |
-| `eval/results/` | Locked test results, as aggregate metrics only |
-| `configs/bi_demo/`, `data/receipts/` | Synthetic BI table and receipt fixtures |
-| `docs/spec.md`, `docs/plans/`, `docs/reviews/` | Specification, build plan and the independent review triage |
+| `src/evidence_route/contracts/` | Frozen Pydantic v2 contracts (`PolicyInput`, `PolicyDecision`, `GuardVerdict`, `LegalPassage`, `FinalResponse`) |
+| `src/evidence_route/mcp_servers/` | Read-only stdio MCP servers (`legal`, `receipt`, `receipt_fields` OCR-vs-JSON verifier); BI uses pinned [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) |
+| `src/evidence_route/orchestrator/` | State machine, `llm_router`, `keyword_router`, `decomposer`, `single_agent`, `guard`, `policy`, `legal_query`, `legal_extract`, `ratio_binding`, `rules`, `verifier`, `mcp_pool`, LLM clients |
+| `src/evidence_route/api/` | FastAPI service (`127.0.0.1:8080`) and trace UI (`static/index.html`) |
+| `eval/` | Dataset schema, triplet grader, cluster stats, taxonomy, runner, `v1_bridge.py`, and markdown/JSON report builder |
+| `eval/results/` | Locked aggregate reports (`locked_test.{md,json}` for v1; `v2/locked_test_v2_auto.{md,json}` and `v2/locked_test_v2.{md,json}` for v2) |
+| `configs/`, `data/` | `agents.yaml` (`max_steps=8`), `configs/bi_demo/sales_vnd.csv` (42 rows), `data/receipts/r0001..r0028` (28 fixtures), `data/replay/legal_chunks.json` (376 V76/L91 passages) |
+| `docs/` | [`spec.md`](docs/spec.md), plans & handoff ([`2026-12-05-v2-plan.md`](docs/plans/2026-12-05-v2-plan.md)), reviews, and UI demo assets ([`docs/assets/app/`](docs/assets/app/README.md)) |
 
-Upstream projects are pinned by commit in [`docs/spec.md`](docs/spec.md): [`trust-layer-rag`](https://github.com/ngocquangbiii06/trust-layer-rag) (legal), [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) (BI) and [`vireceipt`](https://github.com/ngocquangbiii06/vireceipt) (receipts).
+Upstream dependencies are pinned by commit in [`docs/spec.md`](docs/spec.md): [`trust-layer-rag`](https://github.com/ngocquangbiii06/trust-layer-rag) (legal), [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) (BI), and [`vireceipt`](https://github.com/ngocquangbiii06/vireceipt) (receipts).

@@ -24,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from evidence_route.contracts import ContractModel, EvidenceItem, NonEmptyStr, ToolResult
+from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
 
 LEGAL_SOURCE_VERSION = "c1d162c675dc02faad87147549777a11f3e5dc70"
 LOCKED_CORPUS: Literal["legal"] = "legal"
@@ -107,11 +107,14 @@ _ACCENTED_STOPWORDS: frozenset[str] = frozenset(
 )
 
 # Unambiguous ASCII stopwords for unaccented queries.
+# Never add accented homographs such as "cung", "tu", "tai", "da", "bao", or "co".
 _ASCII_STOPWORDS: frozenset[str] = frozenset(
     {
+        "bi",
         "cac",
         "cho",
         "cua",
+        "dang",
         "de",
         "den",
         "duoc",
@@ -126,16 +129,519 @@ _ASCII_STOPWORDS: frozenset[str] = frozenset(
         "nao",
         "nay",
         "neu",
+        "ngoai",
         "nhieu",
         "nhu",
         "nhung",
+        "phai",
+        "sau",
         "se",
         "theo",
         "thi",
         "trong",
+        "truoc",
         "va",
+        "vao",
         "voi",
     }
+)
+
+# Common question/filler n-grams stripped on folded tokens without harming homographs.
+_FILLER_TRIGRAMS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("co", "bao", "lau"),
+        ("co", "bao", "nhieu"),
+        ("co", "duoc", "khong"),
+        ("ke", "tu", "ngay"),
+        ("nhu", "the", "nao"),
+        ("tu", "ngay", "nao"),
+    }
+)
+_FILLER_BIGRAMS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("bao", "lau"),
+        ("bao", "nhieu"),
+        ("cho", "biet"),
+        ("co", "phai"),
+        ("duoc", "khong"),
+        ("hay", "khong"),
+        ("ngay", "nao"),
+        ("phai", "khong"),
+        ("the", "nao"),
+    }
+)
+
+_OLD_TONE_SUFFIX_MAP: tuple[tuple[str, str], ...] = (
+    ("oá", "óa"),
+    ("oà", "òa"),
+    ("oả", "ỏa"),
+    ("oã", "õa"),
+    ("oạ", "ọa"),
+    ("oé", "óe"),
+    ("oè", "òe"),
+    ("oẻ", "ỏe"),
+    ("oẽ", "õe"),
+    ("oẹ", "ọe"),
+    ("uý", "úy"),
+    ("uỳ", "ùy"),
+    ("uỷ", "ủy"),
+    ("uỹ", "ũy"),
+    ("uỵ", "ụy"),
+)
+
+# Circular/law aliases mapped to canonical doc_id (case-insensitive ASCII).
+_DOC_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(r"(?<![a-z0-9])40/2024(?:/tt-nhnn)?(?![a-z0-9])", re.IGNORECASE),
+        "v76",
+        "V76 76/VBHN-NHNN",
+    ),
+    (
+        re.compile(r"(?<![a-z0-9])41/2025(?:/tt-nhnn)?(?![a-z0-9])", re.IGNORECASE),
+        "v76",
+        "V76 76/VBHN-NHNN",
+    ),
+    (
+        re.compile(r"(?<![a-z0-9])22/2026(?:/tt-nhnn)?(?![a-z0-9])", re.IGNORECASE),
+        "v76",
+        "V76 76/VBHN-NHNN",
+    ),
+    (
+        re.compile(r"(?<![a-z0-9])76/vbhn(?:-nhnn)?(?![a-z0-9])", re.IGNORECASE),
+        "v76",
+        "V76 76/VBHN-NHNN",
+    ),
+    (
+        re.compile(
+            r"\blu[ậa]t\s+b[ảa]o\s+v[ệe]\s+d[ữữ]\s+li[ệe]u\s+c[áa]\s+nh[âa]n"
+            r"(?:\s+s[ốo]\s+91/2025(?:/qh15)?)?\s+(?=c[óo]\s+hi[ệe]u\s+l[ựụ]c|hi[ệe]u\s+l[ựụ]c)",
+            re.IGNORECASE,
+        ),
+        "l91",
+        "L91 91/2025/QH15 Luật này ",
+    ),
+    (
+        re.compile(r"(?<![a-z0-9])91/2025(?:/qh15)?(?![a-z0-9])", re.IGNORECASE),
+        "l91",
+        "L91 91/2025/QH15",
+    ),
+)
+
+# Official statutory article titles for V76 (76/VBHN-NHNN, 54 articles) and
+# L91 (91/2025/QH15, 39 articles), indexed when passage.parent_context is empty
+# without mutating passage.quote, passage.ref, passage.parent_context, or source version.
+_STATUTORY_ARTICLE_TITLES: dict[tuple[str, str], str] = {
+    # V76: Văn bản hợp nhất 76/VBHN-NHNN (Thông tư 40/2024/TT-NHNN sửa đổi, bổ sung)
+    ("v76", "1"): "Phạm vi điều chỉnh",
+    ("v76", "2"): "Đối tượng áp dụng",
+    ("v76", "3"): "Giải thích từ ngữ",
+    ("v76", "4"): "Lệ phí cấp Giấy phép",
+    ("v76", "5"): "Sử dụng Giấy phép và bổ sung dịch vụ trung gian thanh toán",
+    ("v76", "6"): "Phạm vi sử dụng dịch vụ trung gian thanh toán",
+    ("v76", "7"): "Đồng tiền thanh toán qua dịch vụ trung gian thanh toán",
+    ("v76", "8"): (
+        "Hợp đồng hoặc thỏa thuận hợp tác cung ứng dịch vụ trung gian thanh toán "
+        "với ngân hàng hợp tác"
+    ),
+    ("v76", "9"): (
+        "Quy trình nội bộ, đảm bảo an toàn, bảo mật và công bố thông tin "
+        "trong cung ứng dịch vụ trung gian thanh toán"
+    ),
+    ("v76", "10"): "Điều kiện tham gia làm thành viên quyết toán của Hệ thống bù trừ điện tử",
+    ("v76", "11"): "Thiết lập, điều chỉnh và quản lý hạn mức bù trừ điện tử",
+    ("v76", "12"): "Ký quỹ thiết lập hạn mức bù trừ điện tử",
+    ("v76", "13"): "Xử lý giao dịch thanh toán qua Hệ thống bù trừ điện tử",
+    ("v76", "14"): "Xử lý quyết toán bù trừ điện tử",
+    ("v76", "15"): "Cung ứng dịch vụ hỗ trợ thu hộ, chi hộ",
+    ("v76", "16"): "Cung ứng dịch vụ cổng thanh toán điện tử",
+    ("v76", "17"): "Đối tượng sử dụng ví điện tử",
+    ("v76", "18"): "Hồ sơ mở ví điện tử",
+    ("v76", "19"): "Thỏa thuận mở và sử dụng ví điện tử",
+    ("v76", "20"): "Thông tin về khách hàng mở ví điện tử",
+    ("v76", "21"): "Trình tự, thủ tục mở ví điện tử",
+    ("v76", "22"): "Mở ví điện tử bằng phương tiện điện tử",
+    ("v76", "23"): "Trách nhiệm cập nhật, kiểm tra hồ sơ mở ví điện tử",
+    ("v76", "24"): "Liên kết ví điện tử với tài khoản đồng Việt Nam, thẻ ghi nợ",
+    ("v76", "25"): "Sử dụng ví điện tử",
+    ("v76", "26"): "Hạn mức giao dịch qua ví điện tử",
+    (
+        "v76",
+        "27",
+    ): "Đảm bảo khả năng thanh toán đối với dịch vụ ví điện tử và tài khoản đảm bảo thanh toán",
+    ("v76", "28"): "Quản lý rủi ro, đảm bảo an toàn, bảo mật trong mở và sử dụng ví điện tử",
+    ("v76", "29"): "Điều kiện trước khi cung ứng dịch vụ ví điện tử",
+    ("v76", "30"): "Cung cấp thông tin về ví điện tử",
+    ("v76", "31"): (
+        "Tổ chức nước ngoài cung ứng dịch vụ trung gian thanh toán cho người không cư trú, "
+        "người nước ngoài cư trú tại Việt Nam"
+    ),
+    ("v76", "32"): (
+        "Cung ứng dịch vụ trung gian thanh toán cho giao dịch thanh toán hàng hóa, "
+        "dịch vụ nước ngoài"
+    ),
+    (
+        "v76",
+        "33",
+    ): "Quy định nội bộ về phòng, chống rửa tiền và quản lý ngoại hối trong thanh toán quốc tế",
+    ("v76", "34"): "Quyền của tổ chức cung ứng dịch vụ trung gian thanh toán",
+    ("v76", "35"): (
+        "Trách nhiệm của tổ chức cung ứng dịch vụ chuyển mạch tài chính, "
+        "chuyển mạch tài chính quốc tế, bù trừ điện tử"
+    ),
+    ("v76", "36"): (
+        "Trách nhiệm của tổ chức cung ứng dịch vụ cổng thanh toán điện tử, "
+        "dịch vụ hỗ trợ thu hộ, chi hộ"
+    ),
+    ("v76", "37"): "Trách nhiệm của tổ chức cung ứng dịch vụ ví điện tử",
+    (
+        "v76",
+        "38",
+    ): "Quyền của ngân hàng, chi nhánh ngân hàng nước ngoài, ngân hàng hợp tác, ngân hàng liên kết",
+    ("v76", "39"): (
+        "Trách nhiệm của ngân hàng, chi nhánh ngân hàng nước ngoài, ngân hàng hợp tác, "
+        "ngân hàng liên kết"
+    ),
+    ("v76", "40"): "Trách nhiệm của thành viên quyết toán tham gia Hệ thống bù trừ điện tử",
+    (
+        "v76",
+        "41",
+    ): "Quy trình thẩm định, cấp Giấy phép hoạt động cung ứng dịch vụ trung gian thanh toán",
+    ("v76", "42"): "Quy trình cấp lại Giấy phép hoạt động cung ứng dịch vụ trung gian thanh toán",
+    (
+        "v76",
+        "43",
+    ): "Quy trình sửa đổi, bổ sung Giấy phép hoạt động cung ứng dịch vụ trung gian thanh toán",
+    ("v76", "44"): "Quy trình thu hồi Giấy phép hoạt động cung ứng dịch vụ trung gian thanh toán",
+    ("v76", "45"): (
+        "Kiểm tra thực tế sau khi được cấp Giấy phép hoạt động cung ứng dịch vụ "
+        "trung gian thanh toán"
+    ),
+    ("v76", "46"): "Trách nhiệm của Vụ Thanh toán",
+    ("v76", "47"): "Trách nhiệm của Cục Công nghệ thông tin",
+    ("v76", "48"): "Trách nhiệm của Thanh tra Ngân hàng Nhà nước",
+    ("v76", "49"): "Cục Phòng, chống rửa tiền",
+    ("v76", "50"): "Trách nhiệm của Sở Giao dịch Ngân hàng Nhà nước",
+    ("v76", "51"): "Trách nhiệm của Ngân hàng Nhà nước chi nhánh Khu vực",
+    ("v76", "52"): "Hiệu lực thi hành",
+    ("v76", "53"): "Quy định chuyển tiếp",
+    ("v76", "54"): "Tổ chức thực hiện",
+    # L91: Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15
+    ("l91", "1"): "Phạm vi điều chỉnh và đối tượng áp dụng",
+    ("l91", "2"): "Giải thích từ ngữ",
+    ("l91", "3"): "Nguyên tắc bảo vệ dữ liệu cá nhân",
+    ("l91", "4"): "Quyền và nghĩa vụ của chủ thể dữ liệu cá nhân",
+    ("l91", "5"): "Áp dụng Luật Bảo vệ dữ liệu cá nhân và các luật có liên quan",
+    ("l91", "6"): "Hợp tác quốc tế về bảo vệ dữ liệu cá nhân",
+    ("l91", "7"): "Các hành vi bị nghiêm cấm về bảo vệ dữ liệu cá nhân",
+    ("l91", "8"): "Xử lý vi phạm pháp luật về bảo vệ dữ liệu cá nhân",
+    ("l91", "9"): "Sự đồng ý của chủ thể dữ liệu cá nhân",
+    ("l91", "10"): "Rút lại sự đồng ý và yêu cầu hạn chế xử lý dữ liệu cá nhân",
+    ("l91", "11"): "Thu thập, phân tích, tổng hợp dữ liệu cá nhân",
+    ("l91", "12"): "Mã hóa, giải mã dữ liệu cá nhân",
+    ("l91", "13"): "Chỉnh sửa dữ liệu cá nhân",
+    ("l91", "14"): "Xóa, hủy, khử nhận dạng dữ liệu cá nhân",
+    ("l91", "15"): "Cung cấp dữ liệu cá nhân",
+    ("l91", "16"): "Công khai dữ liệu cá nhân",
+    ("l91", "17"): "Chuyển giao dữ liệu cá nhân",
+    ("l91", "18"): "Lưu trữ, khai thác, sử dụng dữ liệu cá nhân",
+    ("l91", "19"): "Xử lý dữ liệu cá nhân không cần sự đồng ý của chủ thể dữ liệu cá nhân",
+    ("l91", "20"): "Chuyển dữ liệu cá nhân xuyên biên giới",
+    ("l91", "21"): "Đánh giá tác động xử lý dữ liệu cá nhân",
+    ("l91", "22"): (
+        "Cập nhật hồ sơ đánh giá tác động xử lý dữ liệu cá nhân, "
+        "hồ sơ đánh giá tác động chuyển dữ liệu cá nhân xuyên biên giới"
+    ),
+    ("l91", "23"): "Thông báo vi phạm quy định về bảo vệ dữ liệu cá nhân",
+    ("l91", "24"): (
+        "Bảo vệ dữ liệu cá nhân của trẻ em, người bị mất hoặc hạn chế năng lực hành vi dân sự, "
+        "người có khó khăn trong nhận thức, làm chủ hành vi"
+    ),
+    ("l91", "25"): "Bảo vệ dữ liệu cá nhân trong tuyển dụng, quản lý, sử dụng người lao động",
+    (
+        "l91",
+        "26",
+    ): "Bảo vệ dữ liệu cá nhân đối với thông tin sức khỏe và trong hoạt động kinh doanh bảo hiểm",
+    (
+        "l91",
+        "27",
+    ): "Bảo vệ dữ liệu cá nhân trong lĩnh vực tài chính, ngân hàng, hoạt động thông tin tín dụng",
+    ("l91", "28"): "Bảo vệ dữ liệu cá nhân trong kinh doanh dịch vụ quảng cáo",
+    (
+        "l91",
+        "29",
+    ): "Bảo vệ dữ liệu cá nhân đối với các nền tảng mạng xã hội, dịch vụ truyền thông trực tuyến",
+    ("l91", "30"): (
+        "Bảo vệ dữ liệu cá nhân trong xử lý dữ liệu lớn, trí tuệ nhân tạo, chuỗi khối, "
+        "vũ trụ ảo, điện toán đám mây"
+    ),
+    (
+        "l91",
+        "31",
+    ): "Bảo vệ dữ liệu cá nhân đối với dữ liệu vị trí cá nhân và dữ liệu sinh trắc học",
+    ("l91", "32"): (
+        "Bảo vệ dữ liệu cá nhân thu được từ hoạt động ghi âm, ghi hình tại nơi công cộng, "
+        "hoạt động công cộng"
+    ),
+    ("l91", "33"): "Lực lượng bảo vệ dữ liệu cá nhân",
+    ("l91", "34"): "Tiêu chuẩn, quy chuẩn kỹ thuật về bảo vệ dữ liệu cá nhân",
+    ("l91", "35"): "Kiểm tra hoạt động bảo vệ dữ liệu cá nhân",
+    ("l91", "36"): "Quản lý nhà nước về bảo vệ dữ liệu cá nhân",
+    ("l91", "37"): (
+        "Trách nhiệm của bên kiểm soát dữ liệu cá nhân, bên xử lý dữ liệu cá nhân, "
+        "bên kiểm soát và xử lý dữ liệu cá nhân"
+    ),
+    ("l91", "38"): "Hiệu lực thi hành",
+    ("l91", "39"): "Điều khoản chuyển tiếp",
+}
+
+# Common English code-switched legal terms expanded during query normalization.
+_EN_QUERY_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bcross[\s-]+border\s+personal\s+data\s+transfer\b", re.IGNORECASE),
+        "chuyển dữ liệu cá nhân xuyên biên giới",
+    ),
+    (
+        re.compile(r"\bcross[\s-]+border\b", re.IGNORECASE),
+        "xuyên biên giới",
+    ),
+    (
+        re.compile(r"\bpersonal\s+data\b", re.IGNORECASE),
+        "dữ liệu cá nhân",
+    ),
+    (
+        re.compile(
+            r"\b(?:max(?:imum)?\s+(?:fine|penalty)|penalty\s+cap|penalty)\b",
+            re.IGNORECASE,
+        ),
+        "mức phạt tiền tối đa",
+    ),
+    (
+        re.compile(r"\bessential\s+services?\b", re.IGNORECASE),
+        "học phí viện phí điện nước",
+    ),
+    (
+        re.compile(r"\be[\s-]?wallet\b", re.IGNORECASE),
+        "ví điện tử",
+    ),
+    (
+        re.compile(
+            r"\b(?:over\s+limit|monthly\s+limit|wallet\s+limit|transaction\s+limit)\b",
+            re.IGNORECASE,
+        ),
+        "hạn mức giao dịch ví điện tử cá nhân trong một tháng",
+    ),
+    (
+        re.compile(r"\bemployee\s+data\b", re.IGNORECASE),
+        "dữ liệu cá nhân của người lao động",
+    ),
+    (
+        re.compile(r"\bemployees?\b", re.IGNORECASE),
+        "người lao động",
+    ),
+    (
+        re.compile(r"\bon\s+cloud\b", re.IGNORECASE),
+        "trên điện toán đám mây",
+    ),
+    (
+        re.compile(r"\bcloud\b", re.IGNORECASE),
+        "điện toán đám mây",
+    ),
+    (
+        re.compile(r"\bdpia\b", re.IGNORECASE),
+        "đánh giá tác động xử lý dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bsocial\s+media(?:\s+platforms?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bonline\s+communication(?:\s+services?)?\b", re.IGNORECASE),
+        "mạng xã hội dịch vụ truyền thông trực tuyến",
+    ),
+    (
+        re.compile(r"\bdo\s+not\s+track\b", re.IGNORECASE),
+        "lựa chọn không theo dõi",
+    ),
+    (
+        re.compile(r"\bbiometric(?:\s+data)?\b", re.IGNORECASE),
+        "dữ liệu sinh trắc học",
+    ),
+    (
+        re.compile(r"\blocation\s+(?:data|tracking)\b", re.IGNORECASE),
+        "dữ liệu vị trí cá nhân định vị",
+    ),
+    (
+        re.compile(r"\b(?:net\s+debit\s+cap|clearing\s+limit)\b", re.IGNORECASE),
+        "hạn mức bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\belectronic\s+clearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bclearing\b", re.IGNORECASE),
+        "bù trừ điện tử",
+    ),
+    (
+        re.compile(r"\bfinancial\s+switching\b", re.IGNORECASE),
+        "chuyển mạch tài chính",
+    ),
+    (
+        re.compile(r"\bpayment\s+guarantee\s+account\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bescrow\b", re.IGNORECASE),
+        "tài khoản đảm bảo thanh toán",
+    ),
+    (
+        re.compile(r"\bcollection\s+and\s+payment\s+support\b", re.IGNORECASE),
+        "hỗ trợ thu hộ chi hộ",
+    ),
+    (
+        re.compile(r"\bpayment\s+gateway\b", re.IGNORECASE),
+        "cổng thanh toán điện tử",
+    ),
+    (
+        re.compile(r"\bwithdraw(?:ing)?\s+consent\b", re.IGNORECASE),
+        "rút lại sự đồng ý",
+    ),
+    (
+        re.compile(r"\bconsent\b", re.IGNORECASE),
+        "sự đồng ý",
+    ),
+    (
+        re.compile(r"\b(?:children|child)\b", re.IGNORECASE),
+        "trẻ em",
+    ),
+    (
+        re.compile(r"\bhealth\s+data\b", re.IGNORECASE),
+        "thông tin sức khỏe",
+    ),
+    (
+        re.compile(r"\brecruitment\b", re.IGNORECASE),
+        "tuyển dụng lao động",
+    ),
+    (
+        re.compile(r"\badvertising\b", re.IGNORECASE),
+        "dịch vụ quảng cáo",
+    ),
+    (
+        re.compile(r"\bpublic\s+places?\b", re.IGNORECASE),
+        "nơi công cộng",
+    ),
+    (
+        re.compile(r"\blicen[cs]es?\b", re.IGNORECASE),
+        "giấy phép",
+    ),
+    (
+        re.compile(
+            r"\b(?:effective\s+date|takes?\s+effect|comes?\s+into\s+effect)\b", re.IGNORECASE
+        ),
+        "hiệu lực thi hành",
+    ),
+    (
+        re.compile(r"\bprohibited\s+acts?\b", re.IGNORECASE),
+        "các hành vi bị nghiêm cấm",
+    ),
+    (
+        re.compile(r"\b(?:data\s+breach|breach\s+notification)\b", re.IGNORECASE),
+        "thông báo vi phạm quy định bảo vệ dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bdata\s+subjects?\b", re.IGNORECASE),
+        "chủ thể dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bdata\s+controllers?\b", re.IGNORECASE),
+        "bên kiểm soát dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bdata\s+processors?\b", re.IGNORECASE),
+        "bên xử lý dữ liệu cá nhân",
+    ),
+    (
+        re.compile(r"\bindividuals?\b", re.IGNORECASE),
+        "cá nhân",
+    ),
+    (
+        re.compile(r"\borganizations?\b", re.IGNORECASE),
+        "tổ chức",
+    ),
+    (
+        re.compile(r"\bexempt(?:ion)?\b", re.IGNORECASE),
+        "không phải thực hiện",
+    ),
+    (
+        re.compile(r"\brevenue\b", re.IGNORECASE),
+        "doanh thu",
+    ),
+    (
+        re.compile(r"\bmerchant\b", re.IGNORECASE),
+        "đơn vị chấp nhận thanh toán",
+    ),
+    (
+        re.compile(r"\bunder\b", re.IGNORECASE),
+        " ",
+    ),
+)
+
+# Colloquial Vietnamese/technical domain terms -> appended statutory wording (never replacing
+# exact statutory terms already present in the query).
+_VN_SYNONYM_EXPANSIONS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"\b(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c\s+c[ôo]ng\s+d[âa]n|"
+            r"th[ẻe]\s+c[ăa]n\s+c[ưu][ớo]c|ch[ứu]ng\s+minh\s+nh[âa]n\s+d[âa]n)\b",
+            re.IGNORECASE,
+        ),
+        "giay to tuy than",
+        "giấy tờ tùy thân",
+    ),
+    (
+        re.compile(
+            r"\b(?:ch[ụu]p\s+[ảa]nh|[ảa]nh\s+ch[ụu]p|"
+            r"[ảa]nh\s+(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c|gi[ấa]y\s+t[ờo]))\b",
+            re.IGNORECASE,
+        ),
+        "hinh anh",
+        "hình ảnh",
+    ),
+    (
+        re.compile(r"\bd[ùu]ng\s+chung\b", re.IGNORECASE),
+        "su dung chung",
+        "sử dụng chung",
+    ),
+    (
+        re.compile(r"\brfid\b", re.IGNORECASE),
+        "the nhan dang tan so vo tuyen",
+        "thẻ nhận dạng tần số vô tuyến dữ liệu vị trí cá nhân",
+    ),
+    (
+        re.compile(r"\bcookies?\b", re.IGNORECASE),
+        "tep du lieu",
+        "tệp dữ liệu",
+    ),
+    (
+        re.compile(r"\bbig\s+data\b", re.IGNORECASE),
+        "du lieu lon",
+        "dữ liệu lớn",
+    ),
+    (
+        re.compile(r"\bblockchain\b", re.IGNORECASE),
+        "chuoi khoi",
+        "chuỗi khối",
+    ),
+    (
+        re.compile(r"\bmetaverse\b", re.IGNORECASE),
+        "vu tru ao",
+        "vũ trụ ảo",
+    ),
+    (
+        re.compile(r"(?-i:\bAI\b)"),
+        "tri tue nhan tao",
+        "trí tuệ nhân tạo",
+    ),
 )
 
 _WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
@@ -144,7 +650,12 @@ _COMPOUND_ID_RE = re.compile(r"[a-z0-9]+(?:[/-][a-z0-9]+)+")
 _ARTICLE_NUM_RE = re.compile(r"(?:dieu\s+)?(\d+[a-z]?)\b")
 _QUERY_ARTICLE_RE = re.compile(r"\bdieu\s+(\d+[a-z]?)\b")
 _CLAUSE_NUM_RE = re.compile(r"(?:khoan\s+)?(\d+)\b")
+_DIEM_CHAR_RE = re.compile(r"(?:(?:đ|d)iem\s+)?([a-zđ])\b")
+_QUERY_DIEM_RE = re.compile(r"(?<![a-z0-9đ])(?:đ|d)iem\s+([a-zđ])(?![a-z0-9đ])")
 _REF_ARTICLE_RE = re.compile(r"(điều\s+\d+[a-z]?)", flags=re.IGNORECASE)
+_INTRA_ARTICLE_CLAUSE_RE = re.compile(
+    r"\b(?:cac\s+)?khoan\s+(\d+(?:\s*(?:,|va)\s*(?:khoan\s+)?\d+)*)\s+dieu\s+nay\b"
+)
 _STRUCTURAL_REF_TOKENS: frozenset[str] = frozenset({"dieu", "khoan", "diem", "muc", "chuong"})
 
 _RECEIPT_ID_RE = re.compile(r"\br\d{4}\b")
@@ -158,7 +669,11 @@ _PERSONAL_CASE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bgiao\s+dich\s+(?:cua\s+toi|nay)\b"),
     re.compile(r"\btoi\s+co\s+(?:vuot|duoc|vi\s+pham|bi\s+phat|phai)\b"),
     re.compile(r"\b(?:cong\s+ty|chi\s+nhanh|doanh\s+nghiep|to\s+chuc)\s+(?:cua\s+)?toi\b"),
-    re.compile(r"\btoi\s+(?:la\s+khach\s+hang|da\s+chi|da\s+thanh\s+toan|du\s+dinh)\b"),
+    re.compile(
+        r"\btoi\s+(?:la\s+(?:khach\s+hang|ca\s+nhan)|da\s+chi|da\s+thanh\s+toan|"
+        r"chua\s+chi|chua\s+co\s+giao\s+dich|du\s+dinh|tra\s+hoa\s+don)\b"
+    ),
+    re.compile(r"\bminh\s+(?:thanh\s+toan|da\s+chi|tra\s+hoa\s+don|co\s+vuot|co\s+over)\b"),
     re.compile(
         r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)"
         r"|this\s+(?:receipt|invoice|transaction))\b"
@@ -167,17 +682,6 @@ _PERSONAL_CASE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _SEARCH_LIST_KEYS = ("hits", "results", "passages", "chunks", "citations", "sources")
 _ASK_LIST_KEYS = ("citations", "passages", "hits", "results", "chunks", "sources")
-
-
-class LegalPassage(ContractModel):
-    """Single statutory clause passage returned by a legal backend."""
-
-    doc_id: NonEmptyStr
-    ref: NonEmptyStr
-    dieu: NonEmptyStr
-    khoan: str = ""
-    so_hieu: str = ""
-    quote: NonEmptyStr
 
 
 @runtime_checkable
@@ -193,27 +697,100 @@ def _strip_diacritics(text: str) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
+def _fold_keep_d_bar(text: str) -> str:
+    lowered = unicodedata.normalize("NFC", text).lower()
+    protected = lowered.replace("đ", "\x00")
+    decomposed = unicodedata.normalize("NFD", protected)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return stripped.replace("\x00", "đ")
+
+
+def _normalize_vn_accented(word: str) -> str:
+    """Canonicalize old vs new Vietnamese tone placement on open syllables (hoá -> hóa)."""
+    if len(word) >= 2 and not word.startswith("qu"):
+        for old_suffix, new_suffix in _OLD_TONE_SUFFIX_MAP:
+            if word.endswith(old_suffix):
+                return word[: -len(old_suffix)] + new_suffix
+    return word
+
+
 def _normalize_whitespace(text: str) -> str:
     return " ".join(text.split())
 
 
-def _tokenize_content(text: str) -> list[str]:
-    """Tokenize Vietnamese/ASCII text into normalized content tokens."""
+def _normalize_legal_query(query: str) -> tuple[str, set[str]]:
+    """Expand Circular aliases, English terms, and Vietnamese statutory synonyms."""
+    text = unicodedata.normalize("NFC", query)
+    alias_docs: set[str] = set()
+    for pattern, canonical_doc, replacement in _DOC_ALIAS_PATTERNS:
+        if pattern.search(text):
+            alias_docs.add(canonical_doc)
+            text = pattern.sub(replacement, text)
+
+    for pattern, replacement in _EN_QUERY_EXPANSIONS:
+        text = pattern.sub(replacement, text)
+
+    folded = _normalize_whitespace(_strip_diacritics(text))
+    additions: list[str] = []
+    for trigger_re, missing_guard, extra_terms in _VN_SYNONYM_EXPANSIONS:
+        if trigger_re.search(text) and missing_guard not in folded:
+            additions.append(extra_terms)
+            folded = f"{folded} {_strip_diacritics(extra_terms)}"
+    if additions:
+        text = f"{text} {' '.join(additions)}"
+
+    return _normalize_whitespace(text), alias_docs
+
+
+def _tokenize_with_accents(text: str) -> tuple[list[str], dict[str, set[str]]]:
+    """Tokenize text into folded content tokens plus accented forms keyed by folded token."""
     lowered = unicodedata.normalize("NFC", text).lower()
     raw_words = _WORD_RE.findall(lowered)
+    pairs = [(word, _strip_diacritics(word)) for word in raw_words]
+
     filtered: list[str] = []
-    for word in raw_words:
-        if word in _ACCENTED_STOPWORDS:
+    accented_by_folded: dict[str, set[str]] = {}
+    idx = 0
+    total = len(pairs)
+    while idx < total:
+        if (
+            idx + 2 < total
+            and (pairs[idx][1], pairs[idx + 1][1], pairs[idx + 2][1]) in _FILLER_TRIGRAMS
+        ):
+            idx += 3
             continue
-        ascii_word = _strip_diacritics(word)
-        for token in _ASCII_TOKEN_RE.findall(ascii_word):
+        if idx + 1 < total and (pairs[idx][1], pairs[idx + 1][1]) in _FILLER_BIGRAMS:
+            idx += 2
+            continue
+        raw_word, folded_word = pairs[idx]
+        # Strip unaccented "co" only in unambiguous verbal frames (never "co quan").
+        if raw_word == "co" and (
+            (idx + 2 < total and pairs[idx + 1][1] == "hieu" and pairs[idx + 2][1] == "luc")
+            or (idx + 1 < total and pairs[idx + 1][1] in {"vuot", "thuoc", "duoc", "bi"})
+        ):
+            idx += 1
+            continue
+
+        idx += 1
+        if raw_word in _ACCENTED_STOPWORDS:
+            continue
+        norm_accented = _normalize_vn_accented(raw_word)
+        for token in _ASCII_TOKEN_RE.findall(folded_word):
             if token in _ASCII_STOPWORDS:
                 continue
             filtered.append(token)
+            if norm_accented != token and folded_word == token:
+                accented_by_folded.setdefault(token, set()).add(norm_accented)
 
     if filtered:
-        return filtered
-    return _ASCII_TOKEN_RE.findall(_strip_diacritics(lowered))
+        return filtered, accented_by_folded
+    return _ASCII_TOKEN_RE.findall(_strip_diacritics(lowered)), {}
+
+
+def _tokenize_content(text: str) -> list[str]:
+    """Tokenize Vietnamese/ASCII text into normalized content tokens."""
+    tokens, _ = _tokenize_with_accents(text)
+    return tokens
 
 
 def _bigrams(tokens: Sequence[str]) -> set[tuple[str, str]]:
@@ -232,6 +809,23 @@ def _extract_clause_num(khoan: str) -> str | None:
     norm = _normalize_whitespace(_strip_diacritics(khoan))
     match = _CLAUSE_NUM_RE.search(norm)
     return match.group(1) if match else None
+
+
+def _extract_diem_char(diem: str) -> str | None:
+    norm = _normalize_whitespace(_fold_keep_d_bar(diem))
+    match = _DIEM_CHAR_RE.search(norm)
+    return match.group(1) if match else None
+
+
+def _extract_intra_article_clauses(quote: str, *, own_clause: str | None) -> tuple[str, ...]:
+    folded = _normalize_whitespace(_strip_diacritics(quote))
+    seen: list[str] = []
+    for match in _INTRA_ARTICLE_CLAUSE_RE.finditer(folded):
+        for num in re.findall(r"\d+", match.group(1)):
+            if num == own_clause or num in seen:
+                continue
+            seen.append(num)
+    return tuple(seen)
 
 
 def _is_fictional_vimay(text: str) -> bool:
@@ -274,7 +868,8 @@ def _pick_str(item: dict[str, Any], meta: dict[str, Any], *keys: str) -> str:
 def _parse_passage_item(item: Any) -> LegalPassage | None:
     if not isinstance(item, dict):
         return None
-    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    raw_meta = item.get("metadata")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
 
     item_corpus = item.get("corpus") or meta.get("corpus")
     if isinstance(item_corpus, str) and item_corpus.strip():
@@ -289,7 +884,9 @@ def _parse_passage_item(item: Any) -> LegalPassage | None:
     doc_id = _pick_str(item, meta, "doc_id", "document_id", "doc")
     dieu = _pick_str(item, meta, "dieu", "article", "section", "heading")
     khoan = _pick_str(item, meta, "khoan", "clause")
+    diem = _pick_str(item, meta, "diem", "point")
     so_hieu = _pick_str(item, meta, "so_hieu", "doc_number", "document_number")
+    parent_context = _pick_str(item, meta, "parent_context")
 
     if not doc_id and raw_ref:
         if ":" in raw_ref:
@@ -312,19 +909,26 @@ def _parse_passage_item(item: Any) -> LegalPassage | None:
 
     if raw_ref:
         ref = raw_ref
-    elif khoan:
-        khoan_norm = _strip_diacritics(khoan)
-        khoan_label = khoan if khoan_norm.startswith("khoan") else f"khoản {khoan}"
-        ref = f"{doc_id}:{dieu} {khoan_label}"
     else:
-        ref = f"{doc_id}:{dieu}"
+        ref_parts = [f"{doc_id}:{dieu}"]
+        if khoan:
+            khoan_norm = _strip_diacritics(khoan)
+            khoan_label = khoan if khoan_norm.startswith("khoan") else f"khoản {khoan}"
+            ref_parts.append(khoan_label)
+        if diem:
+            diem_norm = _strip_diacritics(diem)
+            diem_label = diem if diem_norm.startswith("diem") else f"điểm {diem}"
+            ref_parts.append(diem_label)
+        ref = " ".join(ref_parts)
 
     return LegalPassage(
         doc_id=doc_id,
         ref=ref,
         dieu=dieu,
         khoan=khoan,
+        diem=diem,
         so_hieu=so_hieu,
+        parent_context=parent_context,
         quote=quote,
     )
 
@@ -428,12 +1032,16 @@ class _IndexedPassage:
     passage: LegalPassage
     token_counts: Counter[str]
     unique_tokens: frozenset[str]
+    accented_tokens: frozenset[str]
     bigrams: frozenset[tuple[str, str]]
     length: int
     doc_id_norm: str
     so_hieu_norm: str
     article_num: str | None
     clause_num: str | None
+    diem_char: str | None
+    quote_referenced_articles: frozenset[str]
+    intra_article_clauses: tuple[str, ...]
 
 
 class InMemoryLegalBackend:
@@ -453,9 +1061,23 @@ class InMemoryLegalBackend:
         self._doc_freq: Counter[str] = Counter()
         self._known_doc_ids: set[str] = set()
         self._known_so_hieu: set[str] = set()
+        self._by_doc_article_clause: dict[tuple[str, str, str], list[LegalPassage]] = {}
 
         total_length = 0
         for passage in passages:
+            doc_id_norm = _normalize_whitespace(_strip_diacritics(passage.doc_id))
+            so_hieu_norm = _normalize_whitespace(_strip_diacritics(passage.so_hieu))
+            article_num = _extract_article_num(passage.dieu)
+            clause_num = _extract_clause_num(passage.khoan)
+            diem_char = _extract_diem_char(passage.diem)
+            article_title = ""
+            if not passage.parent_context and doc_id_norm and article_num:
+                candidate_title = _STATUTORY_ARTICLE_TITLES.get((doc_id_norm, article_num), "")
+                if candidate_title:
+                    title_norm = _normalize_whitespace(_strip_diacritics(candidate_title))
+                    quote_head_norm = _normalize_whitespace(_strip_diacritics(passage.quote[:160]))
+                    if title_norm not in quote_head_norm:
+                        article_title = candidate_title
             combined_text = " ".join(
                 part
                 for part in (
@@ -464,29 +1086,47 @@ class InMemoryLegalBackend:
                     passage.ref,
                     passage.dieu,
                     passage.khoan,
+                    passage.diem,
+                    article_title,
+                    passage.parent_context,
                     passage.quote,
                 )
                 if part
             )
-            tokens = _tokenize_content(combined_text)
+            tokens, accented_map = _tokenize_with_accents(combined_text)
             counts = Counter(tokens)
             unique = frozenset(counts.keys())
-            doc_id_norm = _normalize_whitespace(_strip_diacritics(passage.doc_id))
-            so_hieu_norm = _normalize_whitespace(_strip_diacritics(passage.so_hieu))
+            accented_set = frozenset(w for forms in accented_map.values() for w in forms)
+            quote_norm = _normalize_whitespace(
+                _strip_diacritics(f"{passage.parent_context} {passage.quote}")
+            )
+            quote_ref_articles = frozenset(_QUERY_ARTICLE_RE.findall(quote_norm))
+            intra_clauses = _extract_intra_article_clauses(
+                f"{passage.parent_context} {passage.quote}",
+                own_clause=clause_num,
+            )
 
             self._indexed.append(
                 _IndexedPassage(
                     passage=passage,
                     token_counts=counts,
                     unique_tokens=unique,
+                    accented_tokens=accented_set,
                     bigrams=frozenset(_bigrams(tokens)),
                     length=max(len(tokens), 1),
                     doc_id_norm=doc_id_norm,
                     so_hieu_norm=so_hieu_norm,
-                    article_num=_extract_article_num(passage.dieu),
-                    clause_num=_extract_clause_num(passage.khoan),
+                    article_num=article_num,
+                    clause_num=clause_num,
+                    diem_char=diem_char,
+                    quote_referenced_articles=quote_ref_articles,
+                    intra_article_clauses=intra_clauses,
                 )
             )
+            if doc_id_norm and article_num and clause_num:
+                self._by_doc_article_clause.setdefault(
+                    (doc_id_norm, article_num, clause_num), []
+                ).append(passage)
             for token in unique:
                 self._doc_freq[token] += 1
             if doc_id_norm:
@@ -522,19 +1162,36 @@ class InMemoryLegalBackend:
         df = self._doc_freq.get(token, 0)
         return math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
 
+    def _token_match_weight(
+        self,
+        tok: str,
+        entry: _IndexedPassage,
+        q_accented_by_folded: dict[str, set[str]],
+    ) -> float:
+        q_forms = q_accented_by_folded.get(tok)
+        if not q_forms or not entry.accented_tokens:
+            return 1.0
+        if q_forms & entry.accented_tokens:
+            return 1.0
+        # Accented query word collided only with a different diacritic homograph (e.g. hộ vs họ).
+        return 0.2
+
     def _score_entry(
         self,
         entry: _IndexedPassage,
         q_norm: str,
         q_compound_ids: set[str],
         q_tokens_unique: list[str],
+        q_accented_by_folded: dict[str, set[str]],
         q_bigrams: set[tuple[str, str]],
         q_mentioned_docs: set[str],
         q_mentioned_articles: set[str],
+        q_mentioned_diems: set[str],
         ideal_bm25: float,
     ) -> float:
         doc_match = bool(
-            (entry.doc_id_norm and re.search(rf"\b{re.escape(entry.doc_id_norm)}\b", q_norm))
+            (entry.doc_id_norm and entry.doc_id_norm in q_mentioned_docs)
+            or (entry.doc_id_norm and re.search(rf"\b{re.escape(entry.doc_id_norm)}\b", q_norm))
             or (entry.so_hieu_norm and entry.so_hieu_norm in q_compound_ids)
             or (entry.so_hieu_norm and entry.so_hieu_norm in q_norm)
         )
@@ -545,17 +1202,29 @@ class InMemoryLegalBackend:
         clause_match = bool(
             entry.clause_num and re.search(rf"\bkhoan\s+{re.escape(entry.clause_num)}\b", q_norm)
         )
+        diem_match = bool(entry.diem_char and entry.diem_char in q_mentioned_diems)
 
         overlap = [tok for tok in q_tokens_unique if tok in entry.unique_tokens]
         if not overlap and not doc_match and not article_match:
             return 0.0
 
+        token_weights = {
+            tok: self._token_match_weight(tok, entry, q_accented_by_folded) for tok in overlap
+        }
         non_ref_overlap = [
             tok
             for tok in overlap
-            if tok not in _STRUCTURAL_REF_TOKENS and tok != entry.doc_id_norm and not tok.isdigit()
+            if tok not in _STRUCTURAL_REF_TOKENS
+            and tok != entry.doc_id_norm
+            and not tok.isdigit()
+            and token_weights[tok] >= 1.0
         ]
-        if conflicting_article and len(non_ref_overlap) < 2:
+        quote_cites_queried_article = bool(
+            conflicting_article
+            and (q_mentioned_articles & entry.quote_referenced_articles)
+            and len(non_ref_overlap) >= 4
+        )
+        if conflicting_article and not quote_cites_queried_article and len(non_ref_overlap) < 2:
             return 0.0
 
         bm25_raw = 0.0
@@ -563,29 +1232,56 @@ class InMemoryLegalBackend:
         for tok in overlap:
             tf = entry.token_counts[tok]
             idf = self._idf(tok)
-            bm25_raw += idf * (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * dl_norm)
+            bm25_raw += (
+                token_weights[tok] * idf * (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * dl_norm)
+            )
 
+        effective_overlap = sum(token_weights.values())
         bm25_norm = min(bm25_raw / ideal_bm25, 1.5) if ideal_bm25 > 0 else 0.0
-        query_coverage = len(overlap) / len(q_tokens_unique) if q_tokens_unique else 0.0
-        doc_coverage = len(overlap) / len(entry.unique_tokens) if entry.unique_tokens else 0.0
-        bigram_hits = len(q_bigrams & entry.bigrams)
+        query_coverage = effective_overlap / len(q_tokens_unique) if q_tokens_unique else 0.0
+        doc_coverage = effective_overlap / len(entry.unique_tokens) if entry.unique_tokens else 0.0
+        matched_bigrams = [
+            bg
+            for bg in (q_bigrams & entry.bigrams)
+            if token_weights.get(bg[0], 0.0) >= 1.0 and token_weights.get(bg[1], 0.0) >= 1.0
+        ]
+        bigram_hits = len(matched_bigrams)
         bigram_ratio = (bigram_hits / len(q_bigrams)) if q_bigrams else query_coverage
 
         ref_bonus = 0.0
         if not conflicting_doc:
             if doc_match and article_match:
-                ref_bonus = 1.0 + (0.25 if clause_match else 0.0)
+                base_doc_art_bonus = 1.0
+                if len(q_tokens_unique) >= 10 and query_coverage < 0.25 and not clause_match:
+                    base_doc_art_bonus = 0.50
+                ref_bonus = (
+                    base_doc_art_bonus
+                    + (0.25 if clause_match else 0.0)
+                    + (0.10 if diem_match else 0.0)
+                )
             elif article_match and (len(overlap) >= 2 or len(q_tokens_unique) <= 4):
-                ref_bonus = 0.65 + (0.20 if clause_match else 0.0)
+                if len(non_ref_overlap) == 0 and len(q_tokens_unique) >= 5:
+                    base_art_bonus = 0.20
+                else:
+                    base_art_bonus = 0.65
+                    if len(q_tokens_unique) >= 10 and query_coverage < 0.35 and not clause_match:
+                        base_art_bonus = 0.35
+                ref_bonus = (
+                    base_art_bonus + (0.20 if clause_match else 0.0) + (0.10 if diem_match else 0.0)
+                )
+            elif quote_cites_queried_article and bigram_hits >= 2:
+                ref_bonus = 0.45
             elif (
                 doc_match
                 and not conflicting_article
                 and (len(non_ref_overlap) >= 1 or len(q_tokens_unique) <= 2)
             ):
-                ref_bonus = 0.25
+                ref_bonus = 0.25 + (0.10 if diem_match else 0.0)
+            elif diem_match and len(non_ref_overlap) >= 2:
+                ref_bonus = 0.15
 
         # Prevent accidental single-word overlap on multi-word queries with no ref match.
-        if ref_bonus == 0.0 and len(q_tokens_unique) >= 2 and len(overlap) < 2:
+        if ref_bonus == 0.0 and len(q_tokens_unique) >= 2 and effective_overlap < 2.0:
             return 0.0
 
         # Long multi-part queries without explicit ref match still require meaningful
@@ -609,11 +1305,12 @@ class InMemoryLegalBackend:
         if not self._indexed or top_k <= 0:
             return []
 
-        q_norm = _normalize_whitespace(_strip_diacritics(query))
+        expanded_query, alias_docs = _normalize_legal_query(query)
+        q_norm = _normalize_whitespace(_strip_diacritics(expanded_query))
         if not q_norm:
             return []
 
-        q_tokens = _tokenize_content(query)
+        q_tokens, q_accented_by_folded = _tokenize_with_accents(expanded_query)
         if not q_tokens:
             return []
 
@@ -621,36 +1318,87 @@ class InMemoryLegalBackend:
         q_bigrams = _bigrams(q_tokens)
         q_compound_ids = set(_COMPOUND_ID_RE.findall(q_norm))
         q_mentioned_articles = set(_QUERY_ARTICLE_RE.findall(q_norm))
+        q_mentioned_diems = set(_QUERY_DIEM_RE.findall(_fold_keep_d_bar(expanded_query)))
 
-        q_mentioned_docs = {
-            doc_id
-            for doc_id in self._known_doc_ids
-            if re.search(rf"\b{re.escape(doc_id)}\b", q_norm)
-        } | {
-            so_hieu
-            for so_hieu in self._known_so_hieu
-            if so_hieu in q_compound_ids or so_hieu in q_norm
-        }
+        q_mentioned_docs = (
+            {
+                doc_id
+                for doc_id in self._known_doc_ids
+                if re.search(rf"\b{re.escape(doc_id)}\b", q_norm)
+            }
+            | {
+                so_hieu
+                for so_hieu in self._known_so_hieu
+                if so_hieu in q_compound_ids or so_hieu in q_norm
+            }
+            | (alias_docs & self._known_doc_ids)
+        )
 
         ideal_bm25 = sum(self._idf(tok) for tok in q_tokens_unique)
 
-        scored: list[tuple[float, LegalPassage]] = []
+        primary_scored: list[tuple[float, _IndexedPassage]] = []
         for entry in self._indexed:
             score = self._score_entry(
                 entry=entry,
                 q_norm=q_norm,
                 q_compound_ids=q_compound_ids,
                 q_tokens_unique=q_tokens_unique,
+                q_accented_by_folded=q_accented_by_folded,
                 q_bigrams=q_bigrams,
                 q_mentioned_docs=q_mentioned_docs,
                 q_mentioned_articles=q_mentioned_articles,
+                q_mentioned_diems=q_mentioned_diems,
                 ideal_bm25=ideal_bm25,
             )
             if score >= self._min_score:
-                scored.append((score, entry.passage))
+                primary_scored.append((score, entry))
 
-        scored.sort(key=lambda pair: (-pair[0], pair[1].ref, pair[1].doc_id))
-        return _dedupe_passages([passage for _, passage in scored], top_k)
+        if not primary_scored:
+            return []
+
+        primary_scored.sort(
+            key=lambda pair: (-pair[0], pair[1].passage.ref, pair[1].passage.doc_id)
+        )
+        if top_k == 1:
+            return [primary_scored[0][1].passage]
+
+        # 1-hop intra-article cross-reference expansion for top primary matches.
+        top_score = primary_scored[0][0]
+        candidate_scores: dict[tuple[str, str], tuple[float, LegalPassage]] = {}
+        for score, entry in primary_scored:
+            key = (entry.passage.ref, entry.passage.quote)
+            prev = candidate_scores.get(key)
+            if prev is None or score > prev[0]:
+                candidate_scores[key] = (score, entry.passage)
+
+        expand_floor = max(self._min_score, top_score * 0.70)
+        expanded_parents = 0
+        for parent_score, parent_entry in primary_scored:
+            if parent_score < expand_floor or expanded_parents >= 2:
+                break
+            if not parent_entry.intra_article_clauses or not parent_entry.article_num:
+                continue
+            expanded_parents += 1
+            for offset, target_clause in enumerate(parent_entry.intra_article_clauses):
+                siblings = self._by_doc_article_clause.get(
+                    (parent_entry.doc_id_norm, parent_entry.article_num, target_clause),
+                    (),
+                )
+                sib_score = min(parent_score - 1e-4, parent_score * 0.92) - (1e-6 * offset)
+                for sib in siblings:
+                    key = (sib.ref, sib.quote)
+                    prev = candidate_scores.get(key)
+                    if prev is None or sib_score > prev[0]:
+                        candidate_scores[key] = (sib_score, sib)
+
+        top_passage = primary_scored[0][1].passage
+        top_key = (top_passage.ref, top_passage.quote)
+        remaining = [
+            (score, passage) for key, (score, passage) in candidate_scores.items() if key != top_key
+        ]
+        remaining.sort(key=lambda pair: (-pair[0], pair[1].ref, pair[1].doc_id))
+        ordered = [top_passage, *(passage for _, passage in remaining)]
+        return _dedupe_passages(ordered, top_k)
 
 
 def build_legal_server(
