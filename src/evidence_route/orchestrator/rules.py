@@ -23,8 +23,6 @@ from evidence_route.orchestrator.legal_extract import (
     normalize_polarity_query,
 )
 from evidence_route.rules.common import (
-    _COVERAGE_QUOTE_RE,
-    _ISO_DATE_RE,
     _PAYMENT_METHOD_LABELS,
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
     RULE_EWALLET_MONTHLY_LIMIT,
@@ -32,11 +30,18 @@ from evidence_route.rules.common import (
     RULES_SOURCE_VERSION,
     RuleOutcome,
     _clean_decimal,
+    _extract_bi_coverage_end,
+    _extract_bi_coverage_start,
+    _extract_bi_period_bounds,
+    _extract_bi_revenue,
+    _format_bi_period_label,
+    _format_bi_scope_desc,
     _format_decimal_plain,
     _format_legal_ref,
     _format_month_from_iso,
     _format_ratio_decimal,
     _format_vnd,
+    _full_calendar_year,
     _has_warning,
     _make_calc_evidence_id,
     _normalize_payment_method,
@@ -243,205 +248,6 @@ def _infer_essential_service_from_receipt(receipt_result: ToolResult) -> bool | 
     if has_commercial and not has_essential:
         return False
     return None
-
-
-def _extract_bi_coverage_start(bi_result: ToolResult) -> str | None:
-    """Return dataset_coverage_start ISO date from a BI ToolResult if present."""
-    data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    coverage = data.get("coverage")
-    if isinstance(coverage, dict) and isinstance(coverage.get("start"), str):
-        start = coverage["start"].strip()
-        if start:
-            return start
-
-    inner = data.get("data")
-    if isinstance(inner, dict):
-        inner_cov = inner.get("coverage")
-        if isinstance(inner_cov, dict) and isinstance(inner_cov.get("start"), str):
-            start = inner_cov["start"].strip()
-            if start:
-                return start
-
-    for ev in bi_result.evidence:
-        if ev.quote:
-            match = _COVERAGE_QUOTE_RE.search(ev.quote)
-            if match:
-                return match.group(1).strip()
-    return None
-
-
-def _extract_bi_coverage_end(bi_result: ToolResult) -> tuple[str | None, str | None]:
-    """Return (dataset_coverage_end, confirmed_slice_end) from a BI ToolResult."""
-    data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    dataset_end: str | None = None
-
-    coverage = data.get("coverage")
-    if isinstance(coverage, dict) and isinstance(coverage.get("end"), str):
-        dataset_end = coverage["end"].strip()
-
-    inner = data.get("data")
-    if dataset_end is None and isinstance(inner, dict):
-        inner_cov = inner.get("coverage")
-        if isinstance(inner_cov, dict) and isinstance(inner_cov.get("end"), str):
-            dataset_end = inner_cov["end"].strip()
-
-    if dataset_end is None:
-        for ev in bi_result.evidence:
-            if ev.quote:
-                match = _COVERAGE_QUOTE_RE.search(ev.quote)
-                if match:
-                    dataset_end = match.group(2).strip()
-                    break
-
-    confirmed_slice_end: str | None = None
-    if bi_result.status == "ok":
-        inner_confirmed = isinstance(inner, dict) and bool(inner.get("coverage_confirmed"))
-        if inner_confirmed:
-            scope = data.get("scope")
-            if isinstance(scope, dict):
-                period = scope.get("period")
-                if isinstance(period, dict) and isinstance(period.get("end"), str):
-                    confirmed_slice_end = period["end"].strip()
-                elif isinstance(scope.get("end"), str):
-                    confirmed_slice_end = scope["end"].strip()
-
-    return dataset_end, confirmed_slice_end
-
-
-def _extract_bi_revenue(bi_result: ToolResult) -> tuple[Decimal | None, list[EvidenceItem]]:
-    for ev in bi_result.evidence:
-        if ev.tool == "aggregate_metric" and isinstance(ev.value, Decimal):
-            return ev.value, [ev]
-
-    for ev in bi_result.evidence:
-        if isinstance(ev.value, Decimal) and (ev.unit or "").upper() == "VND":
-            return ev.value, [ev]
-
-    for ev in bi_result.evidence:
-        if isinstance(ev.value, Decimal) and ev.tool != "describe_dataset":
-            return ev.value, [ev]
-
-    data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    raw_inner = data.get("data")
-    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else data
-    val, invalid = _parse_optional_decimal(inner.get("amount_minor"))
-    if not invalid and val is not None:
-        return val, list(bi_result.evidence)
-    return None, []
-
-
-def _extract_bi_period_bounds(bi_result: ToolResult) -> tuple[str | None, str | None]:
-    """Return (start, end) ISO bounds from a BI ToolResult scope or evidence source_ref."""
-    data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    scope = data.get("scope")
-    if not isinstance(scope, dict) and bi_result.evidence:
-        raw_ref = bi_result.evidence[0].source_ref.split("#", 1)[0]
-        try:
-            parsed_ref = json.loads(raw_ref)
-            if isinstance(parsed_ref, dict):
-                scope = parsed_ref
-        except (json.JSONDecodeError, TypeError):
-            scope = None
-
-    if not isinstance(scope, dict):
-        return None, None
-
-    period = scope.get("period")
-    if isinstance(period, dict):
-        raw_start = period.get("start")
-        raw_end = period.get("end")
-    else:
-        raw_start = scope.get("start")
-        raw_end = scope.get("end")
-
-    start = raw_start.strip() if isinstance(raw_start, str) and raw_start.strip() else None
-    end = raw_end.strip() if isinstance(raw_end, str) and raw_end.strip() else None
-    return start, end
-
-
-def _full_calendar_year(start: str | None, end: str | None) -> int | None:
-    """Return calendar year YYYY iff [start, end) equals [YYYY-01-01, (YYYY+1)-01-01)."""
-    if not start or not end:
-        return None
-    m_start = _ISO_DATE_RE.fullmatch(start.strip())
-    m_end = _ISO_DATE_RE.fullmatch(end.strip())
-    if m_start is None or m_end is None:
-        return None
-    sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
-    ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
-    if sm == 1 and sd == 1 and em == 1 and ed == 1 and ey == sy + 1:
-        return sy
-    return None
-
-
-def _format_bi_period_label(period: Any) -> str | None:
-    """Format a BI half-open period dict as 'tháng MM/YYYY', 'năm YYYY', or '[start, end)'."""
-    if not isinstance(period, Mapping):
-        return None
-    raw_start = period.get("start")
-    raw_end = period.get("end")
-    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
-        return None
-    start_s = raw_start.strip()
-    end_s = raw_end.strip()
-    if not start_s or not end_s:
-        return None
-
-    m_start = _ISO_DATE_RE.fullmatch(start_s)
-    m_end = _ISO_DATE_RE.fullmatch(end_s)
-    if m_start is not None and m_end is not None:
-        sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
-        ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
-        if sd == 1 and ed == 1:
-            next_y, next_m = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
-            if (ey, em) == (next_y, next_m):
-                return f"tháng {sm:02d}/{sy:04d}"
-            if sm == 1 and em == 1 and ey == sy + 1:
-                return f"năm {sy:04d}"
-    return f"[{start_s}, {end_s})"
-
-
-def _format_bi_scope_desc(bi_result: ToolResult) -> tuple[str, str]:
-    """Return (human_description, short_ref_tag) for a BI aggregate scope."""
-    data = bi_result.data if isinstance(bi_result.data, dict) else {}
-    scope = data.get("scope")
-    if not isinstance(scope, dict) and bi_result.evidence:
-        try:
-            parsed_ref = json.loads(bi_result.evidence[0].source_ref)
-            if isinstance(parsed_ref, dict):
-                scope = parsed_ref
-        except (json.JSONDecodeError, TypeError):
-            scope = None
-
-    if not isinstance(scope, dict):
-        return "phân khúc BI", "segment"
-
-    parts: list[str] = []
-    tags: list[str] = []
-    filters = scope.get("filters")
-    if isinstance(filters, dict) and filters:
-        filter_bits: list[str] = []
-        for key in sorted(filters):
-            raw_v = filters[key]
-            if isinstance(raw_v, list):
-                val_str = ",".join(str(item) for item in raw_v)
-            else:
-                val_str = str(raw_v)
-            filter_bits.append(f"{key}={val_str}")
-            tags.append(f"{key}_{val_str}")
-        parts.append("phân khúc " + ", ".join(filter_bits))
-
-    period = scope.get("period")
-    if isinstance(period, dict) and period.get("start") and period.get("end"):
-        parts.append(f"giai đoạn [{period['start']}, {period['end']})")
-        tags.append(f"{period['start']}_{period['end']}")
-    elif scope.get("start") and scope.get("end"):
-        parts.append(f"giai đoạn [{scope['start']}, {scope['end']})")
-        tags.append(f"{scope['start']}_{scope['end']}")
-
-    desc = " ".join(parts) if parts else "phân khúc BI"
-    tag = "_".join(tags) if tags else "segment"
-    return desc, tag
 
 
 def build_receipt_review_outcome(
