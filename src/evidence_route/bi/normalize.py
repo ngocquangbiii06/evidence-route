@@ -6,15 +6,19 @@ from decimal import InvalidOperation
 from typing import Any
 
 from evidence_route.bi.payloads import (
+    BI_ALLOWED_TOOLS,
     BI_SOURCE_VERSION,
     append_coverage_unknown_if_unconfirmed,
     build_bi_evidence,
     canonical_scope_ref,
     extract_base_ev_suffix,
     extract_scope_and_data,
+    extract_source_version,
     make_bi_evidence_id,
+    make_group_evidence_id,
     normalize_warnings,
     sanitize_id_token,
+    slugify_group_label,
     to_decimal,
 )
 from evidence_route.contracts import EvidenceItem, ToolResult
@@ -234,3 +238,190 @@ def normalize_compare_periods(
         data=dict(raw_payload),
         warnings=warnings,
     )
+
+
+def _append_breakdown_group_evidence(
+    evidence: list[EvidenceItem],
+    *,
+    groups: list[Any],
+    ev_suffix: str,
+    scope_ref: str,
+    scope_unit: str | None,
+    dimension: Any,
+    run_id: str,
+    source_version: str,
+) -> ToolResult | None:
+    for idx, group in enumerate(groups):
+        if not isinstance(group, dict):
+            return ToolResult(
+                status="error",
+                warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:group_{idx}"],
+            )
+        try:
+            grp_delta = to_decimal(group.get("delta_minor"))
+            grp_contrib = to_decimal(group.get("net_contribution_pct"))
+        except (InvalidOperation, ValueError) as exc:
+            return ToolResult(
+                status="error",
+                warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:group_{idx}:{exc}"],
+            )
+
+        label = group.get("label")
+        label_text = "null" if label is None else str(label)
+        slug = slugify_group_label(label)
+        evidence.append(
+            build_bi_evidence(
+                evidence_id=make_group_evidence_id(ev_suffix, idx, slug, "_delta"),
+                run_id=run_id,
+                tool="breakdown_change",
+                source_ref=f"{scope_ref}#group:{dimension}={label_text}.delta",
+                source_version=source_version,
+                value=grp_delta,
+                unit=scope_unit,
+                quote=f"{dimension}={label_text} delta={grp_delta} {scope_unit or ''}".strip(),
+            )
+        )
+        if grp_contrib is not None:
+            evidence.append(
+                build_bi_evidence(
+                    evidence_id=make_group_evidence_id(ev_suffix, idx, slug, "_contrib"),
+                    run_id=run_id,
+                    tool="breakdown_change",
+                    source_ref=f"{scope_ref}#group:{dimension}={label_text}.net_contribution_pct",
+                    source_version=source_version,
+                    value=grp_contrib,
+                    unit="percent",
+                    quote=f"{dimension}={label_text} net_contribution_pct={grp_contrib}%",
+                )
+            )
+    return None
+
+
+def _build_breakdown_overall_evidence(
+    *,
+    ev_suffix: str,
+    scope_ref: str,
+    scope_unit: str | None,
+    metric_id: Any,
+    overall_delta: Any,
+    overall_growth: Any,
+    run_id: str,
+    source_version: str,
+) -> list[EvidenceItem]:
+    evidence = [
+        build_bi_evidence(
+            evidence_id=make_bi_evidence_id(ev_suffix, "_delta"),
+            run_id=run_id,
+            tool="breakdown_change",
+            source_ref=f"{scope_ref}#overall.delta",
+            source_version=source_version,
+            value=overall_delta,
+            unit=scope_unit,
+            quote=f"{metric_id} overall delta={overall_delta} {scope_unit or ''}".strip(),
+        )
+    ]
+    if overall_growth is not None:
+        evidence.append(
+            build_bi_evidence(
+                evidence_id=make_bi_evidence_id(ev_suffix, "_growth"),
+                run_id=run_id,
+                tool="breakdown_change",
+                source_ref=f"{scope_ref}#overall.growth_pct",
+                source_version=source_version,
+                value=overall_growth,
+                unit="percent",
+                quote=f"{metric_id} overall growth_pct={overall_growth}%",
+            )
+        )
+    return evidence
+
+
+def normalize_breakdown_change(
+    raw_payload: dict[str, Any],
+    *,
+    run_id: str,
+    source_version: str,
+) -> ToolResult:
+    """Normalize a ``breakdown_change`` payload into a ``ToolResult``."""
+    validated = extract_scope_and_data(raw_payload, "breakdown_change")
+    if isinstance(validated, ToolResult):
+        return validated
+    scope, data = validated
+    overall = data.get("overall")
+    groups = data.get("groups")
+    if not isinstance(overall, dict) or not isinstance(groups, list):
+        return ToolResult(
+            status="error",
+            warnings=["INVALID_BI_PAYLOAD:breakdown_change:missing_overall_or_groups"],
+        )
+
+    try:
+        overall_delta = to_decimal(overall.get("delta_minor"))
+        overall_growth = to_decimal(overall.get("growth_pct"))
+    except (InvalidOperation, ValueError) as exc:
+        return ToolResult(
+            status="error",
+            warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:{exc}"],
+        )
+
+    ev_suffix = extract_base_ev_suffix(raw_payload)
+    scope_ref = canonical_scope_ref(scope)
+    scope_unit = scope.get("unit") if isinstance(scope.get("unit"), str) else None
+    evidence = _build_breakdown_overall_evidence(
+        ev_suffix=ev_suffix,
+        scope_ref=scope_ref,
+        scope_unit=scope_unit,
+        metric_id=scope.get("metric_id", "metric"),
+        overall_delta=overall_delta,
+        overall_growth=overall_growth,
+        run_id=run_id,
+        source_version=source_version,
+    )
+    group_err = _append_breakdown_group_evidence(
+        evidence,
+        groups=groups,
+        ev_suffix=ev_suffix,
+        scope_ref=scope_ref,
+        scope_unit=scope_unit,
+        dimension=scope.get("dimension", "dimension"),
+        run_id=run_id,
+        source_version=source_version,
+    )
+    if group_err is not None:
+        return group_err
+
+    warnings = normalize_warnings(raw_payload.get("warnings"))
+    append_coverage_unknown_if_unconfirmed(
+        warnings, overall.get("previous"), overall.get("current")
+    )
+    tool_status = (
+        "insufficient" if "COVERAGE_UNKNOWN" in warnings or overall_delta is None else "ok"
+    )
+    return ToolResult(
+        status=tool_status,
+        evidence=evidence,
+        data=dict(raw_payload),
+        warnings=warnings,
+    )
+
+
+def normalize_bi_result(
+    tool_name: str,
+    raw_payload: dict[str, Any],
+    *,
+    run_id: str,
+) -> ToolResult:
+    """Normalize a raw bi-analyst-mcp tool payload into a frozen ToolResult with EV_BI_* IDs."""
+    if tool_name not in BI_ALLOWED_TOOLS:
+        return ToolResult(status="error", warnings=[f"UNKNOWN_BI_TOOL:{tool_name}"])
+    if not isinstance(raw_payload, dict):
+        return ToolResult(status="error", warnings=[f"INVALID_BI_PAYLOAD:{tool_name}"])
+
+    source_version = extract_source_version(raw_payload)
+    normalizers = {
+        "describe_dataset": normalize_describe_dataset,
+        "aggregate_metric": normalize_aggregate_metric,
+        "compare_periods": normalize_compare_periods,
+        "breakdown_change": normalize_breakdown_change,
+    }
+    return normalizers[tool_name](raw_payload, run_id=run_id, source_version=source_version)

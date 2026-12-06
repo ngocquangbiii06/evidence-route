@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from decimal import InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -12,44 +11,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
-from evidence_route.bi.normalize import (
-    normalize_aggregate_metric as _normalize_aggregate_metric,
-)
-from evidence_route.bi.normalize import (
-    normalize_compare_periods as _normalize_compare_periods,
-)
-from evidence_route.bi.normalize import (
-    normalize_describe_dataset as _normalize_describe_dataset,
-)
-from evidence_route.bi.payloads import (
-    BI_ALLOWED_TOOLS,
-    BI_SOURCE_VERSION,
-)
-from evidence_route.bi.payloads import (
-    canonical_scope_ref as _canonical_scope_ref,
-)
-from evidence_route.bi.payloads import (
-    extract_base_ev_suffix as _extract_base_ev_suffix,
-)
-from evidence_route.bi.payloads import (
-    extract_source_version as _extract_source_version,
-)
-from evidence_route.bi.payloads import (
-    make_bi_evidence_id as _make_bi_evidence_id,
-)
-from evidence_route.bi.payloads import (
-    make_group_evidence_id as _make_group_evidence_id,
-)
-from evidence_route.bi.payloads import (
-    normalize_warnings as _normalize_warnings,
-)
-from evidence_route.bi.payloads import (
-    slugify_group_label as _slugify_group_label,
-)
-from evidence_route.bi.payloads import (
-    to_decimal as _to_decimal,
-)
-from evidence_route.contracts import EvidenceItem, ToolResult
+from evidence_route.bi.normalize import normalize_bi_result
+from evidence_route.bi.payloads import BI_ALLOWED_TOOLS, BI_SOURCE_VERSION
+from evidence_route.contracts import ToolResult
 
 
 def _default_bi_demo_dir() -> Path:
@@ -77,174 +41,6 @@ def build_bi_demo_server(
         Path(policy_path) if policy_path is not None else demo_dir / "data_policy.json"
     )
     return build_server(load_engine(resolved_csv, resolved_contract, resolved_policy))
-
-
-def _normalize_breakdown_change(
-    raw_payload: dict[str, Any],
-    *,
-    run_id: str,
-    source_version: str,
-) -> ToolResult:
-    scope = raw_payload.get("scope")
-    data = raw_payload.get("data")
-    if not isinstance(scope, dict) or not isinstance(data, dict):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:breakdown_change"],
-        )
-    overall = data.get("overall")
-    groups = data.get("groups")
-    if not isinstance(overall, dict) or not isinstance(groups, list):
-        return ToolResult(
-            status="error",
-            warnings=["INVALID_BI_PAYLOAD:breakdown_change:missing_overall_or_groups"],
-        )
-
-    try:
-        overall_delta = _to_decimal(overall.get("delta_minor"))
-        overall_growth = _to_decimal(overall.get("growth_pct"))
-    except (InvalidOperation, ValueError) as exc:
-        return ToolResult(
-            status="error",
-            warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:{exc}"],
-        )
-
-    ev_suffix = _extract_base_ev_suffix(raw_payload)
-    scope_ref = _canonical_scope_ref(scope)
-    scope_unit = scope.get("unit") if isinstance(scope.get("unit"), str) else None
-    metric_id = scope.get("metric_id", "metric")
-    dimension = scope.get("dimension", "dimension")
-
-    evidence = [
-        EvidenceItem(
-            evidence_id=_make_bi_evidence_id(ev_suffix, "_delta"),
-            run_id=run_id,
-            agent="bi",
-            tool="breakdown_change",
-            source_ref=f"{scope_ref}#overall.delta",
-            source_version=source_version,
-            value=overall_delta,
-            unit=scope_unit,
-            quote=f"{metric_id} overall delta={overall_delta} {scope_unit or ''}".strip(),
-        )
-    ]
-    if overall_growth is not None:
-        evidence.append(
-            EvidenceItem(
-                evidence_id=_make_bi_evidence_id(ev_suffix, "_growth"),
-                run_id=run_id,
-                agent="bi",
-                tool="breakdown_change",
-                source_ref=f"{scope_ref}#overall.growth_pct",
-                source_version=source_version,
-                value=overall_growth,
-                unit="percent",
-                quote=f"{metric_id} overall growth_pct={overall_growth}%",
-            )
-        )
-
-    for idx, group in enumerate(groups):
-        if not isinstance(group, dict):
-            return ToolResult(
-                status="error",
-                warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:group_{idx}"],
-            )
-        try:
-            grp_delta = _to_decimal(group.get("delta_minor"))
-            grp_contrib = _to_decimal(group.get("net_contribution_pct"))
-        except (InvalidOperation, ValueError) as exc:
-            return ToolResult(
-                status="error",
-                warnings=[f"INVALID_BI_PAYLOAD:breakdown_change:group_{idx}:{exc}"],
-            )
-
-        label = group.get("label")
-        label_text = "null" if label is None else str(label)
-        slug = _slugify_group_label(label)
-        evidence.append(
-            EvidenceItem(
-                evidence_id=_make_group_evidence_id(ev_suffix, idx, slug, "_delta"),
-                run_id=run_id,
-                agent="bi",
-                tool="breakdown_change",
-                source_ref=f"{scope_ref}#group:{dimension}={label_text}.delta",
-                source_version=source_version,
-                value=grp_delta,
-                unit=scope_unit,
-                quote=f"{dimension}={label_text} delta={grp_delta} {scope_unit or ''}".strip(),
-            )
-        )
-        if grp_contrib is not None:
-            evidence.append(
-                EvidenceItem(
-                    evidence_id=_make_group_evidence_id(ev_suffix, idx, slug, "_contrib"),
-                    run_id=run_id,
-                    agent="bi",
-                    tool="breakdown_change",
-                    source_ref=f"{scope_ref}#group:{dimension}={label_text}.net_contribution_pct",
-                    source_version=source_version,
-                    value=grp_contrib,
-                    unit="percent",
-                    quote=f"{dimension}={label_text} net_contribution_pct={grp_contrib}%",
-                )
-            )
-
-    warnings = _normalize_warnings(raw_payload.get("warnings"))
-    prev_meta = overall.get("previous")
-    curr_meta = overall.get("current")
-    if (
-        (isinstance(prev_meta, dict) and prev_meta.get("coverage_confirmed") is False)
-        or (isinstance(curr_meta, dict) and curr_meta.get("coverage_confirmed") is False)
-    ) and "COVERAGE_UNKNOWN" not in warnings:
-        warnings.append("COVERAGE_UNKNOWN")
-
-    tool_status = (
-        "insufficient" if "COVERAGE_UNKNOWN" in warnings or overall_delta is None else "ok"
-    )
-    return ToolResult(
-        status=tool_status,
-        evidence=evidence,
-        data=dict(raw_payload),
-        warnings=warnings,
-    )
-
-
-def normalize_bi_result(
-    tool_name: str,
-    raw_payload: dict[str, Any],
-    *,
-    run_id: str,
-) -> ToolResult:
-    """Normalize a raw bi-analyst-mcp tool payload into a frozen ToolResult with EV_BI_* IDs."""
-    if tool_name not in BI_ALLOWED_TOOLS:
-        return ToolResult(status="error", warnings=[f"UNKNOWN_BI_TOOL:{tool_name}"])
-    if not isinstance(raw_payload, dict):
-        return ToolResult(status="error", warnings=[f"INVALID_BI_PAYLOAD:{tool_name}"])
-
-    source_version = _extract_source_version(raw_payload)
-    if tool_name == "describe_dataset":
-        return _normalize_describe_dataset(
-            raw_payload,
-            run_id=run_id,
-            source_version=source_version,
-        )
-    if tool_name == "aggregate_metric":
-        return _normalize_aggregate_metric(
-            raw_payload,
-            run_id=run_id,
-            source_version=source_version,
-        )
-    if tool_name == "compare_periods":
-        return _normalize_compare_periods(
-            raw_payload,
-            run_id=run_id,
-            source_version=source_version,
-        )
-    return _normalize_breakdown_change(
-        raw_payload,
-        run_id=run_id,
-        source_version=source_version,
-    )
 
 
 def _is_mcp_error(call_result: Any) -> bool:
