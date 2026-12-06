@@ -21,11 +21,10 @@ from evidence_route.orchestrator.llm import (
     LLMClientError,
     LLMRateLimitError,
     TokenBucketPacer,
-    _deserialize_llm_response,
     _normalize_schema,
     _parse_structured_content,
-    compute_llm_cache_key,
-    scrub_replay_payload,
+    _ReplayCachedLLMClient,
+    _require_non_empty_str,
     scrub_secrets,
 )
 from evidence_route.orchestrator.replay import ReplayStore
@@ -96,7 +95,7 @@ def _estimate_cost_usd(model: str, usage: Any) -> Decimal | None:
     return cost.normalize()
 
 
-class AnthropicLLMClient:
+class AnthropicLLMClient(_ReplayCachedLLMClient):
     """Claude client via the official ``anthropic`` SDK, with replay cache and pacing.
 
     Claude models reject sampling parameters, so no ``temperature`` is sent; runs are kept
@@ -121,12 +120,8 @@ class AnthropicLLMClient:
         client: Any | None = None,
         clock: ClockFn | None = None,
     ) -> None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("api_key must be a non-empty string.")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("model must be a non-empty string.")
-        self._api_key = api_key.strip()
-        self.model = model.strip()
+        self._api_key = _require_non_empty_str(api_key, "api_key")
+        self.model = _require_non_empty_str(model, "model")
         if self.model not in _PRICING:
             warnings.warn(
                 f"Model {self.model!r} is not in _PRICING; estimated cost will be None.",
@@ -156,21 +151,11 @@ class AnthropicLLMClient:
             f"max_tokens={self.max_tokens}, sampling='provider default')"
         )
 
-    def cache_key_for(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
-    ) -> str:
-        return compute_llm_cache_key(
-            model=self.model,
-            params=self.params,
-            prompt_version=self.prompt_version,
-            tools=tools,
-            schema=schema,
-            messages=messages,
-            data_version=self.data_version,
-        )
+    def _on_replay_hit(self, response: LLMResponse, cached: dict[str, Any]) -> None:
+        raw_blocks = cached.get("anthropic_content")
+        if response.tool_calls and isinstance(raw_blocks, list):
+            ids = tuple(tc.id for tc in response.tool_calls)
+            self._assistant_blocks[ids] = raw_blocks
 
     def _sdk_client(self) -> Any:
         if self._client is None:
@@ -324,27 +309,18 @@ class AnthropicLLMClient:
             latency_ms=latency_ms,
         )
 
-    async def complete(
+    async def _complete_uncached(
         self,
         messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
+        tools: Sequence[dict[str, Any]] | None,
+        schema: type[BaseModel] | dict[str, Any] | None,
+        *,
+        cache_key: str,
     ) -> LLMResponse:
-        cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        if self.replay_store is not None and self.read_replay:
-            cached = self.replay_store.get_llm(cache_key)
-            if cached is not None:
-                cached_response = _deserialize_llm_response(cached)
-                raw_blocks = cached.get("anthropic_content")
-                if cached_response.tool_calls and isinstance(raw_blocks, list):
-                    ids = tuple(tc.id for tc in cached_response.tool_calls)
-                    self._assistant_blocks[ids] = raw_blocks
-                return cached_response
-
         request = self._build_request(messages, tools, schema)
         started = float(self._clock())
         message = await self._create(request)
-        latency_ms = max(0, int((float(self._clock()) - started) * 1000))
+        latency_ms = self._elapsed_ms(started)
         response = self._to_llm_response(message, schema, latency_ms)
 
         if self.replay_store is not None and self.record_replay:
@@ -355,9 +331,7 @@ class AnthropicLLMClient:
                 payload["anthropic_content"] = [
                     block.model_dump(mode="json", exclude_none=True) for block in message.content
                 ]
-            scrubbed = scrub_replay_payload(payload, secrets=(self._api_key,))
-            if isinstance(scrubbed, dict):
-                self.replay_store.put_llm(cache_key, scrubbed)
+            self._record_replay_payload(cache_key, payload, secrets=(self._api_key,))
         return response
 
 

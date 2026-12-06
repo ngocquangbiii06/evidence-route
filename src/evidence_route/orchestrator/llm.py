@@ -100,6 +100,23 @@ class ReplayCacheMissError(RuntimeError):
 _json_default = json_default
 
 
+def _require_non_empty_str(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string.")
+    return value.strip()
+
+
+def _require_positive_finite(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0.0
+    ):
+        raise ValueError(f"{name} must be a positive finite number.")
+    return float(value)
+
+
 def _is_sensitive_field(key: Any) -> bool:
     normalized = str(key).strip().lower()
     return normalized in _ALL_STRIPPED_FIELDS or (
@@ -219,12 +236,9 @@ def compute_llm_cache_key(
 
     Covers ``(model, params, prompt_version, tool_schema, normalized_messages, data_version)``.
     """
-    if not isinstance(model, str) or not model.strip():
-        raise ValueError("model must be a non-empty string.")
-    if not isinstance(prompt_version, str) or not prompt_version.strip():
-        raise ValueError("prompt_version must be a non-empty string.")
-    if not isinstance(data_version, str) or not data_version.strip():
-        raise ValueError("data_version must be a non-empty string.")
+    clean_model = _require_non_empty_str(model, "model")
+    clean_prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
+    clean_data_version = _require_non_empty_str(data_version, "data_version")
 
     schema_spec = _normalize_schema(schema)
     canonical_schema_json: str | None = None
@@ -242,21 +256,21 @@ def compute_llm_cache_key(
         normalized_tools = [dict(tool) for tool in tools]
 
     payload: dict[str, Any] = {
-        "model": model.strip(),
+        "model": clean_model,
         "params": dict(params),
-        "prompt_version": prompt_version.strip(),
+        "prompt_version": clean_prompt_version,
         "tool_schema": {
             "tools": normalized_tools,
             "schema_json": canonical_schema_json,
         },
         "messages": _normalize_messages(messages),
-        "data_version": data_version.strip(),
+        "data_version": clean_data_version,
     }
     return compute_replay_key(
         "llm",
-        model.strip(),
+        clean_model,
         payload,
-        version=f"{prompt_version.strip()}:{data_version.strip()}",
+        version=f"{clean_prompt_version}:{clean_data_version}",
     )
 
 
@@ -316,26 +330,14 @@ class TokenBucketPacer:
         clock: ClockFn | None = None,
         sleep: SleepFn | None = None,
     ) -> None:
-        if (
-            isinstance(requests_per_second, bool)
-            or not isinstance(requests_per_second, (int, float))
-            or not math.isfinite(requests_per_second)
-            or requests_per_second <= 0.0
-        ):
-            raise ValueError("requests_per_second must be a positive finite number.")
-
-        resolved_capacity = (
-            max(1.0, float(requests_per_second)) if capacity is None else float(capacity)
+        self.requests_per_second = _require_positive_finite(
+            requests_per_second, "requests_per_second"
         )
-        if (
-            isinstance(capacity, bool)
-            or not math.isfinite(resolved_capacity)
-            or resolved_capacity <= 0.0
-        ):
-            raise ValueError("capacity must be a positive finite number.")
-
-        self.requests_per_second = float(requests_per_second)
-        self.capacity = resolved_capacity
+        self.capacity = (
+            max(1.0, self.requests_per_second)
+            if capacity is None
+            else _require_positive_finite(capacity, "capacity")
+        )
         self.clock: ClockFn = clock if clock is not None else time.monotonic
         self.sleep: SleepFn = sleep if sleep is not None else anyio.sleep
         self._tokens = self.capacity
@@ -344,14 +346,7 @@ class TokenBucketPacer:
 
     async def acquire(self, tokens: float = 1.0) -> float:
         """Consume ``tokens`` from the bucket, sleeping until available. Returns wait seconds."""
-        if (
-            isinstance(tokens, bool)
-            or not isinstance(tokens, (int, float))
-            or not math.isfinite(tokens)
-            or tokens <= 0.0
-        ):
-            raise ValueError("tokens must be a positive finite number.")
-        requested = float(tokens)
+        requested = _require_positive_finite(tokens, "tokens")
         if requested > self.capacity:
             raise ValueError(
                 f"Requested {requested} tokens exceeds bucket capacity {self.capacity}."
@@ -654,52 +649,17 @@ def _extract_scrubbed_http_error(
     return f"LLM endpoint returned HTTP {response.status_code}: {cleaned}"
 
 
-class ReplayLLMClient:
-    """Offline default LLM client backed exclusively by ReplayStore and optional fallback."""
+class _ReplayCachedLLMClient:
+    """Shared cache-key, replay read/write, and timing orchestration for LLM clients."""
 
-    def __init__(
-        self,
-        *,
-        replay_store: ReplayStore | None = None,
-        model: str = DEFAULT_MODEL,
-        params: Mapping[str, Any] | None = None,
-        max_tokens: int | None = None,
-        prompt_version: str = DEFAULT_PROMPT_VERSION,
-        data_version: str = DEFAULT_DATA_VERSION,
-        replay_only: bool | None = None,
-        record_replay: bool = False,
-        fallback_fn: FallbackFn | None = None,
-        clock: ClockFn | None = None,
-        cache_params: Mapping[str, Any] | None = None,
-    ) -> None:
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("model must be a non-empty string.")
-        if not isinstance(prompt_version, str) or not prompt_version.strip():
-            raise ValueError("prompt_version must be a non-empty string.")
-        if not isinstance(data_version, str) or not data_version.strip():
-            raise ValueError("data_version must be a non-empty string.")
-
-        self.replay_store = replay_store if replay_store is not None else ReplayStore()
-        self.model = model.strip()
-        # cache_params lets the reader use the exact key params of the client that recorded
-        # the replies (Claude records without temperature, which it rejects).
-        self.params = (
-            dict(cache_params)
-            if cache_params is not None
-            else _normalize_client_params(params, max_tokens=max_tokens)
-        )
-        self.prompt_version = prompt_version.strip()
-        self.data_version = data_version.strip()
-        self.fallback_fn = fallback_fn
-        self.replay_only = (fallback_fn is None) if replay_only is None else bool(replay_only)
-        self.record_replay = bool(record_replay)
-        self._clock: ClockFn = clock if clock is not None else time.monotonic
-
-    def __repr__(self) -> str:
-        return (
-            f"ReplayLLMClient(model={self.model!r}, params={self.params!r}, "
-            f"replay_only={self.replay_only})"
-        )
+    model: str
+    params: dict[str, Any]
+    prompt_version: str
+    data_version: str
+    replay_store: ReplayStore | None
+    read_replay: bool
+    record_replay: bool
+    _clock: ClockFn
 
     def cache_key_for(
         self,
@@ -717,6 +677,35 @@ class ReplayLLMClient:
             data_version=self.data_version,
         )
 
+    def _elapsed_ms(self, started: float) -> int:
+        return max(0, int((float(self._clock()) - started) * 1000))
+
+    def _on_replay_hit(self, response: LLMResponse, cached: dict[str, Any]) -> None:
+        return None
+
+    def _record_replay_payload(
+        self,
+        cache_key: str,
+        payload: Mapping[str, Any],
+        *,
+        secrets: Sequence[str] = (),
+    ) -> None:
+        if self.replay_store is None or not self.record_replay:
+            return
+        scrubbed = scrub_replay_payload(payload, secrets=secrets)
+        if isinstance(scrubbed, dict):
+            self.replay_store.put_llm(cache_key, scrubbed)
+
+    async def _complete_uncached(
+        self,
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: type[BaseModel] | dict[str, Any] | None,
+        *,
+        cache_key: str,
+    ) -> LLMResponse:
+        raise NotImplementedError
+
     async def complete(
         self,
         messages: Sequence[LLMMessage],
@@ -724,10 +713,64 @@ class ReplayLLMClient:
         schema: type[BaseModel] | dict[str, Any] | None = None,
     ) -> LLMResponse:
         cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        cached = self.replay_store.get_llm(cache_key)
-        if cached is not None:
-            return _deserialize_llm_response(cached)
+        if self.replay_store is not None and self.read_replay:
+            cached = self.replay_store.get_llm(cache_key)
+            if cached is not None:
+                cached_response = _deserialize_llm_response(cached)
+                self._on_replay_hit(cached_response, cached)
+                return cached_response
+        return await self._complete_uncached(messages, tools, schema, cache_key=cache_key)
 
+
+class ReplayLLMClient(_ReplayCachedLLMClient):
+    """Offline default LLM client backed exclusively by ReplayStore and optional fallback."""
+
+    def __init__(
+        self,
+        *,
+        replay_store: ReplayStore | None = None,
+        model: str = DEFAULT_MODEL,
+        params: Mapping[str, Any] | None = None,
+        max_tokens: int | None = None,
+        prompt_version: str = DEFAULT_PROMPT_VERSION,
+        data_version: str = DEFAULT_DATA_VERSION,
+        replay_only: bool | None = None,
+        record_replay: bool = False,
+        fallback_fn: FallbackFn | None = None,
+        clock: ClockFn | None = None,
+        cache_params: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.model = _require_non_empty_str(model, "model")
+        self.prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
+        self.data_version = _require_non_empty_str(data_version, "data_version")
+        self.replay_store: ReplayStore = replay_store if replay_store is not None else ReplayStore()
+        # cache_params lets the reader use the exact key params of the client that recorded
+        # the replies (Claude records without temperature, which it rejects).
+        self.params = (
+            dict(cache_params)
+            if cache_params is not None
+            else _normalize_client_params(params, max_tokens=max_tokens)
+        )
+        self.fallback_fn = fallback_fn
+        self.replay_only = (fallback_fn is None) if replay_only is None else bool(replay_only)
+        self.read_replay = True
+        self.record_replay = bool(record_replay)
+        self._clock: ClockFn = clock if clock is not None else time.monotonic
+
+    def __repr__(self) -> str:
+        return (
+            f"ReplayLLMClient(model={self.model!r}, params={self.params!r}, "
+            f"replay_only={self.replay_only})"
+        )
+
+    async def _complete_uncached(
+        self,
+        messages: Sequence[LLMMessage],
+        tools: Sequence[dict[str, Any]] | None,
+        schema: type[BaseModel] | dict[str, Any] | None,
+        *,
+        cache_key: str,
+    ) -> LLMResponse:
         if self.replay_only or self.fallback_fn is None:
             raise ReplayCacheMissError(
                 f"LLM replay cache miss for model={self.model!r}, key={cache_key}."
@@ -744,19 +787,15 @@ class ReplayLLMClient:
                 f"fallback_fn must return an LLMResponse, got {type(response).__name__}."
             )
 
-        elapsed_ms = max(0, int((float(self._clock()) - started) * 1000))
+        elapsed_ms = self._elapsed_ms(started)
         if response.latency_ms == 0 and elapsed_ms > 0:
             response = response.model_copy(update={"latency_ms": elapsed_ms})
 
-        if self.record_replay:
-            scrubbed = scrub_replay_payload(response.model_dump(mode="json"))
-            if isinstance(scrubbed, dict):
-                self.replay_store.put_llm(cache_key, scrubbed)
-
+        self._record_replay_payload(cache_key, response.model_dump(mode="json"))
         return response
 
 
-class OpenAICompatLLMClient:
+class OpenAICompatLLMClient(_ReplayCachedLLMClient):
     """OpenAI-compatible async HTTP client with replay cache, pacing, and locked temperature=0."""
 
     def __init__(
@@ -782,35 +821,19 @@ class OpenAICompatLLMClient:
         clock: ClockFn | None = None,
         sleep: SleepFn | None = None,
     ) -> None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("api_key must be a non-empty string.")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("model must be a non-empty string.")
-        if not isinstance(prompt_version, str) or not prompt_version.strip():
-            raise ValueError("prompt_version must be a non-empty string.")
-        if not isinstance(data_version, str) or not data_version.strip():
-            raise ValueError("data_version must be a non-empty string.")
-        if not isinstance(base_url, str) or not base_url.strip():
-            raise ValueError("base_url must be a non-empty string.")
-        cleaned_url = base_url.strip().rstrip("/")
+        self._api_key = _require_non_empty_str(api_key, "api_key")
+        self.model = _require_non_empty_str(model, "model")
+        self.prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
+        self.data_version = _require_non_empty_str(data_version, "data_version")
+        cleaned_url = _require_non_empty_str(base_url, "base_url").rstrip("/")
         if not cleaned_url.startswith(("http://", "https://")):
             raise ValueError("base_url must start with 'http://' or 'https://'.")
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer.")
-        if (
-            isinstance(timeout_seconds, bool)
-            or not isinstance(timeout_seconds, (int, float))
-            or not math.isfinite(timeout_seconds)
-            or timeout_seconds <= 0.0
-        ):
-            raise ValueError("timeout_seconds must be a positive finite number.")
+        self.timeout_seconds = _require_positive_finite(timeout_seconds, "timeout_seconds")
 
-        self._api_key = api_key.strip()
-        self.model = model.strip()
         self.base_url = cleaned_url
         self.params = _normalize_client_params(params, max_tokens=max_tokens)
-        self.prompt_version = prompt_version.strip()
-        self.data_version = data_version.strip()
         self.replay_store = replay_store
         self.read_replay = bool(read_replay)
         self.record_replay = bool(record_replay)
@@ -818,7 +841,6 @@ class OpenAICompatLLMClient:
         self.max_retries = max_retries
         self.retry_backoff_base_seconds = max(0.0, float(retry_backoff_base_seconds))
         self.max_retry_delay_seconds = max(0.0, float(max_retry_delay_seconds))
-        self.timeout_seconds = float(timeout_seconds)
         self._transport = transport
         self._external_http_client = http_client
         self._managed_http_client: httpx.AsyncClient | None = None
@@ -850,22 +872,6 @@ class OpenAICompatLLMClient:
         if self._managed_http_client is not None:
             await self._managed_http_client.aclose()
             self._managed_http_client = None
-
-    def cache_key_for(
-        self,
-        messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
-    ) -> str:
-        return compute_llm_cache_key(
-            model=self.model,
-            params=self.params,
-            prompt_version=self.prompt_version,
-            tools=tools,
-            schema=schema,
-            messages=messages,
-            data_version=self.data_version,
-        )
 
     def _build_request_payload(
         self,
@@ -954,18 +960,14 @@ class OpenAICompatLLMClient:
 
         raise LLMClientError("LLM request failed after exhausting retries.")
 
-    async def complete(
+    async def _complete_uncached(
         self,
         messages: Sequence[LLMMessage],
-        tools: Sequence[dict[str, Any]] | None = None,
-        schema: type[BaseModel] | dict[str, Any] | None = None,
+        tools: Sequence[dict[str, Any]] | None,
+        schema: type[BaseModel] | dict[str, Any] | None,
+        *,
+        cache_key: str,
     ) -> LLMResponse:
-        cache_key = self.cache_key_for(messages, tools=tools, schema=schema)
-        if self.replay_store is not None and self.read_replay:
-            cached = self.replay_store.get_llm(cache_key)
-            if cached is not None:
-                return _deserialize_llm_response(cached)
-
         payload = self._build_request_payload(messages, tools=tools, schema=schema)
         started = float(self._clock())
 
@@ -979,7 +981,7 @@ class OpenAICompatLLMClient:
             ) as ephemeral_client:
                 http_response = await self._post_with_retries(ephemeral_client, payload)
 
-        latency_ms = max(0, int((float(self._clock()) - started) * 1000))
+        latency_ms = self._elapsed_ms(started)
         secrets = (self._api_key,)
 
         try:
@@ -996,15 +998,11 @@ class OpenAICompatLLMClient:
             latency_ms=latency_ms,
             secrets=secrets,
         )
-
-        if self.replay_store is not None and self.record_replay:
-            scrubbed = scrub_replay_payload(
-                llm_response.model_dump(mode="json"),
-                secrets=secrets,
-            )
-            if isinstance(scrubbed, dict):
-                self.replay_store.put_llm(cache_key, scrubbed)
-
+        self._record_replay_payload(
+            cache_key,
+            llm_response.model_dump(mode="json"),
+            secrets=secrets,
+        )
         return llm_response
 
 
