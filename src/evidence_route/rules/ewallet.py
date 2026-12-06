@@ -77,7 +77,7 @@ def _missing_ewallet_outcome(question: str, missing: list[str]) -> RuleOutcome:
 _EWALLET_TOOL = "rules.ewallet_monthly_limit"
 
 
-def _make_ewallet_ev(
+def _ewallet_ev(
     run_id: str,
     metric_key: str,
     digest_input: str,
@@ -100,15 +100,12 @@ def _make_ewallet_ev(
     )
 
 
-def _build_ewallet_premise_evidence(
-    run_id: str,
-    digest_input: str,
-    clause_ref: str,
-    premises: list[tuple[str, str, str]],
+def _ewallet_premise_ev(
+    run_id: str, digest_input: str, clause_ref: str, premises: list[tuple[str, str, str]]
 ) -> EvidenceItem:
     """Record which premises a derived e-wallet verdict used and where each one came from."""
     quote = "; ".join(f"{name}={value} [{source}]" for name, value, source in premises)
-    return _make_ewallet_ev(run_id, "premises", digest_input, clause_ref, None, quote)
+    return _ewallet_ev(run_id, "premises", digest_input, clause_ref, None, quote)
 
 
 def _validate_ewallet_inputs(
@@ -204,21 +201,13 @@ def _build_exempt_ewallet_outcome(
     legal_evs = _select_legal_evidence(
         ctx.legal_result, doc_prefix="V76", article="26", clauses=("1",)
     )
-    verdict_ev = _make_ewallet_ev(
+    verdict_ev = _ewallet_ev(
         ctx.run_id, "verdict", digest_input, clause_ref, "within_limit", verdict_quote
     )
-    premise_ev = _build_ewallet_premise_evidence(ctx.run_id, digest_input, clause_ref, premises)
-    claim = _make_derived_claim(
-        RULE_EWALLET_MONTHLY_LIMIT,
-        claim_text,
-        [
-            verdict_ev.evidence_id,
-            premise_ev.evidence_id,
-            *ctx.rec_eids,
-            *(ev.evidence_id for ev in legal_evs),
-        ],
-        deduplicate=False,
-    )
+    premise_ev = _ewallet_premise_ev(ctx.run_id, digest_input, clause_ref, premises)
+    eids = [verdict_ev.evidence_id, premise_ev.evidence_id, *ctx.rec_eids]
+    eids.extend(ev.evidence_id for ev in legal_evs)
+    claim = _make_derived_claim(RULE_EWALLET_MONTHLY_LIMIT, claim_text, eids, deduplicate=False)
     return RuleOutcome(
         status="ok",
         rule_id=RULE_EWALLET_MONTHLY_LIMIT,
@@ -332,7 +321,6 @@ def _clarify_missing_ewallet_premises(ctx: _EwalletContext) -> RuleOutcome:
 
 def _build_ewallet_calc_evidence(
     ctx: _EwalletContext,
-    *,
     is_essential: bool,
     cap: Decimal,
     clause_ref: str,
@@ -342,55 +330,31 @@ def _build_ewallet_calc_evidence(
     verdict: str,
 ) -> list[EvidenceItem]:
     digest = f"{ctx.run_id}:{ctx.rid_text}:{ctx.receipt_total}:{prior_spend}:{cap}:{clause_ref}"
-    items: list[EvidenceItem] = [
-        _make_ewallet_ev(
-            ctx.run_id,
-            "cum",
-            digest,
-            clause_ref,
-            cumulative,
-            f"cumulative_month_spend_vnd = {ctx.receipt_total} + {prior_spend} = {cumulative} VND",
-            unit="VND",
-        )
-    ]
+
+    def _emit(
+        key: str, val: Decimal | str | None, quote: str, unit: str | None = None
+    ) -> EvidenceItem:
+        return _ewallet_ev(ctx.run_id, key, digest, clause_ref, val, quote, unit=unit)
+
+    cum_quote = (
+        f"cumulative_month_spend_vnd = {ctx.receipt_total} + {prior_spend} = {cumulative} VND"
+    )
+    items = [_emit("cum", cumulative, cum_quote, "VND")]
     if excess > 0:
         items.append(
-            _make_ewallet_ev(
-                ctx.run_id,
-                "excess",
-                digest,
-                clause_ref,
-                excess,
-                f"limit_excess_vnd = {cumulative} - {cap} = {excess} VND",
-                unit="VND",
+            _emit(
+                "excess", excess, f"limit_excess_vnd = {cumulative} - {cap} = {excess} VND", "VND"
             )
         )
-    items.append(
-        _make_ewallet_ev(
-            ctx.run_id,
-            "verdict",
-            digest,
-            clause_ref,
-            verdict,
-            f"limit_verdict = {verdict} (cap={cap} VND)",
-        )
-    )
-    essential_src = (
-        "user_stated" if ctx.parsed.is_essential_service is not None else "receipt_inferred"
-    )
-    items.append(
-        _build_ewallet_premise_evidence(
-            ctx.run_id,
-            digest,
-            clause_ref,
-            [
-                ctx.method_premise,
-                ("merchant_contract_exempt", "false", "user_stated"),
-                ("monthly_prior_spend_vnd", _format_decimal_plain(prior_spend), "user_stated"),
-                ("essential_service", "true" if is_essential else "false", essential_src),
-            ],
-        )
-    )
+    items.append(_emit("verdict", verdict, f"limit_verdict = {verdict} (cap={cap} VND)"))
+    ess_src = "user_stated" if ctx.parsed.is_essential_service is not None else "receipt_inferred"
+    premises = [
+        ctx.method_premise,
+        ("merchant_contract_exempt", "false", "user_stated"),
+        ("monthly_prior_spend_vnd", _format_decimal_plain(prior_spend), "user_stated"),
+        ("essential_service", "true" if is_essential else "false", ess_src),
+    ]
+    items.append(_ewallet_premise_ev(ctx.run_id, digest, clause_ref, premises))
     return items
 
 
@@ -408,14 +372,7 @@ def _compute_ewallet_limit_outcome(
         ctx.legal_result, doc_prefix="V76", article="26", clauses=("3" if is_essential else "1",)
     )
     calc_items = _build_ewallet_calc_evidence(
-        ctx,
-        is_essential=is_essential,
-        cap=cap,
-        clause_ref=clause_ref,
-        prior_spend=prior_spend,
-        cumulative=cumulative,
-        excess=excess,
-        verdict=verdict,
+        ctx, is_essential, cap, clause_ref, prior_spend, cumulative, excess, verdict
     )
     cap_fmt = _format_vnd(cap)
     prefix = (
@@ -428,15 +385,12 @@ def _compute_ewallet_limit_outcome(
         if verdict == "exceeds_limit"
         else f"không vượt hạn mức tối đa {cap_fmt}/tháng (within_limit)."
     )
-    derived_claim = _make_derived_claim(
-        RULE_EWALLET_MONTHLY_LIMIT,
-        prefix + tail,
-        [
-            *(ev.evidence_id for ev in calc_items),
-            *ctx.rec_eids,
-            *(ev.evidence_id for ev in legal_evs),
-        ],
-    )
+    eids = [
+        *(ev.evidence_id for ev in calc_items),
+        *ctx.rec_eids,
+        *(ev.evidence_id for ev in legal_evs),
+    ]
+    derived_claim = _make_derived_claim(RULE_EWALLET_MONTHLY_LIMIT, prefix + tail, eids)
     return RuleOutcome(
         status="ok",
         rule_id=RULE_EWALLET_MONTHLY_LIMIT,
