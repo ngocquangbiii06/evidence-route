@@ -29,9 +29,6 @@ from evidence_route.rules.common import (
     RULES_SOURCE_VERSION,
     RuleOutcome,
     _clean_decimal,
-    _extract_bi_coverage_end,
-    _extract_bi_coverage_start,
-    _extract_bi_period_bounds,
     _extract_bi_revenue,
     _format_bi_period_label,
     _format_bi_scope_desc,
@@ -39,12 +36,16 @@ from evidence_route.rules.common import (
     _format_legal_ref,
     _format_ratio_decimal,
     _format_vnd,
-    _full_calendar_year,
     _make_calc_evidence_id,
     _parse_premises,
     _select_legal_evidence,
     _strip_diacritics,
     _validate_run_id,
+)
+from evidence_route.rules.dpl_penalty import (
+    DEFAULT_BI_COVERAGE_END,
+    DEFAULT_BI_COVERAGE_START,
+    _check_dpl_bi_coverage,
 )
 from evidence_route.rules.ewallet import (
     ESSENTIAL_EWALLET_MONTHLY_CAP_VND,
@@ -61,9 +62,6 @@ from evidence_route.rules.receipt_helpers import (
 
 DPL_REVENUE_RATE = Decimal("0.05")
 DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
-
-DEFAULT_BI_COVERAGE_START = "2025-01-01"
-DEFAULT_BI_COVERAGE_END = "2026-04-01"
 
 _ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
 _POLARITY_PROHIBITION_RE = re.compile(
@@ -95,112 +93,8 @@ def evaluate_dpl_cross_border_penalty_cap(
     """Deterministically compute max cross-border DPL penalty cap under L91 Điều 8 khoản 4-5."""
     _validate_run_id(run_id)
     parsed = _parse_premises(premises)
-    dataset_coverage_end, confirmed_slice_end = _extract_bi_coverage_end(bi_result)
-    effective_coverage_end = dataset_coverage_end or confirmed_slice_end
-
-    incomplete_for_2027 = (
-        parsed.violation_year is not None
-        and parsed.violation_year >= 2027
-        and (
-            effective_coverage_end is None
-            or effective_coverage_end <= DEFAULT_BI_COVERAGE_END
-            or effective_coverage_end < f"{parsed.violation_year}-01-01"
-        )
-    )
-    if incomplete_for_2027 or (
-        bi_result.status != "ok"
-        and parsed.violation_year is not None
-        and parsed.violation_year >= 2027
-    ):
-        display_end = dataset_coverage_end or DEFAULT_BI_COVERAGE_END
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="incomplete_prior_year_revenue",
-            clarification_question=(
-                "Theo L91 Điều 8 khoản 4-5, mức phạt tiền tối đa đối với hành vi vi phạm chuyển "
-                "dữ liệu cá nhân xuyên biên giới là 5% doanh thu của năm trước liền kề (tối thiểu "
-                f"3 tỷ đồng). Tuy nhiên, dữ liệu BI hiện chỉ phủ đến trước {display_end} nên chưa "
-                "có đủ doanh thu trọn năm 2026 cho vi phạm năm 2027. Vui lòng bổ sung doanh thu "
-                "cả năm 2026 hoặc xác nhận đánh giá theo năm vi phạm là năm 2026 (sử dụng doanh "
-                "thu năm 2025)."
-            ),
-            missing_premises=["prior_year_2026_revenue_vnd"],
-        )
-
-    is_aggregate = bool(bi_result.evidence) and bi_result.evidence[0].tool == "aggregate_metric"
-    period_start, period_end = _extract_bi_period_bounds(bi_result)
-    full_year = _full_calendar_year(period_start, period_end)
-    expected_prior_year = parsed.violation_year - 1 if parsed.violation_year is not None else None
-    year_mismatch = expected_prior_year is not None and full_year != expected_prior_year
-    coverage_start = _extract_bi_coverage_start(bi_result) or DEFAULT_BI_COVERAGE_START
-
-    if parsed.violation_year is None and not is_aggregate:
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="missing_dpl_premises",
-            clarification_question=(
-                "Theo L91 Điều 8 khoản 4-5, mức phạt tiền tối đa đối với hành vi vi phạm chuyển "
-                "dữ liệu cá nhân xuyên biên giới là 5% doanh thu của năm trước liền kề tại Việt "
-                "Nam (tối thiểu 03 tỷ đồng nếu mức 5% thấp hơn hoặc không có doanh thu năm trước "
-                "liền kề). Để tính chính xác, vui lòng làm rõ: (1) năm xảy ra vi phạm "
-                "(violation_year) để xác định năm doanh thu liền kề; và (2) phạm vi pháp nhân / "
-                "đơn vị bị xử phạt (toàn công ty hay đơn vị hạch toán độc lập)."
-            ),
-            missing_premises=["violation_year", "entity_scope"],
-        )
-
-    if (
-        expected_prior_year is not None
-        and expected_prior_year < 2025
-        and (bi_result.status != "ok" or not is_aggregate or full_year != expected_prior_year)
-    ):
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="incomplete_prior_year_revenue",
-            clarification_question=(
-                "Theo L91 Điều 8 khoản 4-5, mức phạt tiền tối đa đối với hành vi vi phạm chuyển "
-                f"dữ liệu cá nhân xuyên biên giới trong năm {parsed.violation_year} căn cứ 5% "
-                f"doanh thu năm trước liền kề (năm {expected_prior_year}) tại Việt Nam, hoặc "
-                "áp dụng mức tối đa 03 tỷ đồng theo L91 Điều 8 khoản 5 nếu không có doanh thu "
-                f"của năm trước liền kề. Tuy nhiên, dữ liệu BI hiện chỉ phủ từ {coverage_start} "
-                f"nên không có doanh thu năm {expected_prior_year}. Vui lòng cung cấp doanh thu "
-                f"trọn năm {expected_prior_year} tại Việt Nam hoặc xác nhận doanh nghiệp không "
-                f"có doanh thu năm {expected_prior_year} (khi đó áp dụng mức sàn 03 tỷ đồng)."
-            ),
-            missing_premises=[f"prior_year_{expected_prior_year}_revenue_vnd"],
-        )
-
-    if bi_result.status != "ok" or not is_aggregate or full_year is None or year_mismatch:
-        slice_note = (
-            f"giai đoạn [{period_start}, {period_end})"
-            if period_start and period_end
-            else "kỳ chưa đủ trọn năm dương lịch"
-        )
-        target_year_note = (
-            f"trọn năm {expected_prior_year} cho vi phạm năm {parsed.violation_year}"
-            if expected_prior_year is not None
-            else "trọn năm dương lịch của năm trước liền kề"
-        )
-        missing_premises = (
-            ["violation_year", "entity_scope"]
-            if parsed.violation_year is None
-            else [f"prior_year_{expected_prior_year}_revenue_vnd"]
-        )
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            reason_code="incomplete_prior_year_revenue",
-            clarification_question=(
-                "Theo L91 Điều 8 khoản 4-5, mức phạt tiền tối đa đối với hành vi vi phạm chuyển "
-                "dữ liệu cá nhân xuyên biên giới là 5% doanh thu trọn năm của năm trước liền kề "
-                f"(tối thiểu 3 tỷ đồng). Dữ liệu BI hiện có chỉ là {slice_note}, chưa phải doanh "
-                f"thu {target_year_note}. Vui lòng cung cấp doanh thu {target_year_note}."
-            ),
-            missing_premises=missing_premises,
-        )
+    if (coverage_issue := _check_dpl_bi_coverage(bi_result, parsed)) is not None:
+        return coverage_issue
 
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
         return RuleOutcome(
