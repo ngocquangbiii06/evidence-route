@@ -307,3 +307,146 @@ def extract_bi_amount(res: ToolResult) -> Decimal | None:
     raw_inner = data.get("data")
     inner: Mapping[str, Any] = raw_inner if isinstance(raw_inner, Mapping) else data
     return _parse_optional_decimal(inner.get("amount_minor"))
+
+
+def _format_scope_label(
+    period: tuple[str, str] | None,
+    filters: Mapping[str, list[str]],
+) -> str:
+    parts: list[str] = []
+    if filters:
+        bits = [f"{k}={','.join(v)}" for k, v in sorted(filters.items())]
+        parts.append("phân khúc " + ", ".join(bits))
+    else:
+        parts.append("toàn công ty")
+    if period is not None:
+        parts.append(f"giai đoạn [{period[0]}, {period[1]})")
+    return " ".join(parts)
+
+
+def _build_missing_period_question(filters: Mapping[str, list[str]]) -> str:
+    if filters:
+        scope_bits = ", ".join(f"{k}={','.join(v)}" for k, v in sorted(filters.items()))
+        return (
+            f"Vui lòng cho biết kỳ thời gian cụ thể (tháng, quý, hoặc năm) của doanh thu "
+            f"phân khúc {scope_bits} cần dùng làm mẫu số để tính tỷ lệ phần trăm."
+        )
+    return (
+        "Vui lòng cho biết kỳ thời gian cụ thể (tháng, quý, hoặc năm) của doanh thu "
+        "cần dùng làm mẫu số để tính tỷ lệ phần trăm."
+    )
+
+
+def _build_ambiguous_scope_question(
+    period: tuple[str, str],
+    filters: Mapping[str, list[str]],
+    *,
+    conflict: bool,
+) -> str:
+    scope_label = _format_scope_label(period, filters)
+    if conflict:
+        return (
+            f"Có nhiều kết quả doanh thu BI khác nhau cùng khớp phạm vi mẫu số ({scope_label}); "
+            "vui lòng xác nhận đúng kỳ thời gian và phân khúc doanh thu cần dùng làm mẫu số."
+        )
+    return (
+        f"Chưa có kết quả doanh thu BI khớp đúng phạm vi mẫu số ({scope_label}); "
+        "vui lòng xác nhận kỳ thời gian và phân khúc doanh thu cần dùng làm mẫu số."
+    )
+
+
+def _ambiguous_binding_result(
+    spec: RatioDenominatorSpec,
+    target_period: tuple[str, str],
+    target_filters: dict[str, list[str]],
+    *,
+    conflict: bool,
+) -> RatioBindingResult:
+    return RatioBindingResult(
+        status="ambiguous",
+        spec=spec,
+        selected_bi_result=None,
+        target_period=target_period,
+        target_filters=target_filters,
+        missing_premises=("bi_denominator_scope",),
+        clarification_question=_build_ambiguous_scope_question(
+            target_period, target_filters, conflict=conflict
+        ),
+    )
+
+
+def _select_matching_bi_result(
+    spec: RatioDenominatorSpec,
+    exact_matches: Sequence[ToolResult],
+    target_period: tuple[str, str],
+    target_filters: dict[str, list[str]],
+) -> RatioBindingResult:
+    ok_matches = [res for res in exact_matches if res.status == "ok"]
+    if ok_matches:
+        amounts = [extract_bi_amount(res) for res in ok_matches]
+        if len(ok_matches) == 1 or (
+            all(val is not None for val in amounts) and len(set(amounts)) == 1
+        ):
+            return RatioBindingResult(
+                status="bound",
+                spec=spec,
+                selected_bi_result=ok_matches[0],
+                target_period=target_period,
+                target_filters=target_filters,
+            )
+        return _ambiguous_binding_result(spec, target_period, target_filters, conflict=True)
+
+    if exact_matches:
+        preferred = next(
+            (res for res in exact_matches if res.status == "insufficient"),
+            exact_matches[0],
+        )
+        return RatioBindingResult(
+            status="bound",
+            spec=spec,
+            selected_bi_result=preferred,
+            target_period=target_period,
+            target_filters=target_filters,
+        )
+
+    return _ambiguous_binding_result(spec, target_period, target_filters, conflict=False)
+
+
+def bind_ratio_denominator(
+    query: str,
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    *,
+    attached_receipt_total_vnd: Decimal | None = None,
+) -> RatioBindingResult:
+    """Strictly bind a ratio query's denominator clause to its exact matching BI aggregate."""
+    _ = attached_receipt_total_vnd
+    spec = extract_ratio_denominator_spec(query)
+    if spec is None or not spec.has_ratio_clause:
+        return RatioBindingResult(status="not_applicable")
+
+    target_filters = normalize_filters(spec.filters)
+    if not spec.has_explicit_period or spec.period_start is None or spec.period_end is None:
+        return RatioBindingResult(
+            status="missing_period",
+            spec=spec,
+            selected_bi_result=None,
+            target_period=None,
+            target_filters=target_filters,
+            missing_premises=("bi_denominator_period",),
+            clarification_question=_build_missing_period_question(target_filters),
+        )
+
+    target_period = (spec.period_start, spec.period_end)
+    exact_matches: list[ToolResult] = []
+    for tool, args, res in bi_invocations:
+        resolved_tool, start, end, inv_filters, metric_id = extract_bi_invocation_meta(
+            tool, args, res
+        )
+        if resolved_tool != "aggregate_metric":
+            continue
+        if metric_id is not None and metric_id.lower() != "revenue":
+            continue
+        if start == target_period[0] and end == target_period[1] and inv_filters == target_filters:
+            exact_matches.append(res)
+
+    return _select_matching_bi_result(spec, exact_matches, target_period, target_filters)
