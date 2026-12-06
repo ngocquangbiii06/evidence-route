@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from evidence_route.legal.retrieval import (
+    DEFAULT_LEGAL_CHUNKS_PATH,
+    HttpLegalBackend,
+    InMemoryLegalBackend,
+    LegalBackend,
+)
 from evidence_route.legal.validation import (
     LEGAL_SOURCE_VERSION,
     LOCKED_CORPUS,
@@ -14,8 +20,12 @@ from evidence_route.legal.validation import (
 )
 
 __all__ = [
+    "DEFAULT_LEGAL_CHUNKS_PATH",
+    "HttpLegalBackend",
+    "InMemoryLegalBackend",
     "LEGAL_SOURCE_VERSION",
     "LOCKED_CORPUS",
+    "LegalBackend",
     "MAX_QUERY_LENGTH",
     "MAX_TOP_K",
     "MIN_QUERY_LENGTH",

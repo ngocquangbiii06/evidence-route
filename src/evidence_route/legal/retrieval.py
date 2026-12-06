@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import math
+import re
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -9,9 +13,22 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import httpx
 
 from evidence_route.contracts import LegalPassage
-from evidence_route.legal.scoring import _REF_ARTICLE_RE
+from evidence_route.legal.scoring import (
+    _COMPOUND_ID_RE,
+    _DEFAULT_MIN_SCORE,
+    _QUERY_ARTICLE_RE,
+    _QUERY_DIEM_RE,
+    _REF_ARTICLE_RE,
+    _bigrams,
+    _IndexedPassage,
+    _normalize_legal_query,
+    _QueryFeatures,
+    _tokenize_with_accents,
+    build_indexed_passage,
+    score_indexed_passage,
+)
 from evidence_route.legal.validation import LOCKED_CORPUS, is_fictional_vimay
-from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar, normalize_whitespace
 
 DEFAULT_LEGAL_CHUNKS_PATH = (
     Path(__file__).resolve().parents[3] / "data" / "replay" / "legal_chunks.json"
@@ -197,3 +214,184 @@ class HttpLegalBackend:
             if isinstance(candidate, list):
                 return candidate
         return []
+
+
+def _upsert_candidate(
+    candidates: dict[tuple[str, str], tuple[float, LegalPassage]],
+    passage: LegalPassage,
+    score: float,
+) -> None:
+    key = (passage.ref, passage.quote)
+    prev = candidates.get(key)
+    if prev is None or score > prev[0]:
+        candidates[key] = (score, passage)
+
+
+class InMemoryLegalBackend:
+    """Pure-Python normalized Vietnamese BM25 + token-overlap + ref legal retriever."""
+
+    def __init__(
+        self,
+        passages: Sequence[LegalPassage],
+        *,
+        min_score: float = _DEFAULT_MIN_SCORE,
+    ) -> None:
+        if min_score < 0:
+            raise ValueError("min_score must be non-negative.")
+
+        self._min_score = min_score
+        self._indexed: list[_IndexedPassage] = []
+        self._doc_freq: Counter[str] = Counter()
+        self._known_doc_ids: set[str] = set()
+        self._known_so_hieu: set[str] = set()
+        self._by_doc_article_clause: dict[tuple[str, str, str], list[LegalPassage]] = {}
+
+        total_length = 0
+        for passage in passages:
+            entry = build_indexed_passage(passage)
+            self._indexed.append(entry)
+            if entry.doc_id_norm and entry.article_num and entry.clause_num:
+                self._by_doc_article_clause.setdefault(
+                    (entry.doc_id_norm, entry.article_num, entry.clause_num), []
+                ).append(passage)
+            for token in entry.unique_tokens:
+                self._doc_freq[token] += 1
+            if entry.doc_id_norm:
+                self._known_doc_ids.add(entry.doc_id_norm)
+            if entry.so_hieu_norm:
+                self._known_so_hieu.add(entry.so_hieu_norm)
+            total_length += entry.length
+
+        self._avg_len = (total_length / len(self._indexed)) if self._indexed else 1.0
+
+    @classmethod
+    def from_json_file(
+        cls,
+        path: Path | str = DEFAULT_LEGAL_CHUNKS_PATH,
+        *,
+        min_score: float = _DEFAULT_MIN_SCORE,
+    ) -> InMemoryLegalBackend:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, dict) and isinstance(raw.get("passages"), list):
+            items = raw["passages"]
+        else:
+            raise ValueError(
+                "Legal passages JSON must be a list of LegalPassage objects or "
+                "an object containing a 'passages' list."
+            )
+        passages = [LegalPassage.model_validate(item) for item in items]
+        return cls(passages, min_score=min_score)
+
+    def _idf(self, token: str) -> float:
+        n_docs = len(self._indexed)
+        df = self._doc_freq.get(token, 0)
+        return math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+
+    def _build_query_features(self, query: str) -> _QueryFeatures | None:
+        expanded_query, alias_docs = _normalize_legal_query(query)
+        q_norm = normalize_whitespace(fold_ascii(expanded_query))
+        if not q_norm:
+            return None
+
+        q_tokens, q_accented_by_folded = _tokenize_with_accents(expanded_query)
+        if not q_tokens:
+            return None
+
+        q_tokens_unique = list(dict.fromkeys(q_tokens))
+        q_compound_ids = set(_COMPOUND_ID_RE.findall(q_norm))
+        q_mentioned_docs = (
+            {
+                doc_id
+                for doc_id in self._known_doc_ids
+                if re.search(rf"\b{re.escape(doc_id)}\b", q_norm)
+            }
+            | {
+                so_hieu
+                for so_hieu in self._known_so_hieu
+                if so_hieu in q_compound_ids or so_hieu in q_norm
+            }
+            | (alias_docs & self._known_doc_ids)
+        )
+        return _QueryFeatures(
+            q_norm=q_norm,
+            q_compound_ids=q_compound_ids,
+            q_tokens_unique=q_tokens_unique,
+            q_accented_by_folded=q_accented_by_folded,
+            q_bigrams=_bigrams(q_tokens),
+            q_mentioned_docs=q_mentioned_docs,
+            q_mentioned_articles=set(_QUERY_ARTICLE_RE.findall(q_norm)),
+            q_mentioned_diems=set(_QUERY_DIEM_RE.findall(fold_keep_d_bar(expanded_query))),
+            ideal_bm25=sum(self._idf(tok) for tok in q_tokens_unique),
+        )
+
+    def _expand_intra_article_siblings(
+        self,
+        primary_scored: list[tuple[float, _IndexedPassage]],
+    ) -> dict[tuple[str, str], tuple[float, LegalPassage]]:
+        top_score = primary_scored[0][0]
+        candidates: dict[tuple[str, str], tuple[float, LegalPassage]] = {}
+        for score, entry in primary_scored:
+            _upsert_candidate(candidates, entry.passage, score)
+
+        expand_floor = max(self._min_score, top_score * 0.70)
+        expanded_parents = 0
+        for parent_score, parent_entry in primary_scored:
+            if parent_score < expand_floor or expanded_parents >= 2:
+                break
+            if not parent_entry.intra_article_clauses or not parent_entry.article_num:
+                continue
+            expanded_parents += 1
+            for offset, target_clause in enumerate(parent_entry.intra_article_clauses):
+                siblings = self._by_doc_article_clause.get(
+                    (parent_entry.doc_id_norm, parent_entry.article_num, target_clause),
+                    (),
+                )
+                sib_score = min(parent_score - 1e-4, parent_score * 0.92) - (1e-6 * offset)
+                for sib in siblings:
+                    _upsert_candidate(candidates, sib, sib_score)
+        return candidates
+
+    async def lookup(self, query: str, top_k: int) -> list[LegalPassage]:
+        if not self._indexed or top_k <= 0:
+            return []
+
+        qf = self._build_query_features(query)
+        if qf is None:
+            return []
+
+        primary_scored = [
+            (score, entry)
+            for entry in self._indexed
+            if (score := score_indexed_passage(entry, qf, avg_len=self._avg_len, idf_fn=self._idf))
+            >= self._min_score
+        ]
+        if not primary_scored:
+            return []
+
+        primary_scored.sort(
+            key=lambda pair: (-pair[0], pair[1].passage.ref, pair[1].passage.doc_id)
+        )
+        if top_k == 1:
+            return [primary_scored[0][1].passage]
+
+        candidate_scores = self._expand_intra_article_siblings(primary_scored)
+        top_passage = primary_scored[0][1].passage
+        top_key = (top_passage.ref, top_passage.quote)
+        remaining = [
+            (score, passage) for key, (score, passage) in candidate_scores.items() if key != top_key
+        ]
+        remaining.sort(key=lambda pair: (-pair[0], pair[1].ref, pair[1].doc_id))
+        ordered = [top_passage, *(passage for _, passage in remaining)]
+        return _dedupe_passages(ordered, top_k)
+
+
+__all__ = [
+    "DEFAULT_LEGAL_CHUNKS_PATH",
+    "HttpLegalBackend",
+    "InMemoryLegalBackend",
+    "LegalBackend",
+    "_dedupe_passages",
+    "_parse_passage_item",
+]
