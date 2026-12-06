@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -32,12 +33,14 @@ from evidence_route.orchestrator.bi_normalize import (
     normalize_bi_result,
 )
 from evidence_route.orchestrator.guard import (
+    check_output_safety,
     escalate_verdict_on_taint,
     extract_tainted_snippets,
     inspect_untrusted_text,
 )
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
 from evidence_route.orchestrator.replay import DEFAULT_REPLAY_DIR, ReplayStore
+from evidence_route.orchestrator.rules import RuleOutcome
 
 EngineState = Literal["route", "decompose", "delegate", "verify", "respond"]
 
@@ -122,6 +125,49 @@ def resolve_run_and_trace_ids(
         run_id or f"run_{uuid.uuid4().hex[:12]}",
         trace_id or f"trace_{uuid.uuid4().hex[:12]}",
     )
+
+
+@dataclass(frozen=True)
+class RunSession:
+    """Shared run identifiers and trace collector for one orchestrator invocation."""
+
+    run_id: str
+    trace_id: str
+    collector: TraceCollector
+
+    @classmethod
+    def create(cls, run_id: str | None = None, trace_id: str | None = None) -> RunSession:
+        effective_run_id, effective_trace_id = resolve_run_and_trace_ids(run_id, trace_id)
+        return cls(
+            run_id=effective_run_id,
+            trace_id=effective_trace_id,
+            collector=TraceCollector(effective_trace_id),
+        )
+
+    def finalize(
+        self,
+        response: FinalResponse,
+        verified_evidence: list[EvidenceItem],
+        states_visited: list[EngineState],
+        *,
+        verify_start: int,
+        plan: ExecutionPlan | None = None,
+        rule_outcomes: Sequence[RuleOutcome] = (),
+        record_prompt_leak_step: bool = False,
+    ) -> EngineRunResult:
+        """Record final trace steps for this session and return the EngineRunResult."""
+        return finalize_run_result(
+            run_id=self.run_id,
+            trace_id=self.trace_id,
+            collector=self.collector,
+            verify_start=verify_start,
+            response=response,
+            verified_evidence=verified_evidence,
+            states_visited=states_visited,
+            plan=plan,
+            rule_outcomes=rule_outcomes,
+            record_prompt_leak_step=record_prompt_leak_step,
+        )
 
 
 def load_runtime_budgets(config_path: Path | str | None = None) -> dict[str, int]:
@@ -301,13 +347,113 @@ def scan_receipt_result_for_taint(
     return updated_verdict
 
 
+def apply_output_safety_gate(
+    *,
+    response: FinalResponse,
+    verified_evidence: list[EvidenceItem],
+    raw_assistant_texts: Sequence[str],
+    guard_verdict: GuardVerdict,
+    trace_id: str,
+    collector: TraceCollector,
+    verify_start: int,
+) -> tuple[FinalResponse, list[EvidenceItem]]:
+    """Run Layer 3 output safety check, blocking leaked responses and recording trace steps."""
+    out_safety = check_output_safety(
+        response,
+        raw_assistant_texts=raw_assistant_texts,
+        verdict=guard_verdict,
+    )
+    if out_safety.decision == "block" and response.reason_code != "prompt_leak_blocked":
+        response = FinalResponse(
+            status="abstained",
+            reason_code="prompt_leak_blocked",
+            claims=[],
+            clarification_question=None,
+            trace_id=trace_id,
+        )
+        verified_evidence = []
+    if out_safety.output_leak_detected and not any(
+        "output_leak" in step.status or "prompt_leak" in step.status for step in collector.steps()
+    ):
+        collector.record(
+            agent=None,
+            tool=None,
+            started_ms=verify_start,
+            latency_ms=0,
+            status="blocked:output_leak_detected",
+            evidence_ids=[],
+        )
+    return response, verified_evidence
+
+
+def finalize_run_result(
+    *,
+    run_id: str,
+    trace_id: str,
+    collector: TraceCollector,
+    verify_start: int,
+    response: FinalResponse,
+    verified_evidence: list[EvidenceItem],
+    states_visited: list[EngineState],
+    plan: ExecutionPlan | None = None,
+    rule_outcomes: Sequence[RuleOutcome] = (),
+    record_prompt_leak_step: bool = False,
+) -> EngineRunResult:
+    """Record rule/final trace steps and package the canonical EngineRunResult."""
+    verify_latency = collector.current_ms() - verify_start
+    if (
+        record_prompt_leak_step
+        and response.status == "abstained"
+        and response.reason_code == "prompt_leak_blocked"
+    ):
+        collector.record(
+            agent=None,
+            tool=None,
+            started_ms=verify_start,
+            latency_ms=0,
+            status="blocked:output_leak_detected",
+            evidence_ids=[],
+        )
+    for outcome in rule_outcomes:
+        if outcome.rule_id is None:
+            continue
+        collector.record(
+            agent="rules",
+            tool=outcome.rule_id,
+            started_ms=verify_start,
+            latency_ms=verify_latency,
+            status=outcome.status,
+            evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
+        )
+    collector.record(
+        agent=None,
+        tool=None,
+        started_ms=verify_start,
+        latency_ms=verify_latency,
+        status=response.status,
+        evidence_ids=[ev.evidence_id for ev in verified_evidence],
+    )
+    return EngineRunResult(
+        run_id=run_id,
+        trace_id=trace_id,
+        response=response,
+        trace=collector.steps(),
+        evidence=verified_evidence,
+        plan=plan,
+        states_visited=states_visited,
+    )
+
+
 __all__ = [
     "EngineRunResult",
     "EngineState",
+    "RunSession",
     "TraceCollector",
+    "apply_output_safety_gate",
     "build_blocked_tool_result",
     "build_default_mcp_pool",
     "extract_receipt_untrusted_texts",
+    "finalize_run_result",
     "format_tool_trace_status",
     "load_runtime_budgets",
     "record_budget_exceeded",

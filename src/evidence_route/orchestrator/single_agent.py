@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from evidence_route.contracts import (
-    FinalResponse,
     GuardVerdict,
     LLMClient,
     LLMMessage,
@@ -24,18 +22,8 @@ from evidence_route.orchestrator.decomposer import (
     _select_comparison_periods,
     extract_premises,
 )
-from evidence_route.orchestrator.engine import (
-    EngineRunResult,
-    EngineState,
-    TraceCollector,
-    build_default_mcp_pool,
-    evaluate_rules_and_verify,
-    format_tool_trace_status,
-    load_runtime_budgets,
-    scan_receipt_result_for_taint,
-)
+from evidence_route.orchestrator.engine import evaluate_rules_and_verify
 from evidence_route.orchestrator.guard import (
-    check_output_safety,
     check_tool_dispatch,
     inspect_and_normalize_query,
     spotlight_tool_payload,
@@ -61,6 +49,17 @@ from evidence_route.orchestrator.llm_router import (
 from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE, MCPToolPool
 from evidence_route.orchestrator.ratio_binding import extract_ratio_denominator_spec
 from evidence_route.orchestrator.rules import _sanitize_untrusted_display
+from evidence_route.orchestrator.runtime import (
+    EngineRunResult,
+    EngineState,
+    RunSession,
+    TraceCollector,
+    apply_output_safety_gate,
+    build_default_mcp_pool,
+    format_tool_trace_status,
+    load_runtime_budgets,
+    scan_receipt_result_for_taint,
+)
 
 SINGLE_AGENT_ROLE = "single_agent"
 
@@ -594,9 +593,12 @@ class SingleAgentRunner:
         trace_id: str | None = None,
     ) -> EngineRunResult:
         """Run single-agent multi-turn LLM tool loop (or offline flat fallback) + verifier."""
-        effective_run_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
-        effective_trace_id = trace_id or f"trace_{uuid.uuid4().hex[:12]}"
-        collector = TraceCollector(effective_trace_id)
+        session = RunSession.create(run_id, trace_id)
+        effective_run_id, effective_trace_id, collector = (
+            session.run_id,
+            session.trace_id,
+            session.collector,
+        )
 
         sanitized_query, guard_verdict = inspect_and_normalize_query(
             query,
@@ -763,63 +765,22 @@ class SingleAgentRunner:
         ):
             response = response.model_copy(update={"reason_code": "out_of_scope_or_no_tool"})
 
-        out_safety = check_output_safety(
-            response,
-            raw_assistant_texts=raw_assistant_texts,
-            verdict=guard_verdict,
-        )
-        if out_safety.decision == "block" and response.reason_code != "prompt_leak_blocked":
-            response = FinalResponse(
-                status="abstained",
-                reason_code="prompt_leak_blocked",
-                claims=[],
-                clarification_question=None,
-                trace_id=effective_trace_id,
-            )
-            verified_evidence = []
-        if out_safety.output_leak_detected and not any(
-            "output_leak" in step.status or "prompt_leak" in step.status
-            for step in collector.steps()
-        ):
-            collector.record(
-                agent=None,
-                tool=None,
-                started_ms=verify_start,
-                latency_ms=0,
-                status="blocked:output_leak_detected",
-                evidence_ids=[],
-            )
-
-        verify_latency = collector.current_ms() - verify_start
-        for outcome in rule_outcomes:
-            if outcome.rule_id is None:
-                continue
-            collector.record(
-                agent="rules",
-                tool=outcome.rule_id,
-                started_ms=verify_start,
-                latency_ms=verify_latency,
-                status=outcome.status,
-                evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
-            )
-
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=verify_start,
-            latency_ms=verify_latency,
-            status=response.status,
-            evidence_ids=[ev.evidence_id for ev in verified_evidence],
-        )
-
-        return EngineRunResult(
-            run_id=effective_run_id,
-            trace_id=effective_trace_id,
+        response, verified_evidence = apply_output_safety_gate(
             response=response,
-            trace=collector.steps(),
-            evidence=verified_evidence,
-            plan=None,
-            states_visited=states,
+            verified_evidence=verified_evidence,
+            raw_assistant_texts=raw_assistant_texts,
+            guard_verdict=guard_verdict,
+            trace_id=effective_trace_id,
+            collector=collector,
+            verify_start=verify_start,
+        )
+
+        return session.finalize(
+            response,
+            verified_evidence,
+            states,
+            verify_start=verify_start,
+            rule_outcomes=rule_outcomes,
         )
 
 

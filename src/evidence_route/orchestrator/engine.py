@@ -65,13 +65,13 @@ from evidence_route.orchestrator.runtime import (
     EngineState as EngineState,
 )
 from evidence_route.orchestrator.runtime import (
-    TraceCollector as TraceCollector,
-)
-from evidence_route.orchestrator.runtime import (
+    RunSession,
     build_blocked_tool_result,
     extract_receipt_untrusted_texts,
     record_budget_exceeded,
-    resolve_run_and_trace_ids,
+)
+from evidence_route.orchestrator.runtime import (
+    TraceCollector as TraceCollector,
 )
 from evidence_route.orchestrator.runtime import (
     build_default_mcp_pool as build_default_mcp_pool,
@@ -958,8 +958,12 @@ class OrchestratorEngine:
         trace_id: str | None = None,
     ) -> EngineRunResult:
         """Execute route -> decompose -> delegate -> verify -> respond."""
-        effective_run_id, effective_trace_id = resolve_run_and_trace_ids(run_id, trace_id)
-        collector = TraceCollector(effective_trace_id)
+        session = RunSession.create(run_id, trace_id)
+        effective_run_id, effective_trace_id, collector = (
+            session.run_id,
+            session.trace_id,
+            session.collector,
+        )
         states: list[EngineState] = []
 
         sanitized_query, guard_verdict = inspect_and_normalize_query(
@@ -1004,31 +1008,12 @@ class OrchestratorEngine:
                 guard_verdict=guard_verdict,
                 raw_assistant_texts=raw_assistant_texts,
             )
-            if response.status == "abstained" and response.reason_code == "prompt_leak_blocked":
-                collector.record(
-                    agent=None,
-                    tool=None,
-                    started_ms=verify_start,
-                    latency_ms=0,
-                    status="blocked:output_leak_detected",
-                    evidence_ids=[],
-                )
-            collector.record(
-                agent=None,
-                tool=None,
-                started_ms=verify_start,
-                latency_ms=collector.current_ms() - verify_start,
-                status=response.status,
-                evidence_ids=[ev.evidence_id for ev in verified_evidence],
-            )
-            return EngineRunResult(
-                run_id=effective_run_id,
-                trace_id=effective_trace_id,
-                response=response,
-                trace=collector.steps(),
-                evidence=verified_evidence,
-                plan=None,
-                states_visited=states,
+            return session.finalize(
+                response,
+                verified_evidence,
+                states,
+                verify_start=verify_start,
+                record_prompt_leak_step=True,
             )
 
         # State 2: decompose
@@ -1170,47 +1155,16 @@ class OrchestratorEngine:
                 raw_assistant_texts=raw_assistant_texts,
             )
 
-        verify_latency = collector.current_ms() - verify_start
-        if response.status == "abstained" and response.reason_code == "prompt_leak_blocked":
-            collector.record(
-                agent=None,
-                tool=None,
-                started_ms=verify_start,
-                latency_ms=0,
-                status="blocked:output_leak_detected",
-                evidence_ids=[],
-            )
-        for outcome in rule_outcomes:
-            if outcome.rule_id is None:
-                continue
-            collector.record(
-                agent="rules",
-                tool=outcome.rule_id,
-                started_ms=verify_start,
-                latency_ms=verify_latency,
-                status=outcome.status,
-                evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
-            )
-
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=verify_start,
-            latency_ms=verify_latency,
-            status=response.status,
-            evidence_ids=[ev.evidence_id for ev in verified_evidence],
-        )
-
         # State 5: respond
         states.append("respond")
-        return EngineRunResult(
-            run_id=effective_run_id,
-            trace_id=effective_trace_id,
-            response=response,
-            trace=collector.steps(),
-            evidence=verified_evidence,
+        return session.finalize(
+            response,
+            verified_evidence,
+            states,
+            verify_start=verify_start,
             plan=plan,
-            states_visited=states,
+            rule_outcomes=rule_outcomes,
+            record_prompt_leak_step=True,
         )
 
 
