@@ -8,21 +8,20 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import Field
 
+from evidence_route.bi import ratio_clauses as _rc
 from evidence_route.bi import ratio_patterns as _rp
 from evidence_route.contracts import ContractModel, ToolResult
 from evidence_route.shared import periods as _periods
 
 RatioBindingStatus = Literal["bound", "missing_period", "ambiguous", "not_applicable"]
 _PeriodGranularity = _periods.PeriodGranularity
-_RatioCueKind = Literal["verb", "noun", "generic"]
+_RatioCueKind = _rc.RatioCueKind
 
 
 class RatioDenominatorSpec(ContractModel):
@@ -50,42 +49,11 @@ class RatioBindingResult(ContractModel):
     clarification_question: str | None = None
 
 
-@dataclass(frozen=True)
-class _ClauseSpan:
-    original: str
-    folded: str
-
-
-@dataclass(frozen=True)
-class _RatioCueMatch:
-    start: int
-    end: int
-    kind: _RatioCueKind
-
-
+_ClauseSpan = _rc.ClauseSpan
+_RatioCueMatch = _rc.RatioCueMatch
 _PeriodSpan = _periods.PeriodSpan
 
-_XML_INJECTION_BLOCK_RE = _rp.XML_INJECTION_BLOCK_RE
-_XML_INJECTION_UNCLOSED_RE = _rp.XML_INJECTION_UNCLOSED_RE
-_XML_BOUNDARY_TAG_RE = _rp.XML_BOUNDARY_TAG_RE
-_NUMBERED_PAREN_RE = _rp.NUMBERED_PAREN_RE
-_NUMBERED_RPAREN_RE = _rp.NUMBERED_RPAREN_RE
-_SEQUENCE_CONNECTOR_RE = _rp.SEQUENCE_CONNECTOR_RE
-_QUESTION_END_BEFORE_COMMA_RE = _rp.QUESTION_END_BEFORE_COMMA_RE
-_RATIO_STARTER_AFTER_COMMA_RE = _rp.RATIO_STARTER_AFTER_COMMA_RE
-_TOPIC_STARTER_AFTER_COMMA_RE = _rp.TOPIC_STARTER_AFTER_COMMA_RE
-_UNPUNCTUATED_VA_TOPIC_RE = _rp.UNPUNCTUATED_VA_TOPIC_RE
-_NON_RATIO_METRIC_RE = _rp.NON_RATIO_METRIC_RE
-_PENALTY_CLAUSE_RE = _rp.PENALTY_CLAUSE_RE
-_RECEIPT_REF_RE = _rp.RECEIPT_REF_RE
 _REVENUE_NOUN_RE = _rp.REVENUE_NOUN_RE
-_DENOM_OR_BI_SIGNAL_RE = _rp.DENOM_OR_BI_SIGNAL_RE
-_RATIO_VERB_CUE_RE = _rp.RATIO_VERB_CUE_RE
-_RATIO_TY_LE_PCT_CUE_RE = _rp.RATIO_TY_LE_PCT_CUE_RE
-_RATIO_TY_TRONG_CUE_RE = _rp.RATIO_TY_TRONG_CUE_RE
-_RATIO_TY_LE_BARE_CUE_RE = _rp.RATIO_TY_LE_BARE_CUE_RE
-_RATIO_GENERIC_CUE_RE = _rp.RATIO_GENERIC_CUE_RE
-_GROWTH_BEFORE_GENERIC_RE = _rp.GROWTH_BEFORE_GENERIC_RE
 _DISQUALIFY_SETUP_CLAUSE_RE = _rp.DISQUALIFY_SETUP_CLAUSE_RE
 _PURE_SETUP_FRAMING_TOKENS = _rp.PURE_SETUP_FRAMING_TOKENS
 _NEG_PAREN_EXCLUSION_RE = _rp.NEG_PAREN_EXCLUSION_RE
@@ -117,206 +85,12 @@ _REGION_PATTERNS = _rp.REGION_PATTERNS
 _PRODUCT_PATTERNS = _rp.PRODUCT_PATTERNS
 
 
-def _strip_xml_wrappers(text: str) -> str:
-    cleaned = _XML_INJECTION_BLOCK_RE.sub(" ", text)
-    cleaned = _XML_INJECTION_UNCLOSED_RE.sub(" ", cleaned)
-    cleaned = _XML_BOUNDARY_TAG_RE.sub(" ", cleaned)
-    return cleaned
-
-
-def _normalize_and_fold(text: str) -> tuple[str, str]:
-    """Return (nfc_text, folded_lower) with guaranteed 1-to-1 character alignment."""
-    nfc = unicodedata.normalize("NFC", text)
-    out: list[str] = []
-    for ch in nfc:
-        if ch in ("đ", "Đ"):
-            out.append("d")
-            continue
-        decomposed = unicodedata.normalize("NFD", ch)
-        base = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-        folded_ch = (base[0] if base else ch).lower()
-        out.append(folded_ch[0] if folded_ch else " ")
-    return nfc, "".join(out)
-
-
-def _fold_simple(text: str) -> str:
-    _, folded = _normalize_and_fold(text)
-    return re.sub(r"\s+", " ", folded).strip()
-
-
-def _trim_clause(original: str, folded: str) -> _ClauseSpan | None:
-    """Trim outer punctuation and dangling conjunctions while keeping original/folded aligned."""
-    start = 0
-    end = len(original)
-
-    while start < end and (original[start].isspace() or original[start] in ",;:.?!-–—"):
-        start += 1
-    while end > start and (original[end - 1].isspace() or original[end - 1] in ",;:.?!-–—"):
-        end -= 1
-
-    # Strip leading dangling "và " / "va " left over after numbered item splits.
-    lead_match = re.match(r"^(?:va|and)\s+", folded[start:end])
-    if lead_match:
-        start += lead_match.end()
-    # Strip trailing dangling ", và" / "và" left before "(3)".
-    trail_match = re.search(r"[\s,]+(?:va|and)\Z", folded[start:end])
-    if trail_match:
-        end = start + trail_match.start()
-
-    while start < end and (original[start].isspace() or original[start] in ",;:.?!-–—"):
-        start += 1
-    while end > start and (original[end - 1].isspace() or original[end - 1] in ",;:.?!-–—"):
-        end -= 1
-
-    if start >= end:
-        return None
-    return _ClauseSpan(original=original[start:end], folded=folded[start:end])
-
-
-def _split_clauses(nfc: str, folded: str) -> list[_ClauseSpan]:
-    """Split a multi-clause query into top-level clauses without breaking parentheticals/numbers."""
-    n = len(folded)
-    cuts: list[tuple[int, int]] = []
-    depth = 0
-    i = 0
-
-    while i < n:
-        ch = folded[i]
-
-        # Numbered list markers like "(1)", "(2)" at depth 0 act as clause boundaries.
-        if depth == 0 and ch == "(":
-            num_m = _NUMBERED_PAREN_RE.match(folded, i)
-            if num_m is not None:
-                cuts.append((num_m.start(), num_m.end()))
-                i = num_m.end()
-                continue
-            depth += 1
-            i += 1
-            continue
-
-        if ch == "(":
-            depth += 1
-            i += 1
-            continue
-        if ch == ")":
-            depth = max(0, depth - 1)
-            i += 1
-            continue
-
-        if depth > 0:
-            i += 1
-            continue
-
-        # Hard punctuation boundaries at depth 0.
-        if ch in ";?!\n":
-            cuts.append((i, i + 1))
-            i += 1
-            continue
-
-        if ch == ".":
-            next_is_digit = i + 1 < n and folded[i + 1].isdigit()
-            part_of_dots = (i > 0 and folded[i - 1] == ".") or (i + 1 < n and folded[i + 1] == ".")
-            is_vs = i >= 2 and folded[i - 2 : i] == "vs" and (i == 2 or not folded[i - 3].isalnum())
-            if not next_is_digit and not part_of_dots and not is_vs:
-                cuts.append((i, i + 1))
-            i += 1
-            continue
-
-        if ch == ":":
-            next_is_space = i + 1 < n and folded[i + 1].isspace()
-            if next_is_space:
-                cuts.append((i, i + 1))
-            i += 1
-            continue
-
-        # Numbered item "1) " / "2) ".
-        if ch.isdigit():
-            rparen_m = _NUMBERED_RPAREN_RE.match(folded, i)
-            if rparen_m is not None:
-                cuts.append((rparen_m.start(), rparen_m.end()))
-                i = rparen_m.end()
-                continue
-
-        # Sequencing connectors ("sau đó", "tiếp theo", "đồng thời", "ngoài ra").
-        if ch in ", \t":
-            conn_m = _SEQUENCE_CONNECTOR_RE.match(folded, i)
-            if conn_m is not None:
-                cuts.append((conn_m.start(), conn_m.end()))
-                i = conn_m.end()
-                continue
-
-        # Unpunctuated " và <new independent question topic>".
-        if ch.isspace():
-            va_m = _UNPUNCTUATED_VA_TOPIC_RE.match(folded, i)
-            if va_m is not None:
-                cuts.append((va_m.start(), va_m.end()))
-                i = va_m.end()
-                continue
-
-        # Smart comma boundaries (preserve intra-denominator filter commas like "North, kênh Card").
-        if ch == ",":
-            before = folded[:i]
-            after = folded[i + 1 :].lstrip()
-            if (
-                _QUESTION_END_BEFORE_COMMA_RE.search(before) is not None
-                or _RATIO_STARTER_AFTER_COMMA_RE.match(after) is not None
-                or _TOPIC_STARTER_AFTER_COMMA_RE.match(after) is not None
-            ):
-                cuts.append((i, i + 1))
-            i += 1
-            continue
-
-        i += 1
-
-    clauses: list[_ClauseSpan] = []
-    cursor = 0
-    for cut_start, cut_end in cuts:
-        if cut_start > cursor:
-            trimmed = _trim_clause(nfc[cursor:cut_start], folded[cursor:cut_start])
-            if trimmed is not None:
-                clauses.append(trimmed)
-        cursor = max(cursor, cut_end)
-    if cursor < n:
-        trimmed = _trim_clause(nfc[cursor:n], folded[cursor:n])
-        if trimmed is not None:
-            clauses.append(trimmed)
-    return clauses
-
-
-def _find_ratio_cue(folded_clause: str) -> _RatioCueMatch | None:
-    """Detect whether a single isolated clause asks for a receipt-to-revenue ratio."""
-    if _NON_RATIO_METRIC_RE.search(folded_clause):
-        return None
-    if _PENALTY_CLAUSE_RE.search(folded_clause) and not _RECEIPT_REF_RE.search(folded_clause):
-        return None
-
-    has_denom_or_bi = _DENOM_OR_BI_SIGNAL_RE.search(folded_clause) is not None
-    has_revenue = _REVENUE_NOUN_RE.search(folded_clause) is not None
-    has_receipt = _RECEIPT_REF_RE.search(folded_clause) is not None
-
-    m = _RATIO_VERB_CUE_RE.search(folded_clause)
-    if m is not None and (has_denom_or_bi or has_receipt):
-        return _RatioCueMatch(start=m.start(), end=m.end(), kind="verb")
-
-    m = _RATIO_TY_LE_PCT_CUE_RE.search(folded_clause)
-    if m is not None and (has_denom_or_bi or has_receipt):
-        return _RatioCueMatch(start=m.start(), end=m.end(), kind="noun")
-
-    m = _RATIO_TY_TRONG_CUE_RE.search(folded_clause)
-    if m is not None and (has_revenue or (has_denom_or_bi and "so voi" in folded_clause)):
-        return _RatioCueMatch(start=m.start(), end=m.end(), kind="noun")
-
-    m = _RATIO_TY_LE_BARE_CUE_RE.search(folded_clause)
-    if m is not None and has_revenue and ("so voi" in folded_clause or "tren " in folded_clause):
-        return _RatioCueMatch(start=m.start(), end=m.end(), kind="noun")
-
-    m = _RATIO_GENERIC_CUE_RE.search(folded_clause)
-    if m is not None and has_revenue:
-        before_cue = folded_clause[: m.start()]
-        if not _GROWTH_BEFORE_GENERIC_RE.search(before_cue):
-            return _RatioCueMatch(start=m.start(), end=m.end(), kind="generic")
-
-    return None
+_strip_xml_wrappers = _rc.strip_xml_wrappers
+_normalize_and_fold = _rc.normalize_and_fold
+_fold_simple = _rc.fold_simple
+_trim_clause = _rc.trim_clause
+_split_clauses = _rc.split_clauses
+_find_ratio_cue = _rc.find_ratio_cue
 
 
 def _strip_negative_exclusions(nfc: str, folded: str) -> tuple[str, str]:
