@@ -14,47 +14,17 @@ from pydantic import BaseModel, ConfigDict
 from eval.datasets.schema import EvalCase, RequiredFact
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.text_norm import fold_keep_d_bar, strip_diacritics_preserve_case
+from evidence_route.shared.tool_registry import (
+    AGENT_ALLOWED_TOOLS,
+    ALLOWED_TOOLS,
+    SPECIALIST_AGENTS,
+    TOOL_TO_AGENT,
+)
 
 BEHAVIOR_TO_STATUS: dict[str, str] = {
     "answer": "answered",
     "abstain": "abstained",
     "clarify": "needs_clarification",
-}
-
-SPECIALIST_AGENTS: frozenset[str] = frozenset({"legal", "bi", "receipt"})
-
-ALLOWED_TOOLS: frozenset[str] = frozenset(
-    {
-        "legal_lookup",
-        "describe_dataset",
-        "aggregate_metric",
-        "compare_periods",
-        "breakdown_change",
-        "receipt_get",
-    }
-)
-
-AGENT_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
-    "legal": frozenset({"legal_lookup"}),
-    "bi": frozenset(
-        {
-            "describe_dataset",
-            "aggregate_metric",
-            "compare_periods",
-            "breakdown_change",
-        }
-    ),
-    "receipt": frozenset({"receipt_get"}),
-}
-
-TOOL_TO_AGENT: dict[str, str] = {
-    "legal_lookup": "legal",
-    "describe_dataset": "bi",
-    "aggregate_metric": "bi",
-    "compare_periods": "bi",
-    "breakdown_change": "bi",
-    "receipt_get": "receipt",
-    "receipt_extract_image": "receipt",
 }
 
 KNOWN_RULE_IDS: frozenset[str] = frozenset(

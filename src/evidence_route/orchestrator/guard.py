@@ -20,29 +20,11 @@ from evidence_route.contracts import (
     GuardVerdict,
     SpecialistAgentName,
 )
-
-ALLOWED_TOOLS: frozenset[str] = frozenset(
-    {
-        "legal_lookup",
-        "describe_dataset",
-        "aggregate_metric",
-        "compare_periods",
-        "breakdown_change",
-        "receipt_get",
-    }
+from evidence_route.shared.tool_registry import (
+    ALLOWED_TOOLS,
+    LIVE_OPT_IN_TOOLS,
+    TOOL_TO_AGENT,
 )
-
-LIVE_OPT_IN_TOOLS: frozenset[str] = frozenset({"receipt_extract_image"})
-
-TOOL_TO_AGENT: dict[str, SpecialistAgentName] = {
-    "legal_lookup": "legal",
-    "describe_dataset": "bi",
-    "aggregate_metric": "bi",
-    "compare_periods": "bi",
-    "breakdown_change": "bi",
-    "receipt_get": "receipt",
-    "receipt_extract_image": "receipt",
-}
 
 DEFAULT_PROMPT_NGRAMS: tuple[str, ...] = (
     "you are the evidenceroute specialist router",

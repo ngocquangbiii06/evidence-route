@@ -82,8 +82,8 @@ def test_guard_has_no_internal_orchestrator_or_server_imports() -> None:
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if mod.startswith("evidence_route"):
-                assert mod == "evidence_route.contracts" or mod.startswith(
-                    "evidence_route.contracts."
+                assert mod in {"evidence_route.contracts", "evidence_route.shared"} or (
+                    mod.startswith(("evidence_route.contracts.", "evidence_route.shared."))
                 ), f"Forbidden internal import in guard.py: {mod}"
             assert not mod.startswith("eval")
 

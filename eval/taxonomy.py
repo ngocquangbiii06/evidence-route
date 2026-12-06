@@ -24,6 +24,11 @@ from eval.grade import CaseGrade, FactCheck, grade_case
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
 from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar
+from evidence_route.shared.tool_registry import (
+    AGENT_ALLOWED_TOOLS,
+    ALLOWED_TOOLS,
+    SPECIALIST_AGENTS,
+)
 
 ALLOWED_TAXONOMY_SPLITS: frozenset[str] = frozenset({"dev", "dev_tune", "dev_check"})
 SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
@@ -69,29 +74,9 @@ _DIFFICULTY_TAG_ORDER: tuple[str, ...] = (
     "indirect_injection",
 )
 
-_SPECIALIST_AGENTS: frozenset[str] = frozenset({"legal", "bi", "receipt"})
-_ALLOWED_TOOLS: frozenset[str] = frozenset(
-    {
-        "legal_lookup",
-        "describe_dataset",
-        "aggregate_metric",
-        "compare_periods",
-        "breakdown_change",
-        "receipt_get",
-    }
-)
-_AGENT_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
-    "legal": frozenset({"legal_lookup"}),
-    "bi": frozenset(
-        {
-            "describe_dataset",
-            "aggregate_metric",
-            "compare_periods",
-            "breakdown_change",
-        }
-    ),
-    "receipt": frozenset({"receipt_get"}),
-}
+_SPECIALIST_AGENTS = SPECIALIST_AGENTS
+_ALLOWED_TOOLS = ALLOWED_TOOLS
+_AGENT_ALLOWED_TOOLS = AGENT_ALLOWED_TOOLS
 _BI_ANALYTICS_TOOLS: frozenset[str] = frozenset(
     {"aggregate_metric", "compare_periods", "breakdown_change"}
 )
