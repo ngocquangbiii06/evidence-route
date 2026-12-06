@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel
@@ -25,7 +24,6 @@ from evidence_route.orchestrator.legal_extract import (
 )
 from evidence_route.rules.common import (
     _COVERAGE_QUOTE_RE,
-    _INVALID_ID_RE,
     _ISO_DATE_RE,
     _PAYMENT_METHOD_LABELS,
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
@@ -33,10 +31,19 @@ from evidence_route.rules.common import (
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
     RULES_SOURCE_VERSION,
     RuleOutcome,
+    _clean_decimal,
+    _format_decimal_plain,
+    _format_legal_ref,
+    _format_month_from_iso,
+    _format_ratio_decimal,
+    _format_vnd,
+    _has_warning,
+    _make_calc_evidence_id,
     _normalize_payment_method,
     _parse_optional_decimal,
     _parse_premises,
     _sanitize_untrusted_display,
+    _select_legal_evidence,
     _strip_diacritics,
     _validate_run_id,
 )
@@ -84,80 +91,6 @@ _POLARITY_INCLUSION_RE = re.compile(
     r"(?:co\s+thuoc\s+(?:truong\s+hop|nhom|dien)|co\s+bao\s+gom|"
     r"co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|co\s+con\s+la|co\s+ap\s+dung)"
 )
-
-
-def _clean_decimal(value: Decimal) -> Decimal:
-    """Normalize Decimal without trailing zeroes or scientific notation."""
-    if value == 0:
-        return Decimal(0)
-    text = format(value.normalize(), "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return Decimal(text)
-
-
-def _format_decimal_plain(value: Decimal) -> str:
-    cleaned = _clean_decimal(value)
-    return format(cleaned, "f")
-
-
-def _format_ratio_decimal(ratio: Decimal) -> Decimal:
-    cleaned = _clean_decimal(ratio)
-    exponent = cleaned.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -4:
-        rounded = cleaned.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-        return _clean_decimal(rounded)
-    return cleaned
-
-
-def _format_vnd(amount: Decimal) -> str:
-    cleaned = _clean_decimal(amount)
-    negative = cleaned < 0
-    abs_val = abs(cleaned)
-    plain = format(abs_val, "f")
-    if "." in plain:
-        int_part, frac_part = plain.split(".", 1)
-    else:
-        int_part, frac_part = plain, ""
-    grouped = f"{int(int_part):,}".replace(",", ".")
-    sign = "-" if negative else ""
-    if frac_part:
-        return f"{sign}{grouped},{frac_part} VND"
-    return f"{sign}{grouped} VND"
-
-
-def _format_month_from_iso(date_str: str | None) -> str | None:
-    if not isinstance(date_str, str):
-        return None
-    match = _ISO_DATE_RE.fullmatch(date_str.strip())
-    if not match:
-        return None
-    year, month, _day = match.groups()
-    return f"{month}/{year}"
-
-
-def _format_legal_ref(source_ref: str) -> str:
-    cleaned = source_ref.strip()
-    if ":" in cleaned:
-        doc, rest = cleaned.split(":", 1)
-        return f"{doc.strip()} {rest.strip()}".strip()
-    return cleaned
-
-
-def _make_calc_evidence_id(rule_tag: str, metric_key: str, digest_input: str) -> str:
-    digest = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:10]
-    raw_suffix = f"{rule_tag}_{metric_key}_{digest}"
-    cleaned = _INVALID_ID_RE.sub("_", raw_suffix).strip("_")
-    if len(cleaned) > 64:
-        cleaned = f"{cleaned[:53]}_{digest}"
-    if len(cleaned) < 4:
-        cleaned = f"calc_{digest}"
-    return f"EV_CALC_{cleaned}"
-
-
-def _has_warning(result: ToolResult, target: str) -> bool:
-    target_low = target.strip().lower()
-    return any(w.strip().lower() == target_low for w in result.warnings)
 
 
 @dataclass(frozen=True)
@@ -310,39 +243,6 @@ def _infer_essential_service_from_receipt(receipt_result: ToolResult) -> bool | 
     if has_commercial and not has_essential:
         return False
     return None
-
-
-_DOC_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
-    "v76": ("v76", "76/vbhn-nhnn", "76/vbhn"),
-    "l91": ("l91", "91/2025/qh15", "91/2025"),
-}
-
-
-def _select_legal_evidence(
-    legal_result: ToolResult,
-    *,
-    doc_prefix: str,
-    article: str,
-    clauses: Sequence[str] = (),
-    fallback_all: bool = True,
-) -> list[EvidenceItem]:
-    doc_low = doc_prefix.lower()
-    aliases = _DOC_PREFIX_ALIASES.get(doc_low, (doc_low,))
-    matched: list[EvidenceItem] = []
-    for ev in legal_result.evidence:
-        ref_folded = _strip_diacritics(ev.source_ref)
-        if not any(alias in ref_folded for alias in aliases):
-            continue
-        if not re.search(rf"\bdieu\s+{re.escape(article)}\b", ref_folded):
-            continue
-        if clauses:
-            if any(re.search(rf"\bkhoan\s+{re.escape(cl)}\b", ref_folded) for cl in clauses):
-                matched.append(ev)
-        else:
-            matched.append(ev)
-    if matched:
-        return matched
-    return list(legal_result.evidence) if fallback_all else []
 
 
 def _extract_bi_coverage_start(bi_result: ToolResult) -> str | None:
