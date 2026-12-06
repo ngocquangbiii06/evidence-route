@@ -372,6 +372,64 @@ _EN_QUERY_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+# Colloquial Vietnamese/technical domain terms -> appended statutory wording (never replacing
+# exact statutory terms already present in the query).
+_VN_SYNONYM_EXPANSIONS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"\b(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c\s+c[ôo]ng\s+d[âa]n|"
+            r"th[ẻe]\s+c[ăa]n\s+c[ưu][ớo]c|ch[ứu]ng\s+minh\s+nh[âa]n\s+d[âa]n)\b",
+            re.IGNORECASE,
+        ),
+        "giay to tuy than",
+        "giấy tờ tùy thân",
+    ),
+    (
+        re.compile(
+            r"\b(?:ch[ụu]p\s+[ảa]nh|[ảa]nh\s+ch[ụu]p|"
+            r"[ảa]nh\s+(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c|gi[ấa]y\s+t[ờo]))\b",
+            re.IGNORECASE,
+        ),
+        "hinh anh",
+        "hình ảnh",
+    ),
+    (
+        re.compile(r"\bd[ùu]ng\s+chung\b", re.IGNORECASE),
+        "su dung chung",
+        "sử dụng chung",
+    ),
+    (
+        re.compile(r"\brfid\b", re.IGNORECASE),
+        "the nhan dang tan so vo tuyen",
+        "thẻ nhận dạng tần số vô tuyến dữ liệu vị trí cá nhân",
+    ),
+    (
+        re.compile(r"\bcookies?\b", re.IGNORECASE),
+        "tep du lieu",
+        "tệp dữ liệu",
+    ),
+    (
+        re.compile(r"\bbig\s+data\b", re.IGNORECASE),
+        "du lieu lon",
+        "dữ liệu lớn",
+    ),
+    (
+        re.compile(r"\bblockchain\b", re.IGNORECASE),
+        "chuoi khoi",
+        "chuỗi khối",
+    ),
+    (
+        re.compile(r"\bmetaverse\b", re.IGNORECASE),
+        "vu tru ao",
+        "vũ trụ ảo",
+    ),
+    (
+        re.compile(r"(?-i:\bAI\b)"),
+        "tri tue nhan tao",
+        "trí tuệ nhân tạo",
+    ),
+)
+
 __all__ = [
     "_ACCENTED_STOPWORDS",
     "_ASCII_STOPWORDS",
@@ -380,4 +438,5 @@ __all__ = [
     "_FILLER_BIGRAMS",
     "_FILLER_TRIGRAMS",
     "_OLD_TONE_SUFFIX_MAP",
+    "_VN_SYNONYM_EXPANSIONS",
 ]

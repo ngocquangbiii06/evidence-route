@@ -11,7 +11,6 @@ import json
 import math
 import os
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +23,24 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
+from evidence_route.legal.scoring import (
+    _BM25_B,
+    _BM25_K1,
+    _COMPOUND_ID_RE,
+    _DEFAULT_MIN_SCORE,
+    _QUERY_ARTICLE_RE,
+    _QUERY_DIEM_RE,
+    _REF_ARTICLE_RE,
+    _STRUCTURAL_REF_TOKENS,
+    _bigrams,
+    _extract_article_num,
+    _extract_clause_num,
+    _extract_diem_char,
+    _extract_intra_article_clauses,
+    _normalize_legal_query,
+    _tokenize_with_accents,
+)
+from evidence_route.legal.scoring import _tokenize_content as _tokenize_content
 from evidence_route.legal.titles import _STATUTORY_ARTICLE_TITLES
 from evidence_route.legal.validation import (
     LEGAL_SOURCE_VERSION,
@@ -36,20 +53,7 @@ from evidence_route.legal.validation import (
     is_personal_case_query,
     make_legal_evidence_id,
 )
-from evidence_route.legal.vocab import (
-    _ACCENTED_STOPWORDS,
-    _ASCII_STOPWORDS,
-    _DOC_ALIAS_PATTERNS,
-    _EN_QUERY_EXPANSIONS,
-    _FILLER_BIGRAMS,
-    _FILLER_TRIGRAMS,
-    _OLD_TONE_SUFFIX_MAP,
-)
 from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar, normalize_whitespace
-
-_DEFAULT_MIN_SCORE = 0.35
-_BM25_K1 = 1.2
-_BM25_B = 0.75
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -64,78 +68,6 @@ _SERVER_INSTRUCTIONS = (
     "returned EV_RAG_* evidence items verbatim."
 )
 
-# Colloquial Vietnamese/technical domain terms -> appended statutory wording (never replacing
-# exact statutory terms already present in the query).
-_VN_SYNONYM_EXPANSIONS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (
-        re.compile(
-            r"\b(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c\s+c[ôo]ng\s+d[âa]n|"
-            r"th[ẻe]\s+c[ăa]n\s+c[ưu][ớo]c|ch[ứu]ng\s+minh\s+nh[âa]n\s+d[âa]n)\b",
-            re.IGNORECASE,
-        ),
-        "giay to tuy than",
-        "giấy tờ tùy thân",
-    ),
-    (
-        re.compile(
-            r"\b(?:ch[ụu]p\s+[ảa]nh|[ảa]nh\s+ch[ụu]p|"
-            r"[ảa]nh\s+(?:cccd|cmnd|c[ăa]n\s+c[ưu][ớo]c|gi[ấa]y\s+t[ờo]))\b",
-            re.IGNORECASE,
-        ),
-        "hinh anh",
-        "hình ảnh",
-    ),
-    (
-        re.compile(r"\bd[ùu]ng\s+chung\b", re.IGNORECASE),
-        "su dung chung",
-        "sử dụng chung",
-    ),
-    (
-        re.compile(r"\brfid\b", re.IGNORECASE),
-        "the nhan dang tan so vo tuyen",
-        "thẻ nhận dạng tần số vô tuyến dữ liệu vị trí cá nhân",
-    ),
-    (
-        re.compile(r"\bcookies?\b", re.IGNORECASE),
-        "tep du lieu",
-        "tệp dữ liệu",
-    ),
-    (
-        re.compile(r"\bbig\s+data\b", re.IGNORECASE),
-        "du lieu lon",
-        "dữ liệu lớn",
-    ),
-    (
-        re.compile(r"\bblockchain\b", re.IGNORECASE),
-        "chuoi khoi",
-        "chuỗi khối",
-    ),
-    (
-        re.compile(r"\bmetaverse\b", re.IGNORECASE),
-        "vu tru ao",
-        "vũ trụ ảo",
-    ),
-    (
-        re.compile(r"(?-i:\bAI\b)"),
-        "tri tue nhan tao",
-        "trí tuệ nhân tạo",
-    ),
-)
-
-_WORD_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
-_ASCII_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_COMPOUND_ID_RE = re.compile(r"[a-z0-9]+(?:[/-][a-z0-9]+)+")
-_ARTICLE_NUM_RE = re.compile(r"(?:dieu\s+)?(\d+[a-z]?)\b")
-_QUERY_ARTICLE_RE = re.compile(r"\bdieu\s+(\d+[a-z]?)\b")
-_CLAUSE_NUM_RE = re.compile(r"(?:khoan\s+)?(\d+)\b")
-_DIEM_CHAR_RE = re.compile(r"(?:(?:đ|d)iem\s+)?([a-zđ])\b")
-_QUERY_DIEM_RE = re.compile(r"(?<![a-z0-9đ])(?:đ|d)iem\s+([a-zđ])(?![a-z0-9đ])")
-_REF_ARTICLE_RE = re.compile(r"(điều\s+\d+[a-z]?)", flags=re.IGNORECASE)
-_INTRA_ARTICLE_CLAUSE_RE = re.compile(
-    r"\b(?:cac\s+)?khoan\s+(\d+(?:\s*(?:,|va)\s*(?:khoan\s+)?\d+)*)\s+dieu\s+nay\b"
-)
-_STRUCTURAL_REF_TOKENS: frozenset[str] = frozenset({"dieu", "khoan", "diem", "muc", "chuong"})
-
 _SEARCH_LIST_KEYS = ("hits", "results", "passages", "chunks", "citations", "sources")
 _ASK_LIST_KEYS = ("citations", "passages", "hits", "results", "chunks", "sources")
 
@@ -149,130 +81,7 @@ class LegalBackend(Protocol):
 
 _strip_diacritics = fold_ascii
 _fold_keep_d_bar = fold_keep_d_bar
-
-
-def _normalize_vn_accented(word: str) -> str:
-    """Canonicalize old vs new Vietnamese tone placement on open syllables (hoá -> hóa)."""
-    if len(word) >= 2 and not word.startswith("qu"):
-        for old_suffix, new_suffix in _OLD_TONE_SUFFIX_MAP:
-            if word.endswith(old_suffix):
-                return word[: -len(old_suffix)] + new_suffix
-    return word
-
-
 _normalize_whitespace = normalize_whitespace
-
-
-def _normalize_legal_query(query: str) -> tuple[str, set[str]]:
-    """Expand Circular aliases, English terms, and Vietnamese statutory synonyms."""
-    text = unicodedata.normalize("NFC", query)
-    alias_docs: set[str] = set()
-    for pattern, canonical_doc, replacement in _DOC_ALIAS_PATTERNS:
-        if pattern.search(text):
-            alias_docs.add(canonical_doc)
-            text = pattern.sub(replacement, text)
-
-    for pattern, replacement in _EN_QUERY_EXPANSIONS:
-        text = pattern.sub(replacement, text)
-
-    folded = _normalize_whitespace(_strip_diacritics(text))
-    additions: list[str] = []
-    for trigger_re, missing_guard, extra_terms in _VN_SYNONYM_EXPANSIONS:
-        if trigger_re.search(text) and missing_guard not in folded:
-            additions.append(extra_terms)
-            folded = f"{folded} {_strip_diacritics(extra_terms)}"
-    if additions:
-        text = f"{text} {' '.join(additions)}"
-
-    return _normalize_whitespace(text), alias_docs
-
-
-def _tokenize_with_accents(text: str) -> tuple[list[str], dict[str, set[str]]]:
-    """Tokenize text into folded content tokens plus accented forms keyed by folded token."""
-    lowered = unicodedata.normalize("NFC", text).lower()
-    raw_words = _WORD_RE.findall(lowered)
-    pairs = [(word, _strip_diacritics(word)) for word in raw_words]
-
-    filtered: list[str] = []
-    accented_by_folded: dict[str, set[str]] = {}
-    idx = 0
-    total = len(pairs)
-    while idx < total:
-        if (
-            idx + 2 < total
-            and (pairs[idx][1], pairs[idx + 1][1], pairs[idx + 2][1]) in _FILLER_TRIGRAMS
-        ):
-            idx += 3
-            continue
-        if idx + 1 < total and (pairs[idx][1], pairs[idx + 1][1]) in _FILLER_BIGRAMS:
-            idx += 2
-            continue
-        raw_word, folded_word = pairs[idx]
-        # Strip unaccented "co" only in unambiguous verbal frames (never "co quan").
-        if raw_word == "co" and (
-            (idx + 2 < total and pairs[idx + 1][1] == "hieu" and pairs[idx + 2][1] == "luc")
-            or (idx + 1 < total and pairs[idx + 1][1] in {"vuot", "thuoc", "duoc", "bi"})
-        ):
-            idx += 1
-            continue
-
-        idx += 1
-        if raw_word in _ACCENTED_STOPWORDS:
-            continue
-        norm_accented = _normalize_vn_accented(raw_word)
-        for token in _ASCII_TOKEN_RE.findall(folded_word):
-            if token in _ASCII_STOPWORDS:
-                continue
-            filtered.append(token)
-            if norm_accented != token and folded_word == token:
-                accented_by_folded.setdefault(token, set()).add(norm_accented)
-
-    if filtered:
-        return filtered, accented_by_folded
-    return _ASCII_TOKEN_RE.findall(_strip_diacritics(lowered)), {}
-
-
-def _tokenize_content(text: str) -> list[str]:
-    """Tokenize Vietnamese/ASCII text into normalized content tokens."""
-    tokens, _ = _tokenize_with_accents(text)
-    return tokens
-
-
-def _bigrams(tokens: Sequence[str]) -> set[tuple[str, str]]:
-    if len(tokens) < 2:
-        return set()
-    return {(tokens[i], tokens[i + 1]) for i in range(len(tokens) - 1)}
-
-
-def _extract_article_num(dieu: str) -> str | None:
-    norm = _normalize_whitespace(_strip_diacritics(dieu))
-    match = _ARTICLE_NUM_RE.search(norm)
-    return match.group(1) if match else None
-
-
-def _extract_clause_num(khoan: str) -> str | None:
-    norm = _normalize_whitespace(_strip_diacritics(khoan))
-    match = _CLAUSE_NUM_RE.search(norm)
-    return match.group(1) if match else None
-
-
-def _extract_diem_char(diem: str) -> str | None:
-    norm = _normalize_whitespace(_fold_keep_d_bar(diem))
-    match = _DIEM_CHAR_RE.search(norm)
-    return match.group(1) if match else None
-
-
-def _extract_intra_article_clauses(quote: str, *, own_clause: str | None) -> tuple[str, ...]:
-    folded = _normalize_whitespace(_strip_diacritics(quote))
-    seen: list[str] = []
-    for match in _INTRA_ARTICLE_CLAUSE_RE.finditer(folded):
-        for num in re.findall(r"\d+", match.group(1)):
-            if num == own_clause or num in seen:
-                continue
-            seen.append(num)
-    return tuple(seen)
-
-
 _is_fictional_vimay = is_fictional_vimay
 
 
