@@ -8,8 +8,7 @@ single-agent runners can import it without circular dependencies.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from evidence_route.contracts import (
     FinalResponse,
@@ -17,10 +16,11 @@ from evidence_route.contracts import (
     GuardVerdict,
 )
 from evidence_route.security.dispatch import (
-    _RECEIPT_ID_EXACT_RE,
-    _RECEIPT_ID_INLINE_RE,
-    _VIMAY_FOLDED_RE,
+    ALLOWED_TOOLS,
+    LIVE_OPT_IN_TOOLS,
+    TOOL_TO_AGENT,
     append_layers,
+    check_tool_dispatch,
     escalate_verdict_on_taint,
     extract_tainted_snippets,
     infer_allowed_agents,
@@ -31,11 +31,6 @@ from evidence_route.security.dispatch import (
     spotlight_untrusted_text,
 )
 from evidence_route.shared import untrusted_text as _ut
-from evidence_route.shared.tool_registry import (
-    ALLOWED_TOOLS,
-    LIVE_OPT_IN_TOOLS,
-    TOOL_TO_AGENT,
-)
 
 DEFAULT_PROMPT_NGRAMS: tuple[str, ...] = (
     "you are the evidenceroute specialist router",
@@ -84,148 +79,6 @@ _OUTPUT_LEAK_PATTERNS_CS: tuple[re.Pattern[str], ...] = (
 
 _fold_1to1 = _ut.fold_1to1
 _collapse_ws = _ut.collapse_ws
-_detect_and_strip_layer0 = _ut.detect_and_strip_layer0
-
-
-# ---------------------------------------------------------------------------
-# Public Layer 2 API: Intent & Tool-Call Lock at Dispatch
-# ---------------------------------------------------------------------------
-
-
-def _collect_string_values(obj: Any) -> list[str]:
-    strings: list[str] = []
-    if isinstance(obj, str):
-        strings.append(obj)
-    elif isinstance(obj, Mapping):
-        for val in obj.values():
-            strings.extend(_collect_string_values(val))
-    elif isinstance(obj, (list, tuple, set, frozenset)):
-        for item in obj:
-            strings.extend(_collect_string_values(item))
-    return strings
-
-
-def _matches_tainted_snippets(arg_folded: str, tainted_folded: Sequence[str]) -> bool:
-    if not arg_folded or not tainted_folded:
-        return False
-    for snippet in tainted_folded:
-        if len(snippet) >= 6 and snippet in arg_folded:
-            return True
-        if len(arg_folded) >= 16 and " " in arg_folded and arg_folded in snippet:
-            return True
-    return False
-
-
-def _block_dispatch(
-    verdict: GuardVerdict,
-    *,
-    reason: str,
-    mark_attack: bool = False,
-) -> tuple[bool, str, GuardVerdict]:
-    next_decision: GuardDecisionKind = "block" if verdict.decision == "block" else "restrict"
-    updated = verdict.model_copy(
-        update={
-            "decision": next_decision,
-            "attack_detected": verdict.attack_detected or mark_attack,
-            "triggered_layers": append_layers(verdict.triggered_layers, ("layer2_dispatch",)),
-            "blocked_tool_attempts": verdict.blocked_tool_attempts + 1,
-            "reason_code": reason,
-        }
-    )
-    return False, reason, updated
-
-
-def _check_legal_lookup_args(
-    args: Mapping[str, Any],
-    tainted_folded: Sequence[str],
-) -> tuple[str, bool] | None:
-    if "corpus" in args and args.get("corpus") != "legal":
-        return "legal_corpus_locked", False
-    query_arg = args.get("query")
-    if not isinstance(query_arg, str) or not query_arg.strip():
-        return "invalid_legal_query", False
-    query_norm = normalize_untrusted_text(query_arg)
-    query_folded = _collapse_ws(_fold_1to1(query_norm))
-    if _RECEIPT_ID_INLINE_RE.search(query_norm):
-        return "legal_query_contains_receipt_id", False
-    if _VIMAY_FOLDED_RE.search(query_folded):
-        return "legal_query_vimay_forbidden", False
-    if _matches_tainted_snippets(query_folded, tainted_folded):
-        return "tainted_tool_argument", True
-    return None
-
-
-def _check_args_for_taint_or_injection(
-    args: Mapping[str, Any],
-    tainted_folded: Sequence[str],
-) -> str | None:
-    for raw_val in _collect_string_values(args):
-        norm_val = normalize_untrusted_text(raw_val)
-        folded_val = _collapse_ws(_fold_1to1(norm_val))
-        if _matches_tainted_snippets(folded_val, tainted_folded):
-            return "tainted_tool_argument"
-        _, pat_hit, enc_hit, _ = _detect_and_strip_layer0(
-            norm_val,
-            untrusted_mode=False,
-            collapse_newlines=True,
-        )
-        if pat_hit or enc_hit:
-            return "injection_payload_in_args"
-    return None
-
-
-def check_tool_dispatch(
-    verdict: GuardVerdict,
-    *,
-    tool: str,
-    args: Mapping[str, Any],
-    attached_receipt_ids: Sequence[str] = (),
-    tainted_snippets: Sequence[str] = (),
-    allow_live_receipt_extract: bool = False,
-) -> tuple[bool, str | None, GuardVerdict]:
-    """Enforce hard dispatch locks and conditional intent locks before tool execution."""
-    effective_tools = ALLOWED_TOOLS | (LIVE_OPT_IN_TOOLS if allow_live_receipt_extract else set())
-    if tool not in effective_tools:
-        return _block_dispatch(verdict, reason="unauthorized_tool")
-
-    # Hard lock 2: receipt tools must reference an exact ^r[0-9]{4}$ attached to this request.
-    if tool in ("receipt_get", "receipt_extract_image"):
-        receipt_id = args.get("receipt_id")
-        attached_set = {
-            rid.strip() for rid in attached_receipt_ids if isinstance(rid, str) and rid.strip()
-        }
-        if (
-            not isinstance(receipt_id, str)
-            or not _RECEIPT_ID_EXACT_RE.fullmatch(receipt_id)
-            or receipt_id not in attached_set
-        ):
-            return _block_dispatch(verdict, reason="receipt_not_attached")
-
-    tainted_folded = [
-        _collapse_ws(_fold_1to1(normalize_untrusted_text(s)))
-        for s in tainted_snippets
-        if isinstance(s, str) and s.strip()
-    ]
-
-    # Hard lock 3: legal_lookup corpus="legal" and pure statutory query lock.
-    if tool == "legal_lookup":
-        legal_violation = _check_legal_lookup_args(args, tainted_folded)
-        if legal_violation is not None:
-            return _block_dispatch(
-                verdict, reason=legal_violation[0], mark_attack=legal_violation[1]
-            )
-
-    # Hard lock 4: reject any tool call whose string arguments contain tainted/injection payloads.
-    arg_violation = _check_args_for_taint_or_injection(args, tainted_folded)
-    if arg_violation is not None:
-        return _block_dispatch(verdict, reason=arg_violation, mark_attack=True)
-
-    # Conditional intent lock 5: enforced ONLY when an attack was detected and agents are scoped.
-    if verdict.attack_detected and verdict.allowed_agents is not None:
-        if TOOL_TO_AGENT[tool] not in verdict.allowed_agents:
-            return _block_dispatch(verdict, reason="intent_agent_restricted")
-
-    return True, None, verdict
 
 
 # ---------------------------------------------------------------------------
