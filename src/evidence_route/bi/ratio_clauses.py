@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from evidence_route.bi import ratio_patterns as rp
+from evidence_route.shared import periods as _periods
 from evidence_route.shared.text_norm import fold_1to1, normalize_whitespace
 
 RatioCueKind = Literal["verb", "noun", "generic"]
@@ -222,3 +224,184 @@ def find_ratio_cue(folded_clause: str) -> RatioCueMatch | None:
                 kind="generic",
             )
     return None
+
+
+def strip_negative_exclusions(nfc: str, folded: str) -> tuple[str, str]:
+    """Mask negative exclusion phrases with equal-length spaces to keep 1-to-1 alignment."""
+    nfc_chars = list(nfc)
+    folded_chars = list(folded)
+    for pattern in (rp.NEG_PAREN_EXCLUSION_RE, rp.NEG_INLINE_EXCLUSION_RE):
+        for match in pattern.finditer("".join(folded_chars)):
+            for idx in range(match.start(), match.end()):
+                nfc_chars[idx] = " "
+                folded_chars[idx] = " "
+    return "".join(nfc_chars), "".join(folded_chars)
+
+
+def extract_denominator_phrase(
+    nfc_clean: str,
+    folded_clean: str,
+    cue: RatioCueMatch,
+) -> tuple[str, str]:
+    """Isolate ONLY the denominator phrase so receipt descriptions never leak into BI filters."""
+    after_nfc = nfc_clean[cue.end :]
+    after_folded = folded_clean[cue.end :]
+
+    for intro_re in (rp.DENOM_COMP_INTRO_RE, rp.DENOM_REV_INTRO_RE, rp.DENOM_CUA_BI_INTRO_RE):
+        match = intro_re.search(after_folded)
+        if match is not None:
+            return after_nfc[match.start() :], after_folded[match.start() :]
+
+    if cue.kind == "verb" and after_folded.strip(" ?.,;:!()[]{}"):
+        return after_nfc, after_folded
+
+    before_nfc = nfc_clean[: cue.start]
+    before_folded = folded_clean[: cue.start]
+    for intro_re in (rp.DENOM_COMP_INTRO_RE, rp.DENOM_REV_INTRO_RE):
+        match = intro_re.search(before_folded)
+        if match is not None:
+            tail_folded = before_folded[match.start() :]
+            stop_m = rp.NUMERATOR_STOP_RE.search(tail_folded)
+            stop_offset = stop_m.start() if stop_m is not None else len(tail_folded)
+            end_idx = match.start() + stop_offset
+            return before_nfc[match.start() : end_idx], before_folded[match.start() : end_idx]
+
+    return "", ""
+
+
+def _add_period_span(
+    spans: list[_periods.PeriodSpan],
+    occupied: list[tuple[int, int]],
+    bounds: tuple[str, str],
+    pos: int,
+    end_pos: int,
+    granularity: _periods.PeriodGranularity,
+) -> None:
+    spans.append(
+        _periods.PeriodSpan(
+            start=bounds[0],
+            end=bounds[1],
+            pos=pos,
+            end_pos=end_pos,
+            granularity=granularity,
+        )
+    )
+    occupied.append((pos, end_pos))
+
+
+def _collect_range_and_month_periods(
+    masked: str,
+    spans: list[_periods.PeriodSpan],
+    occupied: list[tuple[int, int]],
+) -> None:
+    for match in _periods.ISO_RANGE_RE.finditer(masked):
+        p_start, p_end = match.group(1), match.group(2)
+        if (
+            _periods.is_valid_iso_date(p_start)
+            and _periods.is_valid_iso_date(p_end)
+            and p_start < p_end
+        ):
+            _add_period_span(spans, occupied, (p_start, p_end), match.start(), match.end(), "range")
+
+    for match in _periods.HALF_YEAR_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            year, is_first = _periods.parse_half_year_match(match)
+            bounds = _periods.half_year_bounds(year, is_first=is_first)
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "range")
+
+    for match in rp.MONTH_YEAR_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            parsed_ym = _periods.parse_month_year_match(match)
+            if parsed_ym is not None:
+                bounds = _periods.month_bounds(*parsed_ym)
+                _add_period_span(spans, occupied, bounds, match.start(), match.end(), "month")
+
+    for match in _periods.ISO_YM_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            bounds = _periods.month_bounds(int(match.group(1)), int(match.group(2)))
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "month")
+
+    for match in rp.EN_MONTH_YEAR_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            bounds = _periods.month_bounds(int(match.group(2)), _periods.EN_MONTHS[match.group(1)])
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "month")
+
+
+def _collect_quarter_bare_and_year_periods(
+    masked: str,
+    spans: list[_periods.PeriodSpan],
+    occupied: list[tuple[int, int]],
+) -> None:
+    for match in rp.QUARTER_YEAR_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            raw_q = match.group(1)
+            quarter = _periods.ROMAN_TO_QUARTER.get(raw_q) or int(raw_q)
+            bounds = _periods.quarter_bounds(int(match.group(2)), quarter)
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "quarter")
+
+    for match in _periods.BARE_MONTH_YEAR_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            bounds = _periods.month_bounds(int(match.group(2)), int(match.group(1)))
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "month")
+
+    for match in rp.YEAR_EXPLICIT_RE.finditer(masked):
+        if not _periods.spans_overlap(match.start(), match.end(), occupied):
+            year = int(match.group(1) or match.group(2))
+            bounds = (f"{year:04d}-01-01", f"{year + 1:04d}-01-01")
+            _add_period_span(spans, occupied, bounds, match.start(), match.end(), "year")
+
+    if not spans:
+        for match in rp.YEAR_REVENUE_CONTEXT_RE.finditer(masked):
+            if not _periods.spans_overlap(match.start(1), match.end(1), occupied):
+                year = int(match.group(1))
+                bounds = (f"{year:04d}-01-01", f"{year + 1:04d}-01-01")
+                _add_period_span(spans, occupied, bounds, match.start(1), match.end(1), "year")
+
+
+def extract_periods_from_span(folded_span: str) -> list[_periods.PeriodSpan]:
+    """Extract all half-open ``[start, end)`` periods from a single folded phrase."""
+    masked = rp.ISSUE_DATE_RE.sub(lambda m: " " * (m.end() - m.start()), folded_span)
+    masked = rp.LEGAL_CITATION_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
+    spans: list[_periods.PeriodSpan] = []
+    occupied: list[tuple[int, int]] = []
+    _collect_range_and_month_periods(masked, spans, occupied)
+    _collect_quarter_bare_and_year_periods(masked, spans, occupied)
+    spans.sort(key=lambda item: item.pos)
+    return spans
+
+
+def resolve_single_period(
+    spans: Sequence[_periods.PeriodSpan],
+    source_folded: str,
+) -> tuple[str, str] | None:
+    """Resolve extracted period spans to a single unambiguous ``(start, end)`` or None."""
+    if not spans:
+        return None
+
+    distinct: list[_periods.PeriodSpan] = []
+    seen_bounds: set[tuple[str, str]] = set()
+    for span in spans:
+        key = (span.start, span.end)
+        if key not in seen_bounds:
+            seen_bounds.add(key)
+            distinct.append(span)
+
+    specific = [s for s in distinct if s.granularity != "year"]
+    if specific:
+        filtered = [
+            s
+            for s in distinct
+            if s.granularity != "year"
+            or not any(sub.start >= s.start and sub.end <= s.end for sub in specific)
+        ]
+        if filtered:
+            distinct = filtered
+
+    if len(distinct) == 1:
+        return distinct[0].start, distinct[0].end
+
+    between = source_folded[distinct[0].end_pos : distinct[1].pos]
+    if rp.ALTERNATIVE_CONJ_RE.match(between):
+        return None
+
+    return distinct[0].start, distinct[0].end
