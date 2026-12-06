@@ -50,6 +50,9 @@ from evidence_route.rules.ewallet import (
     ESSENTIAL_EWALLET_MONTHLY_CAP_VND,
     STANDARD_EWALLET_MONTHLY_CAP_VND,
     _build_ewallet_premise_evidence,
+    _build_merchant_exempt_outcome,
+    _build_non_ewallet_exempt_outcome,
+    _clarify_missing_ewallet_premises,
     _clarify_missing_payment_method,
     _validate_ewallet_inputs,
 )
@@ -106,222 +109,28 @@ def evaluate_ewallet_monthly_limit(
         return early_outcome
     if ctx.effective_method is None:
         return _clarify_missing_payment_method(ctx)
+    if ctx.effective_method != "e_wallet":
+        return _build_non_ewallet_exempt_outcome(ctx)
+    if ctx.parsed.is_merchant_exempt is True:
+        return _build_merchant_exempt_outcome(ctx)
 
     parsed = ctx.parsed
     receipt_total = ctx.receipt_total
     rid_text = ctx.rid_text
     total_fmt = ctx.total_fmt
     month_suffix = ctx.month_suffix
-    effective_method = ctx.effective_method
     method_premise = ctx.method_premise
     rec_eids = ctx.rec_eids
     resolved_essential = ctx.resolved_essential
     legal_result = ctx.legal_result
 
-    # 2. Non-ewallet payment does not count toward personal e-wallet cap under V76 Điều 26 khoản 1
-    if effective_method != "e_wallet":
-        clause_ref = "V76 Điều 26 khoản 1"
-        legal_evs = _select_legal_evidence(
-            legal_result, doc_prefix="V76", article="26", clauses=("1",)
-        )
-        verdict_ev = EvidenceItem(
-            evidence_id=_make_calc_evidence_id(
-                "ewallet",
-                "verdict",
-                f"{run_id}:{rid_text}:non_ewallet:{effective_method}",
-            ),
-            run_id=run_id,
-            agent="rules",
-            tool="rules.ewallet_monthly_limit",
-            source_ref=clause_ref,
-            source_version=RULES_SOURCE_VERSION,
-            value="within_limit",
-            unit=None,
-            quote=f"payment_method={effective_method} exempt from personal e-wallet cap",
-        )
-        premise_ev = _build_ewallet_premise_evidence(
-            run_id=run_id,
-            digest_input=f"{run_id}:{rid_text}:non_ewallet:{effective_method}",
-            clause_ref=clause_ref,
-            premises=[method_premise],
-        )
-        method_label = _PAYMENT_METHOD_LABELS.get(effective_method, effective_method)
-        claim = Claim(
-            claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
-            kind="derived",
-            text=(
-                f"Hóa đơn {rid_text} trị giá {total_fmt} thanh toán bằng {method_label}, "
-                "không qua ví điện tử cá nhân nên không thuộc phạm vi hạn mức giao dịch ví điện tử "
-                f"hàng tháng theo {clause_ref} (within_limit)."
-            ),
-            evidence_ids=[
-                verdict_ev.evidence_id,
-                premise_ev.evidence_id,
-                *rec_eids,
-                *(ev.evidence_id for ev in legal_evs),
-            ],
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-        )
-        return RuleOutcome(
-            status="ok",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="non_ewallet_payment_exempt",
-            calc_evidence=[verdict_ev, premise_ev],
-            derived_claims=[claim],
-        )
-
-    # 3. Contracted merchant acceptance individual exempt under V76 Điều 26 khoản 1
-    if parsed.is_merchant_exempt is True:
-        clause_ref = "V76 Điều 26 khoản 1"
-        legal_evs = _select_legal_evidence(
-            legal_result, doc_prefix="V76", article="26", clauses=("1",)
-        )
-        verdict_ev = EvidenceItem(
-            evidence_id=_make_calc_evidence_id(
-                "ewallet",
-                "verdict",
-                f"{run_id}:{rid_text}:merchant_exempt",
-            ),
-            run_id=run_id,
-            agent="rules",
-            tool="rules.ewallet_monthly_limit",
-            source_ref=clause_ref,
-            source_version=RULES_SOURCE_VERSION,
-            value="within_limit",
-            unit=None,
-            quote="merchant_contract_exempt=True under V76 Điều 26 khoản 1",
-        )
-        premise_ev = _build_ewallet_premise_evidence(
-            run_id=run_id,
-            digest_input=f"{run_id}:{rid_text}:merchant_exempt",
-            clause_ref=clause_ref,
-            premises=[method_premise, ("merchant_contract_exempt", "true", "user_stated")],
-        )
-        claim = Claim(
-            claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
-            kind="derived",
-            text=(
-                "Khách hàng là cá nhân ký hợp đồng làm đơn vị chấp nhận thanh toán (ĐVCNTT) nên "
-                f"được miễn trừ áp dụng hạn mức giao dịch ví điện tử hàng tháng theo {clause_ref}; "
-                f"giao dịch hóa đơn {rid_text} ({total_fmt}) không bị giới hạn hạn mức "
-                "(within_limit)."
-            ),
-            evidence_ids=[
-                verdict_ev.evidence_id,
-                premise_ev.evidence_id,
-                *rec_eids,
-                *(ev.evidence_id for ev in legal_evs),
-            ],
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-        )
-        return RuleOutcome(
-            status="ok",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="merchant_contract_exempt",
-            calc_evidence=[verdict_ev, premise_ev],
-            derived_claims=[claim],
-        )
-
-    # 4. Missing service category, monthly_prior_spend_vnd, or unknown merchant exemption status
     if (
         resolved_essential is None
         or parsed.monthly_prior_spend_vnd is None
         or parsed.monthly_prior_spend_invalid
         or parsed.is_merchant_exempt is None
     ):
-        missing = []
-        if parsed.monthly_prior_spend_vnd is None or parsed.monthly_prior_spend_invalid:
-            missing.append("monthly_prior_spend_vnd")
-        if parsed.is_merchant_exempt is None:
-            missing.append("is_merchant_exempt")
-        if resolved_essential is None:
-            missing.append("is_essential_service")
-
-        if resolved_essential is None:
-            clarify_parts: list[str] = [
-                "giao dịch này có thuộc nhóm dịch vụ thiết yếu/đặc thù (viện phí, học phí, "
-                "điện, nước, viễn thông, dịch vụ công...) áp dụng hạn mức bổ sung "
-                "300.000.000 VND/tháng theo V76 Điều 26 khoản 3 hay là hàng hóa, dịch vụ thông "
-                "thường áp dụng hạn mức 100.000.000 VND/tháng theo V76 Điều 26 khoản 1"
-            ]
-            if "is_merchant_exempt" in missing:
-                clarify_parts.append(
-                    "khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận thanh toán "
-                    "(ĐVCNTT) thuộc diện miễn trừ theo V76 Điều 26 khoản 1 hay không"
-                )
-            if "monthly_prior_spend_vnd" in missing:
-                clarify_parts.append(
-                    "tổng giá trị giao dịch ví điện tử đã thực hiện trước đó trong "
-                    f"tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
-                )
-            if len(clarify_parts) == 1:
-                question = (
-                    f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {rid_text} ({total_fmt}) "
-                    "vì chưa xác định được loại hàng hóa/dịch vụ. Vui lòng làm rõ "
-                    f"{clarify_parts[0]}."
-                )
-            else:
-                numbered = "; ".join(
-                    f"({i}) {part}" for i, part in enumerate(clarify_parts, start=1)
-                )
-                question = (
-                    f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {rid_text} ({total_fmt}) "
-                    f"vì thiếu dữ kiện áp dụng hạn mức. Vui lòng làm rõ: {numbered}."
-                )
-            return RuleOutcome(
-                status="needs_clarification",
-                rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-                reason_code="missing_ewallet_premises",
-                clarification_question=question,
-                missing_premises=missing,
-            )
-
-        is_essential = resolved_essential
-        cap = (
-            ESSENTIAL_EWALLET_MONTHLY_CAP_VND if is_essential else STANDARD_EWALLET_MONTHLY_CAP_VND
-        )
-        clause_ref = "V76 Điều 26 khoản 3" if is_essential else "V76 Điều 26 khoản 1"
-        cap_fmt = _format_vnd(cap)
-
-        merchant_tail = (
-            ", đồng thời xác nhận khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận "
-            "thanh toán (ĐVCNTT) thuộc diện miễn trừ theo V76 Điều 26 khoản 1 hay không"
-            if parsed.is_merchant_exempt is None
-            else ""
-        )
-
-        if "monthly_prior_spend_vnd" in missing:
-            if receipt_total <= cap:
-                question = (
-                    f"Giá trị hóa đơn {rid_text} là {total_fmt} (dưới hạn mức {cap_fmt}/tháng "
-                    f"theo {clause_ref}) nên chưa thể kết luận nếu thiếu tổng chi trước đó trong "
-                    "tháng. Vui lòng cung cấp tổng giá trị giao dịch ví điện tử đã thực hiện trước "
-                    f"đó trong tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
-                    f"{merchant_tail}."
-                )
-            else:
-                question = (
-                    f"Hóa đơn {rid_text} có giá trị {total_fmt} (so với hạn mức {cap_fmt}/tháng "
-                    f"theo {clause_ref}), nhưng thiếu dữ kiện lũy kế tháng để kết luận chính xác. "
-                    "Vui lòng cung cấp tổng giá trị giao dịch ví điện tử đã thực hiện trước đó "
-                    f"trong tháng{month_suffix} tại cùng tổ chức cung ứng ví điện tử"
-                    f"{merchant_tail}."
-                )
-        else:
-            question = (
-                f"Hóa đơn {rid_text} ({total_fmt}) thanh toán qua ví điện tử; vui lòng xác nhận "
-                "khách hàng có phải là cá nhân ký hợp đồng làm đơn vị chấp nhận thanh toán "
-                "(ĐVCNTT) thuộc diện miễn trừ theo V76 Điều 26 khoản 1 hay không trước khi "
-                f"kết luận về hạn mức {cap_fmt}/tháng."
-            )
-
-        return RuleOutcome(
-            status="needs_clarification",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="missing_ewallet_premises",
-            clarification_question=question,
-            missing_premises=missing,
-        )
+        return _clarify_missing_ewallet_premises(ctx)
 
     # 5. Complete premises: deterministic calculation and EV_CALC_* emission
     is_essential = resolved_essential
