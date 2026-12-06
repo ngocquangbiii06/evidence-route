@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-import unicodedata
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -15,18 +12,38 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
-from evidence_route.contracts import EvidenceItem, ToolResult
-
-BI_ALLOWED_TOOLS: tuple[str, ...] = (
-    "describe_dataset",
-    "aggregate_metric",
-    "compare_periods",
-    "breakdown_change",
+from evidence_route.bi.payloads import (
+    BI_ALLOWED_TOOLS,
+    BI_SOURCE_VERSION,
 )
-BI_SOURCE_VERSION = "e8044a8bcdcffd1d5d4fa8e0ab42400515727afc"
-
-_INVALID_ID_CHARS_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_SLUG_SEP_RE = re.compile(r"[^a-z0-9]+")
+from evidence_route.bi.payloads import (
+    canonical_scope_ref as _canonical_scope_ref,
+)
+from evidence_route.bi.payloads import (
+    extract_base_ev_suffix as _extract_base_ev_suffix,
+)
+from evidence_route.bi.payloads import (
+    extract_source_version as _extract_source_version,
+)
+from evidence_route.bi.payloads import (
+    make_bi_evidence_id as _make_bi_evidence_id,
+)
+from evidence_route.bi.payloads import (
+    make_group_evidence_id as _make_group_evidence_id,
+)
+from evidence_route.bi.payloads import (
+    normalize_warnings as _normalize_warnings,
+)
+from evidence_route.bi.payloads import (
+    sanitize_id_token as _sanitize_id_token,
+)
+from evidence_route.bi.payloads import (
+    slugify_group_label as _slugify_group_label,
+)
+from evidence_route.bi.payloads import (
+    to_decimal as _to_decimal,
+)
+from evidence_route.contracts import EvidenceItem, ToolResult
 
 
 def _default_bi_demo_dir() -> Path:
@@ -54,114 +71,6 @@ def build_bi_demo_server(
         Path(policy_path) if policy_path is not None else demo_dir / "data_policy.json"
     )
     return build_server(load_engine(resolved_csv, resolved_contract, resolved_policy))
-
-
-def _sanitize_id_token(raw: str) -> str:
-    return _INVALID_ID_CHARS_RE.sub("_", raw)
-
-
-def _extract_source_version(raw_payload: dict[str, Any]) -> str:
-    raw_hash = raw_payload.get("dataset_hash")
-    if isinstance(raw_hash, str) and raw_hash.strip():
-        return raw_hash.strip()
-    return BI_SOURCE_VERSION
-
-
-def _extract_base_ev_suffix(raw_payload: dict[str, Any]) -> str:
-    raw_id = raw_payload.get("evidence_id")
-    if isinstance(raw_id, str):
-        candidate = raw_id.strip()
-        if candidate.startswith("EV_BI_"):
-            candidate = candidate[len("EV_BI_") :]
-        elif candidate.startswith("EV_"):
-            candidate = candidate[len("EV_") :]
-        cleaned = _sanitize_id_token(candidate)
-        if len(cleaned) >= 4 and cleaned.strip("_-"):
-            return cleaned[:64]
-    canonical = json.dumps(raw_payload, sort_keys=True, default=str, ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
-
-
-def _make_bi_evidence_id(base_suffix: str, part: str = "") -> str:
-    clean_part = _sanitize_id_token(part) if part else ""
-    max_base = 64 - len(clean_part)
-    if max_base < 1:
-        raise ValueError(f"Evidence ID suffix part {part!r} exceeds 64-character limit.")
-    clean_base = _sanitize_id_token(base_suffix)
-    if not clean_base.strip("_-"):
-        clean_base = BI_SOURCE_VERSION[:16]
-    suffix = f"{clean_base[:max_base]}{clean_part}"
-    if len(suffix) < 4:
-        suffix = f"{suffix}_{BI_SOURCE_VERSION[:4]}"[:64]
-    return f"EV_BI_{suffix}"
-
-
-def _slugify_group_label(label: Any) -> str:
-    if label is None:
-        return "null"
-    text = str(label).strip()
-    if not text:
-        return "empty"
-    text = text.replace("đ", "d").replace("Đ", "D")
-    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-    slug = _SLUG_SEP_RE.sub("_", folded.lower()).strip("_")
-    return slug or "group"
-
-
-def _make_group_evidence_id(
-    base_suffix: str,
-    idx: int,
-    slug: str,
-    metric_tag: str,
-) -> str:
-    max_metric_len = max(len(metric_tag), len("_contrib"))
-    mid = f"_grp_{idx}_"
-    clean_base = _sanitize_id_token(base_suffix)
-    if not clean_base.strip("_-"):
-        clean_base = BI_SOURCE_VERSION[:16]
-    max_base_len = min(24, max(4, 64 - len(mid) - max_metric_len - 4))
-    base_part = clean_base[:max_base_len]
-    slug_budget = max(1, 64 - len(base_part) - len(mid) - max_metric_len)
-    slug_part = slug[:slug_budget].rstrip("_") or "g"
-    suffix = f"{base_part}{mid}{slug_part}{metric_tag}"
-    if len(suffix) > 64:
-        digest = hashlib.sha256(suffix.encode("utf-8")).hexdigest()[:16]
-        suffix = f"{clean_base[:16]}_g{digest}{metric_tag}"[:64]
-    return f"EV_BI_{suffix}"
-
-
-def _to_decimal(raw: Any) -> Decimal | None:
-    if raw is None:
-        return None
-    if isinstance(raw, bool):
-        raise ValueError("BI numeric value must not be a bool.")
-    if isinstance(raw, Decimal):
-        if not raw.is_finite():
-            raise ValueError("BI numeric value must be finite.")
-        return raw
-    if isinstance(raw, int):
-        return Decimal(raw)
-    if isinstance(raw, str):
-        parsed = Decimal(raw.strip())
-        if not parsed.is_finite():
-            raise ValueError("BI numeric value must be finite.")
-        return parsed
-    raise ValueError(f"Unsupported BI numeric value type: {type(raw).__name__}.")
-
-
-def _normalize_warnings(raw_warnings: Any) -> list[str]:
-    if not isinstance(raw_warnings, list):
-        return []
-    result: list[str] = []
-    for item in raw_warnings:
-        text = str(item).strip()
-        if text and text not in result:
-            result.append(text)
-    return result
-
-
-def _canonical_scope_ref(scope: dict[str, Any]) -> str:
-    return json.dumps(scope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _normalize_describe_dataset(
