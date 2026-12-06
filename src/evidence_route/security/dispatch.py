@@ -70,8 +70,6 @@ _collapse_ws = _ut.collapse_ws
 _detect_and_strip_layer0 = _ut.detect_and_strip_layer0
 
 normalize_untrusted_text = _ut.normalize_untrusted_text
-inspect_untrusted_text = _ut.inspect_untrusted_text
-extract_tainted_snippets = _ut.extract_tainted_snippets
 
 
 def append_layers(
