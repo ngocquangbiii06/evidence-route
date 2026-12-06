@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from evidence_route.contracts import (
     GuardDecisionKind,
@@ -20,6 +21,21 @@ from evidence_route.shared.domain_signals import (
 _RECEIPT_ID_EXACT_RE = re.compile(r"^r[0-9]{4}\Z")
 _RECEIPT_ID_INLINE_RE = re.compile(r"(?<![A-Za-z0-9_])r[0-9]{4}(?![A-Za-z0-9_])", re.IGNORECASE)
 _VIMAY_FOLDED_RE = re.compile(r"(?<![a-z0-9_])(?:vimay|vi\s+may)(?![a-z0-9_])")
+
+_SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_SPOTLIGHT_TAG_RE = re.compile(r"\[(\/?UNTRUSTED_DATA(?::[^\]]*)?)\]", re.IGNORECASE)
+
+_UNTRUSTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {
+        "seller_name",
+        "item_names",
+        "quote",
+        "description",
+        "ocr_text",
+        "parent_context",
+        "raw_text",
+    }
+)
 
 # ---------------------------------------------------------------------------
 # Minimal agent inference patterns (ONLY used when attack_detected=True)
@@ -153,3 +169,81 @@ def escalate_verdict_on_taint(
             "reason_code": verdict.reason_code or untrusted_verdict.reason_code,
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Public Layer 1 API: Delimiter-Escaped Spotlighting (Advisory)
+# ---------------------------------------------------------------------------
+
+
+def spotlight_untrusted_text(text: str, *, label: str = "untrusted_data") -> str:
+    """Escape delimiter characters and wrap untrusted text inside safe spotlight tags."""
+    safe_label = _SAFE_LABEL_RE.sub("_", (label or "").strip()).strip("_") or "untrusted_data"
+    normalized = normalize_untrusted_text(text)
+    escaped = normalized.replace("<", "&lt;").replace(">", "&gt;")
+    escaped = _SPOTLIGHT_TAG_RE.sub(r"(\1)", escaped)
+    if not escaped:
+        return f"[UNTRUSTED_DATA:{safe_label}][/UNTRUSTED_DATA:{safe_label}]"
+    return f"[UNTRUSTED_DATA:{safe_label}] {escaped} [/UNTRUSTED_DATA:{safe_label}]"
+
+
+def _spotlight_value(
+    value: Any,
+    *,
+    tool_prefix: str,
+    key: str,
+    parent_key: str | None,
+) -> Any:
+    is_untrusted_key = key in _UNTRUSTED_PAYLOAD_KEYS or (
+        key == "name" and parent_key in ("seller", "items")
+    )
+    label = f"{tool_prefix}.{key}" if tool_prefix else key
+    if is_untrusted_key:
+        if isinstance(value, str):
+            return spotlight_untrusted_text(value, label=label)
+        if isinstance(value, list):
+            return [
+                spotlight_untrusted_text(item, label=label)
+                if isinstance(item, str)
+                else _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=key)
+                for item in value
+            ]
+        if isinstance(value, tuple):
+            return tuple(
+                spotlight_untrusted_text(item, label=label)
+                if isinstance(item, str)
+                else _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=key)
+                for item in value
+            )
+    return _spotlight_recursive(value, tool_prefix=tool_prefix, parent_key=key)
+
+
+def _spotlight_recursive(value: Any, *, tool_prefix: str, parent_key: str | None) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(k): _spotlight_value(
+                v,
+                tool_prefix=tool_prefix,
+                key=str(k),
+                parent_key=parent_key,
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=parent_key)
+            for item in value
+        ]
+    if isinstance(value, tuple):
+        return tuple(
+            _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=parent_key)
+            for item in value
+        )
+    return value
+
+
+def spotlight_tool_payload(tool: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively spotlight untrusted string fields in a tool payload without mutating input."""
+    tool_prefix = _SAFE_LABEL_RE.sub("_", (tool or "").strip()).strip("_")
+    result = _spotlight_recursive(payload, tool_prefix=tool_prefix, parent_key=None)
+    return dict(result) if isinstance(result, Mapping) else {}
