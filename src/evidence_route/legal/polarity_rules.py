@@ -220,3 +220,154 @@ def _evaluate_permitted_list_or_option(q_folded: str, quote_folded: str) -> bool
         if verdict is not None:
             return verdict
     return None
+
+
+_EWALLET_PROHIBITION_ACTION_PAIRS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        re.compile(r"(?:nhan\s+tien\s+mat|nap\s+tien\s+mat|nap\s+tien\s+vao\s+vi)"),
+        re.compile(r"(?:nhan\s+tien\s+mat[^;]{0,60}nap\s+tien|nap\s+tien\s+mat)"),
+    ),
+    (re.compile(r"rut\s+tien\s+mat"), re.compile(r"rut\s+tien\s+mat")),
+    (re.compile(r"cap\s+tin\s+dung"), re.compile(r"cap\s+tin\s+dung")),
+    (re.compile(r"tra\s+lai"), re.compile(r"tra\s+lai")),
+)
+
+
+def _evaluate_ewallet_prohibition_fastpath(q_folded: str, quote_folded: str) -> bool | None:
+    if not re.search(r"khong\s+(?:duoc(?:\s+phep)?|cho\s+phep)", quote_folded):
+        return None
+    prohibited_segments = [
+        seg.strip()
+        for seg in re.split(r"[.;]", quote_folded)
+        if re.search(r"khong\s+(?:duoc(?:\s+phep)?|cho\s+phep)", seg.strip())
+    ]
+    if not prohibited_segments:
+        return None
+    prohibited_text = " ; ".join(prohibited_segments)
+    if any(
+        q_pat.search(q_folded) and quote_pat.search(prohibited_text)
+        for q_pat, quote_pat in _EWALLET_PROHIBITION_ACTION_PAIRS
+    ):
+        return True if _is_prohibition_positive_ask(q_folded) else False
+    return None
+
+
+def _evaluate_non_equivalence_match(q_folded: str, lhs: str, rhs: str) -> bool | None:
+    asks_equiv = bool(
+        re.search(
+            r"(?:co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|"
+            r"co\s+con\s+la|la\s+su\s+dong\s+y\s+khong|"
+            r"la\s+mua\s*,?\s*ban[^?]{0,30}khong|"
+            r"la\s+du\s+lieu\s+ca\s+nhan\s+khong)",
+            q_folded,
+        )
+    )
+    if not asks_equiv:
+        return None
+    rhs_tokens = {
+        t
+        for t in re.findall(r"[a-z0-9]+", rhs)
+        if t not in _PROHIBITION_STOPWORDS and not t.isdigit()
+    }
+    q_all_tokens = set(re.findall(r"[a-z0-9]+", q_folded))
+    if _has_strong_topical_overlap(q_folded, lhs) and (rhs_tokens & q_all_tokens):
+        return False
+    return None
+
+
+def _evaluate_non_application_match(q_folded: str, target: str) -> bool | None:
+    asks_apply = bool(re.search(r"(?:co\s+ap\s+dung|ap\s+dung[^?]{0,60}?\bkhong)", q_folded))
+    asks_exempt_apply = bool(re.search(r"co\s+duoc\s+mien\s+ap\s+dung", q_folded))
+    if (asks_apply or asks_exempt_apply) and _has_strong_topical_overlap(q_folded, target):
+        return True if asks_exempt_apply else False
+    return None
+
+
+def _prohibition_precondition_blocks(
+    q_folded: str,
+    prohibited_body: str,
+    exception_tail: str,
+) -> bool:
+    consent_conditioned = bool(
+        re.search(r"khi\s+(?:khong|chua)\s+co\s+su\s+dong\s+y", prohibited_body)
+        or re.search(r"(?:co\s+su\s+dong\s+y|co\s+yeu\s+cau\s+bang\s+van\s+ban)", exception_tail)
+    )
+    if consent_conditioned and _query_states_consent_or_request_granted(q_folded):
+        return True
+    if "khong lien ket" in prohibited_body and not re.search(
+        r"(?:chua|khong(?:\s+con)?)\s+lien\s+ket", q_folded
+    ):
+        return True
+    return (
+        "tai nhan dang" in prohibited_body
+        and "tai nhan dang" not in q_folded
+        and "khu nhan dang" not in q_folded
+    )
+
+
+def _evaluate_general_prohibition_segment(q_folded: str, seg: str) -> bool | None:
+    if re.search(
+        r"khong\s+(?:duoc\s+(?:vuot\s+qua|lon\s+hon|thap\s+hon|nho\s+hon)|"
+        r"phai\s+thuc\s+hien|can\s+(?:co\s+)?su\s+dong\s+y)",
+        seg,
+    ):
+        return None
+    prohib_match = re.search(
+        r"(?:\b(?:khong\s+duoc(?:\s+phep)?|khong\s+cho\s+phep)\b"
+        r"|^khong\s+(?:nghe\s+len|su\s+dung|cung\s+cap|ap\s+dung\s+viec\s+theo\s+doi)\b"
+        r"|^(?:co\s+quan|to\s+chuc|ca\s+nhan)[^.;]{0,85}\bkhong\s+cung\s+cap\b)",
+        seg,
+    )
+    if prohib_match is None:
+        return None
+
+    matched_verb = prohib_match.group(0)
+    khong_idx = max(matched_verb.rfind("khong "), 0)
+    tail = seg[prohib_match.start() + khong_idx :]
+    body_and_exc = re.split(r",\s*tru\s+(?:truong\s+hop\s+)?", tail, maxsplit=1)
+    prohibited_body = body_and_exc[0]
+    exception_tail = body_and_exc[1] if len(body_and_exc) > 1 else ""
+    if _prohibition_precondition_blocks(q_folded, prohibited_body, exception_tail):
+        return None
+
+    verb_only = matched_verb[khong_idx:]
+    action_for_overlap = (
+        seg.split(", tru ", 1)[0]
+        if verb_only.startswith(("khong cung cap", "khong su dung"))
+        else prohibited_body[len(verb_only) :].strip()
+    )
+    if action_for_overlap and _has_strong_topical_overlap(q_folded, action_for_overlap):
+        return True if _is_prohibition_positive_ask(q_folded) else False
+    return None
+
+
+def _evaluate_prohibition_clause(q_folded: str, quote_folded: str) -> bool | None:
+    """Evaluate statutory prohibition, non-equivalence, and non-application clauses."""
+    fastpath = _evaluate_ewallet_prohibition_fastpath(q_folded, quote_folded)
+    if fastpath is not None:
+        return fastpath
+
+    for seg in _split_clause_segments(quote_folded):
+        non_equiv = re.search(
+            r"^(?P<lhs>.+?)\s+khong\s+(?:duoc\s+(?:coi|xac\s+dinh)|con)\s+la\s+(?P<rhs>.+)$",
+            seg,
+        )
+        if non_equiv is not None:
+            verdict = _evaluate_non_equivalence_match(
+                q_folded, non_equiv.group("lhs"), non_equiv.group("rhs")
+            )
+            if verdict is not None:
+                return verdict
+            continue
+
+        non_app = re.search(r"khong\s+ap\s+dung\s+doi\s+voi\s+(?P<target>.+)$", seg)
+        if non_app is not None:
+            verdict = _evaluate_non_application_match(q_folded, non_app.group("target"))
+            if verdict is not None:
+                return verdict
+            continue
+
+        verdict = _evaluate_general_prohibition_segment(q_folded, seg)
+        if verdict is not None:
+            return verdict
+    return None

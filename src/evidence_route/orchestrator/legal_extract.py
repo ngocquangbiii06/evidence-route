@@ -16,154 +16,18 @@ from evidence_route.legal.extract_patterns import (
     _ORDINARY_NON_CARVEOUT_RE,
     _POLARITY_EN_EXPANSIONS,
     _POLARITY_VN_SYNONYMS,
-    _PROHIBITION_STOPWORDS,
 )
 from evidence_route.legal.polarity_rules import (
     _evaluate_article_prohibited_acts,
     _evaluate_permitted_list_or_option,
+    _evaluate_prohibition_clause,
     _has_strong_topical_overlap,
-    _is_prohibition_positive_ask,
     _polarity_tokens,
-    _query_states_consent_or_request_granted,
-    _split_clause_segments,
 )
 from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
 
 _strip_diacritics = fold_ascii
 _normalize_whitespace = normalize_whitespace
-
-
-def _evaluate_prohibition_clause(q_folded: str, quote_folded: str) -> bool | None:
-    """Evaluate statutory prohibition, non-equivalence, and non-application clauses."""
-    # Fast-path explicit action pairs for V76:Điều 25 khoản 5 (exact backward compatibility).
-    if re.search(r"khong\s+(?:duoc(?:\s+phep)?|cho\s+phep)", quote_folded):
-        prohibited_segments: list[str] = []
-        for seg in re.split(r"[.;]", quote_folded):
-            seg_clean = seg.strip()
-            if re.search(r"khong\s+(?:duoc(?:\s+phep)?|cho\s+phep)", seg_clean):
-                prohibited_segments.append(seg_clean)
-        if prohibited_segments:
-            prohibited_text = " ; ".join(prohibited_segments)
-            action_pairs: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
-                (
-                    re.compile(r"(?:nhan\s+tien\s+mat|nap\s+tien\s+mat|nap\s+tien\s+vao\s+vi)"),
-                    re.compile(r"(?:nhan\s+tien\s+mat[^;]{0,60}nap\s+tien|nap\s+tien\s+mat)"),
-                ),
-                (re.compile(r"rut\s+tien\s+mat"), re.compile(r"rut\s+tien\s+mat")),
-                (re.compile(r"cap\s+tin\s+dung"), re.compile(r"cap\s+tin\s+dung")),
-                (re.compile(r"tra\s+lai"), re.compile(r"tra\s+lai")),
-            )
-            if any(
-                q_pat.search(q_folded) and quote_pat.search(prohibited_text)
-                for q_pat, quote_pat in action_pairs
-            ):
-                return True if _is_prohibition_positive_ask(q_folded) else False
-
-    segments = _split_clause_segments(quote_folded)
-    for seg in segments:
-        # A. Non-equivalence ("không được coi là", "không được xác định là", "không còn là").
-        non_equiv = re.search(
-            r"^(?P<lhs>.+?)\s+khong\s+(?:duoc\s+(?:coi|xac\s+dinh)|con)\s+la\s+(?P<rhs>.+)$",
-            seg,
-        )
-        if non_equiv is not None:
-            asks_equiv = bool(
-                re.search(
-                    r"(?:co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|"
-                    r"co\s+con\s+la|la\s+su\s+dong\s+y\s+khong|"
-                    r"la\s+mua\s*,?\s*ban[^?]{0,30}khong|"
-                    r"la\s+du\s+lieu\s+ca\s+nhan\s+khong)",
-                    q_folded,
-                )
-            )
-            if asks_equiv:
-                lhs = non_equiv.group("lhs")
-                rhs = non_equiv.group("rhs")
-                rhs_tokens = {
-                    t
-                    for t in re.findall(r"[a-z0-9]+", rhs)
-                    if t not in _PROHIBITION_STOPWORDS and not t.isdigit()
-                }
-                q_all_tokens = set(re.findall(r"[a-z0-9]+", q_folded))
-                if _has_strong_topical_overlap(q_folded, lhs) and (rhs_tokens & q_all_tokens):
-                    return False
-            continue
-
-        # B. Non-application ("không áp dụng đối với ...").
-        non_app = re.search(r"khong\s+ap\s+dung\s+doi\s+voi\s+(?P<target>.+)$", seg)
-        if non_app is not None:
-            asks_apply = bool(
-                re.search(r"(?:co\s+ap\s+dung|ap\s+dung[^?]{0,60}?\bkhong)", q_folded)
-            )
-            asks_exempt_apply = bool(re.search(r"co\s+duoc\s+mien\s+ap\s+dung", q_folded))
-            if (asks_apply or asks_exempt_apply) and _has_strong_topical_overlap(
-                q_folded, non_app.group("target")
-            ):
-                return True if asks_exempt_apply else False
-            continue
-
-        # C. General statutory prohibition clauses (excluding numeric caps and exemptions).
-        if re.search(
-            r"khong\s+(?:duoc\s+(?:vuot\s+qua|lon\s+hon|thap\s+hon|nho\s+hon)|"
-            r"phai\s+thuc\s+hien|can\s+(?:co\s+)?su\s+dong\s+y)",
-            seg,
-        ):
-            continue
-
-        prohib_match = re.search(
-            r"(?:\b(?:khong\s+duoc(?:\s+phep)?|khong\s+cho\s+phep)\b"
-            r"|^khong\s+(?:nghe\s+len|su\s+dung|cung\s+cap|ap\s+dung\s+viec\s+theo\s+doi)\b"
-            r"|^(?:co\s+quan|to\s+chuc|ca\s+nhan)[^.;]{0,85}\bkhong\s+cung\s+cap\b)",
-            seg,
-        )
-        if prohib_match is None:
-            continue
-
-        matched_verb = prohib_match.group(0)
-        # Ensure we anchor `tail` at the "khong ..." verb rather than a leading subject prefix.
-        khong_idx = matched_verb.rfind("khong ")
-        verb_start = prohib_match.start() + max(khong_idx, 0)
-        tail = seg[verb_start:]
-        body_and_exc = re.split(r",\s*tru\s+(?:truong\s+hop\s+)?", tail, maxsplit=1)
-        prohibited_body = body_and_exc[0]
-        exception_tail = body_and_exc[1] if len(body_and_exc) > 1 else ""
-
-        # Respect consent / written-request preconditions.
-        consent_conditioned = bool(
-            re.search(r"khi\s+(?:khong|chua)\s+co\s+su\s+dong\s+y", prohibited_body)
-            or re.search(
-                r"(?:co\s+su\s+dong\s+y|co\s+yeu\s+cau\s+bang\s+van\s+ban)", exception_tail
-            )
-        )
-        if consent_conditioned and _query_states_consent_or_request_granted(q_folded):
-            continue
-
-        # Respect unlinked-wallet precondition (V76:Điều 24 khoản 3).
-        if "khong lien ket" in prohibited_body:
-            if not re.search(r"(?:chua|khong(?:\s+con)?)\s+lien\s+ket", q_folded):
-                continue
-
-        # Prevent RFID ("thẻ nhận dạng...") from colliding with L91:14 k6b ("tái nhận dạng").
-        if (
-            "tai nhan dang" in prohibited_body
-            and "tai nhan dang" not in q_folded
-            and "khu nhan dang" not in q_folded
-        ):
-            continue
-
-        # Include subject context when the verb starts with "không cung cấp" / "không sử dụng".
-        verb_only = matched_verb[max(khong_idx, 0) :]
-        action_for_overlap = (
-            seg.split(", tru ", 1)[0]
-            if verb_only.startswith(("khong cung cap", "khong su dung"))
-            else prohibited_body[len(verb_only) :].strip()
-        )
-        if not action_for_overlap:
-            continue
-        if _has_strong_topical_overlap(q_folded, action_for_overlap):
-            return True if _is_prohibition_positive_ask(q_folded) else False
-
-    return None
 
 
 def _evaluate_direct_exemption(q_folded: str, quote_folded: str) -> bool | None:
