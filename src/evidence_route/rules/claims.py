@@ -118,6 +118,10 @@ def _render_legal_polarity_conclusion(query: str, polarity: bool) -> str:
     return f" Kết luận đối chiếu quy định: {verdict} ({tag})."
 
 
+def _fact_claim(claim_id: str, text: str, evidence_ids: list[str]) -> Claim:
+    return Claim(claim_id=claim_id, kind="fact", text=text, evidence_ids=evidence_ids, rule_id=None)
+
+
 def _build_cash_prohibition_claim(legal_result: ToolResult) -> tuple[Claim, str] | None:
     d25k5 = _select_legal_evidence(
         legal_result, doc_prefix="V76", article="25", clauses=("5",), fallback_all=False
@@ -125,28 +129,21 @@ def _build_cash_prohibition_claim(legal_result: ToolResult) -> tuple[Claim, str]
     if not d25k5:
         return None
     target_ev = d25k5[0]
-    claim = Claim(
-        claim_id="fact_legal_cash_prohibition",
-        kind="fact",
-        text=(
-            "Theo V76 Điều 25 khoản 5, tổ chức cung ứng dịch vụ ví điện tử không được "
-            "phép nhận tiền mặt từ khách hàng để nạp tiền vào ví điện tử, không cho "
-            "phép khách hàng rút tiền mặt từ ví điện tử tại tổ chức cung ứng, đồng "
-            "thời không được phép cấp tín dụng cho khách hàng sử dụng ví điện tử và "
-            "không trả lãi trên số dư ví điện tử. Kết luận đối chiếu quy định: không "
-            "cho phép (false)."
-        ),
-        evidence_ids=[target_ev.evidence_id],
-        rule_id=None,
+    text = (
+        "Theo V76 Điều 25 khoản 5, tổ chức cung ứng dịch vụ ví điện tử không được "
+        "phép nhận tiền mặt từ khách hàng để nạp tiền vào ví điện tử, không cho "
+        "phép khách hàng rút tiền mặt từ ví điện tử tại tổ chức cung ứng, đồng "
+        "thời không được phép cấp tín dụng cho khách hàng sử dụng ví điện tử và "
+        "không trả lãi trên số dư ví điện tử. Kết luận đối chiếu quy định: không "
+        "cho phép (false)."
     )
-    return claim, target_ev.evidence_id
+    return _fact_claim(
+        "fact_legal_cash_prohibition", text, [target_ev.evidence_id]
+    ), target_ev.evidence_id
 
 
 def _build_legal_fact_claims(
-    legal_result: ToolResult,
-    *,
-    query: str = "",
-    cash_prohibition_ask: bool = False,
+    legal_result: ToolResult, *, query: str = "", cash_prohibition_ask: bool = False
 ) -> list[Claim]:
     if legal_result.status != "ok" or not legal_result.evidence:
         return []
@@ -166,24 +163,17 @@ def _build_legal_fact_claims(
         quote = ev.quote.strip() if isinstance(ev.quote, str) and ev.quote.strip() else ""
         header = f"Theo {ref_label}"
         if quote and "diem" not in _strip_diacritics(ref_label):
-            pts = _extract_quote_point_letters(quote)
-            if pts:
+            if pts := _extract_quote_point_letters(quote):
                 header = f"Theo {ref_label}, điểm {', '.join(pts)}"
         text = f"{header}: {quote}" if quote else f"Căn cứ quy định tại {ref_label}."
         text += _format_legal_span_annotations(ev, text)
-        if query:
-            polarity = evaluate_legal_condition_polarity(query, ev.source_ref, quote)
-            if polarity is not None:
-                text += _render_legal_polarity_conclusion(query, polarity)
-        claims.append(
-            Claim(
-                claim_id=f"fact_legal_{idx}",
-                kind="fact",
-                text=text,
-                evidence_ids=[ev.evidence_id],
-                rule_id=None,
-            )
-        )
+        if (
+            query
+            and (polarity := evaluate_legal_condition_polarity(query, ev.source_ref, quote))
+            is not None
+        ):
+            text += _render_legal_polarity_conclusion(query, polarity)
+        claims.append(_fact_claim(f"fact_legal_{idx}", text, [ev.evidence_id]))
     return claims
 
 
@@ -193,22 +183,25 @@ def _build_receipt_fact_claims(receipt_result: ToolResult) -> list[Claim]:
 
     fields = _extract_receipt_fields(receipt_result)
     rid_label = fields.receipt_id or "đính kèm"
-    parts: list[str] = []
-    for amount, label in (
-        (fields.total, "tổng tiền"),
-        (fields.subtotal, "tạm tính"),
-        (fields.discount, "giảm giá"),
-        (fields.vat, "thuế VAT"),
-    ):
-        if amount is not None:
-            parts.append(f"{label} {_format_vnd(amount)}")
-    for text_val, label in (
-        (fields.issued_date, "ngày phát hành"),
-        (fields.seller_name, "đơn vị bán"),
-        (fields.tax_code, "mã số thuế"),
-    ):
-        if text_val:
-            parts.append(f"{label} {text_val}")
+    parts: list[str] = [
+        f"{label} {_format_vnd(amount)}"
+        for amount, label in (
+            (fields.total, "tổng tiền"),
+            (fields.subtotal, "tạm tính"),
+            (fields.discount, "giảm giá"),
+            (fields.vat, "thuế VAT"),
+        )
+        if amount is not None
+    ]
+    parts.extend(
+        f"{label} {text_val}"
+        for text_val, label in (
+            (fields.issued_date, "ngày phát hành"),
+            (fields.seller_name, "đơn vị bán"),
+            (fields.tax_code, "mã số thuế"),
+        )
+        if text_val
+    )
     if fields.payment_method is not None:
         method_label = _PAYMENT_METHOD_LABELS.get(fields.payment_method, fields.payment_method)
         parts.append(f"hình thức thanh toán {method_label}")
@@ -217,13 +210,10 @@ def _build_receipt_fact_claims(receipt_result: ToolResult) -> list[Claim]:
 
     if not parts:
         return []
+    eids = [ev.evidence_id for ev in fields.evidence]
     return [
-        Claim(
-            claim_id=f"fact_receipt_{rid_label}",
-            kind="fact",
-            text=f"Hóa đơn {rid_label}: " + ", ".join(parts) + ".",
-            evidence_ids=[ev.evidence_id for ev in fields.evidence],
-            rule_id=None,
+        _fact_claim(
+            f"fact_receipt_{rid_label}", f"Hóa đơn {rid_label}: " + ", ".join(parts) + ".", eids
         )
     ]
 
@@ -232,10 +222,8 @@ def _build_bi_describe_claims(bi_result: ToolResult, data: dict[str, Any]) -> li
     ev = bi_result.evidence[0]
     contract_id = str(data.get("contract_id") or ev.source_ref)
     row_count = data.get("row_count", ev.value)
-    raw_cov = data.get("coverage")
-    cov: dict[str, Any] = raw_cov if isinstance(raw_cov, dict) else {}
-    cov_start = cov.get("start")
-    cov_end = cov.get("end")
+    cov = data["coverage"] if isinstance(data.get("coverage"), dict) else {}
+    cov_start, cov_end = cov.get("start"), cov.get("end")
     if cov_start and cov_end:
         text = (
             f"Bộ dữ liệu BI (hợp đồng {contract_id}) gồm {row_count} dòng, có phạm vi thời "
@@ -243,15 +231,7 @@ def _build_bi_describe_claims(bi_result: ToolResult, data: dict[str, Any]) -> li
         )
     else:
         text = f"Bộ dữ liệu BI (hợp đồng {contract_id}) gồm {row_count} dòng."
-    return [
-        Claim(
-            claim_id="fact_bi_describe",
-            kind="fact",
-            text=text,
-            evidence_ids=[ev.evidence_id],
-            rule_id=None,
-        )
-    ]
+    return [_fact_claim("fact_bi_describe", text, [ev.evidence_id])]
 
 
 def _build_bi_aggregate_claims(
@@ -270,15 +250,7 @@ def _build_bi_aggregate_claims(
         )
     else:
         text = f"Tổng doanh thu {metric_id}{scope_part} là {val_fmt}."
-    return [
-        Claim(
-            claim_id="fact_bi_aggregate",
-            kind="fact",
-            text=text,
-            evidence_ids=[ev.evidence_id],
-            rule_id=None,
-        )
-    ]
+    return [_fact_claim("fact_bi_aggregate", text, [ev.evidence_id])]
 
 
 def _find_bi_decimal_by_suffix(evidence: Sequence[EvidenceItem], suffix: str) -> Decimal | None:
@@ -304,7 +276,6 @@ def _build_bi_compare_claims(
     curr_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_curr")
     delta_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_delta")
     growth_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_growth")
-
     cmp_scope = _resolve_compare_scope(bi_result, scope)
     prev_lbl = _format_bi_period_label(cmp_scope.get("previous"))
     curr_lbl = _format_bi_period_label(cmp_scope.get("current"))
@@ -322,14 +293,10 @@ def _build_bi_compare_claims(
         bits.append(f"tỷ lệ tăng trưởng {_format_decimal_plain(growth_val)}%")
     if not bits:
         return []
-
+    eids = [ev.evidence_id for ev in bi_result.evidence]
     return [
-        Claim(
-            claim_id="fact_bi_compare",
-            kind="fact",
-            text=f"So sánh doanh thu {metric_id}: " + ", ".join(bits) + ".",
-            evidence_ids=[ev.evidence_id for ev in bi_result.evidence],
-            rule_id=None,
+        _fact_claim(
+            "fact_bi_compare", f"So sánh doanh thu {metric_id}: " + ", ".join(bits) + ".", eids
         )
     ]
 
@@ -361,7 +328,6 @@ def _build_bi_breakdown_claims(
 ) -> list[Claim]:
     claims: list[Claim] = []
     dimension = str(scope.get("dimension") or "dimension")
-
     overall_delta_ev = next(
         (e for e in bi_result.evidence if e.source_ref.endswith("#overall.delta")), None
     )
@@ -376,15 +342,7 @@ def _build_bi_breakdown_claims(
         )
         if overall_growth_ev is not None and isinstance(overall_growth_ev.value, Decimal):
             text += f", tỷ lệ tăng trưởng {_format_decimal_plain(overall_growth_ev.value)}%"
-        claims.append(
-            Claim(
-                claim_id="fact_bi_breakdown_overall",
-                kind="fact",
-                text=f"{text}.",
-                evidence_ids=overall_eids,
-                rule_id=None,
-            )
-        )
+        claims.append(_fact_claim("fact_bi_breakdown_overall", f"{text}.", overall_eids))
 
     group_order, group_map = _collect_bi_breakdown_groups(bi_result.evidence)
     for idx, label_key in enumerate(group_order, start=1):
@@ -399,12 +357,10 @@ def _build_bi_breakdown_claims(
         if contrib_item is not None and isinstance(contrib_item.value, Decimal):
             g_bits.append(f"đóng góp ròng {_format_decimal_plain(contrib_item.value)}%")
         claims.append(
-            Claim(
-                claim_id=f"fact_bi_breakdown_group_{idx}",
-                kind="fact",
-                text=f"Nhóm {label_key}: " + ", ".join(g_bits) + ".",
-                evidence_ids=g_eids,
-                rule_id=None,
+            _fact_claim(
+                f"fact_bi_breakdown_group_{idx}",
+                f"Nhóm {label_key}: " + ", ".join(g_bits) + ".",
+                g_eids,
             )
         )
     return claims

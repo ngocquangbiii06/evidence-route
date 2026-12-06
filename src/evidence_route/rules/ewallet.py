@@ -9,17 +9,18 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from evidence_route.contracts import Claim, EvidenceItem, ToolResult
+from evidence_route.contracts import EvidenceItem, ToolResult
 from evidence_route.rules.common import (
     _PAYMENT_METHOD_LABELS,
     RULE_EWALLET_MONTHLY_LIMIT,
-    RULES_SOURCE_VERSION,
     RuleOutcome,
+    _abstain_outcome,
     _clean_decimal,
     _format_decimal_plain,
     _format_month_from_iso,
     _format_vnd,
-    _make_calc_evidence_id,
+    _make_calc_evidence,
+    _make_derived_claim,
     _parse_premises,
     _ParsedPremises,
     _select_legal_evidence,
@@ -73,7 +74,10 @@ def _missing_ewallet_outcome(question: str, missing: list[str]) -> RuleOutcome:
     )
 
 
-def _make_ewallet_calc_evidence(
+_EWALLET_TOOL = "rules.ewallet_monthly_limit"
+
+
+def _make_ewallet_ev(
     run_id: str,
     metric_key: str,
     digest_input: str,
@@ -83,16 +87,16 @@ def _make_ewallet_calc_evidence(
     *,
     unit: str | None = None,
 ) -> EvidenceItem:
-    return EvidenceItem(
-        evidence_id=_make_calc_evidence_id("ewallet", metric_key, digest_input),
-        run_id=run_id,
-        agent="rules",
-        tool="rules.ewallet_monthly_limit",
-        source_ref=clause_ref,
-        source_version=RULES_SOURCE_VERSION,
-        value=value,
+    return _make_calc_evidence(
+        run_id,
+        "ewallet",
+        metric_key,
+        digest_input,
+        _EWALLET_TOOL,
+        clause_ref,
+        value,
+        quote,
         unit=unit,
-        quote=quote,
     )
 
 
@@ -104,9 +108,7 @@ def _build_ewallet_premise_evidence(
 ) -> EvidenceItem:
     """Record which premises a derived e-wallet verdict used and where each one came from."""
     quote = "; ".join(f"{name}={value} [{source}]" for name, value, source in premises)
-    return _make_ewallet_calc_evidence(
-        run_id, "premises", digest_input, clause_ref, None, quote, unit=None
-    )
+    return _make_ewallet_ev(run_id, "premises", digest_input, clause_ref, None, quote)
 
 
 def _validate_ewallet_inputs(
@@ -118,28 +120,17 @@ def _validate_ewallet_inputs(
 ) -> tuple[_EwalletContext | None, RuleOutcome | None]:
     _validate_run_id(run_id)
     parsed = _parse_premises(premises)
-
-    review_outcome = build_receipt_review_outcome(
-        receipt_result, rule_id=RULE_EWALLET_MONTHLY_LIMIT
-    )
-    if review_outcome is not None:
-        return None, review_outcome
+    if (
+        review := build_receipt_review_outcome(receipt_result, rule_id=RULE_EWALLET_MONTHLY_LIMIT)
+    ) is not None:
+        return None, review
 
     rec_fields = _extract_receipt_fields(receipt_result)
     receipt_total = rec_fields.total
     if receipt_result.status != "ok" or receipt_total is None or receipt_total < 0:
-        return None, RuleOutcome(
-            status="abstained",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="receipt_unavailable",
-        )
-
+        return None, _abstain_outcome(RULE_EWALLET_MONTHLY_LIMIT, "receipt_unavailable")
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
-        return None, RuleOutcome(
-            status="abstained",
-            rule_id=RULE_EWALLET_MONTHLY_LIMIT,
-            reason_code="legal_evidence_missing",
-        )
+        return None, _abstain_outcome(RULE_EWALLET_MONTHLY_LIMIT, "legal_evidence_missing")
 
     month_str = _format_month_from_iso(rec_fields.issued_date)
     effective_method = parsed.payment_method_override or rec_fields.payment_method
@@ -213,21 +204,20 @@ def _build_exempt_ewallet_outcome(
     legal_evs = _select_legal_evidence(
         ctx.legal_result, doc_prefix="V76", article="26", clauses=("1",)
     )
-    verdict_ev = _make_ewallet_calc_evidence(
+    verdict_ev = _make_ewallet_ev(
         ctx.run_id, "verdict", digest_input, clause_ref, "within_limit", verdict_quote
     )
     premise_ev = _build_ewallet_premise_evidence(ctx.run_id, digest_input, clause_ref, premises)
-    claim = Claim(
-        claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
-        kind="derived",
-        text=claim_text,
-        evidence_ids=[
+    claim = _make_derived_claim(
+        RULE_EWALLET_MONTHLY_LIMIT,
+        claim_text,
+        [
             verdict_ev.evidence_id,
             premise_ev.evidence_id,
             *ctx.rec_eids,
             *(ev.evidence_id for ev in legal_evs),
         ],
-        rule_id=RULE_EWALLET_MONTHLY_LIMIT,
+        deduplicate=False,
     )
     return RuleOutcome(
         status="ok",
@@ -353,7 +343,7 @@ def _build_ewallet_calc_evidence(
 ) -> list[EvidenceItem]:
     digest = f"{ctx.run_id}:{ctx.rid_text}:{ctx.receipt_total}:{prior_spend}:{cap}:{clause_ref}"
     items: list[EvidenceItem] = [
-        _make_ewallet_calc_evidence(
+        _make_ewallet_ev(
             ctx.run_id,
             "cum",
             digest,
@@ -365,7 +355,7 @@ def _build_ewallet_calc_evidence(
     ]
     if excess > 0:
         items.append(
-            _make_ewallet_calc_evidence(
+            _make_ewallet_ev(
                 ctx.run_id,
                 "excess",
                 digest,
@@ -376,7 +366,7 @@ def _build_ewallet_calc_evidence(
             )
         )
     items.append(
-        _make_ewallet_calc_evidence(
+        _make_ewallet_ev(
             ctx.run_id,
             "verdict",
             digest,
@@ -433,24 +423,19 @@ def _compute_ewallet_limit_outcome(
         f"là {_format_vnd(cumulative)} (hóa đơn {ctx.rid_text}: {ctx.total_fmt} cộng chi tiêu "
         f"trước đó {_format_vnd(prior_spend)}), "
     )
-    if verdict == "exceeds_limit":
-        claim_text = (
-            f"{prefix}vượt hạn mức tối đa {cap_fmt}/tháng là {_format_vnd(excess)} (exceeds_limit)."
-        )
-    else:
-        claim_text = f"{prefix}không vượt hạn mức tối đa {cap_fmt}/tháng (within_limit)."
-
-    evidence_ids = [
-        *(ev.evidence_id for ev in calc_items),
-        *ctx.rec_eids,
-        *(ev.evidence_id for ev in legal_evs),
-    ]
-    derived_claim = Claim(
-        claim_id=f"claim_{RULE_EWALLET_MONTHLY_LIMIT}",
-        kind="derived",
-        text=claim_text,
-        evidence_ids=list(dict.fromkeys(evidence_ids)),
-        rule_id=RULE_EWALLET_MONTHLY_LIMIT,
+    tail = (
+        f"vượt hạn mức tối đa {cap_fmt}/tháng là {_format_vnd(excess)} (exceeds_limit)."
+        if verdict == "exceeds_limit"
+        else f"không vượt hạn mức tối đa {cap_fmt}/tháng (within_limit)."
+    )
+    derived_claim = _make_derived_claim(
+        RULE_EWALLET_MONTHLY_LIMIT,
+        prefix + tail,
+        [
+            *(ev.evidence_id for ev in calc_items),
+            *ctx.rec_eids,
+            *(ev.evidence_id for ev in legal_evs),
+        ],
     )
     return RuleOutcome(
         status="ok",
