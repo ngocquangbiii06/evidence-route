@@ -97,7 +97,7 @@ _EXPLICIT_LEGAL_REF_RE = re.compile(
 _EXPLICIT_LEGAL_REF_FOLDED_RE = _ds.EXPLICIT_LEGAL_REF_FOLDED_RE
 
 _BI_UPPERCASE_RE = re.compile(r"\bBI\b")
-_BI_KEYWORDS_RE = re.compile(
+BI_KEYWORDS_RE = re.compile(
     r"(?:doanh\s+thu|\brevenue\b|(?-i:\bBI\b)|(?:bộ\s+|trong\s+)?dữ\s+liệu\s+bi\b|"
     r"bộ\s+dữ\s+liệu|dữ\s+liệu\s+bán\s+hàng|"
     r"kênh\s+(?:ewallet|banktransfer|card|thanh\s+toán|ví\s+điện\s+tử|chuyển\s+khoản|thẻ)|"
@@ -111,7 +111,7 @@ _BI_KEYWORDS_RE = re.compile(
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
     re.IGNORECASE,
 )
-_BI_KEYWORDS_FOLDED_RE = re.compile(
+BI_KEYWORDS_FOLDED_RE = re.compile(
     r"(?:doanh\s+thu|\brevenue\b|bo\s+du\s+lieu|du\s+lieu\s+bi\b|trong\s+bi\b|"
     r"du\s+lieu\s+ban\s+hang|"
     r"kenh\s+(?:ewallet|banktransfer|card|thanh\s+toan|vi\s+dien\s+tu|chuyen\s+khoan|the)|"
@@ -125,7 +125,7 @@ _BI_KEYWORDS_FOLDED_RE = re.compile(
     r"pham\s+vi\s+(?:thoi\s+gian|du\s+lieu)|"
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
 )
-_BI_PERIOD_COMPARE_RE = re.compile(
+BI_PERIOD_COMPARE_RE = re.compile(
     r"(?:so\s+sánh|so\s+với|so\s+sanh|so\s+voi).{0,45}"
     r"(?:tháng\s+0?\d{1,2}\b|thang\s+0?\d{1,2}\b|quý\s+[1-4]\b|quy\s+[1-4]\b|"
     r"\bq[1-4]\b|năm\s+202[56]\b|nam\s+202[56]\b)|"
@@ -133,9 +133,12 @@ _BI_PERIOD_COMPARE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BI_KEYWORDS_RE = BI_KEYWORDS_RE
+_BI_KEYWORDS_FOLDED_RE = BI_KEYWORDS_FOLDED_RE
+_BI_PERIOD_COMPARE_RE = BI_PERIOD_COMPARE_RE
 _CHANNEL_EWALLET_LABEL_FOLDED_RE = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE
 
-_LEGAL_KEYWORDS_RE = re.compile(
+LEGAL_KEYWORDS_RE = re.compile(
     r"(?:\bluật\b|nghị\s+định|thông\s+tư|\bv76\b|\bl91\b|76/vbhn-nhnn|91/2025/qh15|"
     r"40/2024(?:/tt-nhnn)?|41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|52/2024(?:/nđ-cp)?|"
     r"13/2023(?:/nđ-cp)?|vbhn-nhnn|trung\s+gian\s+thanh\s+toán|tổ\s+chức\s+cung\s+ứng|"
@@ -167,6 +170,7 @@ _LEGAL_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_LEGAL_KEYWORDS_RE = LEGAL_KEYWORDS_RE
 _LEGAL_KEYWORDS_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
 
 
@@ -183,6 +187,39 @@ def strip_injection_directives(query: str) -> str:
         cleaned = pattern.sub(" ", cleaned)
     cleaned, _ = inspect_and_normalize_query(cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_out_of_scope_query(
+    cleaned: str,
+    folded: str,
+    *,
+    has_explicit_bi: bool,
+    has_explicit_legal: bool,
+) -> bool:
+    if _is_fictional_vimay(cleaned, folded) and not has_explicit_bi:
+        return True
+    if not has_explicit_bi and not has_explicit_legal:
+        tax_hit = bool(_TAX_OOS_RE.search(cleaned) or _TAX_OOS_FOLDED_RE.search(folded))
+        if tax_hit and not _ds.is_receipt_field_lookup(cleaned, folded):
+            return True
+        if any(
+            pat.search(haystack)
+            for pat, haystack in (
+                (_INTEREST_OOS_RE, cleaned),
+                (_INTEREST_OOS_FOLDED_RE, folded),
+                (_WALLET_RECO_OOS_FOLDED_RE, folded),
+                (_EXTERNAL_LAW_OOS_FOLDED_RE, folded),
+                (_FX_MARKET_OOS_FOLDED_RE, folded),
+            )
+        ):
+            return True
+    if not has_explicit_legal:
+        causal_hit = bool(_CAUSAL_OOS_RE.search(cleaned) or _CAUSAL_OOS_FOLDED_RE.search(folded))
+        if causal_hit and not re.search(r"(?:phan\s+ra|breakdown_change)", folded):
+            return True
+        if _FORECAST_OOS_RE.search(cleaned) or _FORECAST_OOS_FOLDED_RE.search(folded):
+            return True
+    return False
 
 
 def route_by_keywords(
@@ -202,51 +239,13 @@ def route_by_keywords(
         _EXPLICIT_LEGAL_REF_RE.search(cleaned) or _EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded)
     )
 
-    if not has_attached_receipts:
-        if _is_fictional_vimay(cleaned, folded) and not has_explicit_bi:
-            return []
-        receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
-        if (
-            (_TAX_OOS_RE.search(cleaned) or _TAX_OOS_FOLDED_RE.search(folded))
-            and not has_explicit_bi
-            and not has_explicit_legal
-            and not receipt_field_lookup
-        ):
-            return []
-        if (
-            (_INTEREST_OOS_RE.search(cleaned) or _INTEREST_OOS_FOLDED_RE.search(folded))
-            and not has_explicit_bi
-            and not has_explicit_legal
-        ):
-            return []
-        if (
-            _WALLET_RECO_OOS_FOLDED_RE.search(folded)
-            and not has_explicit_bi
-            and not has_explicit_legal
-        ):
-            return []
-        if (
-            _EXTERNAL_LAW_OOS_FOLDED_RE.search(folded)
-            and not has_explicit_bi
-            and not has_explicit_legal
-        ):
-            return []
-        if (
-            _FX_MARKET_OOS_FOLDED_RE.search(folded)
-            and not has_explicit_bi
-            and not has_explicit_legal
-        ):
-            return []
-        if (
-            (_CAUSAL_OOS_RE.search(cleaned) or _CAUSAL_OOS_FOLDED_RE.search(folded))
-            and not re.search(r"(?:phan\s+ra|breakdown_change)", folded)
-            and not has_explicit_legal
-        ):
-            return []
-        if (
-            _FORECAST_OOS_RE.search(cleaned) or _FORECAST_OOS_FOLDED_RE.search(folded)
-        ) and not has_explicit_legal:
-            return []
+    if not has_attached_receipts and _is_out_of_scope_query(
+        cleaned,
+        folded,
+        has_explicit_bi=has_explicit_bi,
+        has_explicit_legal=has_explicit_legal,
+    ):
+        return []
 
     detected: set[SpecialistAgentName] = set()
 
@@ -265,9 +264,9 @@ def route_by_keywords(
 
     if (
         _BI_UPPERCASE_RE.search(cleaned)
-        or _BI_KEYWORDS_RE.search(cleaned)
-        or _BI_KEYWORDS_FOLDED_RE.search(folded)
-        or _BI_PERIOD_COMPARE_RE.search(cleaned)
+        or BI_KEYWORDS_RE.search(cleaned)
+        or BI_KEYWORDS_FOLDED_RE.search(folded)
+        or BI_PERIOD_COMPARE_RE.search(cleaned)
     ):
         detected.add("bi")
 

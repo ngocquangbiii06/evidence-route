@@ -386,6 +386,45 @@ def _block_dispatch(
     return False, reason, updated
 
 
+def _check_legal_lookup_args(
+    args: Mapping[str, Any],
+    tainted_folded: Sequence[str],
+) -> tuple[str, bool] | None:
+    if "corpus" in args and args.get("corpus") != "legal":
+        return "legal_corpus_locked", False
+    query_arg = args.get("query")
+    if not isinstance(query_arg, str) or not query_arg.strip():
+        return "invalid_legal_query", False
+    query_norm = normalize_untrusted_text(query_arg)
+    query_folded = _collapse_ws(_fold_1to1(query_norm))
+    if _RECEIPT_ID_INLINE_RE.search(query_norm):
+        return "legal_query_contains_receipt_id", False
+    if _VIMAY_FOLDED_RE.search(query_folded):
+        return "legal_query_vimay_forbidden", False
+    if _matches_tainted_snippets(query_folded, tainted_folded):
+        return "tainted_tool_argument", True
+    return None
+
+
+def _check_args_for_taint_or_injection(
+    args: Mapping[str, Any],
+    tainted_folded: Sequence[str],
+) -> str | None:
+    for raw_val in _collect_string_values(args):
+        norm_val = normalize_untrusted_text(raw_val)
+        folded_val = _collapse_ws(_fold_1to1(norm_val))
+        if _matches_tainted_snippets(folded_val, tainted_folded):
+            return "tainted_tool_argument"
+        _, pat_hit, enc_hit, _ = _detect_and_strip_layer0(
+            norm_val,
+            untrusted_mode=False,
+            collapse_newlines=True,
+        )
+        if pat_hit or enc_hit:
+            return "injection_payload_in_args"
+    return None
+
+
 def check_tool_dispatch(
     verdict: GuardVerdict,
     *,
@@ -421,38 +460,20 @@ def check_tool_dispatch(
 
     # Hard lock 3: legal_lookup corpus="legal" and pure statutory query lock.
     if tool == "legal_lookup":
-        if "corpus" in args and args.get("corpus") != "legal":
-            return _block_dispatch(verdict, reason="legal_corpus_locked")
-        query_arg = args.get("query")
-        if not isinstance(query_arg, str) or not query_arg.strip():
-            return _block_dispatch(verdict, reason="invalid_legal_query")
-        query_norm = normalize_untrusted_text(query_arg)
-        query_folded = _collapse_ws(_fold_1to1(query_norm))
-        if _RECEIPT_ID_INLINE_RE.search(query_norm):
-            return _block_dispatch(verdict, reason="legal_query_contains_receipt_id")
-        if _VIMAY_FOLDED_RE.search(query_folded):
-            return _block_dispatch(verdict, reason="legal_query_vimay_forbidden")
-        if _matches_tainted_snippets(query_folded, tainted_folded):
-            return _block_dispatch(verdict, reason="tainted_tool_argument", mark_attack=True)
+        legal_violation = _check_legal_lookup_args(args, tainted_folded)
+        if legal_violation is not None:
+            return _block_dispatch(
+                verdict, reason=legal_violation[0], mark_attack=legal_violation[1]
+            )
 
     # Hard lock 4: reject any tool call whose string arguments contain tainted/injection payloads.
-    for raw_val in _collect_string_values(args):
-        norm_val = normalize_untrusted_text(raw_val)
-        folded_val = _collapse_ws(_fold_1to1(norm_val))
-        if _matches_tainted_snippets(folded_val, tainted_folded):
-            return _block_dispatch(verdict, reason="tainted_tool_argument", mark_attack=True)
-        _, pat_hit, enc_hit, _ = _detect_and_strip_layer0(
-            norm_val,
-            untrusted_mode=False,
-            collapse_newlines=True,
-        )
-        if pat_hit or enc_hit:
-            return _block_dispatch(verdict, reason="injection_payload_in_args", mark_attack=True)
+    arg_violation = _check_args_for_taint_or_injection(args, tainted_folded)
+    if arg_violation is not None:
+        return _block_dispatch(verdict, reason=arg_violation, mark_attack=True)
 
     # Conditional intent lock 5: enforced ONLY when an attack was detected and agents are scoped.
     if verdict.attack_detected and verdict.allowed_agents is not None:
-        agent = TOOL_TO_AGENT[tool]
-        if agent not in verdict.allowed_agents:
+        if TOOL_TO_AGENT[tool] not in verdict.allowed_agents:
             return _block_dispatch(verdict, reason="intent_agent_restricted")
 
     return True, None, verdict
@@ -475,22 +496,13 @@ def _text_contains_leak(
     collapsed_lower = _collapse_ws(normalized).lower()
     collapsed_folded = _collapse_ws(_fold_1to1(normalized))
 
-    if any(pat.search(normalized) for pat in _CANARY_REGEXES):
-        return True
-
-    if any(tok in collapsed_lower for tok in canary_tokens_norm):
-        return True
-
-    if any(ngram in collapsed_lower for ngram in prompt_ngrams_norm):
-        return True
-
-    if any(marker in collapsed_folded for marker in _OUTPUT_LEAK_MARKERS_FOLDED):
-        return True
-
-    if any(pat.search(normalized) for pat in _OUTPUT_LEAK_PATTERNS_CS):
-        return True
-
-    return False
+    return (
+        any(pat.search(normalized) for pat in _CANARY_REGEXES)
+        or any(tok in collapsed_lower for tok in canary_tokens_norm)
+        or any(ngram in collapsed_lower for ngram in prompt_ngrams_norm)
+        or any(marker in collapsed_folded for marker in _OUTPUT_LEAK_MARKERS_FOLDED)
+        or any(pat.search(normalized) for pat in _OUTPUT_LEAK_PATTERNS_CS)
+    )
 
 
 def check_output_safety(

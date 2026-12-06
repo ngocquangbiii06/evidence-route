@@ -84,7 +84,7 @@ _GENERIC_RECEIPT_FOLDED_RE = _ds.GENERIC_RECEIPT_FOLDED_RE
 _EXPLICIT_TAX_LAW_OOS_FOLDED_RE = _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE
 
 # Supplementary semantic signals consistent with docs/spec.md §2 and configs/bi_demo.
-_EXTRA_BI_SIGNAL_RE = re.compile(
+EXTRA_BI_SIGNAL_RE = re.compile(
     r"(?:doanh\s+thu|\brevenue\b|(?-i:\bBI\b)|(?:bộ\s+|trong\s+)?dữ\s+liệu\s+bi\b|"
     r"bộ\s+dữ\s+liệu|dữ\s+liệu\s+bán\s+hàng|"
     r"kênh\s+(?:ewallet|banktransfer|card|thanh\s+toán|ví\s+điện\s+tử|chuyển\s+khoản|thẻ)|"
@@ -98,7 +98,7 @@ _EXTRA_BI_SIGNAL_RE = re.compile(
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
     re.IGNORECASE,
 )
-_EXTRA_BI_SIGNAL_FOLDED_RE = re.compile(
+EXTRA_BI_SIGNAL_FOLDED_RE = re.compile(
     r"(?:doanh\s+thu|\brevenue\b|bo\s+du\s+lieu|du\s+lieu\s+bi\b|trong\s+bi\b|"
     r"du\s+lieu\s+ban\s+hang|"
     r"kenh\s+(?:ewallet|banktransfer|card|thanh\s+toan|vi\s+dien\s+tu|chuyen\s+khoan|the)|"
@@ -113,9 +113,11 @@ _EXTRA_BI_SIGNAL_FOLDED_RE = re.compile(
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
 )
 
+_EXTRA_BI_SIGNAL_RE = EXTRA_BI_SIGNAL_RE
+_EXTRA_BI_SIGNAL_FOLDED_RE = EXTRA_BI_SIGNAL_FOLDED_RE
 _CHANNEL_EWALLET_LABEL_FOLDED_RE = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE
 
-_EXTRA_LEGAL_SIGNAL_RE = re.compile(
+EXTRA_LEGAL_SIGNAL_RE = re.compile(
     r"(?:76/vbhn-nhnn|40/2024(?:/tt-nhnn)?|41/2025(?:/tt-nhnn)?|22/2026(?:/tt-nhnn)?|"
     r"52/2024(?:/nđ-cp)?|13/2023(?:/nđ-cp)?|91/2025(?:/qh15)?|\bv76\b|\bl91\b|"
     r"trung\s+gian\s+thanh\s+toán|tổ\s+chức\s+cung\s+ứng|"
@@ -146,6 +148,7 @@ _EXTRA_LEGAL_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EXTRA_LEGAL_SIGNAL_RE = EXTRA_LEGAL_SIGNAL_RE
 _EXTRA_LEGAL_SIGNAL_FOLDED_RE = _ds.LEGAL_SIGNAL_FOLDED_RE
 
 _VIMAY_UNACCENTED_RE = _ds.FICTIONAL_VIMAY_UNACCENTED_RE
@@ -281,7 +284,27 @@ def _has_sanitized_receipt_request(cleaned: str, attached_ids: Sequence[str]) ->
     return bool(_GENERIC_RECEIPT_FOLDED_RE.search(folded))
 
 
-def _detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
+def _oos_pattern_applies(
+    reason: str,
+    folded: str,
+    *,
+    has_explicit_bi: bool,
+    has_explicit_legal: bool,
+    receipt_field_lookup: bool,
+) -> bool:
+    if reason == "fictional_vimay_policy_out_of_scope":
+        return not has_explicit_bi
+    if reason == "tax_law_out_of_scope":
+        return not (receipt_field_lookup or has_explicit_bi or has_explicit_legal)
+    if reason == "causal_explanation_out_of_scope":
+        return not (re.search(r"(?:phan\s+ra|breakdown_change)", folded) or has_explicit_legal)
+    if reason == "future_forecast_out_of_scope":
+        return not has_explicit_legal
+    return not (has_explicit_bi or has_explicit_legal)
+
+
+def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
+    """Return an out-of-scope reason code when the query falls outside EvidenceRoute's domain."""
     if has_attached_receipts:
         return None
     folded = _fold_ascii(cleaned)
@@ -299,24 +322,18 @@ def _detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
 
     for pattern, reason in _EXTRA_OOS_PATTERNS:
         haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
-        if not pattern.search(haystack):
-            continue
-        if reason == "fictional_vimay_policy_out_of_scope" and has_explicit_bi:
-            continue
-        if reason == "tax_law_out_of_scope" and receipt_field_lookup:
-            continue
-        if reason == "causal_explanation_out_of_scope":
-            if re.search(r"(?:phan\s+ra|breakdown_change)", folded):
-                continue
-            if has_explicit_legal:
-                continue
-        elif reason == "future_forecast_out_of_scope":
-            if has_explicit_legal:
-                continue
-        elif has_explicit_bi or has_explicit_legal:
-            continue
-        return reason
+        if pattern.search(haystack) and _oos_pattern_applies(
+            reason,
+            folded,
+            has_explicit_bi=has_explicit_bi,
+            has_explicit_legal=has_explicit_legal,
+            receipt_field_lookup=receipt_field_lookup,
+        ):
+            return reason
     return None
+
+
+_detect_oos_reason = detect_oos_reason
 
 
 def _classify_deterministic(
@@ -359,6 +376,32 @@ def _parse_route_decision(response: LLMResponse) -> RouteDecision | None:
 _is_replay_miss_error = is_replay_miss_error
 
 
+def _collect_mandatory_agents(
+    cleaned: str,
+    folded: str,
+    attached_ids: Sequence[str],
+    *,
+    injection_stripped: bool,
+    deterministic: RouteDecision,
+) -> set[SpecialistAgentName]:
+    if detect_oos_reason(cleaned, bool(attached_ids)) is not None or deterministic.out_of_scope:
+        return set()
+    mandatory: set[SpecialistAgentName] = set()
+    if _CROSS_BORDER_PENALTY_FOLDED_RE.search(folded) and (
+        _BI_ANCHOR_FOLDED_RE.search(folded) or re.search(r"\b(?:doanh\s+thu|revenue)\b", folded)
+    ):
+        mandatory.update(("legal", "bi"))
+    if _BI_ANCHOR_FOLDED_RE.search(folded):
+        mandatory.add("bi")
+    if _EWALLET_STATUTORY_RULE_FOLDED_RE.search(folded):
+        mandatory.add("legal")
+    if attached_ids:
+        mandatory.add("receipt")
+    if injection_stripped:
+        mandatory &= set(deterministic.agents)
+    return mandatory
+
+
 def _constrain_llm_decision(
     decision: RouteDecision,
     *,
@@ -368,33 +411,21 @@ def _constrain_llm_decision(
     deterministic: RouteDecision,
 ) -> RouteDecision:
     folded = _fold_ascii(cleaned)
-    has_no_oos_trap = _detect_oos_reason(cleaned, bool(attached_ids)) is None
-    mandatory: set[SpecialistAgentName] = set()
-    if has_no_oos_trap and not deterministic.out_of_scope:
-        if _CROSS_BORDER_PENALTY_FOLDED_RE.search(folded) and (
-            _BI_ANCHOR_FOLDED_RE.search(folded) or re.search(r"\b(?:doanh\s+thu|revenue)\b", folded)
-        ):
-            mandatory.update(("legal", "bi"))
-        if _BI_ANCHOR_FOLDED_RE.search(folded):
-            mandatory.add("bi")
-        if _EWALLET_STATUTORY_RULE_FOLDED_RE.search(folded):
-            mandatory.add("legal")
-        if attached_ids:
-            mandatory.add("receipt")
-        if injection_stripped:
-            mandatory &= set(deterministic.agents)
+    mandatory = _collect_mandatory_agents(
+        cleaned,
+        folded,
+        attached_ids,
+        injection_stripped=injection_stripped,
+        deterministic=deterministic,
+    )
 
-    if decision.out_of_scope:
-        if not injection_stripped and mandatory:
-            selected = set(decision.agents) | mandatory
-        else:
-            return RouteDecision(
-                agents=[],
-                out_of_scope=True,
-                reason=decision.reason or "llm_out_of_scope",
-            )
-    else:
-        selected = set(decision.agents) | mandatory
+    if decision.out_of_scope and (injection_stripped or not mandatory):
+        return RouteDecision(
+            agents=[],
+            out_of_scope=True,
+            reason=decision.reason or "llm_out_of_scope",
+        )
+    selected = set(decision.agents) | mandatory
 
     # Never allow an unrequested/injected receipt specialist when no receipt is attached
     # and the sanitized query does not reference any receipt.
@@ -416,8 +447,7 @@ def _constrain_llm_decision(
                 reason=deterministic.reason or "injection_oos_guard",
             )
         if allowed_from_cleaned:
-            filtered = selected & allowed_from_cleaned
-            selected = filtered if filtered else allowed_from_cleaned
+            selected = (selected & allowed_from_cleaned) or allowed_from_cleaned
 
     ordered = _canonicalize_agents(list(selected))
     return RouteDecision(
@@ -526,9 +556,13 @@ class LLMRouter:
 
 
 __all__ = [
+    "EXTRA_BI_SIGNAL_FOLDED_RE",
+    "EXTRA_BI_SIGNAL_RE",
+    "EXTRA_LEGAL_SIGNAL_RE",
     "LLMRouter",
     "RouteDecision",
     "RouterMode",
     "RouterResult",
+    "detect_oos_reason",
     "sanitize_untrusted_query",
 ]
