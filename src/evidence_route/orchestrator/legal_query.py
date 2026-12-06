@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
-import unicodedata
-from dataclasses import dataclass
 
+from evidence_route.legal.query import (
+    _extract_query_context,
+    _QueryContext,
+    _split_numbered_items,
+    _split_sentences_preserving_setup,
+    _strip_untrusted_directives,
+)
 from evidence_route.legal.query_patterns import (
-    _ABBREV_BEFORE_DOT,
     _BI_HYPOTHETICAL_SENTENCE_RE,
     _BI_INLINE_NOISE_PATTERNS,
     _BI_RATIO_CLAUSE_RE,
@@ -20,10 +24,8 @@ from evidence_route.legal.query_patterns import (
     _EWALLET_LIMIT_FOLDED_RE,
     _EWALLET_MENTION_FOLDED_RE,
     _HEADER_WRAPPER_RE,
-    _INJECTION_PATTERNS,
     _LEGAL_CUE_FOLDED_RE,
-    _NUMBERED_ITEM_RE,
-    _NUMERIC_SENTENCE_END_PREFIX,
+    _PERSONAL_PHRASE_REPLACEMENTS,
     _PERSONAL_SCENARIO_PATTERNS,
     _PURE_BI_REVENUE_RE,
     _QUERY_EXPANSIONS,
@@ -38,260 +40,8 @@ from evidence_route.legal.validation import (
 )
 from evidence_route.shared.text_norm import fold_ascii, normalize_whitespace
 
-# Personal phrasing replacements preserving underlying legal subject nouns.
-_PERSONAL_PHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"\b(c[ôo]ng\s+ty|chi\s+nh[áa]nh|doanh\s+nghi[ệe]p|t[ổo]\s+ch[ứu]c)"
-            r"\s+(?:c[ủu]a\s+)?t[ôo]i\b",
-            re.IGNORECASE,
-        ),
-        r"\1",
-    ),
-    (
-        re.compile(
-            r"\b(h[óo]a\s+[đd][ơo]n|ho[áa]\s+[đd][ơo]n|bi[êe]n\s+lai)\s+(?:c[ủu]a\s+t[ôo]i|n[àa]y)\b",
-            re.IGNORECASE,
-        ),
-        "giao dịch",
-    ),
-    (
-        re.compile(r"\bnh[óo]m\s+giao\s+d[ịi]ch\s+n[àa]y\b", re.IGNORECASE),
-        "nhóm giao dịch thanh toán",
-    ),
-    (
-        re.compile(r"\bgiao\s+d[ịi]ch\s+(?:c[ủu]a\s+t[ôo]i|n[àa]y)\b", re.IGNORECASE),
-        "giao dịch",
-    ),
-    (re.compile(r"\bc[ủu]a\s+t[ôo]i\b", re.IGNORECASE), " "),
-    (
-        re.compile(
-            r"\b(?:t[ôo]i|m[ìi]nh)\s+(?:l[àa]\s+(?:kh[áa]ch\s+h[àa]ng|c[áa]\s+nh[âa]n)|"
-            r"[đd][ãa]\s+(?:chi|thanh\s+to[áa]n)|ch[ưu]a\s+(?:chi|c[óo]\s+giao\s+d[ịi]ch)|"
-            r"d[ựụ]\s+[đd][ịi]nh|tr[ảa]\s+h[óo]a\s+[đd][ơo]n|thanh\s+to[áa]n|mang|"
-            r"c[óo]\s+(?=(?:v[ưu][ợo]t|[đd][ưu][ợo]c|vi\s+ph[ạa]m|b[ịi]\s+ph[ạa]t|ph[ảa]i|over)))",
-            re.IGNORECASE,
-        ),
-        " ",
-    ),
-    (re.compile(r"\b(?:l[àa]m|gi[úu]p|cho)\s+t[ôo]i\b", re.IGNORECASE), " "),
-    (re.compile(r"\btôi\b", re.IGNORECASE), " "),
-    (
-        re.compile(
-            r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
-            r"this\s+(?:receipt|invoice|transaction))\b",
-            re.IGNORECASE,
-        ),
-        " ",
-    ),
-)
-
-
-@dataclass(frozen=True)
-class _QueryContext:
-    has_l91: bool
-    has_v76: bool
-    has_essential_service: bool
-    has_dpia: bool
-    has_xb_dpia: bool
-    has_dpl_fine: bool
-    has_onsite_check: bool
-    has_essential_list_intro: bool
-    explicit_doc_prefix: str
-
-
 _strip_diacritics = fold_ascii
 _normalize_whitespace = normalize_whitespace
-
-
-def _strip_untrusted_directives(query: str) -> str:
-    cleaned = unicodedata.normalize("NFC", query)
-    for pattern in _INJECTION_PATTERNS:
-        cleaned = pattern.sub(" ", cleaned)
-    return _normalize_whitespace(cleaned)
-
-
-def _extract_query_context(cleaned: str) -> _QueryContext:
-    folded = _normalize_whitespace(_strip_diacritics(cleaned))
-    has_l91 = bool(
-        re.search(
-            r"(?:\bl91\b|91/2025|13/2023|du\s+lieu\s+ca\s+nhan|personal\s+data|dpia|"
-            r"xuyen\s+bien\s+gioi|cross[\s-]?border|mang\s+xa\s+hoi|social\s+media|"
-            r"vi\s+tri\s+ca\s+nhan|location\s+(?:data|tracking)|chu\s+the\s+du\s+lieu|"
-            r"ben\s+kiem\s+soat|su\s+dong\s+y|consent)",
-            folded,
-        )
-    )
-    has_v76 = bool(
-        re.search(
-            r"(?:\bv76\b|76/vbhn|40/2024|41/2025|22/2026|trung\s+gian\s+thanh\s+toan|"
-            r"vi\s+dien\s+tu|e[\s-]?wallet|giay\s+phep|bu\s+tru\s+dien\s+tu|"
-            r"chuyen\s+mach\s+tai\s+chinh|ho\s+tro\s+thu\s+ho|cong\s+thanh\s+toan\s+dien\s+tu|"
-            r"tai\s+khoan\s+dam\s+bao\s+thanh\s+toan|electronic\s+clearing|financial\s+switching|"
-            r"escrow|payment\s+guarantee\s+account|collection\s+and\s+payment\s+support|"
-            r"payment\s+gateway)",
-            folded,
-        )
-    )
-    has_essential = bool(_ESSENTIAL_CUE_FOLDED_RE.search(folded))
-    has_dpia = bool(re.search(r"(?:danh\s+gia\s+tac\s+dong|\bdpia\b|dgt[đd])", folded))
-    has_xb_dpia = bool(
-        re.search(
-            r"danh\s+gia\s+tac\s+dong\s+chuyen\s+du\s+lieu\s+ca\s+nhan\s+xuyen\s+bien\s+gioi",
-            folded,
-        )
-    )
-    has_dpl_fine = bool(
-        has_l91 and re.search(r"(?:muc\s+phat|max\s+fine|penalty|xu\s+phat)", folded)
-    )
-    has_onsite_check = bool(
-        re.search(r"kiem\s+tra\s+thuc\s+te", folded) and re.search(r"giay\s+phep", folded)
-    )
-    has_essential_list_intro = bool(
-        has_essential
-        and re.search(r"(?:hoc\s+phi|vien\s+phi|tien\s+dien|dien\s*,?\s*nuoc)", folded)
-    )
-    explicit_doc_prefix = ""
-    if has_v76 and not has_l91 and re.search(r"\bv76\b|76/vbhn|40/2024|41/2025|22/2026", folded):
-        explicit_doc_prefix = "V76"
-    elif (
-        has_l91
-        and not has_v76
-        and re.search(r"\bl91\b|91/2025|bao\s+ve\s+du\s+lieu\s+ca\s+nhan", folded)
-    ):
-        explicit_doc_prefix = "L91"
-    return _QueryContext(
-        has_l91=has_l91,
-        has_v76=has_v76,
-        has_essential_service=has_essential,
-        has_dpia=has_dpia,
-        has_xb_dpia=has_xb_dpia,
-        has_dpl_fine=has_dpl_fine,
-        has_onsite_check=has_onsite_check,
-        has_essential_list_intro=has_essential_list_intro,
-        explicit_doc_prefix=explicit_doc_prefix,
-    )
-
-
-def _split_numbered_items(text: str) -> list[str] | None:
-    matches = list(_NUMBERED_ITEM_RE.finditer(text))
-    if len(matches) < 2:
-        return None
-    segments: list[str] = []
-    for idx, match in enumerate(matches):
-        start = match.end()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        chunk = text[start:end].strip(" ;.,")
-        if chunk:
-            segments.append(chunk)
-    return segments if segments else None
-
-
-def _split_safe_sentences(text: str) -> list[str]:
-    """Split text on sentence-ending '.', '?', '!' without splitting decimals/abbrevs/ordinals."""
-    boundaries: list[tuple[int, int]] = []
-    for match in re.finditer(r"([.?!])\s+", text):
-        punct = match.group(1)
-        dot_pos = match.start(1)
-        if punct in {"?", "!"}:
-            boundaries.append((dot_pos + 1, match.end()))
-            continue
-
-        # Inspect token immediately preceding '.' to skip abbreviations, ordinals, and "Điều 1."
-        prefix = text[:dot_pos]
-        tok_match = re.search(r"(\S+)$", prefix)
-        if tok_match is None:
-            continue
-        raw_tok = tok_match.group(1)
-        if "." in raw_tok:
-            # Multi-dot abbreviation (e.g. "P.S.", "v.v.", "e.g.").
-            continue
-        tok_folded = _strip_diacritics(raw_tok).strip("()[]\"'")
-        if len(tok_folded) == 1 and tok_folded.isalpha():
-            continue
-        if tok_folded in _ABBREV_BEFORE_DOT:
-            continue
-
-        if tok_folded.isdigit() and len(tok_folded) <= 2:
-            before_tok = prefix[: tok_match.start()].rstrip()
-            prev_word_match = re.search(r"(\S+)$", before_tok)
-            prev_word = (
-                _strip_diacritics(prev_word_match.group(1)).strip("()[]\"'")
-                if prev_word_match is not None
-                else ""
-            )
-            if prev_word not in _NUMERIC_SENTENCE_END_PREFIX:
-                # List ordinal such as "1. " or "2. ".
-                continue
-            if prev_word == "dieu" and prev_word_match is not None:
-                before_dieu = before_tok[: prev_word_match.start()].strip()
-                if not before_dieu:
-                    # Article heading at start of string: "Điều 1. Phạm vi..."
-                    continue
-
-        boundaries.append((dot_pos + 1, match.end()))
-
-    if not boundaries:
-        return [text.strip()] if text.strip() else []
-
-    parts: list[str] = []
-    cursor = 0
-    for seg_end, next_start in boundaries:
-        chunk = text[cursor:seg_end].strip()
-        if chunk:
-            parts.append(chunk)
-        cursor = next_start
-    tail = text[cursor:].strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
-def _split_sentences_preserving_setup(text: str) -> list[str]:
-    """Split on '?', '!', and safe '. ' imperatives while keeping declarative setup attached."""
-    sentences = _split_safe_sentences(text)
-    if len(sentences) >= 2:
-        intent_flags = [
-            ("?" in sent) or bool(_QUESTION_CUE_FOLDED_RE.search(_strip_diacritics(sent)))
-            for sent in sentences
-        ]
-        intent_count = sum(1 for flag in intent_flags if flag)
-        if intent_count >= 2:
-            groups: list[str] = []
-            pending_setup: list[str] = []
-            for sent, is_intent in zip(sentences, intent_flags, strict=True):
-                if is_intent:
-                    if pending_setup:
-                        groups.append(" ".join([*pending_setup, sent]))
-                        pending_setup = []
-                    else:
-                        groups.append(sent)
-                else:
-                    pending_setup.append(sent)
-            if pending_setup:
-                if groups:
-                    groups[-1] = " ".join([groups[-1], *pending_setup])
-                else:
-                    groups.append(" ".join(pending_setup))
-            if len(groups) >= 2:
-                return groups
-
-    # Preserve '?' split even if a trailing clause lacks a standard question cue.
-    q_parts = [p.strip() for p in re.split(r"(?<=\?)\s+", text) if p.strip()]
-    if len(q_parts) > 1:
-        return q_parts
-
-    # Single or zero '?' — check semicolon-separated distinct intents.
-    semi_parts = [p.strip() for p in text.split(";") if p.strip()]
-    if len(semi_parts) >= 2:
-        q_count = sum(1 for p in semi_parts if _QUESTION_CUE_FOLDED_RE.search(_strip_diacritics(p)))
-        if q_count >= 2 or (
-            q_count >= 1
-            and any(_BI_RATIO_CLAUSE_RE.search(_strip_diacritics(p)) for p in semi_parts)
-        ):
-            return semi_parts
-
-    return [text]
 
 
 def _split_by_question_commas(text: str) -> list[str]:
