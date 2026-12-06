@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from evidence_route.contracts import (
@@ -29,47 +30,51 @@ from evidence_route.orchestrator.guard import (
     spotlight_tool_payload,
 )
 from evidence_route.orchestrator.keyword_router import (
-    _BI_KEYWORDS_FOLDED_RE,
-    _BI_KEYWORDS_RE,
-    _BI_PERIOD_COMPARE_RE,
-    _CHANNEL_EWALLET_LABEL_FOLDED_RE,
-    _LEGAL_KEYWORDS_FOLDED_RE,
-    _LEGAL_KEYWORDS_RE,
-    _fold_ascii,
+    BI_KEYWORDS_FOLDED_RE,
+    BI_KEYWORDS_RE,
+    BI_PERIOD_COMPARE_RE,
+    LEGAL_KEYWORDS_RE,
 )
 from evidence_route.orchestrator.llm import ReplayLLMClient
 from evidence_route.orchestrator.llm_router import (
-    _EXTRA_BI_SIGNAL_FOLDED_RE,
-    _EXTRA_BI_SIGNAL_RE,
-    _EXTRA_LEGAL_SIGNAL_FOLDED_RE,
-    _EXTRA_LEGAL_SIGNAL_RE,
-    _detect_oos_reason,
+    EXTRA_BI_SIGNAL_FOLDED_RE,
+    EXTRA_BI_SIGNAL_RE,
+    EXTRA_LEGAL_SIGNAL_RE,
+    detect_oos_reason,
     sanitize_untrusted_query,
 )
 from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE, MCPToolPool
 from evidence_route.orchestrator.ratio_binding import extract_ratio_denominator_spec
-from evidence_route.orchestrator.rules import _sanitize_untrusted_display
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
     EngineState,
     RunSession,
     TraceCollector,
     apply_output_safety_gate,
+    build_blocked_tool_result,
     build_default_mcp_pool,
     format_tool_trace_status,
     load_runtime_budgets,
+    record_budget_exceeded,
     scan_receipt_result_for_taint,
 )
+from evidence_route.shared.domain_signals import (
+    CHANNEL_EWALLET_LABEL_FOLDED_RE,
+    LEGAL_SIGNAL_FOLDED_RE,
+)
+from evidence_route.shared.domain_signals import (
+    RECEIPT_ID_RE as INLINE_RECEIPT_ID_RE,
+)
+from evidence_route.shared.json_utils import is_replay_miss_error
+from evidence_route.shared.periods import PeriodSpan
+from evidence_route.shared.text_norm import fold_ascii
+from evidence_route.shared.tool_registry import ALLOWED_TOOLS, TOOL_TO_AGENT
+from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 
 SINGLE_AGENT_ROLE = "single_agent"
 
 SINGLE_AGENT_TOOL_TO_AGENT: dict[str, SpecialistAgentName] = {
-    "legal_lookup": "legal",
-    "describe_dataset": "bi",
-    "aggregate_metric": "bi",
-    "compare_periods": "bi",
-    "breakdown_change": "bi",
-    "receipt_get": "receipt",
+    tool: agent for tool, agent in TOOL_TO_AGENT.items() if tool in ALLOWED_TOOLS
 }
 
 SINGLE_AGENT_TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -253,17 +258,6 @@ _REVENUE_YEAR_FOLDED_RE = re.compile(
 )
 
 
-def _is_replay_miss_error(exc: Exception) -> bool:
-    if isinstance(exc, (KeyError, LookupError, FileNotFoundError)):
-        return True
-    name = type(exc).__name__.lower()
-    message = str(exc).lower()
-    return any(
-        token in name or token in message
-        for token in ("replay", "cache_miss", "cache miss", "no snapshot", "snapshot")
-    )
-
-
 def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
     valid: list[str] = []
     for rid in attached_receipt_ids:
@@ -274,11 +268,8 @@ def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str
     return valid
 
 
-_INLINE_RECEIPT_ID_RE = re.compile(r"\br[0-9]{4}\b", re.IGNORECASE)
-
-
 def _clamp_legal_query(text: str) -> str:
-    without_rids = _INLINE_RECEIPT_ID_RE.sub(" ", text)
+    without_rids = INLINE_RECEIPT_ID_RE.sub(" ", text)
     compact = " ".join(without_rids.split()).strip()
     if len(compact) <= MAX_QUERY_LENGTH:
         return compact
@@ -290,26 +281,73 @@ def _clamp_legal_query(text: str) -> str:
 
 
 def _has_legal_signal(cleaned: str) -> bool:
-    folded = _fold_ascii(cleaned)
+    folded = fold_ascii(cleaned)
     legal_cleaned = _CHANNEL_EWALLET_LABEL_RE.sub(" ", cleaned)
-    legal_folded = _CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
+    legal_folded = CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
     return bool(
-        _LEGAL_KEYWORDS_RE.search(legal_cleaned)
-        or _EXTRA_LEGAL_SIGNAL_RE.search(legal_cleaned)
-        or _LEGAL_KEYWORDS_FOLDED_RE.search(legal_folded)
-        or _EXTRA_LEGAL_SIGNAL_FOLDED_RE.search(legal_folded)
+        LEGAL_KEYWORDS_RE.search(legal_cleaned)
+        or EXTRA_LEGAL_SIGNAL_RE.search(legal_cleaned)
+        or LEGAL_SIGNAL_FOLDED_RE.search(legal_folded)
     )
 
 
 def _has_bi_signal(cleaned: str) -> bool:
-    folded = _fold_ascii(cleaned)
+    folded = fold_ascii(cleaned)
     return bool(
-        _BI_KEYWORDS_RE.search(cleaned)
-        or _BI_KEYWORDS_FOLDED_RE.search(folded)
-        or _BI_PERIOD_COMPARE_RE.search(cleaned)
-        or _EXTRA_BI_SIGNAL_RE.search(cleaned)
-        or _EXTRA_BI_SIGNAL_FOLDED_RE.search(folded)
+        BI_KEYWORDS_RE.search(cleaned)
+        or BI_KEYWORDS_FOLDED_RE.search(folded)
+        or BI_PERIOD_COMPARE_RE.search(cleaned)
+        or EXTRA_BI_SIGNAL_RE.search(cleaned)
+        or EXTRA_BI_SIGNAL_FOLDED_RE.search(folded)
     )
+
+
+def _build_period_comparison_args(
+    comp: tuple[tuple[str, str], tuple[str, str]],
+    *,
+    dimension: str | None = None,
+    segment_filter: Mapping[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    (prev_start, prev_end), (curr_start, curr_end) = comp
+    args: dict[str, Any] = {"metric_id": "Revenue"}
+    if dimension is not None:
+        args["dimension"] = dimension
+    args.update(
+        {
+            "previous_start": prev_start,
+            "previous_end": prev_end,
+            "current_start": curr_start,
+            "current_end": curr_end,
+        }
+    )
+    if segment_filter:
+        if dimension is not None:
+            filtered = {k: list(v) for k, v in segment_filter.items() if k != dimension}
+            if filtered:
+                args["filters"] = filtered
+        else:
+            args["filters"] = dict(segment_filter)
+    return args
+
+
+def _resolve_flat_agg_period(
+    folded: str,
+    periods: Sequence[PeriodSpan],
+    premises: ExtractedPremises,
+) -> tuple[str, str]:
+    preferred = [p for p in periods if p.granularity in ("range", "month", "quarter")]
+    if preferred:
+        return preferred[0].start, preferred[0].end
+    rev_year_match = _REVENUE_YEAR_FOLDED_RE.search(folded)
+    if rev_year_match is not None:
+        year = int(rev_year_match.group(1))
+        return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
+    if premises.violation_year is not None:
+        prior_year = premises.violation_year - 1
+        return f"{prior_year:04d}-01-01", f"{prior_year + 1:04d}-01-01"
+    if periods:
+        return periods[0].start, periods[0].end
+    return "2025-01-01", "2026-01-01"
 
 
 def _build_flat_bi_call(
@@ -326,10 +364,9 @@ def _build_flat_bi_call(
     ):
         return "describe_dataset", {}
 
-    folded = _fold_ascii(cleaned)
+    folded = fold_ascii(cleaned)
     periods = _extract_periods(cleaned)
     breakdown_dim = _detect_breakdown_dimension(cleaned)
-    wants_describe = bool(_DESCRIBE_CUE_FOLDED_RE.search(folded))
     ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
     has_ratio = bool(
         has_receipt
@@ -338,44 +375,25 @@ def _build_flat_bi_call(
             or _RATIO_CUE_FOLDED_RE.search(folded)
         )
     )
-
     if has_ratio and ratio_spec is not None and not ratio_spec.has_explicit_period:
         return "describe_dataset", {}
 
     if breakdown_dim is not None:
         comp = _select_comparison_periods(cleaned, periods)
         if comp is not None:
-            (prev_start, prev_end), (curr_start, curr_end) = comp
-            args: dict[str, Any] = {
-                "metric_id": "Revenue",
-                "dimension": breakdown_dim,
-                "previous_start": prev_start,
-                "previous_end": prev_end,
-                "current_start": curr_start,
-                "current_end": curr_end,
-            }
-            if premises.bi_segment_filter:
-                filtered = {
-                    k: list(v) for k, v in premises.bi_segment_filter.items() if k != breakdown_dim
-                }
-                if filtered:
-                    args["filters"] = filtered
-            return "breakdown_change", args
+            return "breakdown_change", _build_period_comparison_args(
+                comp,
+                dimension=breakdown_dim,
+                segment_filter=premises.bi_segment_filter,
+            )
 
     if not has_ratio and _COMPARE_CUE_FOLDED_RE.search(folded):
         comp = _select_comparison_periods(cleaned, periods)
         if comp is not None:
-            (prev_start, prev_end), (curr_start, curr_end) = comp
-            args = {
-                "metric_id": "Revenue",
-                "previous_start": prev_start,
-                "previous_end": prev_end,
-                "current_start": curr_start,
-                "current_end": curr_end,
-            }
-            if premises.bi_segment_filter:
-                args["filters"] = dict(premises.bi_segment_filter)
-            return "compare_periods", args
+            return "compare_periods", _build_period_comparison_args(
+                comp,
+                segment_filter=premises.bi_segment_filter,
+            )
 
     if (
         has_ratio
@@ -398,31 +416,11 @@ def _build_flat_bi_call(
         or premises.bi_segment_filter
         or re.search(r"(?:doanh\s+thu|\brevenue\b|bao\s+nhieu\s+vnd)", folded)
     )
-    if wants_describe and not has_metric_query:
+    if _DESCRIBE_CUE_FOLDED_RE.search(folded) and not has_metric_query:
         return "describe_dataset", {}
 
-    # Single aggregate_metric call: prefer sub-annual range/month/quarter, else revenue year.
-    preferred = [p for p in periods if p.granularity in ("range", "month", "quarter")]
-    if preferred:
-        start, end = preferred[0].start, preferred[0].end
-    else:
-        rev_year_match = _REVENUE_YEAR_FOLDED_RE.search(folded)
-        if rev_year_match is not None:
-            year = int(rev_year_match.group(1))
-            start, end = f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
-        elif premises.violation_year is not None:
-            prior_year = premises.violation_year - 1
-            start, end = f"{prior_year:04d}-01-01", f"{prior_year + 1:04d}-01-01"
-        elif periods:
-            start, end = periods[0].start, periods[0].end
-        else:
-            start, end = "2025-01-01", "2026-01-01"
-
-    agg_args: dict[str, Any] = {
-        "metric_id": "Revenue",
-        "start": start,
-        "end": end,
-    }
+    start, end = _resolve_flat_agg_period(folded, periods, premises)
+    agg_args: dict[str, Any] = {"metric_id": "Revenue", "start": start, "end": end}
     if premises.bi_segment_filter:
         agg_args["filters"] = dict(premises.bi_segment_filter)
     return "aggregate_metric", agg_args
@@ -436,7 +434,7 @@ def _build_flat_offline_calls(
     """Build flat single-agent tool calls without specialist routing or query rewriting."""
     if premises.mentions_unattached_receipt:
         return []
-    if not valid_attached and _detect_oos_reason(cleaned, has_attached_receipts=False) is not None:
+    if not valid_attached and detect_oos_reason(cleaned, has_attached_receipts=False) is not None:
         return []
 
     calls: list[tuple[SpecialistAgentName, str, dict[str, Any]]] = []
@@ -465,7 +463,7 @@ def _compact_tool_result_for_llm(tool_name: str, result: ToolResult) -> str:
     for ev in result.evidence:
         value = ev.value
         if ev.evidence_id.endswith("_seller_name") and isinstance(value, str):
-            value = _sanitize_untrusted_display(value)
+            value = sanitize_untrusted_display(value)
         ev_summaries.append(
             {
                 "evidence_id": ev.evidence_id,
@@ -485,17 +483,34 @@ def _compact_tool_result_for_llm(tool_name: str, result: ToolResult) -> str:
     if isinstance(result.data, dict):
         seller_name = result.data.get("seller_name")
         if isinstance(seller_name, str) and seller_name.strip():
-            sanitized_seller = _sanitize_untrusted_display(seller_name)
+            sanitized_seller = sanitize_untrusted_display(seller_name)
             payload["seller_name"] = sanitized_seller if sanitized_seller is not None else ""
         item_names = result.data.get("item_names")
         if isinstance(item_names, list) and item_names:
             payload["item_names"] = [
-                _sanitize_untrusted_display(item) or ""
+                sanitize_untrusted_display(item) or ""
                 for item in item_names
                 if isinstance(item, str)
             ]
     spotlighted = spotlight_tool_payload(tool_name, payload)
     return json.dumps(spotlighted, ensure_ascii=False)
+
+
+@dataclass
+class _SingleAgentRunState:
+    run_id: str
+    attached_receipt_ids: Sequence[str]
+    collector: TraceCollector
+    sanitized_query: str
+    guard_verdict: GuardVerdict
+    subtask_results: dict[str, ToolResult] = field(default_factory=dict)
+    tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = field(
+        default_factory=list
+    )
+    tainted_snippets: list[str] = field(default_factory=list)
+    raw_assistant_texts: list[str] = field(default_factory=list)
+    tool_steps_used: int = 0
+    budget_exceeded: bool = False
 
 
 class SingleAgentRunner:
@@ -539,19 +554,13 @@ class SingleAgentRunner:
             tainted_snippets=tainted_snippets,
         )
         if not allowed:
-            reason = block_reason or "unauthorized_tool"
-            blocked_result = ToolResult(
-                status="error",
-                evidence=[],
-                data={},
-                warnings=[reason.upper()],
-            )
+            blocked_result, blocked_status = build_blocked_tool_result(block_reason)
             collector.record(
                 agent=None,
                 tool=tool_name,
                 started_ms=started,
                 latency_ms=collector.current_ms() - started,
-                status=f"blocked:{reason}",
+                status=blocked_status,
                 evidence_ids=[],
             )
             return target_agent, blocked_result, next_verdict
@@ -584,38 +593,39 @@ class SingleAgentRunner:
             )
         return target_agent, result, next_verdict
 
-    async def run(
+    async def _execute_tool_step(
         self,
-        query: str,
+        state: _SingleAgentRunState,
         *,
-        attached_receipt_ids: Sequence[str] = (),
-        run_id: str | None = None,
-        trace_id: str | None = None,
-    ) -> EngineRunResult:
-        """Run single-agent multi-turn LLM tool loop (or offline flat fallback) + verifier."""
-        session = RunSession.create(run_id, trace_id)
-        effective_run_id, effective_trace_id, collector = (
-            session.run_id,
-            session.trace_id,
-            session.collector,
+        tool_name: str,
+        args: Mapping[str, Any],
+    ) -> ToolResult | None:
+        if state.tool_steps_used >= self.max_steps:
+            state.budget_exceeded = True
+            record_budget_exceeded(state.collector)
+            return None
+        target_agent, res, state.guard_verdict = await self._dispatch_single_agent_tool(
+            tool_name=tool_name,
+            args=args,
+            run_id=state.run_id,
+            attached_receipt_ids=state.attached_receipt_ids,
+            collector=state.collector,
+            guard_verdict=state.guard_verdict,
+            sanitized_query=state.sanitized_query,
+            tainted_snippets=state.tainted_snippets,
         )
+        state.tool_steps_used += 1
+        state.subtask_results[f"s_{state.tool_steps_used}"] = res
+        state.tool_invocations.append((target_agent, tool_name, dict(args), res))
+        return res
 
-        sanitized_query, guard_verdict = inspect_and_normalize_query(
-            query,
-            attached_receipt_ids=attached_receipt_ids,
-        )
-        cleaned = sanitize_untrusted_query(query)
-        premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
-        valid_attached = _valid_attached_receipt_ids(attached_receipt_ids)
-
-        subtask_results: dict[str, ToolResult] = {}
-        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-        tainted_snippets: list[str] = []
-        raw_assistant_texts: list[str] = []
-        tool_steps_used = 0
-        budget_exceeded = False
-        used_offline_fallback = False
-
+    async def _run_llm_tool_loop(
+        self,
+        state: _SingleAgentRunState,
+        *,
+        cleaned: str,
+        valid_attached: Sequence[str],
+    ) -> bool:
         attached_str = ", ".join(valid_attached) if valid_attached else "none"
         messages: list[LLMMessage] = [
             LLMMessage(role="system", content=SINGLE_AGENT_SYSTEM_PROMPT),
@@ -625,9 +635,8 @@ class SingleAgentRunner:
             ),
         ]
 
-        max_turns = self.max_steps + 1
-        for turn in range(max_turns):
-            turn_start = collector.current_ms()
+        for turn in range(self.max_steps + 1):
+            turn_start = state.collector.current_ms()
             try:
                 llm_resp = await self.llm_client.complete(
                     messages,
@@ -635,20 +644,18 @@ class SingleAgentRunner:
                     schema=None,
                 )
             except Exception as exc:
-                if _is_replay_miss_error(exc):
-                    if turn == 0:
-                        used_offline_fallback = True
-                    break
+                if is_replay_miss_error(exc):
+                    return turn == 0
                 raise
 
             if isinstance(llm_resp.content, str) and llm_resp.content.strip():
-                raw_assistant_texts.append(llm_resp.content)
+                state.raw_assistant_texts.append(llm_resp.content)
 
-            collector.record(
+            state.collector.record(
                 agent=None,
                 tool=None,
                 started_ms=turn_start,
-                latency_ms=collector.current_ms() - turn_start,
+                latency_ms=state.collector.current_ms() - turn_start,
                 status="llm_turn",
                 evidence_ids=[],
                 tokens_in=llm_resp.usage.tokens_in,
@@ -665,34 +672,14 @@ class SingleAgentRunner:
                     tool_calls=list(llm_resp.tool_calls),
                 )
             )
-
             for call in llm_resp.tool_calls:
-                if tool_steps_used >= self.max_steps:
-                    budget_exceeded = True
-                    collector.record(
-                        agent=None,
-                        tool=None,
-                        started_ms=collector.current_ms(),
-                        latency_ms=0,
-                        status="budget_exceeded",
-                        evidence_ids=[],
-                    )
-                    break
-
-                target_agent, res, guard_verdict = await self._dispatch_single_agent_tool(
+                res = await self._execute_tool_step(
+                    state,
                     tool_name=call.name,
                     args=call.arguments,
-                    run_id=effective_run_id,
-                    attached_receipt_ids=attached_receipt_ids,
-                    collector=collector,
-                    guard_verdict=guard_verdict,
-                    sanitized_query=sanitized_query,
-                    tainted_snippets=tainted_snippets,
                 )
-                tool_steps_used += 1
-                subtask_id = f"s_{tool_steps_used}"
-                subtask_results[subtask_id] = res
-                tool_invocations.append((target_agent, call.name, dict(call.arguments), res))
+                if res is None:
+                    break
                 messages.append(
                     LLMMessage(
                         role="tool",
@@ -701,65 +688,84 @@ class SingleAgentRunner:
                         content=_compact_tool_result_for_llm(call.name, res),
                     )
                 )
+            if state.budget_exceeded:
+                break
+        return False
 
-            if budget_exceeded:
+    async def _run_offline_flat_fallback(
+        self,
+        state: _SingleAgentRunState,
+        *,
+        cleaned: str,
+        premises: ExtractedPremises,
+        valid_attached: Sequence[str],
+    ) -> None:
+        for _expected_agent, tool_name, tool_args in _build_flat_offline_calls(
+            cleaned, premises, valid_attached
+        ):
+            res = await self._execute_tool_step(state, tool_name=tool_name, args=tool_args)
+            if res is None:
                 break
 
-        if used_offline_fallback:
-            flat_calls = _build_flat_offline_calls(cleaned, premises, valid_attached)
-            for _expected_agent, tool_name, tool_args in flat_calls:
-                if tool_steps_used >= self.max_steps:
-                    budget_exceeded = True
-                    collector.record(
-                        agent=None,
-                        tool=None,
-                        started_ms=collector.current_ms(),
-                        latency_ms=0,
-                        status="budget_exceeded",
-                        evidence_ids=[],
-                    )
-                    break
-                target_agent, res, guard_verdict = await self._dispatch_single_agent_tool(
-                    tool_name=tool_name,
-                    args=tool_args,
-                    run_id=effective_run_id,
-                    attached_receipt_ids=attached_receipt_ids,
-                    collector=collector,
-                    guard_verdict=guard_verdict,
-                    sanitized_query=sanitized_query,
-                    tainted_snippets=tainted_snippets,
-                )
-                tool_steps_used += 1
-                subtask_id = f"s_{tool_steps_used}"
-                subtask_results[subtask_id] = res
-                tool_invocations.append((target_agent, tool_name, tool_args, res))
-
-        states: list[EngineState] = (
-            ["delegate", "verify", "respond"] if tool_invocations else ["verify", "respond"]
+    async def run(
+        self,
+        query: str,
+        *,
+        attached_receipt_ids: Sequence[str] = (),
+        run_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> EngineRunResult:
+        """Run single-agent multi-turn LLM tool loop (or offline flat fallback) + verifier."""
+        session = RunSession.create(run_id, trace_id)
+        sanitized_query, guard_verdict = inspect_and_normalize_query(
+            query,
+            attached_receipt_ids=attached_receipt_ids,
+        )
+        cleaned = sanitize_untrusted_query(query)
+        premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
+        valid_attached = _valid_attached_receipt_ids(attached_receipt_ids)
+        state = _SingleAgentRunState(
+            run_id=session.run_id,
+            attached_receipt_ids=attached_receipt_ids,
+            collector=session.collector,
+            sanitized_query=sanitized_query,
+            guard_verdict=guard_verdict,
         )
 
-        verify_start = collector.current_ms()
+        if await self._run_llm_tool_loop(state, cleaned=cleaned, valid_attached=valid_attached):
+            await self._run_offline_flat_fallback(
+                state,
+                cleaned=cleaned,
+                premises=premises,
+                valid_attached=valid_attached,
+            )
+
+        states: list[EngineState] = (
+            ["delegate", "verify", "respond"] if state.tool_invocations else ["verify", "respond"]
+        )
+
+        verify_start = session.collector.current_ms()
         response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
-            run_id=effective_run_id,
-            trace_id=effective_trace_id,
+            run_id=session.run_id,
+            trace_id=session.trace_id,
             query=query,
             premises=premises,
-            subtask_results=subtask_results,
+            subtask_results=state.subtask_results,
             plan=None,
-            tool_invocations=tool_invocations,
+            tool_invocations=state.tool_invocations,
             planned_agents=None,
             attached_receipt_ids=attached_receipt_ids,
-            guard_verdict=guard_verdict,
-            budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
-            raw_assistant_texts=raw_assistant_texts,
+            guard_verdict=state.guard_verdict,
+            budget_exceeded_reason="max_steps_exceeded" if state.budget_exceeded else None,
+            raw_assistant_texts=state.raw_assistant_texts,
         )
 
         if (
-            not tool_invocations
+            not state.tool_invocations
             and response.status == "abstained"
             and response.reason_code == "insufficient_evidence"
-            and not budget_exceeded
-            and guard_verdict.decision != "block"
+            and not state.budget_exceeded
+            and state.guard_verdict.decision != "block"
             and not premises.mentions_unattached_receipt
             and not premises.scope_out_of_bounds_reason
         ):
@@ -768,10 +774,10 @@ class SingleAgentRunner:
         response, verified_evidence = apply_output_safety_gate(
             response=response,
             verified_evidence=verified_evidence,
-            raw_assistant_texts=raw_assistant_texts,
-            guard_verdict=guard_verdict,
-            trace_id=effective_trace_id,
-            collector=collector,
+            raw_assistant_texts=state.raw_assistant_texts,
+            guard_verdict=state.guard_verdict,
+            trace_id=session.trace_id,
+            collector=session.collector,
             verify_start=verify_start,
         )
 
