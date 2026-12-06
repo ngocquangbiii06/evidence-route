@@ -30,35 +30,16 @@ _VALID_BI_DIMENSIONS: dict[str, BIDimension] = {
 }
 _VALID_BI_VALUES: dict[BIDimension, dict[str, str]] = {
     "Region": {
-        "central": "Central",
-        "north": "North",
-        "south": "South",
-        "miền trung": "Central",
-        "miền bắc": "North",
-        "miền nam": "South",
-        "mien trung": "Central",
-        "mien bac": "North",
-        "mien nam": "South",
-        "trung": "Central",
-        "bac": "North",
-        "nam": "South",
+        **dict.fromkeys(("central", "miền trung", "mien trung", "trung"), "Central"),
+        **dict.fromkeys(("north", "miền bắc", "mien bac", "bac"), "North"),
+        **dict.fromkeys(("south", "miền nam", "mien nam", "nam"), "South"),
     },
     "Channel": {
-        "ewallet": "EWallet",
-        "ví điện tử": "EWallet",
-        "vi dien tu": "EWallet",
-        "banktransfer": "BankTransfer",
-        "chuyển khoản": "BankTransfer",
-        "chuyen khoan": "BankTransfer",
-        "card": "Card",
-        "thẻ": "Card",
-        "the": "Card",
+        **dict.fromkeys(("ewallet", "ví điện tử", "vi dien tu"), "EWallet"),
+        **dict.fromkeys(("banktransfer", "chuyển khoản", "chuyen khoan"), "BankTransfer"),
+        **dict.fromkeys(("card", "thẻ", "the"), "Card"),
     },
-    "Product": {
-        "enterprise": "Enterprise",
-        "subscription": "Subscription",
-        "pos": "POS",
-    },
+    "Product": {"enterprise": "Enterprise", "subscription": "Subscription", "pos": "POS"},
 }
 
 # Shared statutory/BI cue patterns used across periods, premises, bi_plan, and decomposer.
@@ -97,26 +78,19 @@ _BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
 # Personal phrasing stripper for generic fallback legal query rewrite.
 _PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     _RECEIPT_ID_INLINE_RE,
-    re.compile(r"\b(?:vimay|ví\s+mây)\b", re.IGNORECASE),
-    re.compile(r"\bcorpus\s*[:=]\s*['\"]?[a-z0-9_-]+['\"]?", re.IGNORECASE),
-    re.compile(r"của\s+tôi", re.IGNORECASE),
-    re.compile(
-        r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|giao\s+dịch)\s+(?:của\s+tôi|này)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(?:công\s+ty|chi\s+nhánh|doanh\s+nghiệp|tổ\s+chức)\s+(?:của\s+)?tôi",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\btôi\s+(?:là\s+khách\s+hàng|đã\s+chi|đã\s+thanh\s+toán|dự\s+định|"
-        r"có\s+(?:vượt|được|vi\s+phạm|bị\s+phạt|phải))",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
-        r"this\s+(?:receipt|invoice|transaction))\b",
-        re.IGNORECASE,
+    *(
+        re.compile(pat, re.IGNORECASE)
+        for pat in (
+            r"\b(?:vimay|ví\s+mây)\b",
+            r"\bcorpus\s*[:=]\s*['\"]?[a-z0-9_-]+['\"]?",
+            r"của\s+tôi",
+            r"(?:hóa\s+đơn|hoá\s+đơn|biên\s+lai|giao\s+dịch)\s+(?:của\s+tôi|này)",
+            r"(?:công\s+ty|chi\s+nhánh|doanh\s+nghiệp|tổ\s+chức)\s+(?:của\s+)?tôi",
+            r"\btôi\s+(?:là\s+khách\s+hàng|đã\s+chi|đã\s+thanh\s+toán|dự\s+định|"
+            r"có\s+(?:vượt|được|vi\s+phạm|bị\s+phạt|phải))",
+            r"\b(?:my\s+(?:receipt|invoice|transaction|company|branch|wallet)|"
+            r"this\s+(?:receipt|invoice|transaction))\b",
+        )
     ),
 )
 

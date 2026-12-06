@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from evidence_route.bi import RatioDenominatorSpec, extract_ratio_denominator_spec
@@ -145,12 +146,7 @@ def _extract_monthly_prior_spend(cleaned: str) -> Decimal | None:
 
 
 def _first_captured_year(match: re.Match[str] | None) -> int | None:
-    if match is None:
-        return None
-    for group in match.groups():
-        if group is not None:
-            return int(group)
-    return None
+    return None if match is None else next((int(g) for g in match.groups() if g is not None), None)
 
 
 def _adjacent_segment_violation_year(masked: str) -> int | None:
@@ -237,125 +233,119 @@ def _extract_unattached_receipt_flags(
     return False, False
 
 
-def _add_unique_key(keys: list[str], key: str) -> None:
-    if key not in keys:
-        keys.append(key)
+@dataclass
+class _MissingPremiseCtx:
+    cleaned: str
+    folded: str
+    has_dpl: bool
+    has_penalty: bool
+    has_bi_metric: bool
+    violation_year: int | None
+    periods: Sequence[_PeriodSpan]
+    ratio_spec: RatioDenominatorSpec | None
+    has_attached_or_receipt: bool
+    keys: list[str] = field(default_factory=list)
+
+    def add(self, key: str) -> None:
+        if key not in self.keys:
+            self.keys.append(key)
 
 
-def _collect_bi_missing_premises(
-    cleaned: str,
-    folded: str,
-    keys: list[str],
-    *,
-    has_dpl: bool,
-    has_penalty: bool,
-    has_bi_metric: bool,
-    violation_year: int | None,
-    periods: Sequence[_PeriodSpan],
-    ratio_spec: RatioDenominatorSpec | None,
-    has_attached_or_receipt: bool,
-) -> None:
+def _collect_bi_missing_premises(ctx: _MissingPremiseCtx) -> None:
+    folded = ctx.folded
     has_describe = bool(_DESCRIBE_CUE_RE.search(folded))
-    breakdown_dim = _detect_breakdown_dimension(cleaned)
-    distinct_period_bounds = {(p.start, p.end) for p in periods}
+    breakdown_dim = _detect_breakdown_dimension(ctx.cleaned)
+    distinct_period_bounds = {(p.start, p.end) for p in ctx.periods}
     is_ratio_query = bool(
-        has_attached_or_receipt
+        ctx.has_attached_or_receipt
         and (
-            (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+            (ctx.ratio_spec is not None and ctx.ratio_spec.has_ratio_clause)
+            or _RATIO_CUE_RE.search(folded)
         )
     )
-    if has_bi_metric and not periods:
+    if ctx.has_bi_metric and not ctx.periods:
         bare_period = _pp._BARE_MONTH_NUM_RE.search(folded) or _pp._BARE_QUARTER_NUM_RE.search(
             folded
         )
         plain_revenue_ask = not (
             has_describe
-            or has_dpl
-            or has_attached_or_receipt
+            or ctx.has_dpl
+            or ctx.has_attached_or_receipt
             or _pp._RELATIVE_PERIOD_RE.search(folded)
             or _COMPARE_CUE_RE.search(folded)
             or breakdown_dim is not None
         )
         if bare_period or plain_revenue_ask:
-            _add_unique_key(keys, "bi_period_year")
+            ctx.add("bi_period_year")
     if (
-        has_bi_metric
+        ctx.has_bi_metric
         and _pp._RELATIVE_PERIOD_RE.search(folded)
         and len(distinct_period_bounds) < 2
-        and not (has_dpl and has_penalty and violation_year is not None)
+        and not (ctx.has_dpl and ctx.has_penalty and ctx.violation_year is not None)
     ):
-        _add_unique_key(keys, "bi_comparison_periods")
+        ctx.add("bi_comparison_periods")
     if (
-        has_bi_metric
+        ctx.has_bi_metric
         and (_COMPARE_CUE_RE.search(folded) or breakdown_dim is not None)
         and len(distinct_period_bounds) < 2
         and not is_ratio_query
-        and not (has_dpl and has_penalty)
+        and not (ctx.has_dpl and ctx.has_penalty)
     ):
-        _add_unique_key(keys, "bi_comparison_periods")
+        ctx.add("bi_comparison_periods")
     if (
-        has_attached_or_receipt
-        and ratio_spec is not None
-        and ratio_spec.has_ratio_clause
-        and not ratio_spec.has_explicit_period
+        ctx.has_attached_or_receipt
+        and ctx.ratio_spec is not None
+        and ctx.ratio_spec.has_ratio_clause
+        and not ctx.ratio_spec.has_explicit_period
     ):
-        _add_unique_key(keys, "bi_denominator_period")
+        ctx.add("bi_denominator_period")
 
 
-def _collect_legal_missing_premises(
-    cleaned: str,
-    folded: str,
-    keys: list[str],
-    *,
-    has_dpl: bool,
-    has_penalty: bool,
-    has_bi_metric: bool,
-    violation_year: int | None,
-    periods: Sequence[_PeriodSpan],
-) -> None:
+def _collect_legal_missing_premises(ctx: _MissingPremiseCtx) -> None:
+    folded = ctx.folded
     has_bi_for_dpl = (
-        has_bi_metric or bool(re.search(r"\bBI\b", cleaned)) or ("bo du lieu" in folded)
+        ctx.has_bi_metric or bool(re.search(r"\bBI\b", ctx.cleaned)) or ("bo du lieu" in folded)
     )
-    has_year_period = any(p.granularity == "year" for p in periods)
+    has_year_period = any(p.granularity == "year" for p in ctx.periods)
     if (
-        has_dpl
-        and has_penalty
+        ctx.has_dpl
+        and ctx.has_penalty
         and has_bi_for_dpl
-        and violation_year is None
+        and ctx.violation_year is None
         and not has_year_period
     ):
-        _add_unique_key(keys, "violation_year")
-        _add_unique_key(keys, "entity_scope")
+        ctx.add("violation_year")
+        ctx.add("entity_scope")
     if _pp._NOTICE_DEADLINE_ASK_RE.search(folded) and not _pp._SPECIFIC_NOTICE_CONTEXT_RE.search(
         folded
     ):
-        _add_unique_key(keys, "legal_notice_obligation")
+        ctx.add("legal_notice_obligation")
     if (
-        has_dpl
+        ctx.has_dpl
         and _pp._GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
         and not has_bi_for_dpl
         and not _pp._SPECIFIC_DPL_VIOLATION_RE.search(folded)
     ):
-        _add_unique_key(keys, "dpl_violation_type")
+        ctx.add("dpl_violation_type")
         if not _pp._SPECIFIC_DPL_SUBJECT_RE.search(folded):
-            _add_unique_key(keys, "dpl_violator_entity_type")
+            ctx.add("dpl_violator_entity_type")
     if (
         _pp._DPIA_EXEMPT_ASK_RE.search(folded)
         and not _pp._SPECIFIC_ENTERPRISE_SIZE_RE.search(folded)
         and not _pp._CLOUD_OR_XB_DPIA_RE.search(folded)
     ):
-        _add_unique_key(keys, "enterprise_size_type")
-        _add_unique_key(keys, "sensitive_or_large_scale_data_activity")
+        ctx.add("enterprise_size_type")
+        ctx.add("sensitive_or_large_scale_data_activity")
     if (
-        (has_dpl or "dieu 24" in folded)
+        (ctx.has_dpl or "dieu 24" in folded)
         and _pp._CHILD_CONSENT_ASK_RE.search(folded)
         and not _pp._CHILD_AGE_OR_GENERAL_EXCLUSION_RE.search(folded)
     ):
-        _add_unique_key(keys, "l91_child_age")
+        ctx.add("l91_child_age")
     if _pp._V76_LICENSE_TIME_ASK_RE.search(
         folded
     ) and not _pp._V76_LICENSE_SPECIFIC_STAGE_RE.search(folded):
-        _add_unique_key(keys, "v76_license_procedure_type")
+        ctx.add("v76_license_procedure_type")
 
 
 def _extract_missing_premise_keys(
@@ -369,38 +359,24 @@ def _extract_missing_premise_keys(
     scope_out_of_bounds_reason: str | None,
     has_attached_or_receipt: bool = False,
 ) -> tuple[str, ...]:
-    keys: list[str] = []
-    if is_generic_unattached:
-        _add_unique_key(keys, "unattached_generic_receipt")
+    initial_keys = ["unattached_generic_receipt"] if is_generic_unattached else []
     if scope_out_of_bounds_reason is not None:
-        return tuple(keys)
-
-    has_dpl = bool(_pp._DPL_DOMAIN_RE.search(folded))
-    has_penalty = bool(_PENALTY_CUE_RE.search(folded))
-    has_bi_metric = bool(_BI_METRIC_WORD_RE.search(folded))
-    _collect_bi_missing_premises(
-        cleaned,
-        folded,
-        keys,
-        has_dpl=has_dpl,
-        has_penalty=has_penalty,
-        has_bi_metric=has_bi_metric,
+        return tuple(initial_keys)
+    ctx = _MissingPremiseCtx(
+        cleaned=cleaned,
+        folded=folded,
+        has_dpl=bool(_pp._DPL_DOMAIN_RE.search(folded)),
+        has_penalty=bool(_PENALTY_CUE_RE.search(folded)),
+        has_bi_metric=bool(_BI_METRIC_WORD_RE.search(folded)),
         violation_year=violation_year,
         periods=periods,
         ratio_spec=ratio_spec,
         has_attached_or_receipt=has_attached_or_receipt,
+        keys=initial_keys,
     )
-    _collect_legal_missing_premises(
-        cleaned,
-        folded,
-        keys,
-        has_dpl=has_dpl,
-        has_penalty=has_penalty,
-        has_bi_metric=has_bi_metric,
-        violation_year=violation_year,
-        periods=periods,
-    )
-    return tuple(keys)
+    _collect_bi_missing_premises(ctx)
+    _collect_legal_missing_premises(ctx)
+    return tuple(ctx.keys)
 
 
 def extract_premises(

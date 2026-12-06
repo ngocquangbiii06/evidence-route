@@ -242,44 +242,46 @@ def _is_english_only_legal_query(query_text: str) -> bool:
 
 @dataclass
 class _DraftSanitizeState:
+    cleaned: str
+    allowed_agents: set[SpecialistAgentName]
+    attached_valid: set[str]
+    explicit_ids: set[str]
+    premises: ExtractedPremises
     used_ids: set[str] = field(default_factory=set)
     id_map: dict[str, str] = field(default_factory=dict)
     rejected_agents: set[str] = field(default_factory=set)
     legal_count: int = 0
 
     def keep(
-        self,
-        task: SubTask,
-        *,
-        agent: SpecialistAgentName,
-        tool: str,
-        args: dict[str, Any],
+        self, task: SubTask, agent: SpecialistAgentName, tool: str, args: dict[str, Any]
     ) -> tuple[SubTask, list[str]]:
         sid = _alloc_unique_subtask_id(task.subtask_id, self.used_ids)
         self.id_map.setdefault(task.subtask_id, sid)
         return SubTask(subtask_id=sid, agent=agent, tool=tool, args=args), list(task.depends_on)
 
+    def append_if_new(self, tasks: list[SubTask], fb_task: SubTask) -> None:
+        if any(t.tool == fb_task.tool and t.args == fb_task.args for t in tasks):
+            return
+        sid = _alloc_unique_subtask_id(fb_task.subtask_id, self.used_ids)
+        tasks.append(fb_task.model_copy(update={"subtask_id": sid}))
+
 
 def _sanitize_draft_subtask(
     task: SubTask,
     state: _DraftSanitizeState,
-    *,
-    cleaned: str,
-    attached_valid: set[str],
-    explicit_ids: set[str],
 ) -> tuple[SubTask, list[str]] | None:
     if task.agent == "receipt":
         rid = task.args.get("receipt_id")
         if (
             task.tool != "receipt_get"
             or not isinstance(rid, str)
-            or rid not in attached_valid
-            or (explicit_ids and rid.lower() not in explicit_ids)
+            or rid not in state.attached_valid
+            or (state.explicit_ids and rid.lower() not in state.explicit_ids)
         ):
             return None
-        return state.keep(task, agent="receipt", tool="receipt_get", args={"receipt_id": rid})
+        return state.keep(task, "receipt", "receipt_get", {"receipt_id": rid})
     if task.agent == "legal":
-        return _sanitize_legal_subtask(task, state, cleaned=cleaned)
+        return _sanitize_legal_subtask(task, state)
     if task.agent == "bi":
         canonical = (
             _canonicalize_bi_args(task.tool, task.args) if task.tool in _BI_ALLOWED_TOOLS else None
@@ -287,32 +289,30 @@ def _sanitize_draft_subtask(
         if canonical is None or not _is_valid_bi_args(task.tool, canonical):
             state.rejected_agents.add("bi")
             return None
-        return state.keep(task, agent="bi", tool=task.tool, args=canonical)
+        return state.keep(task, "bi", task.tool, canonical)
     return None
 
 
 def _sanitize_legal_subtask(
     task: SubTask,
     state: _DraftSanitizeState,
-    *,
-    cleaned: str,
 ) -> tuple[SubTask, list[str]] | None:
     if task.tool != "legal_lookup" or state.legal_count >= 3:
         return None
     raw_q = task.args.get("query")
     q_text = raw_q.strip() if isinstance(raw_q, str) else ""
-    if _is_english_only_legal_query(q_text) and not _is_english_only_legal_query(cleaned):
+    if _is_english_only_legal_query(q_text) and not _is_english_only_legal_query(state.cleaned):
         state.rejected_agents.add("legal")
         return None
     if not (MIN_QUERY_LENGTH <= len(q_text) <= MAX_QUERY_LENGTH) or is_personal_case_query(q_text):
         rewritten = build_legal_subqueries(
-            q_text or cleaned, max_queries=1, remaining_step_budget=1
+            q_text or state.cleaned, max_queries=1, remaining_step_budget=1
         )
-        q_text = rewritten[0] if rewritten else _rewrite_generic_legal_query(q_text or cleaned)
+        q_text = (
+            rewritten[0] if rewritten else _rewrite_generic_legal_query(q_text or state.cleaned)
+        )
     state.legal_count += 1
-    return state.keep(
-        task, agent="legal", tool="legal_lookup", args={"query": q_text, "top_k": MAX_TOP_K}
-    )
+    return state.keep(task, "legal", "legal_lookup", {"query": q_text, "top_k": MAX_TOP_K})
 
 
 def _rebuild_acyclic_depends_on(
@@ -355,31 +355,25 @@ def _fill_missing_agent_coverage(
             continue
         if fb_task.agent == "legal" and sum(1 for t in sanitized_tasks if t.agent == "legal") >= 3:
             continue
-        if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
-            continue
-        subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, state.used_ids)
-        sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
+        state.append_if_new(sanitized_tasks, fb_task)
 
 
 def _restore_prior_year_dpl_bi(
     sanitized_tasks: list[SubTask],
     fallback: ExecutionPlan,
-    *,
-    cleaned: str,
-    allowed_agents: set[SpecialistAgentName],
-    premises: ExtractedPremises,
-    used_ids: set[str],
+    state: _DraftSanitizeState,
 ) -> None:
+    violation_year = state.premises.violation_year
     if not (
-        "bi" in allowed_agents
-        and "legal" in allowed_agents
-        and premises.violation_year is not None
-        and "violation_year" not in premises.missing_premise_keys
-        and _PENALTY_CUE_RE.search(fold_ascii(cleaned))
+        "bi" in state.allowed_agents
+        and "legal" in state.allowed_agents
+        and violation_year is not None
+        and "violation_year" not in state.premises.missing_premise_keys
+        and _PENALTY_CUE_RE.search(fold_ascii(state.cleaned))
     ):
         return
-    prior_year = premises.violation_year - 1
-    prior_start, prior_end = f"{prior_year:04d}-01-01", f"{premises.violation_year:04d}-01-01"
+    prior_year = violation_year - 1
+    prior_start, prior_end = f"{prior_year:04d}-01-01", f"{violation_year:04d}-01-01"
     if any(
         t.agent == "bi"
         and t.tool == "aggregate_metric"
@@ -398,15 +392,9 @@ def _restore_prior_year_dpl_bi(
             and fb_task.args.get("start") == prior_start
             and fb_task.args.get("end") == prior_end
         )
-        is_coverage_desc = fb_task.tool == "describe_dataset" and (
-            prior_year < 2025 or prior_year >= 2026
-        )
-        if not (is_prior_agg or is_coverage_desc):
-            continue
-        if any(t.tool == fb_task.tool and t.args == fb_task.args for t in sanitized_tasks):
-            continue
-        subtask_id = _alloc_unique_subtask_id(fb_task.subtask_id, used_ids)
-        sanitized_tasks.append(fb_task.model_copy(update={"subtask_id": subtask_id}))
+        is_coverage_desc = fb_task.tool == "describe_dataset" and not (2025 <= prior_year < 2026)
+        if is_prior_agg or is_coverage_desc:
+            state.append_if_new(sanitized_tasks, fb_task)
 
 
 def _sanitize_llm_plan(
@@ -418,35 +406,22 @@ def _sanitize_llm_plan(
     premises: ExtractedPremises,
     fallback: ExecutionPlan,
 ) -> ExecutionPlan:
-    allowed_agents = set(agents)
-    attached_valid = set(_valid_attached_receipt_ids(attached_receipt_ids))
-    explicit_ids = {rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)}
-    state = _DraftSanitizeState()
-
-    kept_entries: list[tuple[SubTask, list[str]]] = []
-    for task in draft.subtasks:
-        if task.agent not in allowed_agents:
-            continue
-        entry = _sanitize_draft_subtask(
-            task,
-            state,
-            cleaned=cleaned,
-            attached_valid=attached_valid,
-            explicit_ids=explicit_ids,
-        )
-        if entry is not None:
-            kept_entries.append(entry)
-
+    state = _DraftSanitizeState(
+        cleaned=cleaned,
+        allowed_agents=set(agents),
+        attached_valid=set(_valid_attached_receipt_ids(attached_receipt_ids)),
+        explicit_ids={rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)},
+        premises=premises,
+    )
+    kept_entries = [
+        entry
+        for task in draft.subtasks
+        if task.agent in state.allowed_agents
+        and (entry := _sanitize_draft_subtask(task, state)) is not None
+    ]
     sanitized_tasks = _rebuild_acyclic_depends_on(kept_entries, state.id_map)
     _fill_missing_agent_coverage(sanitized_tasks, fallback, state)
-    _restore_prior_year_dpl_bi(
-        sanitized_tasks,
-        fallback,
-        cleaned=cleaned,
-        allowed_agents=allowed_agents,
-        premises=premises,
-        used_ids=state.used_ids,
-    )
+    _restore_prior_year_dpl_bi(sanitized_tasks, fallback, state)
     rule_id = draft.rule_id if draft.rule_id in _VALID_RULE_IDS else fallback.rule_id
     return ExecutionPlan(
         intent=draft.intent or fallback.intent,
