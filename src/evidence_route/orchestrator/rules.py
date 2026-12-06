@@ -8,16 +8,14 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Literal
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from evidence_route.contracts import (
     Claim,
-    ContractModel,
     EvidenceItem,
-    NonEmptyStr,
     ToolResult,
 )
 from evidence_route.orchestrator.legal_extract import (
@@ -25,25 +23,31 @@ from evidence_route.orchestrator.legal_extract import (
     extract_legal_spans,
     normalize_polarity_query,
 )
-from evidence_route.shared.text_norm import fold_ascii
-from evidence_route.shared.untrusted_text import sanitize_untrusted_display
-
-RULE_EWALLET_MONTHLY_LIMIT = "ewallet_monthly_limit"
-RULE_DPL_CROSS_BORDER_PENALTY_CAP = "dpl_cross_border_penalty_cap"
-RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO = "receipt_to_segment_revenue_ratio"
+from evidence_route.rules.common import (
+    _COVERAGE_QUOTE_RE,
+    _INVALID_ID_RE,
+    _ISO_DATE_RE,
+    _PAYMENT_METHOD_LABELS,
+    RULE_DPL_CROSS_BORDER_PENALTY_CAP,
+    RULE_EWALLET_MONTHLY_LIMIT,
+    RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
+    RULES_SOURCE_VERSION,
+    RuleOutcome,
+    _normalize_payment_method,
+    _parse_optional_decimal,
+    _parse_premises,
+    _sanitize_untrusted_display,
+    _strip_diacritics,
+    _validate_run_id,
+)
 
 STANDARD_EWALLET_MONTHLY_CAP_VND = Decimal("100000000")
 ESSENTIAL_EWALLET_MONTHLY_CAP_VND = Decimal("300000000")
 DPL_REVENUE_RATE = Decimal("0.05")
 DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
 
-RULES_SOURCE_VERSION = "rules-v2"
 DEFAULT_BI_COVERAGE_START = "2025-01-01"
 DEFAULT_BI_COVERAGE_END = "2026-04-01"
-
-_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-_COVERAGE_QUOTE_RE = re.compile(r"coverage=\[([^,\]]+),\s*(\d{4}-\d{2}-\d{2})\)")
-_INVALID_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 _ESSENTIAL_RECEIPT_TERMS_RE = re.compile(
     r"\b(?:"
@@ -80,162 +84,6 @@ _POLARITY_INCLUSION_RE = re.compile(
     r"(?:co\s+thuoc\s+(?:truong\s+hop|nhom|dien)|co\s+bao\s+gom|"
     r"co\s+(?:duoc\s+|bi\s+)?(?:coi|xac\s+dinh)\s+la|co\s+con\s+la|co\s+ap\s+dung)"
 )
-
-_PAYMENT_METHOD_ALIASES: dict[str, str] = {
-    "e_wallet": "e_wallet",
-    "ewallet": "e_wallet",
-    "e-wallet": "e_wallet",
-    "vi dien tu": "e_wallet",
-    "bank_transfer": "bank_transfer",
-    "bank transfer": "bank_transfer",
-    "chuyen khoan": "bank_transfer",
-    "cash": "cash",
-    "tien mat": "cash",
-    "card": "card",
-    "the": "card",
-    "the ngan hang": "card",
-}
-
-_PAYMENT_METHOD_LABELS: dict[str, str] = {
-    "e_wallet": "ví điện tử (e_wallet)",
-    "bank_transfer": "chuyển khoản (bank_transfer)",
-    "cash": "tiền mặt (cash)",
-    "card": "thẻ (card)",
-}
-
-
-class RuleOutcome(ContractModel):
-    """Structured output from a deterministic domain rule evaluation."""
-
-    status: Literal["ok", "needs_clarification", "abstained"]
-    rule_id: str | None = None
-    reason_code: NonEmptyStr
-    calc_evidence: list[EvidenceItem] = Field(default_factory=list)
-    derived_claims: list[Claim] = Field(default_factory=list)
-    clarification_question: str | None = None
-    missing_premises: list[str] = Field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class _ParsedPremises:
-    payment_method_override: str | None = None
-    is_merchant_exempt: bool | None = None
-    is_essential_service: bool | None = None
-    monthly_prior_spend_vnd: Decimal | None = None
-    monthly_prior_spend_invalid: bool = False
-    violation_year: int | None = None
-    cash_prohibition_ask: bool = False
-
-
-def _validate_run_id(run_id: str) -> str:
-    if not isinstance(run_id, str) or not run_id.strip():
-        raise ValueError("run_id must be a non-empty string.")
-    return run_id
-
-
-_strip_diacritics = fold_ascii
-
-
-def _normalize_payment_method(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    cleaned = " ".join(raw.strip().split())
-    if not cleaned:
-        return None
-    key = _strip_diacritics(cleaned)
-    return _PAYMENT_METHOD_ALIASES.get(key, cleaned.lower())
-
-
-def _parse_optional_bool(raw: Any) -> bool | None:
-    if isinstance(raw, bool):
-        return raw
-    return None
-
-
-def _parse_optional_decimal(raw: Any) -> tuple[Decimal | None, bool]:
-    """Return (value, is_invalid) for Decimal-compatible premise inputs."""
-    if raw is None:
-        return None, False
-    if isinstance(raw, bool) or isinstance(raw, float):
-        return None, True
-    if isinstance(raw, int):
-        return Decimal(raw), False
-    if isinstance(raw, Decimal):
-        return (raw, False) if raw.is_finite() else (None, True)
-    if isinstance(raw, str):
-        cleaned = raw.strip().replace(",", "").replace("_", "")
-        if not cleaned:
-            return None, False
-        try:
-            parsed = Decimal(cleaned)
-        except InvalidOperation:
-            return None, True
-        return (parsed, False) if parsed.is_finite() else (None, True)
-    return None, True
-
-
-def _parse_optional_year(raw: Any) -> int | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    if isinstance(raw, int):
-        return raw
-    if isinstance(raw, str) and raw.strip().isdigit():
-        return int(raw.strip())
-    return None
-
-
-def _read_premise_field(
-    raw_premises: Mapping[str, Any] | BaseModel | None,
-    primary: str,
-    *aliases: str,
-) -> Any:
-    if raw_premises is None:
-        return None
-    if isinstance(raw_premises, BaseModel):
-        data = raw_premises.model_dump()
-        for key in (primary, *aliases):
-            if key in data and data[key] is not None:
-                return data[key]
-        for key in (primary, *aliases):
-            if hasattr(raw_premises, key):
-                val = getattr(raw_premises, key)
-                if val is not None:
-                    return val
-        return None
-    if isinstance(raw_premises, Mapping):
-        for key in (primary, *aliases):
-            if key in raw_premises and raw_premises[key] is not None:
-                return raw_premises[key]
-    return None
-
-
-def _parse_premises(premises: Mapping[str, Any] | BaseModel | None) -> _ParsedPremises:
-    if premises is None:
-        return _ParsedPremises()
-    payment_raw = _read_premise_field(premises, "payment_method_override")
-    merchant_raw = _read_premise_field(
-        premises, "is_merchant_exempt", "is_merchant_contract_exempt"
-    )
-    essential_raw = _read_premise_field(
-        premises, "is_essential_service", "is_essential_service_category"
-    )
-    prior_raw = _read_premise_field(premises, "monthly_prior_spend_vnd")
-    year_raw = _read_premise_field(premises, "violation_year")
-    cash_raw = _read_premise_field(premises, "cash_prohibition_ask")
-
-    prior_val, prior_invalid = _parse_optional_decimal(prior_raw)
-    if prior_val is not None and prior_val < 0:
-        prior_invalid = True
-
-    return _ParsedPremises(
-        payment_method_override=_normalize_payment_method(payment_raw),
-        is_merchant_exempt=_parse_optional_bool(merchant_raw),
-        is_essential_service=_parse_optional_bool(essential_raw),
-        monthly_prior_spend_vnd=None if prior_invalid else prior_val,
-        monthly_prior_spend_invalid=prior_invalid,
-        violation_year=_parse_optional_year(year_raw),
-        cash_prohibition_ask=bool(cash_raw) if isinstance(cash_raw, bool) else False,
-    )
 
 
 def _clean_decimal(value: Decimal) -> Decimal:
@@ -294,9 +142,6 @@ def _format_legal_ref(source_ref: str) -> str:
         doc, rest = cleaned.split(":", 1)
         return f"{doc.strip()} {rest.strip()}".strip()
     return cleaned
-
-
-_sanitize_untrusted_display = sanitize_untrusted_display
 
 
 def _make_calc_evidence_id(rule_tag: str, metric_key: str, digest_input: str) -> str:
