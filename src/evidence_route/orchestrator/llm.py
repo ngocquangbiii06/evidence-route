@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 import os
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC
 from decimal import Decimal, InvalidOperation
-from email.utils import parsedate_to_datetime
 from typing import Any
 
 import anyio
@@ -40,15 +37,16 @@ from evidence_route.llm.base import (
     LLMRateLimitError,
     ReplayCacheMissError,
     SleepFn,
+    TokenBucketPacer,
     _normalize_client_params,
-    _normalize_messages,
     _normalize_schema,
     _require_non_empty_str,
     _require_positive_finite,
+    compute_llm_cache_key,
+    parse_retry_after,
 )
 from evidence_route.llm.replay import (
     ReplayStore,
-    compute_replay_key,
     sanitize_replay_payload,
     scrub_replay_payload,
     scrub_secrets,
@@ -56,165 +54,6 @@ from evidence_route.llm.replay import (
 from evidence_route.shared.json_utils import json_default
 
 _json_default = json_default
-
-
-def compute_llm_cache_key(
-    *,
-    model: str,
-    params: Mapping[str, Any],
-    prompt_version: str,
-    tools: Sequence[dict[str, Any]] | None,
-    schema: type[BaseModel] | Mapping[str, Any] | None,
-    messages: Sequence[LLMMessage],
-    data_version: str = DEFAULT_DATA_VERSION,
-) -> str:
-    """Compute a deterministic SHA-256 cache key per plan §5.
-
-    Covers ``(model, params, prompt_version, tool_schema, normalized_messages, data_version)``.
-    """
-    clean_model = _require_non_empty_str(model, "model")
-    clean_prompt_version = _require_non_empty_str(prompt_version, "prompt_version")
-    clean_data_version = _require_non_empty_str(data_version, "data_version")
-
-    schema_spec = _normalize_schema(schema)
-    canonical_schema_json: str | None = None
-    if schema_spec is not None:
-        canonical_schema_json = json.dumps(
-            schema_spec[1],
-            sort_keys=True,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            default=_json_default,
-        )
-
-    normalized_tools: list[dict[str, Any]] | None = None
-    if tools:
-        normalized_tools = [dict(tool) for tool in tools]
-
-    payload: dict[str, Any] = {
-        "model": clean_model,
-        "params": dict(params),
-        "prompt_version": clean_prompt_version,
-        "tool_schema": {
-            "tools": normalized_tools,
-            "schema_json": canonical_schema_json,
-        },
-        "messages": _normalize_messages(messages),
-        "data_version": clean_data_version,
-    }
-    return compute_replay_key(
-        "llm",
-        clean_model,
-        payload,
-        version=f"{clean_prompt_version}:{clean_data_version}",
-    )
-
-
-def parse_retry_after(
-    value: str | int | float | None,
-    *,
-    now: float | None = None,
-    max_delay_seconds: float | None = None,
-) -> float | None:
-    """Parse an HTTP ``Retry-After`` header (numeric seconds or HTTP-date) into delay seconds."""
-    if value is None or isinstance(value, bool):
-        return None
-
-    delay: float | None = None
-    if isinstance(value, (int, float)):
-        numeric = float(value)
-        if not math.isfinite(numeric) or numeric < 0.0:
-            return None
-        delay = numeric
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            numeric = float(stripped)
-        except ValueError:
-            try:
-                parsed_dt = parsedate_to_datetime(stripped)
-            except (TypeError, ValueError, OverflowError):
-                return None
-            if parsed_dt is None:
-                return None
-            if parsed_dt.tzinfo is None:
-                parsed_dt = parsed_dt.replace(tzinfo=UTC)
-            current_epoch = time.time() if now is None else float(now)
-            delay = max(0.0, parsed_dt.timestamp() - current_epoch)
-        else:
-            if not math.isfinite(numeric) or numeric < 0.0:
-                return None
-            delay = numeric
-    else:
-        return None
-
-    if max_delay_seconds is not None:
-        return min(delay, float(max_delay_seconds))
-    return delay
-
-
-class TokenBucketPacer:
-    """Async token-bucket rate limiter with injectable clock and sleep for deterministic tests."""
-
-    def __init__(
-        self,
-        requests_per_second: float = 2.0,
-        capacity: float | None = None,
-        *,
-        clock: ClockFn | None = None,
-        sleep: SleepFn | None = None,
-    ) -> None:
-        self.requests_per_second = _require_positive_finite(
-            requests_per_second, "requests_per_second"
-        )
-        self.capacity = (
-            max(1.0, self.requests_per_second)
-            if capacity is None
-            else _require_positive_finite(capacity, "capacity")
-        )
-        self.clock: ClockFn = clock if clock is not None else time.monotonic
-        self.sleep: SleepFn = sleep if sleep is not None else anyio.sleep
-        self._tokens = self.capacity
-        self._last_refill = float(self.clock())
-        self._lock = anyio.Lock()
-
-    async def acquire(self, tokens: float = 1.0) -> float:
-        """Consume ``tokens`` from the bucket, sleeping until available. Returns wait seconds."""
-        requested = _require_positive_finite(tokens, "tokens")
-        if requested > self.capacity:
-            raise ValueError(
-                f"Requested {requested} tokens exceeds bucket capacity {self.capacity}."
-            )
-
-        async with self._lock:
-            now = float(self.clock())
-            elapsed = max(0.0, now - self._last_refill)
-            if elapsed > 0.0:
-                self._tokens = min(
-                    self.capacity,
-                    self._tokens + elapsed * self.requests_per_second,
-                )
-                self._last_refill = now
-
-            if self._tokens >= requested:
-                self._tokens -= requested
-                return 0.0
-
-            deficit = requested - self._tokens
-            wait_seconds = deficit / self.requests_per_second
-            await self.sleep(wait_seconds)
-
-            now_after = float(self.clock())
-            effective_elapsed = max(wait_seconds, max(0.0, now_after - self._last_refill))
-            refilled = min(
-                self.capacity,
-                self._tokens + effective_elapsed * self.requests_per_second,
-            )
-            self._tokens = max(0.0, refilled - requested)
-            self._last_refill = max(now_after, self._last_refill + wait_seconds)
-            return wait_seconds
 
 
 def _deserialize_llm_response(payload: Mapping[str, Any]) -> LLMResponse:
