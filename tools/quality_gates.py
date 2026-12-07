@@ -13,7 +13,8 @@ Limits come from `[tool.quality-gates]` in pyproject.toml (all optional):
   exclude, dup_exclude, ruff_exclude, commit_exclude = [...], ruff_rules = [...],
   baseline = "quality_baseline.json"
 
-Baseline keys: file:<path>, func:<path>:<qualname>, dup:<digest>, ruff:<path>:<qualname>:<code>.
+Baseline keys: file:<path>, func:<path>:<qualname>, dup:<digest>, ruff:<path>:<qualname>:<code>,
+plus the v3 anti-patching keys of tools/v3_gates.py (leak, regex/matcher ratchet, grader).
 It is a ratchet: an old violation may stay but must not grow; any new key fails (new files and
 new symbols get zero debt). `--base-ref` reads the baseline from <ref> (or from the commit that
 first added it) and rejects a working-tree baseline that adds keys or raises values.
@@ -26,6 +27,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import gc
 import hashlib
 import json
 import os
@@ -36,6 +38,11 @@ import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+
+if __package__:
+    from . import v3_gates
+else:
+    import v3_gates
 
 SOURCE_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 STRICT_RULES = ["E", "F", "I", "B", "UP", "W"]
@@ -86,6 +93,7 @@ class Report:
     paths: dict[str, set[str]] = field(default_factory=dict)
     defs: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     strict: list[tuple[str, str]] = field(default_factory=list)
+    trees: dict[str, ast.Module] = field(default_factory=dict)
 
     def add(self, key: str, value: int, detail: str, paths: set[str]) -> None:
         if value > self.violations.get(key, 0):  # same key twice (@overload): keep the larger
@@ -154,7 +162,8 @@ def check_file_and_functions(root: Path, path: str, cfg: dict, report: Report) -
         report.add(f"file:{path}", len(lines), f"{path}: {len(lines)} lines", {path})
     if path.endswith(".py"):
         try:
-            report.defs[path] = list(iter_defs(ast.parse(text)))
+            report.trees[path] = ast.parse(text)
+            report.defs[path] = list(iter_defs(report.trees[path]))
         except SyntaxError:
             return lines
         for qual, start, end in report.defs[path]:
@@ -217,11 +226,19 @@ def check_ruff(root: Path, cfg: dict, paths: list[str], report: Report) -> None:
 
 
 def collect(root: Path, cfg: dict) -> tuple[Report, int]:
-    report = Report()
-    paths = source_files(root, cfg)
-    texts = {p: check_file_and_functions(root, p, cfg, report) for p in paths}
-    check_duplicates(texts, cfg, report)
-    check_ruff(root, cfg, paths, report)
+    """All gates. The cyclic GC is paused: the ASTs kept for v3_gates would otherwise be
+    rescanned on every generation-2 pass (~0.5 s); nothing here creates reference cycles."""
+    report, was_enabled = Report(), gc.isenabled()
+    gc.disable()
+    try:
+        paths = source_files(root, cfg)
+        texts = {p: check_file_and_functions(root, p, cfg, report) for p in paths}
+        check_duplicates(texts, cfg, report)
+        v3_gates.check(root, report.trees, report.add)
+        check_ruff(root, cfg, paths, report)
+    finally:
+        if was_enabled:
+            gc.enable()
     return report, len(paths)
 
 
@@ -250,7 +267,23 @@ def anchor_baseline(root: Path, cfg: dict, ref: str) -> dict[str, int]:
         if not added.stdout.split():
             raise GateError(f"{name} exists neither in {ref!r} nor in any commit of {ref}..HEAD")
         blob = run_git(root, "show", f"{added.stdout.split()[0]}:{name}")
-    return json.loads(blob.stdout)
+    anchor = json.loads(blob.stdout)
+    if not v3_gates.v3_subset(anchor):
+        anchor.update(v3_anchor(root, cfg, ref))
+    return anchor
+
+
+def v3_anchor(root: Path, cfg: dict, ref: str) -> dict[str, int]:
+    """v3 keys for a `ref` older than the v3 gates: the first commit after it that has them,
+    else (not committed yet) the working-tree baseline."""
+    name = cfg["baseline"]
+    log = run_git(root, "log", "--reverse", "--format=%H", f"{ref}..HEAD", "--", name)
+    for sha in log.stdout.split():
+        blob = run_git(root, "show", f"{sha}:{name}")
+        found = v3_gates.v3_subset(json.loads(blob.stdout)) if blob.returncode == 0 else {}
+        if found:
+            return found
+    return v3_gates.v3_subset(load_baseline(root, cfg))
 
 
 def staged_paths(root: Path) -> set[str]:

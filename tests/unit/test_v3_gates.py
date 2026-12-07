@@ -1,0 +1,250 @@
+"""v3 anti-patching gates: leak index, regex/matcher ratchet, grader independence."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from scripts import build_leak_index as builder
+from tools import v3_gates as v3
+
+ROOT = Path(__file__).resolve().parents[2]
+GATES = ROOT / "tools" / "quality_gates.py"
+# Synthetic query (not from any dataset); its folded words must never appear in gate output.
+QUERY = "Hạn mức chuyển khoản liên ngân hàng tối đa mỗi ngày của khách hàng là bao nhiêu?"
+SECRET_WORDS = ("chuyen", "khoan", "lien", "ngan")
+LEGAL = {
+    "passages": [
+        {"ref": "X:1", "quote": "Hạn mức chuyển khoản liên ngân hàng do tổ chức quy định."}
+    ]
+}
+
+
+def put(root: Path, rel: str, text: str) -> None:
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(text.encode("utf-8"))
+
+
+def seed_index(root: Path, legal: dict | None = None) -> dict:
+    put(root, "eval/datasets/dev.jsonl", json.dumps({"query": QUERY}, ensure_ascii=False) + "\n")
+    put(root, v3.LEGAL_CHUNKS, json.dumps(legal or {"passages": []}, ensure_ascii=False))
+    index = builder.build_index(root)
+    put(root, v3.LEAK_INDEX, builder.render(index))
+    return index
+
+
+def run_gates(root: Path, files: dict[str, str]) -> dict[str, tuple[int, str]]:
+    for rel, text in files.items():
+        put(root, rel, text)
+    trees = {rel: ast.parse(text) for rel, text in files.items() if rel.endswith(".py")}
+    found: dict[str, tuple[int, str]] = {}
+    v3.check(root, trees, lambda key, value, detail, _paths: found.update({key: (value, detail)}))
+    return found
+
+
+def metrics(code: str) -> dict[str, int]:
+    tree = ast.parse(code)
+    return v3.regex_metrics(v3.all_nodes(tree), v3.module_env(tree))
+
+
+def leak_keys(found: dict[str, tuple[int, str]], prefix: str) -> list[str]:
+    return [k for k in found if k.startswith(f"leak:{prefix}")]
+
+
+# 1. Leak gate --------------------------------------------------------------------------------
+
+
+def test_static_concat_fstring_and_regex_spellings_are_caught_without_text(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(
+        tmp_path,
+        {
+            "src/evidence_route/a/concat.py": 'A = "hạn mức chuyển " + "khoản liên ngân hàng"\n',
+            "src/evidence_route/a/fstr.py": 'B = f"{x} chuyển khoản liên ngân hàng tối đa"\n',
+            "src/evidence_route/a/rx.py": (
+                'import re\nC = re.compile(r"(?:khoản)\\s+liên\\s+ngân\\b\\s+hàng\\s+tối\\s+đa")\n'
+            ),
+            "src/evidence_route/a/clean.py": 'D = "hạn mức giao dịch thẻ tín dụng nội địa"\n',
+        },
+    )
+    for name in ("concat", "fstr", "rx"):
+        assert leak_keys(found, f"src/evidence_route/a/{name}.py"), name
+    assert not leak_keys(found, "src/evidence_route/a/clean.py")
+    for key, (_, detail) in found.items():
+        assert not any(word in f"{key} {detail}".lower() for word in SECRET_WORDS)
+
+
+def test_config_json_and_multiline_yaml_values_are_caught(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(
+        tmp_path,
+        {
+            "configs/presets.json": json.dumps({"q": QUERY}, ensure_ascii=False),
+            "configs/escaped.json": json.dumps({"q": QUERY}),
+            "configs/agents.yaml": "hint: >\n  liên ngân hàng tối\n  đa mỗi ngày của\n",
+            "configs/other.yml": "hint: hạn mức thẻ ghi nợ\n",
+        },
+    )
+    for name in ("presets.json", "escaped.json", "agents.yaml"):
+        assert leak_keys(found, f"configs/{name}"), name
+    assert not leak_keys(found, "configs/other.yml")
+    yaml_key = leak_keys(found, "configs/agents.yaml")[0]
+    assert found[yaml_key][1].startswith("configs/agents.yaml:2 ")
+
+
+def test_legal_corpus_ngrams_are_excluded_from_the_index(tmp_path: Path) -> None:
+    index = seed_index(tmp_path, LEGAL)
+    words = v3.tokens(QUERY)
+    legal_gram, query_only = " ".join(words[:6]), " ".join(words[4:10])
+    assert v3.gram_hash(legal_gram) not in index["hashes"]
+    assert v3.gram_hash(query_only) in index["hashes"]
+    assert index["sources"] == ["eval/datasets/dev.jsonl"] and index["ngram_words"] == 6
+    found = run_gates(tmp_path, {"src/evidence_route/a/law.py": f'L = "{legal_gram}"\n'})
+    assert not leak_keys(found, "src/")
+    rendered = builder.render(index)
+    assert json.loads(rendered) == index and QUERY not in rendered
+
+
+def test_missing_index_fails_when_src_exists(tmp_path: Path) -> None:
+    found = run_gates(tmp_path, {"src/evidence_route/a/m.py": 'X = "x"\n'})
+    assert f"leak:{v3.LEAK_INDEX}:missing" in found
+
+
+# 2. Regex / matcher ratchet ------------------------------------------------------------------
+
+
+def test_mega_alternation_and_longer_patterns_grow_without_new_calls() -> None:
+    base = metrics('import re\nP = re.compile("foo|bar")\n')
+    wider = metrics('import re\nP = re.compile("foo|bar|baz")\n')
+    joined = metrics('import re\nW = ("foo", "bar", "baz", "qux")\nP = re.compile("|".join(W))\n')
+    longer = metrics('import re\nP = re.compile("foo|barbarbar")\n')
+    escaped = metrics('import re\nP = re.compile(r"foo\\|[a|b]")\n')
+    assert base["regex_calls"] == wider["regex_calls"] == joined["regex_calls"] == 1
+    assert (base["regex_branches"], wider["regex_branches"], joined["regex_branches"]) == (1, 2, 3)
+    assert longer["regex_chars"] > base["regex_chars"] and longer["regex_branches"] == 1
+    assert escaped["regex_branches"] == 0
+
+
+def test_str_matchers_replacing_regex_are_counted() -> None:
+    code = (
+        'K = ("hai từ", "ba từ nữa")\n'
+        'a = "cụm tiếng việt" in query\n'
+        'b = query.find("cụm tiếng việt")\n'
+        'c = query.startswith(K) or "legal" in query or query.endswith("x")\n'
+        'd = query.count("two words") + query.index("đơn")\n'
+    )
+    assert metrics(code)["vi_matcher_literals"] == 5
+    assert metrics('a = "legal" in q\nb = q.find("x")\n')["vi_matcher_literals"] == 0
+
+
+def test_package_ratchet_keys_are_per_top_level_package(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(
+        tmp_path,
+        {
+            "src/evidence_route/legal/a.py": 'import re\nre.search("a|b", s)\n',
+            "src/evidence_route/legal/sub/b.py": 'import re\nre.sub("c", "", s)\n',
+            "src/evidence_route/routing/c.py": 'ok = "hai từ" in s\n',
+        },
+    )
+    assert found["regex_calls:legal"][0] == 2 and found["regex_branches:legal"][0] == 1
+    assert found["vi_matcher_literals:routing"][0] == 1 and "regex_calls:routing" in found
+
+
+# 3. Grader independence ----------------------------------------------------------------------
+
+
+def test_grader_phrases_shared_with_src_are_caught(tmp_path: Path) -> None:
+    seed_index(tmp_path, LEGAL)
+    grade = (
+        '"""Docstring cụm mới bốn từ dài is ignored."""\n'
+        'P = _t("x|cụm mới bốn từ dài|y")\n'
+        'Q = _t("hạn mức chuyển khoản liên ngân hàng")\n'
+        'R = "expected_status_needs_clarification"\n'
+    )
+    src = 'S = "Câu có Cụm  mới bốn từ dài ở giữa"\nT = "x y"\nU = "liên ngân hàng"\n'
+    src += 'V = "expected_status_needs_clarification"\n'
+    found = run_gates(tmp_path, {"eval/grade/g.py": grade, "src/evidence_route/a/s.py": src})
+    coupled = [k for k in found if k.startswith("grader_coupling:")]
+    phrase_id = v3.gram_hash("cum moi bon tu dai")
+    assert coupled == [f"grader_coupling:src/evidence_route/a/s.py:{phrase_id}"]
+    assert "cum moi" not in found[coupled[0]][1]
+
+
+def test_grader_imports_outside_the_allowlist_are_caught(tmp_path: Path) -> None:
+    grade = (
+        "from evidence_route.contracts import FinalResponse\n"
+        "from evidence_route.routing import keyword\n"
+        "import evidence_route.policy.clarify\n"
+        'mod = importlib.import_module("evidence_route.rules.ewallet")\n'
+    )
+    found = run_gates(tmp_path, {"eval/grade/g.py": grade})
+    bad = sorted(k.rsplit(":", 1)[1] for k in found if k.startswith("grader_import:"))
+    assert bad == [
+        "evidence_route.policy.clarify",
+        "evidence_route.routing",
+        "evidence_route.rules.ewallet",
+    ]
+
+
+# 4. Wiring into quality_gates (subprocess, git repo) -----------------------------------------
+
+
+def git(repo: Path, *args: str) -> str:
+    cmd = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.email=g@example.com",
+        "-c",
+        "user.name=G",
+    ]
+    done = subprocess.run([*cmd, *args], cwd=repo, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def gate(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "ALLOW_LARGE_COMMIT"}
+    return subprocess.run(
+        [sys.executable, str(GATES), *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_quality_gates_reports_hash_only_and_anchors_v3_keys(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    put(tmp_path, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")
+    put(tmp_path, "src/evidence_route/a/m.py", 'X = "ok"\n')
+    seed_index(tmp_path)
+    assert gate(tmp_path, "check", "--write-baseline").returncode == 0
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "pre-v3 baseline")
+    pre_v3 = git(tmp_path, "rev-parse", "HEAD")
+    put(
+        tmp_path,
+        "src/evidence_route/a/m.py",
+        'import re\n\nX = "hạn mức chuyển " + "khoản liên ngân hàng"\nre.search("a|b", X)\n',
+    )
+    failed = gate(tmp_path, "check")
+    assert failed.returncode == 1 and "leak hash" in failed.stdout
+    assert not any(word in failed.stdout.lower() for word in SECRET_WORDS)
+    assert gate(tmp_path, "check", "--write-baseline").returncode == 0
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "v3 baseline")
+    assert gate(tmp_path, "check", "--base-ref", pre_v3).returncode == 0
+    data = json.loads((tmp_path / "quality_baseline.json").read_text(encoding="utf-8"))
+    data["regex_calls:a"] += 5
+    put(tmp_path, "quality_baseline.json", json.dumps(data))
+    tampered = gate(tmp_path, "check", "--base-ref", pre_v3)
+    assert tampered.returncode == 1 and "baseline-tamper: regex_calls:a" in tampered.stdout
