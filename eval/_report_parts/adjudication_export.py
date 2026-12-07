@@ -95,27 +95,18 @@ def format_cited_evidence_summaries(
     ev_aliases: Mapping[str, str],
     exact_ids: Sequence[str],
 ) -> list[str]:
+    def _scrub(text: str) -> str:
+        return scrub_blind_text(text, ev_aliases=ev_aliases, exact_ids=exact_ids)
+
     summaries: list[str] = []
     for ev in selected_evs:
-        alias = ev_aliases[ev.evidence_id]
-        clean_source_ref = scrub_blind_text(
-            ev.source_ref,
-            ev_aliases=ev_aliases,
-            exact_ids=exact_ids,
+        clean_source_ref = _scrub(ev.source_ref)
+        clean_val_or_quote = (
+            _scrub(str(ev.value)) if ev.value is not None else _scrub(ev.quote or "")[:160]
         )
-        if ev.value is not None:
-            clean_val_or_quote = scrub_blind_text(
-                str(ev.value),
-                ev_aliases=ev_aliases,
-                exact_ids=exact_ids,
-            )
-        else:
-            clean_val_or_quote = scrub_blind_text(
-                ev.quote or "",
-                ev_aliases=ev_aliases,
-                exact_ids=exact_ids,
-            )[:160]
-        summaries.append(f"{alias} [{ev.agent}:{clean_source_ref}] = {clean_val_or_quote}")
+        summaries.append(
+            f"{ev_aliases[ev.evidence_id]} [{ev.agent}:{clean_source_ref}] = {clean_val_or_quote}"
+        )
     return summaries
 
 
@@ -171,15 +162,11 @@ def _build_blind_row_and_key(
     response_claims: list[str] = []
     if rec.response is not None:
         reason_code = scrub_blind_text(
-            rec.response.reason_code,
-            ev_aliases=ev_aliases,
-            exact_ids=exact_ids,
+            rec.response.reason_code, ev_aliases=ev_aliases, exact_ids=exact_ids
         )
         if rec.response.clarification_question is not None:
             clarification_question = scrub_blind_text(
-                rec.response.clarification_question,
-                ev_aliases=ev_aliases,
-                exact_ids=exact_ids,
+                rec.response.clarification_question, ev_aliases=ev_aliases, exact_ids=exact_ids
             )
         response_claims = [
             scrub_blind_text(claim.text, ev_aliases=ev_aliases, exact_ids=exact_ids)
@@ -264,6 +251,10 @@ def export_blind_adjudication_sheet(
     return rows, key_map
 
 
+def _dump_pretty_json(obj: object) -> str:
+    return json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+
 def write_blind_adjudication_artifacts(
     sheet_path: Path,
     key_path: Path,
@@ -276,23 +267,9 @@ def write_blind_adjudication_artifacts(
     if sheet_path.suffix.lower() == ".jsonl":
         sheet_content = "\n".join(row.model_dump_json() for row in rows) + "\n" if rows else ""
     else:
-        sheet_content = (
-            json.dumps(
-                [row.model_dump(mode="json") for row in rows],
-                indent=2,
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-            + "\n"
-        )
-    key_content = (
-        json.dumps(
-            {item_id: entry.model_dump(mode="json") for item_id, entry in key_map.items()},
-            indent=2,
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-        + "\n"
+        sheet_content = _dump_pretty_json([row.model_dump(mode="json") for row in rows])
+    key_content = _dump_pretty_json(
+        {item_id: entry.model_dump(mode="json") for item_id, entry in key_map.items()}
     )
     write_utf8_lf(sheet_path, sheet_content)
     write_utf8_lf(key_path, key_content)
