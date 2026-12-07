@@ -7,34 +7,50 @@ import unicodedata
 from collections import deque
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any
 
+from evidence_route.bi import (
+    RatioDenominatorSpec,
+    extract_ratio_denominator_spec,
+)
 from evidence_route.contracts import (
-    ContractModel,
     ExecutionPlan,
     LLMClient,
     LLMMessage,
     LLMResponse,
-    LLMUsage,
     SpecialistAgentName,
     SubTask,
 )
-from evidence_route.mcp_servers.legal import (
+from evidence_route.legal.query import build_legal_subqueries
+from evidence_route.legal.validation import (
     MAX_QUERY_LENGTH,
     MAX_TOP_K,
     MIN_QUERY_LENGTH,
     is_personal_case_query,
 )
-from evidence_route.orchestrator.legal_query import build_legal_subqueries
-from evidence_route.orchestrator.llm_router import sanitize_untrusted_query
-from evidence_route.orchestrator.ratio_binding import (
-    RatioDenominatorSpec,
-    extract_ratio_denominator_spec,
+from evidence_route.planning.models import (
+    _BI_METRIC_WORD_RE,
+    _BREAKDOWN_CUE_RE,
+    _COMPARE_CUE_RE,
+    _DESCRIBE_CUE_RE,
+    _EWALLET_LIMIT_CUE_RE,
+    _ISO_DATE_RE,
+    _LEGAL_CITE_MASK_RE,
+    _PENALTY_CUE_RE,
+    _RATIO_CUE_RE,
+    _RECEIPT_ID_INLINE_RE,
+    _VALID_BI_DIMENSIONS,
+    _VALID_BI_VALUES,
+    BIDimension,
+    DecompositionResult,
+    ExtractedPremises,
+    PaymentMethod,
+    _sanitize_untrusted_query,
+    _valid_attached_receipt_ids,
 )
 from evidence_route.shared import periods as _periods
 from evidence_route.shared.domain_signals import (
     GENERIC_RECEIPT_FOLDED_RE,
-    RECEIPT_ID_RE,
 )
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
@@ -44,51 +60,7 @@ from evidence_route.shared.json_utils import (
 from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.tool_registry import BI_ALLOWED_TOOLS
 
-PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
-BIDimension = Literal["Region", "Channel", "Product"]
-
-_RECEIPT_ID_EXACT_RE = re.compile(r"^r[0-9]{4}\Z")
-_RECEIPT_ID_INLINE_RE = RECEIPT_ID_RE
-_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
-
 _BI_ALLOWED_TOOLS = BI_ALLOWED_TOOLS
-_VALID_BI_DIMENSIONS: dict[str, BIDimension] = {
-    "region": "Region",
-    "channel": "Channel",
-    "product": "Product",
-}
-_VALID_BI_VALUES: dict[BIDimension, dict[str, str]] = {
-    "Region": {
-        "central": "Central",
-        "north": "North",
-        "south": "South",
-        "miền trung": "Central",
-        "miền bắc": "North",
-        "miền nam": "South",
-        "mien trung": "Central",
-        "mien bac": "North",
-        "mien nam": "South",
-        "trung": "Central",
-        "bac": "North",
-        "nam": "South",
-    },
-    "Channel": {
-        "ewallet": "EWallet",
-        "ví điện tử": "EWallet",
-        "vi dien tu": "EWallet",
-        "banktransfer": "BankTransfer",
-        "chuyển khoản": "BankTransfer",
-        "chuyen khoan": "BankTransfer",
-        "card": "Card",
-        "thẻ": "Card",
-        "the": "Card",
-    },
-    "Product": {
-        "enterprise": "Enterprise",
-        "subscription": "Subscription",
-        "pos": "POS",
-    },
-}
 
 # Payment method phrasing patterns (matched on folded ASCII; exclude rule names).
 _CASH_NEGATED_RE = re.compile(r"khong\s+(?:dung|su\s+dung|bang)\s+tien\s+mat")
@@ -224,10 +196,6 @@ _CASH_PROHIBITION_RE = re.compile(
 )
 
 # Violation year patterns (L91 Điều 8, folded ASCII).
-_LEGAL_CITE_MASK_RE = re.compile(
-    r"\b\d+/\d{4}/[a-z0-9-]+\b|"
-    r"\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
-)
 _REVENUE_YEAR_MASK_RE = re.compile(
     r"(?:doanh\s+thu|revenue|doanh\s+so)(?:\s+(?:toan\s+cong\s+ty|cong\s+ty|"
     r"kenh\s+\w+|khu\s+vuc\s+\w+|san\s+pham\s+\w+|region=\w+|channel=\w+|product=\w+|"
@@ -267,33 +235,6 @@ _VIOLATION_YEAR_BEFORE_RE = re.compile(
     + r"(?:vi\s+pham|xu\s+phat|su\s+co|ro\s+ri|\bviolation\b|\bbreach\b|\bincident\b)"
 )
 
-# BI segment filter, breakdown, and scenario cues (folded ASCII).
-_BREAKDOWN_CUE_RE = re.compile(r"(?:phan\s+ra|breakdown_change|\bbreakdown\b|dong\s+gop\s+rong)")
-_COMPARE_CUE_RE = re.compile(
-    r"(?:so\s+sanh|compare_periods|\bcompare\b|chenh\s+lech|tang\s+truong|bien\s+dong|"
-    r"\byoy\b|\bso\s+voi\b|\bvs\.?\b)"
-)
-_DESCRIBE_CUE_RE = re.compile(
-    r"(?:describe_dataset|pham\s+vi\s+(?:thoi\s+gian|du\s+lieu|phu)|"
-    r"du\s+lieu\s+da\s+xac\s+nhan|mo\s+ta\s+bo\s+du\s+lieu|cau\s+truc\s+bo\s+du\s+lieu|"
-    r"\bcoverage\b|so\s+dong|bao\s+nhieu\s+dong)"
-)
-_RATIO_CUE_RE = re.compile(
-    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
-    r"(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
-    r"ty\s+(?:le|trong)(?:\s+phan\s+tram)?|"
-    r"so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
-)
-_PENALTY_CUE_RE = re.compile(
-    r"(?:muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|"
-    r"phat\s+tien\s+toi\s+da|dieu\s+8\s+khoan\s+[45]|"
-    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)"
-)
-_EWALLET_LIMIT_CUE_RE = re.compile(
-    r"(?:han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep|"
-    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bwallet\s+limit\b|"
-    r"dieu\s+26\b|100\s*trieu|300\s*trieu)"
-)
 _WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
 
 # Period parsing patterns (folded ASCII).
@@ -374,7 +315,6 @@ _BI_CONTEXT_FOR_COST_RE = re.compile(r"\b(?:kenh|khu\s+vuc|san\s+pham|trong\s+bi
 _TAX_OR_RECEIPT_RE = re.compile(
     r"\b(?:hoa\s+don|bien\s+lai|thue|tndn|gtgt|cit|vat|deductible|hach\s+toan)\b"
 )
-_BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
 _BARE_MONTH_NUM_RE = re.compile(r"\bthang\s+0?(?:[1-9]|1[0-2])\b")
 _BARE_QUARTER_NUM_RE = re.compile(r"\b(?:qu[iy]|q)\s*(?:[1-4]|iv|iii|ii|i)\b")
 _RELATIVE_PERIOD_RE = re.compile(
@@ -526,32 +466,6 @@ _DECOMPOSER_SYSTEM_PROMPT = (
     "- rule_id: one of 'ewallet_monthly_limit', 'dpl_cross_border_penalty_cap', "
     "'receipt_to_segment_revenue_ratio', or null."
 )
-
-
-class ExtractedPremises(ContractModel):
-    """Structured factual premises extracted deterministically from a sanitized query."""
-
-    payment_method_override: PaymentMethod | None = None
-    is_merchant_exempt: bool | None = None
-    is_essential_service: bool | None = None
-    monthly_prior_spend_vnd: Decimal | None = None
-    violation_year: int | None = None
-    cash_prohibition_ask: bool = False
-    bi_segment_filter: dict[str, list[str]] | None = None
-    scenario_hint: str = ""
-    missing_premise_keys: tuple[str, ...] = ()
-    scope_out_of_bounds_reason: str | None = None
-    certify_receipt_ask: bool = False
-    mentions_unattached_receipt: bool = False
-
-
-class DecompositionResult(ContractModel):
-    """Output of Decomposer.decompose containing validated ExecutionPlan and premises."""
-
-    plan: ExecutionPlan
-    premises: ExtractedPremises
-    usage: LLMUsage | None = None
-    raw_output_text: str | None = None
 
 
 _PeriodSpan = _periods.PeriodSpan
@@ -989,7 +903,7 @@ def extract_premises(
     attached_receipt_ids: Sequence[str] | None = None,
 ) -> ExtractedPremises:
     """Extract deterministic factual premises strictly from the sanitized user query."""
-    cleaned = sanitize_untrusted_query(query)
+    cleaned = _sanitize_untrusted_query(query)
     if not cleaned:
         return ExtractedPremises()
 
@@ -1690,16 +1604,6 @@ def _select_rule_id(
     return None
 
 
-def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
-    valid: list[str] = []
-    for rid in attached_receipt_ids:
-        if isinstance(rid, str):
-            stripped = rid.strip()
-            if _RECEIPT_ID_EXACT_RE.fullmatch(stripped) and stripped not in valid:
-                valid.append(stripped)
-    return valid
-
-
 def _build_deterministic_plan(
     cleaned: str,
     agents: Sequence[SpecialistAgentName],
@@ -2186,7 +2090,7 @@ class Decomposer:
         llm_client: LLMClient | None = None,
     ) -> DecompositionResult:
         """Build an ExecutionPlan DAG and ExtractedPremises from the sanitized query."""
-        cleaned = sanitize_untrusted_query(query)
+        cleaned = _sanitize_untrusted_query(query)
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
         deterministic_plan = _build_deterministic_plan(
             cleaned,
