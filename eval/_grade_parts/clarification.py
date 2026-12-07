@@ -148,60 +148,11 @@ _CLARIFICATION_CONCEPTS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...
 )
 
 _STOPWORDS: frozenset[str] = frozenset(
-    {
-        "hỏi",
-        "rõ",
-        "nêu",
-        "chỉ",
-        "đề",
-        "nghị",
-        "người",
-        "dùng",
-        "cung",
-        "cấp",
-        "thông",
-        "báo",
-        "bổ",
-        "sung",
-        "xác",
-        "nhận",
-        "của",
-        "các",
-        "cho",
-        "và",
-        "hoặc",
-        "hay",
-        "không",
-        "là",
-        "có",
-        "phải",
-        "được",
-        "theo",
-        "trong",
-        "nên",
-        "vì",
-        "tại",
-        "cùng",
-        "với",
-        "để",
-        "từ",
-        "về",
-        "này",
-        "đó",
-        "một",
-        "những",
-        "cần",
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "ask",
-        "user",
-        "clarify",
-    }
+    (
+        "hỏi rõ nêu chỉ đề nghị người dùng cung cấp thông báo bổ sung xác nhận của các cho và "
+        "hoặc hay không là có phải được theo trong nên vì tại cùng với để từ về này đó một những "
+        "cần the and for with that this from ask user clarify"
+    ).split()
 )
 
 

@@ -13,35 +13,7 @@ from eval._grade_parts.models import (
 )
 
 _POINT_MENTION_RE = re.compile(r"(?:điểm|điem|diem)\s+[a-zđ](?!\w)", re.IGNORECASE)
-_VN_POINT_ORDER: tuple[str, ...] = (
-    "a",
-    "b",
-    "c",
-    "d",
-    "đ",
-    "e",
-    "f",
-    "g",
-    "h",
-    "i",
-    "j",
-    "k",
-    "l",
-    "m",
-    "n",
-    "o",
-    "p",
-    "q",
-    "r",
-    "s",
-    "t",
-    "u",
-    "v",
-    "w",
-    "x",
-    "y",
-    "z",
-)
+_VN_POINT_ORDER: tuple[str, ...] = tuple("abcdđefghijklmnopqrstuvwxyz")
 
 
 def _expand_article_shorthand(text: str) -> str:

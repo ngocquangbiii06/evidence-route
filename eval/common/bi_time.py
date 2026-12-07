@@ -9,20 +9,8 @@ ISO_INTERVAL_RE = re.compile(r"\[\s*(\d{4})-(\d{2})-(\d{2})\s*,\s*(\d{4})-(\d{2}
 MONTH_SLASH_RE = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])/(20\d{2})(?!\d)")
 MONTH_VN_RE = re.compile(r"\btháng\s+0?([1-9]|1[0-2])\s+năm\s+(20\d{2})\b", re.IGNORECASE)
 ISO_YM_RE = re.compile(r"(?<!\d)(20\d{2})-(0[1-9]|1[0-2])(?!-\d{2}|\d)")
-MONTH_NAME_MAP: dict[str, int] = {
-    "jan": 1,
-    "feb": 2,
-    "mar": 3,
-    "apr": 4,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "oct": 10,
-    "nov": 11,
-    "dec": 12,
-}
+_MONTH_ABBRS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+MONTH_NAME_MAP: dict[str, int] = {abbr: idx for idx, abbr in enumerate(_MONTH_ABBRS, start=1)}
 FACT_MONTH_NAME_RE = re.compile(
     r"(?<![a-z0-9])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[_\s-]+(20\d{2})(?![a-z0-9])",
     re.IGNORECASE,

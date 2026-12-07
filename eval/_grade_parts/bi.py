@@ -40,31 +40,22 @@ _VN_CARD_CHANNEL_RE = re.compile(
     r"(?<![a-zà-ỹ0-9])kênh\s+(?:thanh\s+toán\s+)?thẻ(?![a-zà-ỹ0-9])",
     re.IGNORECASE,
 )
+
+
+def _bi_word_res(*exprs: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(rf"(?<![a-z0-9]){expr}(?![a-z0-9])") for expr in exprs)
+
+
 _BI_GROUP_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
-    "central": (
-        re.compile(r"(?<![a-z0-9])central(?![a-z0-9])"),
-        re.compile(r"(?<![a-z0-9])mien\s+trung(?![a-z0-9])"),
-    ),
-    "north": (
-        re.compile(r"(?<![a-z0-9])north(?![a-z0-9])"),
-        re.compile(r"(?<![a-z0-9])mien\s+bac(?![a-z0-9])"),
-    ),
-    "south": (
-        re.compile(r"(?<![a-z0-9])south(?![a-z0-9])"),
-        re.compile(r"(?<![a-z0-9])mien\s+nam(?![a-z0-9])"),
-    ),
-    "ewallet": (
-        re.compile(r"(?<![a-z0-9])e[-_\s]?wallet(?![a-z0-9])"),
-        re.compile(r"(?<![a-z0-9])vi\s+dien\s+tu(?![a-z0-9])"),
-    ),
-    "banktransfer": (
-        re.compile(r"(?<![a-z0-9])bank[-_\s]?transfer(?![a-z0-9])"),
-        re.compile(r"(?<![a-z0-9])chuyen\s+khoan(?![a-z0-9])"),
-    ),
-    "card": (re.compile(r"(?<![a-z0-9])card(?![a-z0-9])"),),
-    "enterprise": (re.compile(r"(?<![a-z0-9])enterprise(?![a-z0-9])"),),
-    "subscription": (re.compile(r"(?<![a-z0-9])subscription(?![a-z0-9])"),),
-    "pos": (re.compile(r"(?<![a-z0-9])pos(?![a-z0-9])"),),
+    "central": _bi_word_res("central", r"mien\s+trung"),
+    "north": _bi_word_res("north", r"mien\s+bac"),
+    "south": _bi_word_res("south", r"mien\s+nam"),
+    "ewallet": _bi_word_res(r"e[-_\s]?wallet", r"vi\s+dien\s+tu"),
+    "banktransfer": _bi_word_res(r"bank[-_\s]?transfer", r"chuyen\s+khoan"),
+    "card": _bi_word_res("card"),
+    "enterprise": _bi_word_res("enterprise"),
+    "subscription": _bi_word_res("subscription"),
+    "pos": _bi_word_res("pos"),
 }
 _VA_SPLIT_RE = re.compile(r"\s+và\s+", re.IGNORECASE)
 
@@ -202,6 +193,15 @@ def _split_bi_clauses(text: str) -> list[tuple[str, set[str], set[tuple[int, int
     return results
 
 
+def _fail(fact: RequiredFact, detail: str) -> FactCheck:
+    return FactCheck(fact_id=fact.fact_id, matched=False, detail=detail)
+
+
+def _narrow_claims(claims: Sequence[Claim], evs: Sequence[EvidenceItem]) -> list[Claim]:
+    eids = {ev.evidence_id for ev in evs}
+    return [c for c in claims if any(eid in eids for eid in c.evidence_ids)]
+
+
 def _scope_bi_compare_claims(
     fact: RequiredFact,
     target_month: tuple[int, int] | None,
@@ -210,57 +210,34 @@ def _scope_bi_compare_claims(
     source_items: Sequence[EvidenceItem],
     candidate_claims: Sequence[Claim],
 ) -> tuple[list[Claim], str | None, FactCheck | None]:
-    compare_period_evs = [
+    dated_cmp = [
         (ev, role, mon)
         for ev in source_items
         for role, mon in [_extract_compare_ev_role_and_month(ev)]
-        if role is not None
+        if role is not None and mon is not None
     ]
-    dated_cmp = [(ev, role, mon) for ev, role, mon in compare_period_evs if mon is not None]
     if target_month is None or not dated_cmp:
         return list(candidate_claims), None, None
 
     matched_cmp = [(ev, role) for ev, role, mon in dated_cmp if mon == target_month]
+    ym = f"{target_month[0]:04d}-{target_month[1]:02d}"
     if not matched_cmp:
         if has_agg_ev:
             return list(candidate_claims), None, None
         return (
             [],
             None,
-            FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=(
-                    f"Granular compare_periods evidence does not cover target "
-                    f"period {target_month[0]:04d}-{target_month[1]:02d}."
-                ),
-            ),
+            _fail(fact, f"Granular compare_periods evidence does not cover target period {ym}."),
         )
 
-    matched_cmp_evs = [ev for ev, _role in matched_cmp]
-    if not any(
-        isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_cmp_evs
-    ):
-        return (
-            [],
-            None,
-            FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=(
-                    f"Granular compare_periods evidence for "
-                    f"{target_month[0]:04d}-{target_month[1]:02d} does not match "
-                    f"expected value {fact.expected_value!r}."
-                ),
-            ),
+    matched_evs = [ev for ev, _ in matched_cmp]
+    if not any(isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_evs):
+        msg = (
+            f"Granular compare_periods evidence for {ym} "
+            f"does not match expected value {fact.expected_value!r}."
         )
-    matched_eids = {ev.evidence_id for ev in matched_cmp_evs}
-    narrowed = [
-        claim
-        for claim in candidate_claims
-        if any(eid in matched_eids for eid in claim.evidence_ids)
-    ]
-    return narrowed, matched_cmp[0][1], None
+        return [], None, _fail(fact, msg)
+    return _narrow_claims(candidate_claims, matched_evs), matched_cmp[0][1], None
 
 
 def _scope_bi_group_claims(
@@ -282,47 +259,24 @@ def _scope_bi_group_claims(
         return list(candidate_claims), None
 
     target_slot = "delta" if unit_norm == "vnd" else ("contrib" if unit_norm == "percent" else None)
-    matched_grp_evs = [
+    matched_evs = [
         ev
         for ev, grp, slot in group_evs
         if grp in fact_groups and (target_slot is None or slot == target_slot)
     ]
-    if not matched_grp_evs:
+    if not matched_evs:
         if has_agg_ev:
             return list(candidate_claims), None
-        return (
-            [],
-            FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=(
-                    f"Granular breakdown_change evidence missing target group "
-                    f"{sorted(fact_groups)}."
-                ),
-            ),
-        )
+        msg = f"Granular breakdown_change evidence missing target group {sorted(fact_groups)}."
+        return [], _fail(fact, msg)
 
-    if not any(
-        isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_grp_evs
-    ):
-        return (
-            [],
-            FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=(
-                    f"Granular breakdown_change evidence for {sorted(fact_groups)} "
-                    f"does not match expected value {fact.expected_value!r}."
-                ),
-            ),
+    if not any(isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_evs):
+        msg = (
+            f"Granular breakdown_change evidence for {sorted(fact_groups)} "
+            f"does not match expected value {fact.expected_value!r}."
         )
-    matched_grp_eids = {ev.evidence_id for ev in matched_grp_evs}
-    narrowed = [
-        claim
-        for claim in candidate_claims
-        if any(eid in matched_grp_eids for eid in claim.evidence_ids)
-    ]
-    return narrowed, None
+        return [], _fail(fact, msg)
+    return _narrow_claims(candidate_claims, matched_evs), None
 
 
 def _filter_bi_clauses(
