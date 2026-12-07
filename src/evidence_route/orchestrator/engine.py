@@ -15,11 +15,9 @@ from evidence_route.contracts import (
     GuardVerdict,
     LLMClient,
     LLMUsage,
-    PolicyInput,
     SpecialistAgentName,
     SubTask,
     ToolResult,
-    ToolStatus,
 )
 from evidence_route.orchestrator.decomposer import (
     Decomposer,
@@ -28,7 +26,6 @@ from evidence_route.orchestrator.decomposer import (
     extract_premises,
 )
 from evidence_route.orchestrator.guard import (
-    check_output_safety,
     check_tool_dispatch,
     inspect_and_normalize_query,
 )
@@ -40,16 +37,12 @@ from evidence_route.orchestrator.llm_router import (
     sanitize_untrusted_query,
 )
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
-from evidence_route.orchestrator.policy import decide_policy
 from evidence_route.orchestrator.ratio_binding import RatioBindingResult
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
     _topological_waves,
 )
-from evidence_route.orchestrator.rules import (
-    RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
-    RuleOutcome,
-)
+from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
     EngineRunResult as EngineRunResult,
 )
@@ -76,8 +69,9 @@ from evidence_route.orchestrator.runtime import (
 from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint as scan_receipt_result_for_taint,
 )
-from evidence_route.orchestrator.verifier import verify_and_finalize
 from evidence_route.orchestrator.verify_pipeline import (
+    _apply_policy_and_post_guard,
+    _build_policy_input,
     _collect_evidence_pool,
     _evaluate_domain_rules,
     _evaluate_receipt_review_gate,
@@ -115,7 +109,6 @@ def evaluate_rules_and_verify(
         tool_invocations=tool_invocations,
     )
     all_tool_results = ctx.all_tool_results
-    executed_tool_statuses = ctx.executed_tool_statuses
     has_receipt_review = ctx.has_receipt_review
     rule_id_hint = plan.rule_id if plan is not None else None
 
@@ -190,119 +183,37 @@ def evaluate_rules_and_verify(
         eligible=(budget_reason is None and not has_receipt_review and effective_scope_oob is None),
     )
 
-    # 4. Centralized deterministic policy decision.
-    effective_planned_agents: frozenset[SpecialistAgentName] | None
-    if planned_agents is not None:
-        effective_planned_agents = planned_agents
-    elif plan is not None and plan.subtasks:
-        effective_planned_agents = frozenset(t.agent for t in plan.subtasks)
-    else:
-        effective_planned_agents = None
-    ratio_needs_clarify = ratio_binding is not None and ratio_binding.status in (
-        "missing_period",
-        "ambiguous",
-    )
-    first_outcome_rule_id = next((o.rule_id for o in rule_outcomes if o.rule_id), None)
-    effective_rule_id = (
-        rule_id_hint
-        or inferred_review_rule_id
-        or first_outcome_rule_id
-        or (RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO if ratio_needs_clarify else None)
-    )
-
-    rule_status: ToolStatus | None
-    if any(o.status == "abstained" for o in rule_outcomes):
-        rule_status = "error"
-    elif any(o.status == "needs_clarification" for o in rule_outcomes) or ratio_needs_clarify:
-        rule_status = "review"
-    elif any(o.status == "ok" for o in rule_outcomes):
-        rule_status = "ok"
-    else:
-        rule_status = None
-
-    merged_missing: list[str] = []
-    for raw_key in (
-        *premises.missing_premise_keys,
-        *(key for o in rule_outcomes for key in o.missing_premises),
-        *extra_missing_premises,
-    ):
-        cleaned_key = raw_key.strip() if isinstance(raw_key, str) else ""
-        if cleaned_key and cleaned_key not in merged_missing:
-            merged_missing.append(cleaned_key)
-
-    policy_attached_ids = tuple(
-        rid.strip() for rid in attached_receipt_ids if isinstance(rid, str) and rid.strip()
-    )
+    # 4. Centralized deterministic policy decision & 5. Layer 3 post-output safety guard.
     default_q = " ".join(dict.fromkeys(q.strip() for q in default_questions if q.strip())) or None
-
-    policy_input = PolicyInput(
-        planned_agents=effective_planned_agents,
-        executed_tool_statuses=executed_tool_statuses,
-        attached_receipt_ids=policy_attached_ids,
-        mentions_unattached_receipt=premises.mentions_unattached_receipt,
-        rule_id=effective_rule_id,
-        rule_status=rule_status,
-        missing_premises=tuple(merged_missing),
-        mismatch_fields=tuple(mismatch_fields),
-        scope_out_of_bounds_reason=effective_scope_oob,
-        guard_verdict=active_verdict,
-        has_verified_claims=bool(has_verified_claims),
-        budget_exceeded_reason=budget_reason,
+    policy_input = _build_policy_input(
+        ctx=ctx,
+        premises=premises,
+        plan=plan,
+        planned_agents=planned_agents,
+        attached_receipt_ids=attached_receipt_ids,
+        rule_outcomes=rule_outcomes,
+        ratio_binding=ratio_binding,
+        rule_id_hint=rule_id_hint,
+        inferred_review_rule_id=inferred_review_rule_id,
+        extra_missing_premises=extra_missing_premises,
+        mismatch_fields=mismatch_fields,
+        effective_scope_oob=effective_scope_oob,
+        active_verdict=active_verdict,
+        has_verified_claims=has_verified_claims,
+        budget_reason=budget_reason,
     )
-    policy_decision = decide_policy(
-        policy_input,
-        default_clarification_question=default_q,
-    )
-
-    if (
-        policy_decision.action == "answer"
-        and verified_candidate_resp is not None
-        and verified_candidate_resp.status == "answered"
-    ):
-        final_response = verified_candidate_resp
-        final_evidence = verified_candidate_ev
-    elif policy_decision.action == "clarify":
-        clarify_pool = [ev for ev in evidence_pool if ev.agent != "rules"]
-        final_response, final_evidence = verify_and_finalize(
-            run_id=run_id,
-            trace_id=trace_id,
-            claims=[],
-            evidence_pool=clarify_pool,
-            tool_results=all_tool_results,
-            proposed_status="needs_clarification",
-            reason_code=policy_decision.reason_code,
-            clarification_question=policy_decision.clarification_question,
-        )
-    else:
-        final_response = FinalResponse(
-            status="abstained",
-            reason_code=policy_decision.reason_code,
-            claims=[],
-            clarification_question=None,
-            trace_id=trace_id,
-        )
-        final_evidence = []
-
-    # 5. Layer 3 post-output safety guard.
-    post_guard = check_output_safety(
-        final_response,
+    final_response, final_evidence = _apply_policy_and_post_guard(
+        run_id=run_id,
+        trace_id=trace_id,
+        policy_input=policy_input,
+        default_q=default_q,
+        verified_candidate_resp=verified_candidate_resp,
+        verified_candidate_ev=verified_candidate_ev,
+        evidence_pool=evidence_pool,
+        all_tool_results=all_tool_results,
         raw_assistant_texts=raw_assistant_texts,
         canary_tokens=canary_tokens,
-        verdict=policy_input.guard_verdict,
     )
-    if post_guard.decision == "block" or post_guard.output_leak_detected:
-        return (
-            FinalResponse(
-                status="abstained",
-                reason_code="prompt_leak_blocked",
-                claims=[],
-                clarification_question=None,
-                trace_id=trace_id,
-            ),
-            [],
-            rule_outcomes,
-        )
-
     return final_response, final_evidence, rule_outcomes
 
 
