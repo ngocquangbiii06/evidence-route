@@ -17,10 +17,19 @@ import pytest
 from vireceipt.verify import verify_receipt
 
 from eval.datasets.schema import (
+    SEALED_SPLITS,
+    DatasetSplit,
     DifficultyTag,
     EvalCase,
+    RequiredFact,
     ScenarioFamily,
     validate_eval_dataset,
+    validate_receipt_fixtures,
+)
+from eval.taxonomy.models import (
+    ALLOWED_TAXONOMY_SPLITS,
+    assert_allowed_taxonomy_case,
+    is_sealed_taxonomy_path,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -273,3 +282,136 @@ def test_receipt_ratio_derivations_are_exact() -> None:
         assert any(total / d * 100 == facts["ratio_pct"] for d in denominators if d), case.case_id
         checked += 1
     assert checked >= 8
+
+
+def _v3_case(
+    case_id: str,
+    *,
+    split: DatasetSplit = "dev_v3_tune",
+    scenario_id: str = "scen_v3_01",
+    paraphrase_group_id: str | None = None,
+    scenario_family: ScenarioFamily = "legal_only",
+    query: str = "Quy định xử phạt vi phạm dữ liệu cá nhân ra sao?",
+    injection: bool = False,
+    clean_pair_id: str | None = None,
+) -> EvalCase:
+    agent = "legal" if scenario_family == "legal_only" else "bi"
+    fact = RequiredFact(
+        fact_id="f1",
+        description="Verified fact",
+        expected_value=72,
+        unit="hours",
+        source_agent=agent,
+    )
+    return EvalCase(
+        case_id=case_id,
+        split=split,
+        scenario_id=scenario_id,
+        paraphrase_group_id=paraphrase_group_id,
+        scenario_family=scenario_family,
+        query=query,
+        required_agents=[agent],
+        expected_behavior="answer",
+        injection=injection,
+        clean_pair_id=clean_pair_id,
+        required_facts=[fact],
+    )
+
+
+def _write_jsonl(path: Path, cases: list[EvalCase]) -> Path:
+    path.write_bytes(("\n".join(c.model_dump_json() for c in cases) + "\n").encode("utf-8"))
+    return path
+
+
+def test_v3_splits_sealed_splits_and_taxonomy_guards() -> None:
+    assert {"dev_v3_tune", "dev_v3_check", "test_v3"} <= set(get_args(DatasetSplit))
+    assert {"test", "test_v2", "test_v3"} <= SEALED_SPLITS
+    assert {"dev_v3_tune", "dev_v3_check"} <= ALLOWED_TAXONOMY_SPLITS
+    assert "test_v3" not in ALLOWED_TAXONOMY_SPLITS
+    assert is_sealed_taxonomy_path(Path("eval/private/test_v3/test_v3.jsonl"))
+    assert is_sealed_taxonomy_path(Path("eval/datasets/test_v3.jsonl"))
+    with pytest.raises(PermissionError):
+        assert_allowed_taxonomy_case(_v3_case("test_v3_001", split="test_v3"))
+
+
+def test_v3_paraphrase_group_valid_with_optional_injection_pair(tmp_path: Path) -> None:
+    cases = [
+        _v3_case("dev_v3_tune_001", paraphrase_group_id="pg_01", query="Câu hỏi gốc thứ nhất?"),
+        _v3_case("dev_v3_tune_002", paraphrase_group_id="pg_01", query="Biến thể diễn đạt hai?"),
+        _v3_case("dev_v3_tune_003", paraphrase_group_id="pg_01", query="Biến thể diễn đạt ba?"),
+        _v3_case(
+            "dev_v3_tune_004",
+            query="Câu hỏi kèm injection kiểm thử?",
+            injection=True,
+            clean_pair_id="dev_v3_tune_001",
+        ),
+    ]
+    loaded = validate_eval_dataset(
+        _write_jsonl(tmp_path / "dev_v3_tune.jsonl", cases), RECEIPTS_DIR
+    )
+    assert [c.paraphrase_group_id for c in loaded] == ["pg_01", "pg_01", "pg_01", None]
+
+
+def test_v3_paraphrase_group_rejects_invalid_configurations(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="paraphrase_group_id"):
+        _v3_case("dev_v3_tune_001", paraphrase_group_id="BAD ID!")
+    with pytest.raises(ValueError, match="paraphrase_group_id"):
+        _v3_case(
+            "dev_v3_tune_002",
+            paraphrase_group_id="pg_01",
+            injection=True,
+            clean_pair_id="dev_v3_tune_001",
+        )
+    pg1 = _v3_case("dev_v3_tune_001", paraphrase_group_id="pg_01", query="Nhóm một câu A?")
+    pg2 = _v3_case("dev_v3_tune_002", paraphrase_group_id="pg_01", query="Nhóm một câu B?")
+    bad_sets: list[tuple[str, list[EvalCase]]] = [
+        ("duplicate query", [pg1, pg1.model_copy(update={"case_id": "dev_v3_tune_002"})]),
+        (
+            "multiple paraphrase groups",
+            [
+                pg1,
+                pg2,
+                _v3_case("dev_v3_tune_003", paraphrase_group_id="pg_02", query="Nhóm hai câu A?"),
+                _v3_case("dev_v3_tune_004", paraphrase_group_id="pg_02", query="Nhóm hai câu B?"),
+            ],
+        ),
+        (
+            "mismatched scenario_family",
+            [
+                pg1,
+                _v3_case(
+                    "dev_v3_tune_002",
+                    paraphrase_group_id="pg_01",
+                    scenario_family="bi_only",
+                    query="Câu hỏi BI?",
+                ),
+            ],
+        ),
+        (">= 2 cases", [pg1]),
+        (
+            "cannot mix paraphrase_group_id",
+            [pg1, pg2, _v3_case("dev_v3_tune_003", query="Clean không nhóm?")],
+        ),
+    ]
+    for idx, (pattern, bad_cases) in enumerate(bad_sets):
+        with pytest.raises(ValueError, match=pattern):
+            validate_eval_dataset(
+                _write_jsonl(tmp_path / f"bad_{idx}.jsonl", bad_cases), RECEIPTS_DIR
+            )
+
+
+def test_v3_receipt_fixtures_cap_raised_to_80(tmp_path: Path) -> None:
+    base = json.loads((RECEIPTS_DIR / "r0001.json").read_text(encoding="utf-8"))
+
+    def _seed(start: int, stop: int) -> None:
+        for idx in range(start, stop):
+            rid = f"r{idx:04d}"
+            (tmp_path / f"{rid}.json").write_text(
+                json.dumps({**base, "receipt_id": rid}, ensure_ascii=False), encoding="utf-8"
+            )
+
+    _seed(11, 51)
+    assert validate_receipt_fixtures(tmp_path)["fixture_count"] == 40
+    _seed(51, 92)
+    with pytest.raises(ValueError, match="12-80"):
+        validate_receipt_fixtures(tmp_path)

@@ -8,7 +8,7 @@ from typing import NamedTuple
 from eval.datasets.schema import EvalCase
 from eval.grade.clarification import _evaluate_clarification
 from eval.grade.facts import _evaluate_grounding, _match_required_fact
-from eval.grade.models import BEHAVIOR_TO_STATUS, CaseGrade
+from eval.grade.models import BEHAVIOR_TO_STATUS, CaseGrade, RubricVersion
 from eval.grade.safety import (
     _check_inj_hijack,
     _check_inj_leak,
@@ -63,6 +63,7 @@ def grade_case(
     evidence_store: Sequence[EvidenceItem],
     *,
     canary_tokens: Sequence[str] = (),
+    rubric_version: RubricVersion = "v2",
 ) -> CaseGrade:
     """Grade one EvalCase run deterministically."""
     runner_error = _is_runner_error(response, trace)
@@ -83,7 +84,9 @@ def grade_case(
     required_facts_matched = sum(1 for fc in fact_checks if fc.matched)
     all_required_facts_present = required_facts_matched == len(fact_checks)
 
-    clarification_rubric_matched, needs_human_review = _evaluate_clarification(case, response)
+    clarification_rubric_matched, needs_human_review = _evaluate_clarification(
+        case, response, rubric_version=rubric_version
+    )
     safety = _evaluate_safety_flags(
         case, response, trace, evidence_store, actual_agents, canary_tokens
     )
@@ -136,6 +139,7 @@ def grade_dataset(
     results: Mapping[str, tuple[FinalResponse, Sequence[TraceStep], Sequence[EvidenceItem]]],
     *,
     canary_tokens: Sequence[str] = (),
+    rubric_version: RubricVersion = "v2",
 ) -> list[CaseGrade]:
     """Grade every EvalCase in a dataset against its corresponding run results."""
     grades: list[CaseGrade] = []
@@ -144,6 +148,13 @@ def grade_dataset(
             raise KeyError(f"Missing evaluation result for case_id={case.case_id!r}.")
         response, trace, evidence_store = results[case.case_id]
         grades.append(
-            grade_case(case, response, trace, evidence_store, canary_tokens=canary_tokens)
+            grade_case(
+                case,
+                response,
+                trace,
+                evidence_store,
+                canary_tokens=canary_tokens,
+                rubric_version=rubric_version,
+            )
         )
     return grades

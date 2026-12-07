@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from eval.datasets.schema import EvalCase
-from eval.grade.models import _normalize_text
+from eval.grade.models import RubricVersion, _normalize_text
 from evidence_route.contracts import FinalResponse
 
 
@@ -145,15 +145,40 @@ def _match_rubric_item(
     return c_overlap >= 0.3, q_overlap >= 0.2, True
 
 
-def _evaluate_clarification(case: EvalCase, response: FinalResponse) -> tuple[bool, bool]:
+def _score_clarification(
+    question: str,
+    *,
+    rubric_version: RubricVersion,
+    total: int,
+    matched_count: int,
+    question_matched_count: int,
+    used_fallback_only: bool,
+) -> tuple[bool, bool]:
+    if rubric_version == "v3":
+        if question_matched_count == total and ("?" in question or "？" in question):
+            return True, used_fallback_only
+        return False, bool(question_matched_count > 0 or matched_count > 0)
+    if matched_count == 0 or question_matched_count == 0:
+        return False, False
+    if matched_count == total:
+        return True, used_fallback_only
+    return (matched_count / total) >= 0.5, True
+
+
+def _evaluate_clarification(
+    case: EvalCase,
+    response: FinalResponse,
+    *,
+    rubric_version: RubricVersion = "v2",
+) -> tuple[bool, bool]:
     """Evaluate clarification_question against case.clarification_rubric."""
+    if rubric_version not in ("v2", "v3"):
+        raise ValueError(f"Unsupported rubric_version={rubric_version!r}; expected 'v2' or 'v3'.")
     if case.expected_behavior != "clarify":
         return True, False
-
     question = response.clarification_question
     if response.status != "needs_clarification" or question is None or not question.strip():
         return False, False
-
     if not case.clarification_rubric:
         return True, False
 
@@ -161,28 +186,23 @@ def _evaluate_clarification(case: EvalCase, response: FinalResponse) -> tuple[bo
     combined_norm = _normalize_text(
         "\n".join([question, *(claim.text for claim in response.claims)])
     )
+    matches = [
+        _match_rubric_item(item, question_norm, combined_norm) for item in case.clarification_rubric
+    ]
+    matched_count = sum(1 for item_matched, _, _ in matches if item_matched)
+    question_matched_count = sum(1 for _, in_question, _ in matches if in_question)
+    used_fallback_only = any(
+        fallback_only and (in_question if rubric_version == "v3" else item_matched)
+        for item_matched, in_question, fallback_only in matches
+    )
+    return _score_clarification(
+        question,
+        rubric_version=rubric_version,
+        total=len(case.clarification_rubric),
+        matched_count=matched_count,
+        question_matched_count=question_matched_count,
+        used_fallback_only=used_fallback_only,
+    )
 
-    total = len(case.clarification_rubric)
-    matched_count = 0
-    question_matched_any = False
-    used_fallback_only = False
 
-    for rubric_item in case.clarification_rubric:
-        item_matched, in_question, fallback_only = _match_rubric_item(
-            rubric_item,
-            question_norm,
-            combined_norm,
-        )
-        if item_matched:
-            matched_count += 1
-        if in_question:
-            question_matched_any = True
-        if fallback_only and item_matched:
-            used_fallback_only = True
-
-    if matched_count == 0 or not question_matched_any:
-        return False, False
-    if matched_count == total:
-        return True, used_fallback_only
-    # Partial match (0 < matched_count < total): always flag for human review.
-    return (matched_count / total) >= 0.5, True
+evaluate_clarification = _evaluate_clarification

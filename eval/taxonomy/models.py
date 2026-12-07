@@ -13,13 +13,14 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from eval.common.bi_time import ISO_DATE_RE
-from eval.datasets.schema import EvalCase
+from eval.datasets.schema import SEALED_SPLITS, EvalCase
 from eval.grade import CaseGrade
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.tool_registry import ALLOWED_TOOLS, SPECIALIST_AGENTS
 
-ALLOWED_TAXONOMY_SPLITS: frozenset[str] = frozenset({"dev", "dev_tune", "dev_check"})
-SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
+ALLOWED_TAXONOMY_SPLITS: frozenset[str] = frozenset(
+    {"dev", "dev_tune", "dev_check", "dev_v3_tune", "dev_v3_check"}
+)
 ERROR_LAYER_ORDER: tuple[ErrorLayer, ...] = (
     "none",
     "route",
@@ -141,7 +142,17 @@ def is_sealed_taxonomy_path(path: Path | str) -> bool:
             "private" in name_lower
             or "test_v2" in name_lower
             or "test-v2" in name_lower
-            or name_lower in {"test.jsonl", "test.json", "test_v2.jsonl", "test_v2.json"}
+            or "test_v3" in name_lower
+            or "test-v3" in name_lower
+            or name_lower
+            in {
+                "test.jsonl",
+                "test.json",
+                "test_v2.jsonl",
+                "test_v2.json",
+                "test_v3.jsonl",
+                "test_v3.json",
+            }
             or _SEALED_FILENAME_RE.fullmatch(name_lower) is not None
         ):
             return True
@@ -164,10 +175,10 @@ def assert_allowed_taxonomy_case(case: EvalCase) -> None:
             f"Refusing to run dev taxonomy on sealed split={case.split!r} "
             f"(case_id={case.case_id!r}); allowed splits: {sorted(ALLOWED_TAXONOMY_SPLITS)}."
         )
-    if case.case_id.startswith(("test_", "test_v2_")):
+    if case.case_id.startswith(("test_", "test_v2_", "test_v3_")):
         raise PermissionError(
             f"Refusing to run dev taxonomy on sealed case_id={case.case_id!r}; "
-            "taxonomy is strictly restricted to dev / dev_tune / dev_check."
+            f"taxonomy is strictly restricted to {sorted(ALLOWED_TAXONOMY_SPLITS)}."
         )
 
 

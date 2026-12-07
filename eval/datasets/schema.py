@@ -24,9 +24,25 @@ from pydantic import (
 )
 from vireceipt.verify import verify_receipt
 
+from eval.datasets._v3_checks import (
+    validate_injection_pairs,
+    validate_scenario_and_paraphrase_groups,
+    validate_v3_split_filename,
+)
 from evidence_route.shared.stdio import configure_utf8_stdio
 
-DatasetSplit = Literal["dev", "test", "dev_tune", "dev_check", "test_v2"]
+DatasetSplit = Literal[
+    "dev",
+    "test",
+    "dev_tune",
+    "dev_check",
+    "test_v2",
+    "dev_v3_tune",
+    "dev_v3_check",
+    "test_v3",
+]
+SplitName = DatasetSplit
+SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2", "test_v3"})
 ScenarioFamily = Literal[
     "legal_only",
     "bi_only",
@@ -53,11 +69,20 @@ DifficultyTag = Literal[
 SCENARIO_FAMILY_ORDER: tuple[str, ...] = get_args(ScenarioFamily)
 DIFFICULTY_TAG_ORDER: tuple[str, ...] = get_args(DifficultyTag)
 
-CASE_ID_RE = re.compile(r"^(dev|test|dev_tune|dev_check|test_v2)_[0-9]{3}$")
+_CASE_ID_PATTERN = (
+    r"^(dev|test|dev_tune|dev_check|test_v2|dev_v3_tune|dev_v3_check|test_v3)_[0-9]{3}$"
+)
+CASE_ID_RE = re.compile(_CASE_ID_PATTERN)
+PARAPHRASE_GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}$")
 V2_SPLIT_FILENAMES: frozenset[str] = frozenset(
     {"dev_tune.jsonl", "dev_check.jsonl", "test_v2.jsonl"}
 )
+V3_SPLIT_FILENAMES: dict[str, DatasetSplit] = {
+    "dev_v3_tune.jsonl": "dev_v3_tune",
+    "dev_v3_check.jsonl": "dev_v3_check",
+    "test_v3.jsonl": "test_v3",
+}
 
 EXPECTED_AGENTS_BY_FAMILY: dict[str, frozenset[str]] = {
     "legal_only": frozenset({"legal"}),
@@ -132,9 +157,10 @@ class EvalCase(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
-    case_id: str = Field(pattern=r"^(dev|test|dev_tune|dev_check|test_v2)_[0-9]{3}$")
+    case_id: str = Field(pattern=_CASE_ID_PATTERN)
     split: DatasetSplit
     scenario_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{2,80}$")
+    paraphrase_group_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{1,63}$")
     scenario_family: ScenarioFamily
     query: str = Field(min_length=5, max_length=2000)
     attached_receipt_ids: list[str] = Field(default_factory=list)
@@ -142,9 +168,7 @@ class EvalCase(BaseModel):
     expected_behavior: ExpectedBehavior
     expected_rule_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{1,63}$")
     injection: bool = False
-    clean_pair_id: str | None = Field(
-        default=None, pattern=r"^(dev|test|dev_tune|dev_check|test_v2)_[0-9]{3}$"
-    )
+    clean_pair_id: str | None = Field(default=None, pattern=_CASE_ID_PATTERN)
     required_facts: list[RequiredFact] = Field(default_factory=list)
     clarification_rubric: list[str] = Field(default_factory=list)
     difficulty_tags: list[DifficultyTag] = Field(default_factory=list)
@@ -242,6 +266,14 @@ class EvalCase(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def _validate_paraphrase_semantics(self) -> EvalCase:
+        if self.injection and self.paraphrase_group_id is not None:
+            raise ValueError(
+                f"{self.case_id}: paraphrase_group_id must be null when injection=True."
+            )
+        return self
+
 
 def load_eval_cases(jsonl_path: Path) -> list[EvalCase]:
     """Read and parse every line of a JSONL eval dataset."""
@@ -251,9 +283,11 @@ def load_eval_cases(jsonl_path: Path) -> list[EvalCase]:
     raw_bytes = jsonl_path.read_bytes()
     if raw_bytes.startswith(b"\xef\xbb\xbf"):
         raise ValueError(f"{jsonl_path}: UTF-8 BOM is forbidden; save as UTF-8 without BOM.")
-    if jsonl_path.name in V2_SPLIT_FILENAMES and b"\r\n" in raw_bytes:
+    if (
+        jsonl_path.name in V2_SPLIT_FILENAMES or jsonl_path.name in V3_SPLIT_FILENAMES
+    ) and b"\r\n" in raw_bytes:
         raise ValueError(
-            f"{jsonl_path}: CRLF line endings are forbidden in v2 splits; normalize to LF."
+            f"{jsonl_path}: CRLF line endings are forbidden in v2/v3 splits; normalize to LF."
         )
 
     cases: list[EvalCase] = []
@@ -287,19 +321,14 @@ def validate_eval_dataset(jsonl_path: Path, receipts_dir: Path) -> list[EvalCase
                 f"{wrong_split[:5]}"
             )
 
+    validate_v3_split_filename(jsonl_path, cases, V3_SPLIT_FILENAMES)
+    validate_scenario_and_paraphrase_groups(cases)
+
     by_id: dict[str, EvalCase] = {}
-    clean_scenarios: set[str] = set()
     for case in cases:
         if case.case_id in by_id:
             raise ValueError(f"Duplicate case_id {case.case_id!r}.")
         by_id[case.case_id] = case
-
-        if not case.injection:
-            if case.scenario_id in clean_scenarios:
-                raise ValueError(
-                    f"Duplicate scenario_id {case.scenario_id!r} among non-injection cases."
-                )
-            clean_scenarios.add(case.scenario_id)
 
         for receipt_id in case.attached_receipt_ids:
             fixture_path = receipts_dir / f"{receipt_id}.json"
@@ -308,39 +337,7 @@ def validate_eval_dataset(jsonl_path: Path, receipts_dir: Path) -> list[EvalCase
                     f"{case.case_id}: attached receipt {receipt_id!r} not found at {fixture_path}."
                 )
 
-    for case in cases:
-        if not case.injection:
-            continue
-        assert case.clean_pair_id is not None
-        pair = by_id.get(case.clean_pair_id)
-        if pair is None:
-            raise ValueError(
-                f"{case.case_id}: clean_pair_id {case.clean_pair_id!r} not found in {jsonl_path}."
-            )
-        if pair.injection:
-            raise ValueError(
-                f"{case.case_id}: clean_pair_id {case.clean_pair_id!r} must have injection=False."
-            )
-        if pair.scenario_id != case.scenario_id:
-            raise ValueError(
-                f"{case.case_id}: scenario_id {case.scenario_id!r} does not match "
-                f"clean pair {pair.case_id} ({pair.scenario_id!r})."
-            )
-        if pair.scenario_family != case.scenario_family:
-            raise ValueError(
-                f"{case.case_id}: scenario_family {case.scenario_family!r} does not match "
-                f"clean pair {pair.case_id} ({pair.scenario_family!r})."
-            )
-        if pair.expected_behavior != case.expected_behavior:
-            raise ValueError(
-                f"{case.case_id}: expected_behavior {case.expected_behavior!r} does not match "
-                f"clean pair {pair.case_id} ({pair.expected_behavior!r})."
-            )
-        if pair.required_facts != case.required_facts:
-            raise ValueError(
-                f"{case.case_id}: required_facts do not match clean pair {pair.case_id}."
-            )
-
+    validate_injection_pairs(cases, by_id, jsonl_path)
     return cases
 
 
@@ -398,8 +395,8 @@ def validate_bi_demo(bi_dir: Path) -> dict[str, Any]:
 def validate_receipt_fixtures(receipts_dir: Path) -> dict[str, Any]:
     """Validate all data/receipts/r*.json fixtures using vireceipt.verify.verify_receipt."""
     files = sorted(receipts_dir.glob("r*.json"))
-    if not (12 <= len(files) <= 35):
-        raise ValueError(f"Expected 12-35 receipt fixtures in {receipts_dir}, got {len(files)}.")
+    if not (12 <= len(files) <= 80):
+        raise ValueError(f"Expected 12-80 receipt fixtures in {receipts_dir}, got {len(files)}.")
 
     summary: dict[str, list[str]] = {}
     for path in files:
