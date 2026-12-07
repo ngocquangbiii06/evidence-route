@@ -6,13 +6,8 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from functools import partial
 from pathlib import Path
-from typing import TypedDict, Unpack
 
-import anyio
-
-from eval._runner_parts.case_exec import _resolve_dataset_split
 from eval._runner_parts.config import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_DATASET_PATH,
@@ -28,16 +23,9 @@ from eval._runner_parts.config import (
     _validate_runner_paths,
     parse_variants,
 )
-from eval._runner_parts.execute import (
-    _dispatch_evaluation_runs,
-    _enforce_sealed_test_v2_locks,
-    _load_and_guard_cases,
-    _write_run_outputs,
-)
+from eval._runner_parts.execute import run_evaluation, run_evaluation_sync
 from eval._runner_parts.isolation import (
-    _build_shared_mcp_pool,
-    build_locked_llm_client,
-    is_locked_test_path,
+    _build_shared_mcp_pool as _build_shared_mcp_pool,
 )
 from eval._runner_parts.isolation import (
     _require_isolated_replay_dir as _require_isolated_replay_dir,
@@ -48,35 +36,18 @@ from eval._runner_parts.isolation import (
 from eval._runner_parts.isolation import (
     _validate_injected_llm_client_for_locked_test as _validate_injected_llm_client_for_locked_test,
 )
-from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
-from eval._runner_parts.replicates import _ReplicateRunState
-from eval.common.telemetry import (
-    CaseIsolatedReplayStore,
-    CountingLLMClient,
-    extract_client_secrets,
+from eval._runner_parts.isolation import (
+    build_locked_llm_client,
+    is_locked_test_path,
 )
-from eval.metrics import CaseExecutionRecord, VariantName, compute_benchmark_metrics
-from eval.report import render_json_report, render_markdown_report
-from evidence_route.contracts import LLMClient
-from evidence_route.llm import FallbackFn, TokenBucketPacer, scrub_secrets
-from evidence_route.llm.replay import ReplayStore
-from evidence_route.orchestrator.mcp_pool import MCPToolPool
+from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
+from eval.common.telemetry import CaseIsolatedReplayStore, CountingLLMClient
+from eval.metrics import VariantName
+from evidence_route.llm import scrub_secrets
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 _CaseIsolatedReplayStore = CaseIsolatedReplayStore
 _CountingLLMClient = CountingLLMClient
-
-
-class RunEvaluationKwargs(TypedDict, total=False):
-    mcp_pool: MCPToolPool | None
-    llm_client: LLMClient | None
-    replay_store: ReplayStore | None
-    pacer: TokenBucketPacer | None
-    fallback_fn: FallbackFn | None
-    runner_factory: VariantRunnerFactory | None
-    environ: Mapping[str, str] | None
-    v1_checkout_dir: Path | None
-    v1_verify_commit: bool
 
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -84,115 +55,6 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
     raw = env.get("EVIDENCE_ROUTE_MODE", "offline")
     cleaned = raw.strip().lower()
     return cleaned or "offline"
-
-
-async def run_evaluation(
-    config: EvalRunnerConfig | None = None,
-    *,
-    mcp_pool: MCPToolPool | None = None,
-    llm_client: LLMClient | None = None,
-    replay_store: ReplayStore | None = None,
-    pacer: TokenBucketPacer | None = None,
-    fallback_fn: FallbackFn | None = None,
-    runner_factory: VariantRunnerFactory | None = None,
-    environ: Mapping[str, str] | None = None,
-    v1_checkout_dir: Path | None = None,
-    v1_verify_commit: bool = True,
-) -> EvalRunBundle:
-    """Execute interleaved v1 (M/S/K) or v2 (M_v2/S_v2/K_v2/M_v1) benchmark evaluation."""
-    cfg = config if config is not None else EvalRunnerConfig()
-    cases, locked_splits, is_locked_test_run, verified_sha256 = _load_and_guard_cases(cfg)
-    if is_locked_test_run and fallback_fn is not None:
-        raise ValueError(
-            "fallback_fn is forbidden on locked test runs (single-provider lock per plan §5)."
-        )
-
-    variants = list(cfg.variants)
-    effective_model = _enforce_sealed_test_v2_locks(
-        cfg,
-        variants,
-        locked_splits,
-        replay_store=replay_store,
-        llm_client=llm_client,
-        environ=environ,
-    )
-    effective_pool = mcp_pool if mcp_pool is not None else _build_shared_mcp_pool(cfg)
-    records_by_variant: dict[VariantName, list[CaseExecutionRecord]] = {v: [] for v in variants}
-    execution_order: list[tuple[str, VariantName]] = []
-    active_secrets = extract_client_secrets(llm_client, environ=environ)
-    partial_json_path = (
-        cfg.output_json.with_name(f"{cfg.output_json.name}.partial.json")
-        if cfg.output_json is not None
-        else None
-    )
-    run_state = _ReplicateRunState(
-        config=cfg,
-        cases=cases,
-        variants=variants,
-        effective_pool=effective_pool,
-        effective_model=effective_model,
-        is_locked_test_run=is_locked_test_run,
-        llm_client=llm_client,
-        shared_pacer=pacer if pacer is not None else TokenBucketPacer(),
-        fallback_fn=fallback_fn,
-        runner_factory=runner_factory,
-        environ=environ,
-        v1_checkout_dir=v1_checkout_dir,
-        v1_verify_commit=v1_verify_commit,
-        active_secrets=active_secrets,
-        records_by_variant=records_by_variant,
-        execution_order=execution_order,
-    )
-    llm_client_label = await _dispatch_evaluation_runs(
-        run_state,
-        replay_store=replay_store,
-        pacer=pacer,
-        verified_sha256=verified_sha256,
-        partial_json_path=partial_json_path,
-    )
-
-    resolved_split = _resolve_dataset_split(cases)
-    metrics = compute_benchmark_metrics(
-        {str(v): recs for v, recs in records_by_variant.items()},
-        dataset_name=cfg.dataset_path.name,
-        split=resolved_split,
-        mode=cfg.mode,
-        bootstrap_resamples=cfg.bootstrap_resamples,
-        seed=cfg.seed,
-    )
-    markdown_report = render_markdown_report(metrics, manifest_sha256=verified_sha256)
-    json_report = render_json_report(
-        metrics, manifest_sha256=verified_sha256, records_by_variant=records_by_variant
-    )
-    _write_run_outputs(
-        cfg,
-        cases,
-        records_by_variant,
-        json_report=json_report,
-        markdown_report=markdown_report,
-        partial_json_path=partial_json_path,
-    )
-    return EvalRunBundle(
-        config=cfg,
-        dataset_name=cfg.dataset_path.name,
-        split=resolved_split,
-        is_locked_test_run=is_locked_test_run,
-        manifest_sha256=verified_sha256,
-        execution_order=execution_order,
-        records_by_variant=records_by_variant,
-        metrics=metrics,
-        markdown_report=markdown_report,
-        json_report=json_report,
-        llm_client=llm_client_label,
-    )
-
-
-def run_evaluation_sync(
-    config: EvalRunnerConfig | None = None,
-    **kwargs: Unpack[RunEvaluationKwargs],
-) -> EvalRunBundle:
-    """Synchronous entrypoint running ``run_evaluation`` inside ``anyio.run``."""
-    return anyio.run(partial(run_evaluation, config, **kwargs))
 
 
 def _variants_arg_type(raw: str) -> list[VariantName]:
