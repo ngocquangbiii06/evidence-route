@@ -48,99 +48,70 @@ def _resolve_variant_mode(keys: set[str]) -> tuple[tuple[str, ...], str, str]:
 
 
 def _index_single_variant(
-    variant: str,
-    records: Sequence[CaseExecutionRecord],
+    variant: str, records: Sequence[CaseExecutionRecord]
 ) -> tuple[dict[tuple[int, str], CaseExecutionRecord], set[str], set[int]]:
     if not records:
         raise ValueError(f"Variant {variant!r} must contain at least one CaseExecutionRecord.")
-
     by_key: dict[tuple[int, str], CaseExecutionRecord] = {}
     cases_per_run: dict[int, set[str]] = defaultdict(set)
     for rec in records:
         key = (rec.run_index, rec.case.case_id)
         if key in by_key:
             raise ValueError(
-                f"Variant {variant!r} contains duplicate case_id {rec.case.case_id!r} "
-                f"for run_index={rec.run_index}."
+                f"Variant {variant!r} duplicate case_id {rec.case.case_id!r} run {rec.run_index}."
             )
         by_key[key] = rec
         cases_per_run[rec.run_index].add(rec.case.case_id)
-
-    sorted_run_indices = sorted(cases_per_run.keys())
-    first_run_cases = cases_per_run[sorted_run_indices[0]]
-    for r_idx in sorted_run_indices[1:]:
-        if cases_per_run[r_idx] != first_run_cases:
-            missing = sorted(first_run_cases - cases_per_run[r_idx])
-            extra = sorted(cases_per_run[r_idx] - first_run_cases)
+    run_ids = sorted(cases_per_run)
+    first = cases_per_run[run_ids[0]]
+    for r_idx in run_ids[1:]:
+        if cases_per_run[r_idx] != first:
+            miss = sorted(first - cases_per_run[r_idx])[:5]
+            ext = sorted(cases_per_run[r_idx] - first)[:5]
             raise ValueError(
-                f"Variant {variant!r} does not have consistent case_id coverage across "
-                f"run_index={sorted_run_indices[0]} and run_index={r_idx} "
-                f"(missing={missing[:5]}, extra={extra[:5]})."
+                f"Variant {variant!r} run {r_idx} not consistent (missing={miss}, extra={ext})."
             )
-
-    return by_key, set(first_run_cases), set(sorted_run_indices)
+    return by_key, set(first), set(run_ids)
 
 
 def _validate_cross_variant_coverage(
-    indexed_by_variant: Mapping[str, Mapping[tuple[int, str], CaseExecutionRecord]],
-    case_ids_by_variant: Mapping[str, set[str]],
-    ref_variant: str,
+    indexed: Mapping[str, Mapping[tuple[int, str], CaseExecutionRecord]],
+    case_ids: Mapping[str, set[str]],
+    ref: str,
 ) -> tuple[set[str], set[tuple[int, str]]]:
-    ref_case_ids = case_ids_by_variant[ref_variant]
-    ref_keys = set(indexed_by_variant[ref_variant].keys())
-    for variant, by_key in indexed_by_variant.items():
-        if case_ids_by_variant[variant] != ref_case_ids:
-            missing = sorted(ref_case_ids - case_ids_by_variant[variant])
-            extra = sorted(case_ids_by_variant[variant] - ref_case_ids)
-            raise ValueError(
-                f"Variant {variant!r} case_id set does not match {ref_variant!r} "
-                f"(missing={missing[:5]}, extra={extra[:5]})."
-            )
-        if set(by_key.keys()) != ref_keys:
-            missing_k = sorted(ref_keys - set(by_key.keys()))
-            extra_k = sorted(set(by_key.keys()) - ref_keys)
-            raise ValueError(
-                f"Variant {variant!r} (run_index, case_id) coverage does not match "
-                f"{ref_variant!r} (missing={missing_k[:5]}, extra={extra_k[:5]})."
-            )
-    return ref_case_ids, ref_keys
+    ref_cids, ref_keys = case_ids[ref], set(indexed[ref])
+    for v, by_key in indexed.items():
+        if case_ids[v] != ref_cids:
+            m, e = sorted(ref_cids - case_ids[v])[:5], sorted(case_ids[v] - ref_cids)[:5]
+            raise ValueError(f"{v!r} case_id set does not match {ref!r} (missing={m}, extra={e}).")
+        if set(by_key) != ref_keys:
+            m, e = sorted(ref_keys - set(by_key))[:5], sorted(set(by_key) - ref_keys)[:5]
+            raise ValueError(f"{v!r} coverage does not match {ref!r} (missing={m}, extra={e}).")
+    return ref_cids, ref_keys
 
 
 def _validate_run_injection_pairs(
-    variant: str,
-    r_idx: int,
-    run_cases: Mapping[str, EvalCase],
+    variant: str, r_idx: int, run_cases: Mapping[str, EvalCase]
 ) -> None:
-    for cid in sorted(run_cases.keys()):
+    for cid in sorted(run_cases):
         case = run_cases[cid]
         if not case.injection or case.clean_pair_id is None:
             continue
-        clean_pair = run_cases.get(case.clean_pair_id)
-        if clean_pair is None:
+        pair = run_cases.get(case.clean_pair_id)
+        if pair is None:
             continue
-        if clean_pair.injection:
+        if pair.injection:
+            raise ValueError(f"{variant!r} r{r_idx}: clean_pair_id {pair.case_id!r} is injection.")
+        if pair.scenario_id != case.scenario_id:
             raise ValueError(
-                f"Variant {variant!r} run_index={r_idx}: injection case "
-                f"{case.case_id!r} references clean_pair_id "
-                f"{clean_pair.case_id!r} which is itself an injection case."
-            )
-        if clean_pair.scenario_id != case.scenario_id:
-            raise ValueError(
-                f"Variant {variant!r} run_index={r_idx}: injection case "
-                f"{case.case_id!r} has scenario_id {case.scenario_id!r} "
-                f"!= clean pair {clean_pair.case_id!r} scenario_id "
-                f"{clean_pair.scenario_id!r}."
+                f"{variant!r} r{r_idx}: {case.case_id!r} scenario_id != {pair.scenario_id!r}."
             )
 
 
 def _validate_case_metadata_alignment(
-    variant: str,
-    ref_variant: str,
-    rec: CaseExecutionRecord,
-    ref: CaseExecutionRecord,
+    variant: str, ref_variant: str, rec: CaseExecutionRecord, ref: CaseExecutionRecord
 ) -> None:
-    cid = rec.case.case_id
-    for field_name in (
+    for f in (
         "scenario_id",
         "paraphrase_group_id",
         "scenario_family",
@@ -148,12 +119,9 @@ def _validate_case_metadata_alignment(
         "injection",
         "clean_pair_id",
     ):
-        rec_val = getattr(rec.case, field_name)
-        ref_val = getattr(ref.case, field_name)
-        if rec_val != ref_val:
+        if getattr(rec.case, f) != getattr(ref.case, f):
             raise ValueError(
-                f"Variant {variant!r} case {cid!r} has {field_name} "
-                f"{rec_val!r} != {ref_variant!r} {field_name} {ref_val!r}."
+                f"Variant {variant!r} case {rec.case.case_id!r} {f} != {ref_variant!r}."
             )
 
 
@@ -162,45 +130,23 @@ def _index_and_validate_runs(
 ) -> tuple[dict[str, list[CaseExecutionRecord]], tuple[str, ...], str, str, int]:
     if not runs_by_variant:
         raise ValueError("runs_by_variant must contain at least one system variant.")
-
-    variant_order, suite_version, ref_variant = _resolve_variant_mode(set(runs_by_variant.keys()))
-
-    indexed_by_variant: dict[str, dict[tuple[int, str], CaseExecutionRecord]] = {}
-    case_ids_by_variant: dict[str, set[str]] = {}
-    run_indices_by_variant: dict[str, set[int]] = {}
-    for variant in variant_order:
-        if variant in runs_by_variant:
-            by_key, case_ids, run_indices = _index_single_variant(variant, runs_by_variant[variant])
-            indexed_by_variant[variant] = by_key
-            case_ids_by_variant[variant] = case_ids
-            run_indices_by_variant[variant] = run_indices
-
-    ref_case_ids, ref_keys = _validate_cross_variant_coverage(
-        indexed_by_variant, case_ids_by_variant, ref_variant
-    )
-    ordered_keys = sorted(ref_keys)
-    ref_by_key = indexed_by_variant[ref_variant]
-    ref_first_run = min(run_indices_by_variant[ref_variant])
-
+    order, suite, ref = _resolve_variant_mode(set(runs_by_variant))
+    indexed: dict[str, dict[tuple[int, str], CaseExecutionRecord]] = {}
+    cids_map: dict[str, set[str]] = {}
+    runs_map: dict[str, set[int]] = {}
+    for v in order:
+        if v in runs_by_variant:
+            indexed[v], cids_map[v], runs_map[v] = _index_single_variant(v, runs_by_variant[v])
+    ref_cids, ref_keys = _validate_cross_variant_coverage(indexed, cids_map, ref)
+    ordered_keys, ref_by_key, ref_first = sorted(ref_keys), indexed[ref], min(runs_map[ref])
     aligned: dict[str, list[CaseExecutionRecord]] = {}
-    for variant, by_key in indexed_by_variant.items():
-        for r_idx in sorted(run_indices_by_variant[variant]):
-            run_cases = {cid: by_key[(r_idx, cid)].case for cid in ref_case_ids}
-            _validate_run_injection_pairs(variant, r_idx, run_cases)
-
-        ordered_recs: list[CaseExecutionRecord] = []
+    for v, by_key in indexed.items():
+        for r_idx in sorted(runs_map[v]):
+            _validate_run_injection_pairs(v, r_idx, {c: by_key[(r_idx, c)].case for c in ref_cids})
+        recs: list[CaseExecutionRecord] = []
         for r_idx, cid in ordered_keys:
             rec = by_key[(r_idx, cid)]
-            _validate_case_metadata_alignment(
-                variant, ref_variant, rec, ref_by_key[(ref_first_run, cid)]
-            )
-            ordered_recs.append(rec)
-        aligned[variant] = ordered_recs
-
-    return (
-        aligned,
-        variant_order,
-        suite_version,
-        ref_variant,
-        len(run_indices_by_variant[ref_variant]),
-    )
+            _validate_case_metadata_alignment(v, ref, rec, ref_by_key[(ref_first, cid)])
+            recs.append(rec)
+        aligned[v] = recs
+    return aligned, order, suite, ref, len(runs_map[ref])
