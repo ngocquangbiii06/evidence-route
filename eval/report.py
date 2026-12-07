@@ -10,6 +10,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from eval._report_parts.adjudication_apply import (
+    normalize_key_map as _normalize_key_map,
+)
+from eval._report_parts.adjudication_apply import (
+    recompute_metrics_from_records as _recompute_metrics_from_records,
+)
+from eval._report_parts.adjudication_apply import (
+    resolve_adjudications as _resolve_adjudications,
+)
+from eval._report_parts.adjudication_apply import (
+    summarize_adjudications as _summarize_adjudications,
+)
 from eval._report_parts.adjudication_export import (
     export_blind_adjudication_sheet,
     write_blind_adjudication_artifacts,
@@ -55,27 +67,8 @@ from eval.datasets.schema import EvalCase
 from eval.metrics import (
     BenchmarkMetrics,
     CaseExecutionRecord,
-    compute_benchmark_metrics,
 )
 from evidence_route.shared.stdio import configure_utf8_stdio
-
-
-def _normalize_key_map(
-    raw_key_map: Mapping[str, Any] | None,
-) -> dict[str, BlindAdjudicationKey]:
-    if not raw_key_map:
-        return {}
-    normalized: dict[str, BlindAdjudicationKey] = {}
-    for item_id, entry in raw_key_map.items():
-        if isinstance(entry, BlindAdjudicationKey):
-            normalized[item_id] = entry
-        elif isinstance(entry, Mapping):
-            payload = dict(entry)
-            payload.setdefault("item_id", item_id)
-            normalized[item_id] = BlindAdjudicationKey.model_validate(payload)
-        else:
-            raise ValueError(f"Invalid key_map entry for {item_id!r}: {type(entry).__name__}.")
-    return normalized
 
 
 def apply_human_adjudications(
@@ -109,146 +102,19 @@ def apply_human_adjudications(
     effective_key_map = _normalize_key_map(
         key_map if key_map is not None else updated.get("adjudication_key_map")
     )
-
-    seen_item_ids: set[str] = set()
-    seen_targets: set[tuple[str, int, str]] = set()
-    resolved: list[tuple[str, int, str, str | None, str | None, bool, bool]] = []
-
-    for raw_adj in adjudications:
-        adj = (
-            raw_adj
-            if isinstance(raw_adj, HumanAdjudication)
-            else HumanAdjudication.model_validate(raw_adj)
-        )
-        if adj.item_id in seen_item_ids:
-            raise ValueError(f"Duplicate item_id {adj.item_id!r} in adjudications.")
-        seen_item_ids.add(adj.item_id)
-
-        key_entry = effective_key_map.get(adj.item_id)
-        if key_entry is not None:
-            if adj.variant is not None and adj.variant != key_entry.variant:
-                raise ValueError(
-                    f"Adjudication {adj.item_id!r} variant {adj.variant!r} conflicts with "
-                    f"key_map variant {key_entry.variant!r}."
-                )
-            if adj.case_id is not None and adj.case_id != key_entry.case_id:
-                raise ValueError(
-                    f"Adjudication {adj.item_id!r} case_id {adj.case_id!r} conflicts with "
-                    f"key_map case_id {key_entry.case_id!r}."
-                )
-            variant = key_entry.variant
-            case_id = key_entry.case_id
-            run_index = key_entry.run_index
-            scenario_id: str | None = key_entry.scenario_id
-            scenario_family: str | None = key_entry.scenario_family
-            auto_ts = key_entry.auto_task_success
-        else:
-            if not adj.variant or not adj.case_id:
-                raise ValueError(
-                    f"Adjudication {adj.item_id!r} requires key_map entry or explicit "
-                    "'variant' and 'case_id'."
-                )
-            variant = adj.variant
-            case_id = adj.case_id
-            run_index = adj.run_index
-            scenario_id = adj.scenario_id
-            scenario_family = adj.scenario_family
-            if adj.auto_task_success is not None:
-                auto_ts = adj.auto_task_success
-            else:
-                sys_auto = auto_metrics_model.systems.get(variant)
-                if (
-                    sys_auto is not None
-                    and sys_auto.n_runs == 1
-                    and case_id in sys_auto.per_case_success_rate
-                ):
-                    auto_ts = sys_auto.per_case_success_rate[case_id] >= 0.5
-                else:
-                    raise ValueError(
-                        f"Adjudication {adj.item_id!r} missing 'auto_task_success' and no "
-                        "key_map entry was provided."
-                    )
-
-        if variant not in auto_metrics_model.systems:
-            raise ValueError(
-                f"Adjudication {adj.item_id!r} references unknown variant {variant!r}."
-            )
-        target_key = (variant, run_index, case_id)
-        if target_key in seen_targets:
-            raise ValueError(
-                f"Duplicate adjudication targeting variant={variant!r}, run_index={run_index}, "
-                f"case_id={case_id!r}."
-            )
-        seen_targets.add(target_key)
-        resolved.append(
-            (
-                variant,
-                run_index,
-                case_id,
-                scenario_id,
-                scenario_family,
-                auto_ts,
-                adj.human_task_success,
-            )
-        )
-
-    total_adjudicated = len(resolved)
-    overrides_count = 0
-    agreement_count = 0
-    by_variant_stats: dict[str, dict[str, int]] = {}
-    for variant, _r_idx, _cid, _sid, _fam, auto_ts, human_ts in resolved:
-        v_stats = by_variant_stats.setdefault(
-            variant,
-            {"adjudicated": 0, "overrides": 0, "flipped_to_pass": 0, "flipped_to_fail": 0},
-        )
-        v_stats["adjudicated"] += 1
-        if human_ts == auto_ts:
-            agreement_count += 1
-        else:
-            overrides_count += 1
-            v_stats["overrides"] += 1
-            if human_ts:
-                v_stats["flipped_to_pass"] += 1
-            else:
-                v_stats["flipped_to_fail"] += 1
-
-    agreement_rate_pct = (
-        (agreement_count / total_adjudicated) * 100.0 if total_adjudicated > 0 else 100.0
-    )
-    adjudication_summary: dict[str, Any] = {
-        "total_adjudicated": total_adjudicated,
-        "overrides_count": overrides_count,
-        "agreement_count": agreement_count,
-        "agreement_rate_pct": agreement_rate_pct,
-        "by_variant": by_variant_stats,
-    }
+    resolved = _resolve_adjudications(adjudications, effective_key_map, auto_metrics_model)
+    adjudication_summary = _summarize_adjudications(resolved)
+    overrides_count = int(adjudication_summary["overrides_count"])
 
     effective_records = records_by_variant
     if effective_records is None and isinstance(updated.get("execution_records"), Mapping):
         effective_records = _parse_execution_records(updated.get("execution_records"))
 
     if effective_records is not None:
-        overrides_by_key: dict[tuple[str, int, str], bool] = {
-            (variant, r_idx, cid): human_ts
-            for variant, r_idx, cid, _sid, _fam, _auto_ts, human_ts in resolved
-        }
-        updated_records: dict[str, list[CaseExecutionRecord]] = {}
-        for variant, recs in effective_records.items():
-            adj_recs: list[CaseExecutionRecord] = []
-            for rec in recs:
-                override = overrides_by_key.get((variant, rec.run_index, rec.case.case_id))
-                if override is not None and override != rec.grade.task_success:
-                    new_grade = rec.grade.model_copy(update={"task_success": override})
-                    adj_recs.append(rec.model_copy(update={"grade": new_grade}))
-                else:
-                    adj_recs.append(rec)
-            updated_records[variant] = adj_recs
-
-        adjudicated_model = compute_benchmark_metrics(
-            updated_records,
-            dataset_name=auto_metrics_model.dataset_name,
-            split=auto_metrics_model.split,
-            mode=auto_metrics_model.mode,
+        adjudicated_model = _recompute_metrics_from_records(
+            effective_records,
+            resolved,
+            auto_metrics_model,
             bootstrap_resamples=bootstrap_resamples,
             seed=seed,
         )
