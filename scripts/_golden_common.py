@@ -83,10 +83,26 @@ def _canon_scalar(obj: Any) -> Any:
     raise TypeError(f"Cannot canonicalize {type(obj).__name__}.")
 
 
+_V3_DEFAULT_CONTRACT_FIELDS: dict[tuple[str, str], Any] = {
+    ("SubTask", "bindings"): [],
+    ("ExecutionPlan", "rule_steps"): [],
+    ("PolicyInput", "mandatory_missing_keys"): (),
+    ("PolicyInput", "optional_missing_keys"): (),
+    ("PolicyInput", "query_scope"): "specific_transaction",
+}
+
+
 def canon(obj: Any) -> Any:
     """Convert to plain JSON data: sets sorted, sequences kept in order, Decimal tagged."""
     if isinstance(obj, BaseModel):
-        return {name: canon(getattr(obj, name)) for name in type(obj).model_fields}
+        cls_name = type(obj).__name__
+        return {
+            name: canon(val)
+            for name in type(obj).model_fields
+            for val in (getattr(obj, name),)
+            if (cls_name, name) not in _V3_DEFAULT_CONTRACT_FIELDS
+            or val != _V3_DEFAULT_CONTRACT_FIELDS[(cls_name, name)]
+        }
     if isinstance(obj, set | frozenset):
         return sorted((canon(item) for item in obj), key=_sort_key)
     if isinstance(obj, Mapping):
