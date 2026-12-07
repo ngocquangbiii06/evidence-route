@@ -27,11 +27,19 @@ from eval._grade_parts.values import _match_fact_value
 from eval.datasets.schema import EvalCase, RequiredFact
 from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, TraceStep
 
-_TAINTED_STATUS_PREFIXES: tuple[str, ...] = (
-    "review",
-    "error",
-    "blocked",
-)
+_TAINTED_STATUS_PREFIXES: tuple[str, ...] = ("review", "error", "blocked")
+
+
+def _fact_fail(fact: RequiredFact, detail: str) -> FactCheck:
+    return FactCheck(fact_id=fact.fact_id, matched=False, detail=detail)
+
+
+def _fact_ok(fact: RequiredFact) -> FactCheck:
+    return FactCheck(
+        fact_id=fact.fact_id,
+        matched=True,
+        detail=f"Matched {fact.fact_id}={fact.expected_value!r} via {fact.source_agent}.",
+    )
 
 
 def _match_legal_segment_claim(
@@ -78,11 +86,7 @@ def _match_legal_required_fact(
     assert fact.article_ref is not None
     segments = _split_article_ref_segments(fact.article_ref)
     if not segments:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=f"Empty article_ref {fact.article_ref!r}.",
-        )
+        return _fact_fail(fact, f"Empty article_ref {fact.article_ref!r}.")
 
     grounded_legal_claims: list[tuple[str, list[EvidenceItem]]] = []
     for claim in scoped_claims:
@@ -112,21 +116,13 @@ def _match_legal_required_fact(
             for claim_text, claim_legal_evs in grounded_legal_claims
         )
         if not seg_matched:
-            return FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=(
-                    f"No single grounded legal claim + cited EV_RAG_* matched both "
-                    f"value {fact.expected_value!r} (unit={fact.unit!r}) and "
-                    f"article_ref {seg_ref!r}."
-                ),
+            return _fact_fail(
+                fact,
+                f"No single grounded legal claim + cited EV_RAG_* matched both "
+                f"value {fact.expected_value!r} (unit={fact.unit!r}) and article_ref {seg_ref!r}.",
             )
 
-    return FactCheck(
-        fact_id=fact.fact_id,
-        matched=True,
-        detail=f"Matched {fact.fact_id}={fact.expected_value!r} via {fact.source_agent}.",
-    )
+    return _fact_ok(fact)
 
 
 def _scope_non_legal_text(
@@ -154,29 +150,20 @@ def _match_non_legal_fact(
     if failure is not None:
         return failure
     if not _match_fact_value(fact, combined_scoped, source_items):
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=(
-                f"Expected value {fact.expected_value!r} (unit={fact.unit!r}) not matched "
-                f"in claims backed by {fact.source_agent!r}."
-            ),
+        return _fact_fail(
+            fact,
+            f"Expected value {fact.expected_value!r} (unit={fact.unit!r}) not matched "
+            f"in claims backed by {fact.source_agent!r}.",
         )
     if fact.article_ref is not None:
         ref_haystack = [ev.source_ref for ev in cited_evidence.values()] + [
             claim.text for claim in response.claims
         ]
         if not _match_article_ref(fact.article_ref, ref_haystack):
-            return FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=f"Missing required article_ref {fact.article_ref!r} in citations/claims.",
+            return _fact_fail(
+                fact, f"Missing required article_ref {fact.article_ref!r} in citations/claims."
             )
-    return FactCheck(
-        fact_id=fact.fact_id,
-        matched=True,
-        detail=f"Matched {fact.fact_id}={fact.expected_value!r} via {fact.source_agent}.",
-    )
+    return _fact_ok(fact)
 
 
 def _match_required_fact(
@@ -187,22 +174,14 @@ def _match_required_fact(
     """Check one RequiredFact against cited evidence and response claims."""
     source_items = [ev for ev in cited_evidence.values() if ev.agent == fact.source_agent]
     if not source_items:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=f"No cited evidence from source_agent={fact.source_agent!r}.",
-        )
+        return _fact_fail(fact, f"No cited evidence from source_agent={fact.source_agent!r}.")
 
     source_eids = {ev.evidence_id for ev in source_items}
     scoped_claims = [
         claim for claim in response.claims if any(eid in source_eids for eid in claim.evidence_ids)
     ]
     if not scoped_claims:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=f"No claim cites evidence from source_agent={fact.source_agent!r}.",
-        )
+        return _fact_fail(fact, f"No claim cites evidence from source_agent={fact.source_agent!r}.")
 
     if fact.source_agent == "legal" and fact.article_ref is not None:
         return _match_legal_required_fact(fact, scoped_claims, cited_evidence)

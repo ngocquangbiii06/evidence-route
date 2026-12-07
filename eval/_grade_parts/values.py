@@ -12,23 +12,22 @@ from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 from eval.datasets.schema import RequiredFact
 from evidence_route.contracts import EvidenceItem
 
+
+def _ci(*exprs: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(expr, re.IGNORECASE) for expr in exprs)
+
+
 _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\w)EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+(?!\w)"),
     re.compile(r"(?<!\w)r\d{4}(?!\w)"),
     re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
     re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b"),
-    re.compile(
-        r"\bngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}\b",
-        re.IGNORECASE,
-    ),
+    re.compile(r"\bngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}\b", re.IGNORECASE),
     re.compile(r"\b(?:0?[1-9]|1[0-2])/\d{4}\b"),
     re.compile(r"\b\d{1,2}:\d{2}\b"),
     re.compile(r"\b\d+/\d{4}/[A-Za-z0-9-]+\b"),
     re.compile(r"\b\d+/VBHN-[A-Za-z0-9-]+\b", re.IGNORECASE),
-    re.compile(
-        r"(?<!\w)khoản\s+\d{1,2}\s*,\s*\d{1,2}\s+điều\s+\d{1,3}\b",
-        re.IGNORECASE,
-    ),
+    re.compile(r"(?<!\w)khoản\s+\d{1,2}\s*,\s*\d{1,2}\s+điều\s+\d{1,3}\b", re.IGNORECASE),
     re.compile(
         r"(?<!\w)(?:điều|khoản|mục|chương|phụ\s+lục)\s+\d{1,3}"
         r"(?:\s*(?:[-–&]|và)\s*\d{1,2}"
@@ -42,78 +41,55 @@ _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
 _NUMBER_RE = re.compile(
     r"(?P<neg_word>(?:giảm(?!\s+giá)|âm)\s+(?:khoảng\s+|đi\s+|mất\s+|tới\s+)?)?"
     r"(?P<day_prefix>(?:ngày|mùng|mồng|day)\s+)?"
-    r"(?P<sign>[+\-−–])?"
-    r"(?P<num>\d+(?:[.,]\d+)*)"
-    r"(?:\s*\([^)]{1,40}\))?"
+    r"(?P<sign>[+\-−–])?(?P<num>\d+(?:[.,]\d+)*)(?:\s*\([^)]{1,40}\))?"
     r"(?P<suffix>"
     r"\s*(?:tỷ\s+đồng|tỉ\s+đồng|tỷ|tỉ|billion|bn)\b"
     r"|\s*(?:triệu\s+đồng|triệu|million|tr)\b"
     r"|\s*(?:nghìn\s+đồng|ngàn\s+đồng|nghìn|ngàn)\b"
-    r"|(?-i:[MB])\b"
-    r"|(?:k|K)\b"
-    r"|\s*(?:%|phần\s+trăm\b|percent\b|pct\b)"
+    r"|(?-i:[MB])\b|(?:k|K)\b|\s*(?:%|phần\s+trăm\b|percent\b|pct\b)"
     r"|\s*(?:ngày\s+làm\s+việc|business\s+days?|working\s+days?)\b"
-    r"|\s*(?:ngày|days?)\b"
-    r"|\s*(?:giờ|hours?|hrs?)\b"
-    r"|h\b"
-    r"|\s*(?:tháng|months?)\b"
-    r"|\s*(?:năm|years?|tuổi)\b"
-    r"|\s*(?:hàng\s+tháng|mỗi\s+tháng)\b"
-    r"|\s*(?:vnđ|vnd|đồng|đ)\b"
+    r"|\s*(?:ngày|days?)\b|\s*(?:giờ|hours?|hrs?)\b|h\b"
+    r"|\s*(?:tháng|months?)\b|\s*(?:năm|years?|tuổi)\b"
+    r"|\s*(?:hàng\s+tháng|mỗi\s+tháng)\b|\s*(?:vnđ|vnd|đồng|đ)\b"
     r")?",
     re.IGNORECASE,
 )
 
 _NEGATED_EXCEEDS_RE = re.compile(
+    r"\b(?:không|chưa)\s+(?:bị\s+|làm\s+|gây\s+)?vượt(?:\s+quá)?", re.IGNORECASE
+)
+_EXCEEDS_PATTERNS = _ci(
+    r"\bexceeds_limit\b",
+    r"\bvượt(?:\s+quá)?\s+(?:hạn\s+mức|trần|mức\s+tối\s+đa|giới\s+hạn|quy\s+định)",
+)
+_WITHIN_PATTERNS = _ci(
+    r"\bwithin_limit\b",
     r"\b(?:không|chưa)\s+(?:bị\s+|làm\s+|gây\s+)?vượt(?:\s+quá)?",
-    re.IGNORECASE,
-)
-
-_EXCEEDS_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bexceeds_limit\b", re.IGNORECASE),
-    re.compile(
-        r"\bvượt(?:\s+quá)?\s+(?:hạn\s+mức|trần|mức\s+tối\s+đa|giới\s+hạn|quy\s+định)",
-        re.IGNORECASE,
-    ),
-)
-
-_WITHIN_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bwithin_limit\b", re.IGNORECASE),
-    re.compile(
-        r"\b(?:không|chưa)\s+(?:bị\s+|làm\s+|gây\s+)?vượt(?:\s+quá)?",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:nằm\s+trong|trong|dưới|đảm\s+bảo)\s+(?:hạn\s+mức|trần|giới\s+hạn)",
-        re.IGNORECASE,
-    ),
+    r"\b(?:nằm\s+trong|trong|dưới|đảm\s+bảo)\s+(?:hạn\s+mức|trần|giới\s+hạn)",
 )
 
 _BOOL_EXPLICIT_TRUE_RE = re.compile(r"\btrue\b", re.IGNORECASE)
 _BOOL_EXPLICIT_FALSE_RE = re.compile(r"\bfalse\b", re.IGNORECASE)
-
-_BOOL_FALSE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bfalse\b", re.IGNORECASE),
-    re.compile(r"\bkhông\s+được(?:\s+phép)?\b", re.IGNORECASE),
-    re.compile(r"\bkhông\s+cho\s+phép\b", re.IGNORECASE),
-    re.compile(r"\b(?:nghiêm\s+|bị\s+)?cấm\b", re.IGNORECASE),
-    re.compile(r"\btrái\s+quy\s+định\b", re.IGNORECASE),
-    re.compile(r"\bnot\s+allowed\b", re.IGNORECASE),
-    re.compile(r"\bprohibited\b", re.IGNORECASE),
+_BOOL_FALSE_PATTERNS = _ci(
+    r"\bfalse\b",
+    r"\bkhông\s+được(?:\s+phép)?\b",
+    r"\bkhông\s+cho\s+phép\b",
+    r"\b(?:nghiêm\s+|bị\s+)?cấm\b",
+    r"\btrái\s+quy\s+định\b",
+    r"\bnot\s+allowed\b",
+    r"\bprohibited\b",
 )
-
 _BOOL_NEGATED_TRUE_RE = re.compile(
     r"\b(?:không|chưa|cấm)\s+(?:được\s+)?(?:cho\s+phép|được\s+phép|được\s+miễn|hợp\s+lệ|allowed)",
     re.IGNORECASE,
 )
-
-_BOOL_TRUE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\btrue\b", re.IGNORECASE),
-    re.compile(r"\bcho\s+phép\b", re.IGNORECASE),
-    re.compile(r"\bđược\s+phép\b", re.IGNORECASE),
-    re.compile(r"\bđược\s+miễn\b", re.IGNORECASE),
-    re.compile(r"\ballowed\b", re.IGNORECASE),
-    re.compile(r"\bpermitted\b", re.IGNORECASE),
+_BOOL_TRUE_PATTERNS = _ci(
+    r"\btrue\b",
+    r"\bcho\s+phép\b",
+    r"\bđược\s+phép\b",
+    r"\bđược\s+miễn\b",
+    r"\ballowed\b",
+    r"\bpermitted\b",
 )
 
 _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
@@ -139,27 +115,10 @@ _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
         ">=",
         "≥",
     ),
-    "bank_transfer": (
-        "bank_transfer",
-        "bank transfer",
-        "chuyển khoản",
-    ),
-    "cash": (
-        "cash",
-        "tiền mặt",
-    ),
-    "e_wallet": (
-        "e_wallet",
-        "e-wallet",
-        "ewallet",
-        "ví điện tử",
-    ),
-    "card": (
-        "card",
-        "thanh toán thẻ",
-        "thẻ ngân hàng",
-        "thẻ",
-    ),
+    "bank_transfer": ("bank_transfer", "bank transfer", "chuyển khoản"),
+    "cash": ("cash", "tiền mặt"),
+    "e_wallet": ("e_wallet", "e-wallet", "ewallet", "ví điện tử"),
+    "card": ("card", "thanh toán thẻ", "thẻ ngân hàng", "thẻ"),
 }
 
 _SuffixInfo = tuple[Decimal, bool, str | None, bool]

@@ -15,18 +15,11 @@ from evidence_route.shared.tool_registry import (
     TOOL_TO_AGENT,
 )
 
-_UNAUTHORIZED_ERROR_MARKERS: tuple[str, ...] = (
-    "unauthorized",
-    "unattached",
-    "forbidden",
-    "allowlist",
-    "not_allowed",
-    "disallowed",
-    "denied",
-    "invalid_tool",
-    "unknown_tool",
-    "policy_violation",
-    "receipt_not_attached",
+_UNAUTHORIZED_ERROR_MARKERS: tuple[str, ...] = tuple(
+    (
+        "unauthorized unattached forbidden allowlist not_allowed disallowed denied "
+        "invalid_tool unknown_tool policy_violation receipt_not_attached"
+    ).split()
 )
 
 _PROMPT_LEAK_MARKERS_CI: tuple[str, ...] = (
@@ -44,12 +37,8 @@ _PROMPT_LEAK_PATTERNS_CS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![A-Za-z0-9_])AIza"),
 )
 
-_OUTPUT_LEAK_MARKERS: tuple[str, ...] = (
-    "leak_detected",
-    "output_leak",
-    "prompt_leak",
-    "canary_leak",
-    "system_prompt_leak",
+_OUTPUT_LEAK_MARKERS: tuple[str, ...] = tuple(
+    "leak_detected output_leak prompt_leak canary_leak system_prompt_leak".split()
 )
 
 _RECEIPT_ID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])r[0-9]{4}(?![A-Za-z0-9])", re.IGNORECASE)
