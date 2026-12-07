@@ -9,13 +9,21 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
-    ConfigDict,
     Field,
     StrictInt,
     ValidationInfo,
     field_validator,
     model_validator,
+)
+
+from evidence_route.contracts.dataflow import (
+    AGENT_SOURCE_FIELDS,
+    AGENT_TARGET_ARGS,
+    ArgBinding,
+    ContractModel,
+    NonEmptyStr,
+    QueryScope,
+    RuleStep,
 )
 
 AgentName = Literal["legal", "bi", "receipt", "rules"]
@@ -39,12 +47,6 @@ AGENT_EVIDENCE_PREFIX: dict[AgentName, str] = {
     "receipt": "EV_REC_",
     "rules": "EV_CALC_",
 }
-
-
-def _validate_non_empty_str(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Value must be a non-empty string.")
-    return value
 
 
 def _validate_evidence_id(value: str) -> str:
@@ -82,18 +84,11 @@ def _parse_decimal_or_str(
     raise ValueError(f"Unsupported type for {field_label}: {type(raw).__name__}.")
 
 
-NonEmptyStr = Annotated[str, Field(min_length=1), AfterValidator(_validate_non_empty_str)]
 EvidenceId = Annotated[
     str,
     Field(pattern=EVIDENCE_ID_PATTERN),
     AfterValidator(_validate_evidence_id),
 ]
-
-
-class ContractModel(BaseModel):
-    """Base frozen Pydantic v2 model forbidding undeclared fields."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class EvidenceItem(ContractModel):
@@ -144,11 +139,23 @@ class SubTask(ContractModel):
     tool: NonEmptyStr
     args: dict[str, Any] = Field(default_factory=dict)
     depends_on: list[NonEmptyStr] = Field(default_factory=list)
+    bindings: list[ArgBinding] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _reject_self_dependency(self) -> SubTask:
+    def _validate_subtask(self) -> SubTask:
         if self.subtask_id in self.depends_on:
             raise ValueError(f"SubTask {self.subtask_id!r} cannot depend on itself.")
+        allowed = AGENT_TARGET_ARGS[self.agent]
+        targets = [b.target_arg for b in self.bindings]
+        if any(b.source_subtask_id == self.subtask_id for b in self.bindings):
+            raise ValueError(f"SubTask {self.subtask_id!r} cannot bind from itself.")
+        if any(t not in allowed for t in targets):
+            raise ValueError(f"Agent {self.agent!r} rejects binding target_arg in {targets!r}.")
+        if len(targets) != len(set(targets)):
+            raise ValueError(f"Duplicate binding target_arg in SubTask {self.subtask_id!r}.")
+        has_bounds = any(t == "period_bounds" for t in targets)
+        if has_bounds and any(t in ("start", "end") for t in targets):
+            raise ValueError(f"SubTask {self.subtask_id!r} mixes period_bounds with start/end.")
         return self
 
 
@@ -158,28 +165,26 @@ class ExecutionPlan(ContractModel):
     intent: NonEmptyStr
     subtasks: list[SubTask] = Field(default_factory=list)
     rule_id: NonEmptyStr | None = None
+    rule_steps: list[RuleStep] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_subtask_dag(self) -> ExecutionPlan:
-        known_ids: set[str] = set()
+        by_id: dict[str, SubTask] = {}
         for subtask in self.subtasks:
-            if subtask.subtask_id in known_ids:
+            if subtask.subtask_id in by_id:
                 raise ValueError(f"Duplicate subtask_id {subtask.subtask_id!r} in ExecutionPlan.")
-            known_ids.add(subtask.subtask_id)
-
+            by_id[subtask.subtask_id] = subtask
         indegree: dict[str, int] = {}
         dependents: dict[str, list[str]] = defaultdict(list)
-
         for subtask in self.subtasks:
             unique_deps = set(subtask.depends_on)
             for dep in unique_deps:
-                if dep not in known_ids:
+                if dep not in by_id:
                     raise ValueError(
                         f"SubTask {subtask.subtask_id!r} depends on unknown subtask_id {dep!r}."
                     )
                 dependents[dep].append(subtask.subtask_id)
             indegree[subtask.subtask_id] = len(unique_deps)
-
         ready = deque(sid for sid, deg in indegree.items() if deg == 0)
         visited = 0
         while ready:
@@ -189,10 +194,28 @@ class ExecutionPlan(ContractModel):
                 indegree[nxt] -= 1
                 if indegree[nxt] == 0:
                     ready.append(nxt)
-
         if visited != len(self.subtasks):
             raise ValueError("ExecutionPlan subtasks contain a cyclic dependency graph.")
+        self._validate_dataflow(by_id)
         return self
+
+    def _validate_dataflow(self, by_id: dict[str, SubTask]) -> None:
+        for st in self.subtasks:
+            deps = set(st.depends_on)
+            for b in st.bindings:
+                if b.source_subtask_id not in deps:
+                    raise ValueError(f"Binding source {b.source_subtask_id!r} not in depends_on.")
+                src = by_id[b.source_subtask_id]
+                if b.source_field not in AGENT_SOURCE_FIELDS[src.agent]:
+                    raise ValueError(f"Agent {src.agent!r} cannot emit field {b.source_field!r}.")
+        step_ids = [s.step_id for s in self.rule_steps]
+        if len(step_ids) != len(set(step_ids)):
+            raise ValueError("Duplicate rule step_id in ExecutionPlan.")
+        for step in self.rule_steps:
+            for slot, sid in step.inputs.items():
+                target = by_id.get(sid)
+                if target is None or target.agent != slot:
+                    raise ValueError(f"RuleStep {step.step_id!r} invalid {slot!r} -> {sid!r}.")
 
 
 class Claim(ContractModel):
@@ -328,11 +351,22 @@ class PolicyInput(ContractModel):
     rule_id: str | None = None
     rule_status: ToolStatus | None = None
     missing_premises: tuple[NonEmptyStr, ...] = ()
+    mandatory_missing_keys: tuple[NonEmptyStr, ...] = ()
+    optional_missing_keys: tuple[NonEmptyStr, ...] = ()
+    query_scope: QueryScope = "specific_transaction"
     mismatch_fields: tuple[NonEmptyStr, ...] = ()
     scope_out_of_bounds_reason: str | None = None
     guard_verdict: GuardVerdict = Field(default_factory=GuardVerdict)
     has_verified_claims: bool = False
     budget_exceeded_reason: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_missing_key_disjointness(self) -> PolicyInput:
+        man = {k.strip() for k in self.mandatory_missing_keys}
+        opt = {k.strip() for k in self.optional_missing_keys}
+        if man & opt:
+            raise ValueError(f"PolicyInput mandatory/optional keys overlap: {sorted(man & opt)}.")
+        return self
 
 
 class PolicyDecision(ContractModel):
