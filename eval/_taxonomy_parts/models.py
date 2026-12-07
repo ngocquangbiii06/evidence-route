@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
+from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from eval.common.bi_time import ISO_DATE_RE
 from eval.datasets.schema import EvalCase
 from eval.grade import CaseGrade
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
+from evidence_route.shared.tool_registry import ALLOWED_TOOLS, SPECIALIST_AGENTS
 
 ALLOWED_TAXONOMY_SPLITS: frozenset[str] = frozenset({"dev", "dev_tune", "dev_check"})
 SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
@@ -42,6 +48,7 @@ _SEALED_FILENAME_RE = re.compile(
     r"^(?:(?:private|locked|sealed)[_-]?)?test(?:[_-]?v\d+)?(?:\.(?:jsonl|json))?\Z",
     re.IGNORECASE,
 )
+_DMY_DATE_RE = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})\Z")
 
 
 class _TaxonomyModel(BaseModel):
@@ -162,3 +169,66 @@ def assert_allowed_taxonomy_case(case: EvalCase) -> None:
             f"Refusing to run dev taxonomy on sealed case_id={case.case_id!r}; "
             "taxonomy is strictly restricted to dev / dev_tune / dev_check."
         )
+
+
+def _normalize_text(text: str) -> str:
+    nfc = unicodedata.normalize("NFC", text).lower()
+    return re.sub(r"\s+", " ", nfc).strip()
+
+
+def _dedupe_preserve_order(items: Sequence[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _to_decimal_safe(raw: Any) -> Decimal | None:
+    parsed: Decimal | None = None
+    if isinstance(raw, Decimal):
+        parsed = raw
+    elif isinstance(raw, int) and not isinstance(raw, bool):
+        parsed = Decimal(raw)
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = Decimal(raw.strip())
+        except InvalidOperation:
+            return None
+    return parsed if parsed is not None and parsed.is_finite() else None
+
+
+def _normalize_date_str(raw: str) -> str | None:
+    cleaned = raw.strip()
+    iso = ISO_DATE_RE.fullmatch(cleaned)
+    if iso is not None:
+        return f"{iso.group(1)}-{iso.group(2)}-{iso.group(3)}"
+    dmy = _DMY_DATE_RE.fullmatch(cleaned)
+    if dmy is not None:
+        return f"{dmy.group(3)}-{int(dmy.group(2)):02d}-{int(dmy.group(1)):02d}"
+    return None
+
+
+def _is_specialist_step(step: TraceStep) -> bool:
+    if step.agent in SPECIALIST_AGENTS:
+        return True
+    return step.agent is None and step.tool in ALLOWED_TOOLS
+
+
+def _is_review_status(status: str) -> bool:
+    low = status.strip().lower()
+    return low == "review" or low.startswith(("review:", "review_"))
+
+
+def _is_insufficient_status(status: str) -> bool:
+    low = status.strip().lower()
+    return low == "insufficient" or low.startswith(("insufficient:", "insufficient_"))
+
+
+def _is_error_or_timeout_status(status: str) -> bool:
+    low = status.strip().lower()
+    return low in {"error", "timeout"} or low.startswith(
+        ("error:", "error_", "timeout:", "timeout_")
+    )

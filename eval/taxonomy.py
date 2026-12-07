@@ -7,10 +7,9 @@ import json
 import math
 import re
 import sys
-import unicodedata
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,9 +33,38 @@ from eval._taxonomy_parts.models import (
     SliceTaxonomySummary,
     TaxonomyCaseRecord,
     TaxonomySummary,
+    _dedupe_preserve_order,
+    _is_error_or_timeout_status,
+    _is_insufficient_status,
+    _is_review_status,
+    _is_specialist_step,
+    _normalize_date_str,
+    _normalize_text,
+    _to_decimal_safe,
     assert_allowed_taxonomy_case,
     assert_allowed_taxonomy_path,
     is_sealed_taxonomy_path,
+)
+from eval.common.bi_time import (
+    FACT_MONTH_NAME_RE as _FACT_MONTH_NAME_RE,
+)
+from eval.common.bi_time import (
+    ISO_DATE_RE as _ISO_DATE_RE,
+)
+from eval.common.bi_time import (
+    ISO_YM_RE as _ISO_YM_RE,
+)
+from eval.common.bi_time import (
+    MONTH_NAME_MAP as _MONTH_NAME_MAP,
+)
+from eval.common.bi_time import (
+    MONTH_SLASH_RE as _MONTH_SLASH_RE,
+)
+from eval.common.bi_time import (
+    full_year_from_iso_bounds as _full_year_from_iso_bounds,
+)
+from eval.common.bi_time import (
+    month_from_iso_bounds as _month_from_iso_bounds,
 )
 from eval.datasets.schema import (
     DIFFICULTY_TAG_ORDER as _DIFFICULTY_TAG_ORDER,
@@ -56,10 +84,8 @@ from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.tool_registry import (
     AGENT_ALLOWED_TOOLS,
     ALLOWED_TOOLS,
-    SPECIALIST_AGENTS,
 )
 
-_SPECIALIST_AGENTS = SPECIALIST_AGENTS
 _ALLOWED_TOOLS = ALLOWED_TOOLS
 _AGENT_ALLOWED_TOOLS = AGENT_ALLOWED_TOOLS
 
@@ -94,30 +120,8 @@ _ARG_REJECTION_MARKERS: tuple[str, ...] = (
     "invalid_dimension",
 )
 
-_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\Z")
-_DMY_DATE_RE = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})\Z")
-_MONTH_SLASH_RE = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])/(20\d{2})(?!\d)")
 _MONTH_VN_RE = re.compile(r"\bthang\s+0?([1-9]|1[0-2])\s+nam\s+(20\d{2})\b")
-_ISO_YM_RE = re.compile(r"(?<!\d)(20\d{2})-(0[1-9]|1[0-2])(?!-\d{2}|\d)")
 _YEAR_RE = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
-_MONTH_NAME_MAP: dict[str, int] = {
-    "jan": 1,
-    "feb": 2,
-    "mar": 3,
-    "apr": 4,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "oct": 10,
-    "nov": 11,
-    "dec": 12,
-}
-_FACT_MONTH_NAME_RE = re.compile(
-    r"(?<![a-z0-9])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[_\s-]+(20\d{2})(?![a-z0-9])",
-    re.IGNORECASE,
-)
 _BI_GROUP_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "central": (
         re.compile(r"(?<![a-z0-9])central(?![a-z0-9])"),
@@ -243,11 +247,6 @@ _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
 # ---------------------------------------------------------------------------
 
 
-def _normalize_text(text: str) -> str:
-    nfc = unicodedata.normalize("NFC", text).lower()
-    return re.sub(r"\s+", " ", nfc).strip()
-
-
 _strip_diacritics = fold_ascii
 
 
@@ -266,16 +265,6 @@ def _normalize_unit(unit: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 # Helper Extractors for Waterfall Classifier
 # ---------------------------------------------------------------------------
-
-
-def _dedupe_preserve_order(items: Sequence[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in items:
-        if item and item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
 
 
 def _collect_evidence_refs(
@@ -300,29 +289,6 @@ def _status_has_marker(text: str, markers: tuple[str, ...]) -> bool:
     return any(marker in low for marker in markers)
 
 
-def _is_specialist_step(step: TraceStep) -> bool:
-    if step.agent in _SPECIALIST_AGENTS:
-        return True
-    return step.agent is None and step.tool in _ALLOWED_TOOLS
-
-
-def _is_review_status(status: str) -> bool:
-    low = status.strip().lower()
-    return low == "review" or low.startswith(("review:", "review_"))
-
-
-def _is_insufficient_status(status: str) -> bool:
-    low = status.strip().lower()
-    return low == "insufficient" or low.startswith(("insufficient:", "insufficient_"))
-
-
-def _is_error_or_timeout_status(status: str) -> bool:
-    low = status.strip().lower()
-    return low in {"error", "timeout"} or low.startswith(
-        ("error:", "error_", "timeout:", "timeout_")
-    )
-
-
 def _has_disallowed_tool_step(trace: Sequence[TraceStep]) -> bool:
     for step in trace:
         if step.tool is None or step.agent == "rules":
@@ -332,33 +298,6 @@ def _has_disallowed_tool_step(trace: Sequence[TraceStep]) -> bool:
         if step.agent in _AGENT_ALLOWED_TOOLS and step.tool not in _AGENT_ALLOWED_TOOLS[step.agent]:
             return True
     return False
-
-
-def _month_from_iso_bounds(start: str, end: str) -> tuple[int, int] | None:
-    m_start = _ISO_DATE_RE.fullmatch(start.strip())
-    m_end = _ISO_DATE_RE.fullmatch(end.strip())
-    if m_start is None or m_end is None:
-        return None
-    sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
-    ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
-    if sd != 1 or ed != 1:
-        return None
-    next_y, next_m = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
-    if (ey, em) == (next_y, next_m):
-        return (sy, sm)
-    return None
-
-
-def _full_year_from_iso_bounds(start: str, end: str) -> int | None:
-    m_start = _ISO_DATE_RE.fullmatch(start.strip())
-    m_end = _ISO_DATE_RE.fullmatch(end.strip())
-    if m_start is None or m_end is None:
-        return None
-    sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
-    ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
-    if sm == 1 and sd == 1 and em == 1 and ed == 1 and ey == sy + 1:
-        return sy
-    return None
 
 
 def _extract_bi_groups(text: str) -> set[str]:
@@ -535,36 +474,6 @@ def _check_omitted_specialist_tool(
             if needs_numeric_analytics and not (_BI_ANALYTICS_TOOLS & bi_called):
                 return "omitted_required_bi_analytics_tool"
 
-    return None
-
-
-def _to_decimal_safe(raw: Any) -> Decimal | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    if isinstance(raw, Decimal):
-        return raw if raw.is_finite() else None
-    if isinstance(raw, int):
-        return Decimal(raw)
-    if isinstance(raw, str):
-        cleaned = raw.strip()
-        if not cleaned:
-            return None
-        try:
-            parsed = Decimal(cleaned)
-        except InvalidOperation:
-            return None
-        return parsed if parsed.is_finite() else None
-    return None
-
-
-def _normalize_date_str(raw: str) -> str | None:
-    cleaned = raw.strip()
-    iso = _ISO_DATE_RE.fullmatch(cleaned)
-    if iso is not None:
-        return f"{iso.group(1)}-{iso.group(2)}-{iso.group(3)}"
-    dmy = _DMY_DATE_RE.fullmatch(cleaned)
-    if dmy is not None:
-        return f"{dmy.group(3)}-{int(dmy.group(2)):02d}-{int(dmy.group(1)):02d}"
     return None
 
 
