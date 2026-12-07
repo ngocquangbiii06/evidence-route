@@ -176,41 +176,38 @@ def _validate_runner_paths(
 ) -> None:
     if (adjudication_out is None) != (adjudication_key_out is None):
         raise ValueError("--adjudication-out and --adjudication-key-out must be provided together.")
-
-    named_outputs: list[tuple[str, Path]] = [
-        (flag, path)
-        for flag, path in (
+    outs = [
+        (f, p)
+        for f, p in (
             ("--output-json", output_json),
             ("--output-md", output_md),
             ("--adjudication-out", adjudication_out),
             ("--adjudication-key-out", adjudication_key_out),
         )
-        if path is not None
+        if p is not None
     ]
     if output_json is not None:
-        named_outputs.append(
+        outs.append(
             ("--output-json checkpoint", output_json.with_name(f"{output_json.name}.partial.json"))
         )
-
-    seen_outputs: dict[Path, str] = {}
-    for flag, path in named_outputs:
-        resolved = path.resolve()
-        if resolved in seen_outputs:
+    seen: dict[Path, str] = {}
+    for flag, path in outs:
+        res = path.resolve()
+        if res in seen:
             raise ValueError(
-                f"{seen_outputs[resolved]} and {flag} must be distinct paths "
-                f"(both resolve to {resolved})."
+                f"{seen[res]} and {flag} must be distinct paths (both resolve to {res})."
             )
-        seen_outputs[resolved] = flag
-
-    named_inputs = [("--dataset", dataset_path)]
-    if manifest_path is not None:
-        named_inputs.append(("--manifest", manifest_path))
-    for out_flag, out_path in named_outputs:
-        resolved_out = out_path.resolve()
-        for in_flag, in_path in named_inputs:
-            if resolved_out == in_path.resolve():
+        seen[res] = flag
+    inputs = [
+        ("--dataset", dataset_path),
+        *([("--manifest", manifest_path)] if manifest_path else []),
+    ]
+    for out_flag, out_path in outs:
+        res_out = out_path.resolve()
+        for in_flag, in_path in inputs:
+            if res_out == in_path.resolve():
                 raise ValueError(
-                    f"{out_flag} must not resolve to input path {in_flag} ({resolved_out})."
+                    f"{out_flag} must not resolve to input path {in_flag} ({res_out})."
                 )
 
 

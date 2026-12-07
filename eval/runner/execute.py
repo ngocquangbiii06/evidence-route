@@ -72,33 +72,26 @@ class RunEvaluationKwargs(TypedDict, total=False):
 def _load_and_guard_cases(
     cfg: EvalRunnerConfig,
 ) -> tuple[list[EvalCase], list[str], bool, str | None]:
-    dataset_path, manifest_path = cfg.dataset_path, cfg.manifest_path
-    path_is_locked = is_locked_test_path(dataset_path)
-    if path_is_locked and (manifest_path is None or not cfg.confirm_locked_test_run):
+    ds, mf = cfg.dataset_path, cfg.manifest_path
+    locked_path = is_locked_test_path(ds)
+    if locked_path and (mf is None or not cfg.confirm_locked_test_run):
         raise PermissionError(
-            f"Refusing to access locked private/test dataset {dataset_path}: "
-            "both --manifest and --confirm-locked-test-run are mandatory."
+            f"Refusing locked dataset {ds}: --manifest and --confirm-locked-test-run are mandatory."
         )
-
-    verified_sha256 = (
-        verify_manifest_sha256(dataset_path, manifest_path) if manifest_path is not None else None
-    )
-    cases = validate_eval_dataset(dataset_path, cfg.receipts_dir)
+    sha = verify_manifest_sha256(ds, mf) if mf is not None else None
+    cases = validate_eval_dataset(ds, cfg.receipts_dir)
     if not cases:
-        raise ValueError(f"Evaluation dataset {dataset_path} contains no cases.")
-
-    locked_splits = sorted({case.split for case in cases if case.split in _LOCKED_TEST_SPLITS})
-    is_locked_test_run = path_is_locked or bool(locked_splits)
-    if is_locked_test_run:
-        if manifest_path is None or not cfg.confirm_locked_test_run:
-            split_desc = ", ".join(f"split={s!r}" for s in locked_splits) or "split='test'"
+        raise ValueError(f"Evaluation dataset {ds} contains no cases.")
+    locked_splits = sorted({c.split for c in cases if c.split in _LOCKED_TEST_SPLITS})
+    is_locked = locked_path or bool(locked_splits)
+    if is_locked:
+        if mf is None or not cfg.confirm_locked_test_run:
+            desc = ", ".join(f"split={s!r}" for s in locked_splits) or "split='test'"
             raise PermissionError(
-                f"Dataset {dataset_path} contains {split_desc} cases; "
-                "both --manifest and --confirm-locked-test-run are mandatory."
+                f"Dataset {ds} has {desc}; --manifest and --confirm-locked-test-run are mandatory."
             )
-        if verified_sha256 is None:
-            verified_sha256 = verify_manifest_sha256(dataset_path, manifest_path)
-    return cases, locked_splits, is_locked_test_run, verified_sha256
+        sha = sha or verify_manifest_sha256(ds, mf)
+    return cases, locked_splits, is_locked, sha
 
 
 def _enforce_sealed_test_v2_locks(
@@ -120,27 +113,21 @@ def _enforce_sealed_test_v2_locks(
     else:
         return cfg.model
     if set(variants) != set(req_variants):
-        raise ValueError(
-            f"Sealed {label} evaluation requires all 4 registered variants "
-            f"{list(req_variants)}, got {list(variants)}."
-        )
+        raise ValueError(f"Sealed {label} requires all 4 registered variants {list(req_variants)}.")
     if cfg.n_runs != 3:
         raise ValueError(f"Sealed {label} evaluation requires n_runs=3, got {cfg.n_runs}.")
     if cfg.mode != "live":
         return cfg.model
-
-    configured_root = replay_store.base_dir if replay_store is not None else cfg.replay_dir
-    _require_locked_live_replay_policy(record_replay=cfg.record_replay, replay_dir=configured_root)
+    root = replay_store.base_dir if replay_store is not None else cfg.replay_dir
+    _require_locked_live_replay_policy(record_replay=cfg.record_replay, replay_dir=root)
     if llm_client is not None:
         _validate_injected_llm_client_for_locked_test(llm_client, mode=cfg.mode)
         candidate = getattr(_innermost_llm_client(llm_client), "model", None)
     else:
-        env_map = environ if environ is not None else os.environ
-        candidate = (cfg.model or env_map.get("LLM_MODEL") or req_model).strip()
+        env = environ if environ is not None else os.environ
+        candidate = (cfg.model or env.get("LLM_MODEL") or req_model).strip()
     if candidate != req_model:
-        raise ValueError(
-            f"Sealed live {label} runs require registered model {req_model!r}, got {candidate!r}."
-        )
+        raise ValueError(f"Sealed live {label} requires model {req_model!r}, got {candidate!r}.")
     return req_model
 
 

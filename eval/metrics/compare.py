@@ -47,50 +47,38 @@ def _compare_paired(
     bootstrap_resamples: int,
     seed: int,
 ) -> PairedComparison:
-    """Compare two aligned sequences of CaseExecutionRecord (matched by (run_index, case_id))."""
     n_execs = len(records_a)
-    n_cases = len({r.case.case_id for r in records_a})
     pairs = [
         (a.grade.task_success, b.grade.task_success)
         for a, b in zip(records_a, records_b, strict=True)
     ]
     a_wins = sum(pa and not pb for pa, pb in pairs)
     b_wins = sum(not pa and pb for pa, pb in pairs)
-    ties_both_pass = sum(pa and pb for pa, pb in pairs)
-    ties_both_fail = n_execs - a_wins - b_wins - ties_both_pass
-
-    clusters_a = _group_case_means_by_cluster(records_a)
-    clusters_b = _group_case_means_by_cluster(records_b)
+    ties_pass = sum(pa and pb for pa, pb in pairs)
     boot = cluster_bootstrap_diff_ci(
-        clusters_a,
-        clusters_b,
+        _group_case_means_by_cluster(records_a),
+        _group_case_means_by_cluster(records_b),
         n_resamples=bootstrap_resamples,
         confidence=0.95,
         seed=seed,
     )
-    mcnemar = mcnemar_exact_test(a_wins, b_wins)
-
-    rate_a = _safe_rate_pct(a_wins + ties_both_pass, n_execs)
-    rate_b = _safe_rate_pct(b_wins + ties_both_pass, n_execs)
-    diff_pp = _clean_zero(((a_wins - b_wins) / n_execs) * 100.0)
-
     return PairedComparison(
         comparison_id=comparison_id,
         system_a=system_a,
         system_b=system_b,
         is_primary_confirmatory=is_primary_confirmatory,
-        n_cases=n_cases,
+        n_cases=len({r.case.case_id for r in records_a}),
         n_clusters=boot.n_clusters,
-        rate_a_pct=rate_a,
-        rate_b_pct=rate_b,
-        diff_pct_points=diff_pp,
+        rate_a_pct=_safe_rate_pct(a_wins + ties_pass, n_execs),
+        rate_b_pct=_safe_rate_pct(b_wins + ties_pass, n_execs),
+        diff_pct_points=_clean_zero(((a_wins - b_wins) / n_execs) * 100.0),
         a_wins=a_wins,
         b_wins=b_wins,
-        ties_both_pass=ties_both_pass,
-        ties_both_fail=ties_both_fail,
+        ties_both_pass=ties_pass,
+        ties_both_fail=n_execs - a_wins - b_wins - ties_pass,
         ci_95_low_pct=boot.ci_low_pct,
         ci_95_high_pct=boot.ci_high_pct,
-        mcnemar=mcnemar,
+        mcnemar=mcnemar_exact_test(a_wins, b_wins),
         holm_adjusted_p=None,
         holm_reject_null=None,
     )

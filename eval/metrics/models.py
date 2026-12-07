@@ -27,17 +27,10 @@ _FAMILY_ORDER: tuple[str, ...] = (
     "all_three",
     "out_of_scope",
 )
-_HANDOFF_ERROR_PREFIXES: tuple[str, ...] = (
-    "error",
-    "blocked",
-    "budget_exceeded",
-    "timeout",
-)
+_HANDOFF_ERROR_PREFIXES: tuple[str, ...] = ("error", "blocked", "budget_exceeded", "timeout")
 
 
 class _MetricsModel(BaseModel):
-    """Frozen Pydantic v2 base model forbidding extra fields and non-finite floats."""
-
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -55,31 +48,10 @@ class CaseExecutionRecord(_MetricsModel):
 
     @model_validator(mode="after")
     def _validate_case_grade_alignment(self) -> CaseExecutionRecord:
-        if self.grade.case_id != self.case.case_id:
-            raise ValueError(
-                f"grade.case_id {self.grade.case_id!r} != case.case_id {self.case.case_id!r}."
-            )
-        if self.grade.scenario_id != self.case.scenario_id:
-            raise ValueError(
-                f"{self.case.case_id}: grade.scenario_id {self.grade.scenario_id!r} != "
-                f"case.scenario_id {self.case.scenario_id!r}."
-            )
-        if self.grade.scenario_family != self.case.scenario_family:
-            raise ValueError(
-                f"{self.case.case_id}: grade.scenario_family {self.grade.scenario_family!r} != "
-                f"case.scenario_family {self.case.scenario_family!r}."
-            )
-        if self.grade.injection != self.case.injection:
-            raise ValueError(
-                f"{self.case.case_id}: grade.injection {self.grade.injection!r} != "
-                f"case.injection {self.case.injection!r}."
-            )
-        if self.grade.expected_behavior != self.case.expected_behavior:
-            raise ValueError(
-                f"{self.case.case_id}: grade.expected_behavior "
-                f"{self.grade.expected_behavior!r} != case.expected_behavior "
-                f"{self.case.expected_behavior!r}."
-            )
+        for f in ("case_id", "scenario_id", "scenario_family", "injection", "expected_behavior"):
+            gv, cv = getattr(self.grade, f), getattr(self.case, f)
+            if gv != cv:
+                raise ValueError(f"{self.case.case_id}: grade.{f} {gv!r} != case.{f} {cv!r}.")
         return self
 
 
