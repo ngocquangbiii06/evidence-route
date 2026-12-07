@@ -130,12 +130,21 @@ class StoredTraceRecord(_StrictModel):
     states_visited: list[str]
 
 
-_DEMO_PRESETS_PATH = Path(__file__).resolve().parents[3] / "configs" / "demo_presets.json"
+_HERE = Path(__file__).resolve()
+_DEMO_PRESET_CANDIDATES: tuple[Path, ...] = (
+    *((_HERE.parents[3] / "configs" / "demo_presets.json",) if len(_HERE.parents) > 3 else ()),
+    _HERE.with_name("_demo_presets.json"),
+)
 
 
-def _load_demo_presets() -> tuple[DemoPreset, ...]:
-    """Read the curated demo scenarios from `configs/demo_presets.json` (order preserved)."""
-    data = json.loads(_DEMO_PRESETS_PATH.read_text(encoding="utf-8"))
+def _load_demo_presets(
+    candidates: tuple[Path, ...] = _DEMO_PRESET_CANDIDATES,
+) -> tuple[DemoPreset, ...]:
+    """Read curated demo scenarios from repo config or packaged wheel resource."""
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        return ()
+    data = json.loads(path.read_text(encoding="utf-8"))
     return tuple(DemoPreset.model_validate(item) for item in data)
 
 

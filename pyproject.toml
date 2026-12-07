@@ -37,6 +37,9 @@ vireceipt = { git = "https://github.com/ngocquangbiii06/vireceipt.git", rev = "6
 [tool.hatch.build.targets.wheel]
 packages = ["src/evidence_route"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"configs/demo_presets.json" = "evidence_route/api/_demo_presets.json"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

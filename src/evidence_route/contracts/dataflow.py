@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, Literal, get_args
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
 ReceiptBindingField = Literal[
     "payment_method", "issued_date", "issued_month", "issued_year", "currency"
@@ -57,8 +66,6 @@ NonEmptyStr = Annotated[str, Field(min_length=1), AfterValidator(_validate_non_e
 
 
 class ContractModel(BaseModel):
-    """Base frozen Pydantic v2 model forbidding undeclared fields."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
@@ -79,7 +86,16 @@ class ArgBinding(ContractModel):
 class RuleStep(ContractModel):
     step_id: NonEmptyStr
     rule_id: KnownRuleId
-    inputs: dict[RuleInputSlot, NonEmptyStr] = Field(min_length=1)
+    inputs: Mapping[RuleInputSlot, NonEmptyStr] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _freeze_inputs(self) -> RuleStep:
+        object.__setattr__(self, "inputs", MappingProxyType(dict(self.inputs)))
+        return self
+
+    @field_serializer("inputs")
+    def _serialize_inputs(self, value: Mapping[RuleInputSlot, str]) -> dict[RuleInputSlot, str]:
+        return dict(value)
 
 
 class PremiseNeed(ContractModel):

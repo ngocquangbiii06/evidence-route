@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import tomllib
+import warnings
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -78,9 +81,9 @@ def test_v3_dataflow_exports_frozen_forbid_extra_and_schemas() -> None:
 
 def test_v2_backward_compatible_defaults() -> None:
     st = _st("st_rec", "receipt")
-    assert st.bindings == []
+    assert st.bindings == ()
     plan = ExecutionPlan(intent="legacy", subtasks=[st], rule_id=_R_EW)
-    assert plan.rule_steps == [] and plan.rule_id == _R_EW
+    assert plan.rule_steps == () and plan.rule_id == _R_EW
     assert ExecutionPlan.model_validate_json(plan.model_dump_json()) == plan
 
     p0 = PolicyInput()
@@ -353,3 +356,60 @@ def test_contracts_internal_dag_and_v3_line_budget() -> None:
                     edges.add(parts[2])
         assert edges <= allowed[path.stem]
     assert total <= 650
+
+
+def test_p1_8_deep_immutability_and_serialization_of_plan_bindings_and_rule_steps() -> None:
+    raw_inputs: dict[Any, str] = {"receipt": "r1", "bi": "bi1"}
+    r1 = _st("r1", "receipt")
+    bi1 = _st("bi1", "bi", ["r1"], [_b("period_bounds", "r1", "issued_month", "month_bounds")])
+    plan = ExecutionPlan(
+        intent="deep_freeze_check",
+        subtasks=[r1, bi1],
+        rule_steps=[_rs("rs_1", _R_EW, raw_inputs)],
+    )
+    # Mutating caller dict after construction must not mutate RuleStep.inputs
+    raw_inputs["receipt"] = "r2"
+    assert plan.rule_steps[0].inputs["receipt"] == "r1"
+    assert isinstance(plan.rule_steps[0].inputs, MappingProxyType)
+    assert isinstance(plan.rule_steps, tuple)
+    assert isinstance(plan.subtasks[1].bindings, tuple)
+
+    with pytest.raises(TypeError):
+        plan.rule_steps[0].inputs["receipt"] = "r2"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        plan.rule_steps[0] = _rs("rs_2", _R_EW, {"receipt": "r1"})  # type: ignore[index]
+    with pytest.raises(ValidationError):
+        plan.rule_steps = ()  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        plan.subtasks[1].bindings[0] = _b("start", "r1")  # type: ignore[index]
+    with pytest.raises(ValidationError):
+        plan.subtasks[1].bindings = ()  # type: ignore[misc]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        schema = ExecutionPlan.model_json_schema()
+        dumped = plan.model_dump()
+        dumped_json = plan.model_dump_json()
+        restored = ExecutionPlan.model_validate_json(dumped_json)
+    assert schema["$defs"]["RuleStep"]["properties"]["inputs"]["type"] == "object"
+    assert type(dumped["rule_steps"][0]["inputs"]) is dict
+    assert restored == plan and isinstance(restored.rule_steps[0].inputs, MappingProxyType)
+
+
+def test_p2_6_demo_presets_wheel_resource_and_missing_fallback(tmp_path: Path) -> None:
+    from evidence_route.api.schemas import CURATED_DEMO_PRESETS, _load_demo_presets
+
+    repo_root = _CONTRACTS_DIR.parents[2]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert force_include["configs/demo_presets.json"] == "evidence_route/api/_demo_presets.json"
+    assert len(CURATED_DEMO_PRESETS) > 0
+
+    wheel_copy = tmp_path / "_demo_presets.json"
+    wheel_copy.write_text(
+        (repo_root / "configs" / "demo_presets.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    missing = tmp_path / "missing" / "demo_presets.json"
+    assert _load_demo_presets((missing, wheel_copy)) == CURATED_DEMO_PRESETS
+    assert _load_demo_presets((missing,)) == ()

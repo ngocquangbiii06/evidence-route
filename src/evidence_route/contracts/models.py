@@ -115,8 +115,6 @@ class EvidenceItem(ContractModel):
 
 
 class ToolResult(ContractModel):
-    """Structured output returned by any specialist MCP tool or deterministic rule."""
-
     status: ToolStatus
     evidence: list[EvidenceItem] = Field(default_factory=list)
     data: dict[str, Any] = Field(default_factory=dict)
@@ -131,7 +129,7 @@ class SubTask(ContractModel):
     tool: NonEmptyStr
     args: dict[str, Any] = Field(default_factory=dict)
     depends_on: list[NonEmptyStr] = Field(default_factory=list)
-    bindings: list[ArgBinding] = Field(default_factory=list)
+    bindings: tuple[ArgBinding, ...] = ()
 
     @model_validator(mode="after")
     def _validate_subtask(self) -> SubTask:
@@ -168,7 +166,7 @@ class ExecutionPlan(ContractModel):
     intent: NonEmptyStr
     subtasks: list[SubTask] = Field(default_factory=list)
     rule_id: NonEmptyStr | None = None
-    rule_steps: list[RuleStep] = Field(default_factory=list)
+    rule_steps: tuple[RuleStep, ...] = ()
 
     @model_validator(mode="after")
     def _validate_subtask_dag(self) -> ExecutionPlan:
@@ -214,8 +212,7 @@ class ExecutionPlan(ContractModel):
     def _validate_rule_steps(self, by_id: dict[str, SubTask]) -> None:
         if not self.rule_steps:
             return
-        step_ids = [s.step_id for s in self.rule_steps]
-        if len(step_ids) != len(set(step_ids)):
+        if len({s.step_id for s in self.rule_steps}) != len(self.rule_steps):
             raise ValueError("Duplicate rule step_id in ExecutionPlan.")
         if self.rule_id is not None and self.rule_id not in {s.rule_id for s in self.rule_steps}:
             raise ValueError(f"ExecutionPlan rule_id {self.rule_id!r} not in rule_steps.")
@@ -230,8 +227,6 @@ class ExecutionPlan(ContractModel):
 
 
 class Claim(ContractModel):
-    """Verified factual or deterministically derived claim backed by evidence IDs."""
-
     claim_id: NonEmptyStr
     kind: ClaimKind
     text: NonEmptyStr
@@ -249,8 +244,6 @@ class Claim(ContractModel):
 
 
 class FinalResponse(ContractModel):
-    """Top-level response contract enforced before rendering to the user."""
-
     status: ResponseStatus
     reason_code: NonEmptyStr
     claims: list[Claim] = Field(default_factory=list)
@@ -302,8 +295,6 @@ class LegalPassage(ContractModel):
 
 
 class ExtractedLegalSpan(ContractModel):
-    """Deterministic numeric/date span extracted from an EV_RAG_* legal quote."""
-
     evidence_id: EvidenceId
     source_ref: NonEmptyStr
     source_version: NonEmptyStr
