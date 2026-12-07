@@ -10,7 +10,7 @@ from eval.metrics.models import (
     ClusterHypothesisComparison,
     PairedComparison,
 )
-from eval.metrics.trace_stats import (
+from eval.metrics.summarize import (
     _clean_zero,
     _compute_cluster_success_means,
     _group_case_means_by_cluster,

@@ -16,8 +16,7 @@ from eval.metrics.models import (
     PairedComparison,
     SystemSummary,
 )
-from eval.metrics.summarize import _summarize_system
-from eval.metrics.trace_stats import _ordered_families
+from eval.metrics.summarize import _ordered_families, _summarize_system
 from eval.metrics.validate import _index_and_validate_runs
 from eval.stats import HolmAdjustment
 
