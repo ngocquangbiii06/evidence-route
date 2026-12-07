@@ -8,9 +8,16 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from eval._taxonomy_parts.models import _BI_ANALYTICS_TOOLS, _normalize_text
+from eval._taxonomy_parts.legal import _article_ref_present_in_source_refs
+from eval._taxonomy_parts.models import (
+    _BI_ANALYTICS_TOOLS,
+    _normalize_date_str,
+    _normalize_text,
+    _to_decimal_safe,
+)
 from eval.common.bi_time import (
     FACT_MONTH_NAME_RE,
+    ISO_DATE_RE,
     ISO_YM_RE,
     MONTH_NAME_MAP,
     MONTH_SLASH_RE,
@@ -53,6 +60,55 @@ _BI_GROUP_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "enterprise": (re.compile(r"(?<![a-z0-9])enterprise(?![a-z0-9])"),),
     "subscription": (re.compile(r"(?<![a-z0-9])subscription(?![a-z0-9])"),),
     "pos": (re.compile(r"(?<![a-z0-9])pos(?![a-z0-9])"),),
+}
+_UNIT_ALIASES: dict[str, str] = {
+    "vnd": "vnd",
+    "vnđ": "vnd",
+    "đồng": "vnd",
+    "dong": "vnd",
+    "đ": "vnd",
+    "%": "percent",
+    "percent": "percent",
+    "pct": "percent",
+    "phần trăm": "percent",
+    "phan tram": "percent",
+    "hour": "hours",
+    "hours": "hours",
+    "hr": "hours",
+    "hrs": "hours",
+    "h": "hours",
+    "giờ": "hours",
+    "gio": "hours",
+    "day": "days",
+    "days": "days",
+    "ngày": "days",
+    "ngay": "days",
+    "business_day": "business_days",
+    "business_days": "business_days",
+    "working_day": "business_days",
+    "working_days": "business_days",
+    "ngày làm việc": "business_days",
+    "ngay lam viec": "business_days",
+    "month": "months",
+    "months": "months",
+    "tháng": "months",
+    "thang": "months",
+    "year": "years",
+    "years": "years",
+    "năm": "years",
+    "nam": "years",
+    "day_of_month": "day_of_month",
+    "date": "date",
+    "rows": "rows",
+}
+_TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "known_zero": ("known_zero", "bằng 0", "0 vnd", "0 vnđ", "0 đồng"),
+    "exceeds_limit": ("exceeds_limit", "vượt hạn mức", "vượt quá hạn mức"),
+    "within_limit": ("within_limit", "không vượt", "trong hạn mức"),
+    "bank_transfer": ("bank_transfer", "bank transfer", "chuyển khoản"),
+    "cash": ("cash", "tiền mặt"),
+    "e_wallet": ("e_wallet", "e-wallet", "ewallet", "ví điện tử"),
+    "card": ("card", "thanh toán thẻ", "thẻ ngân hàng"),
 }
 
 
@@ -257,3 +313,99 @@ def _check_omitted_specialist_tool(
     if "bi" in required_agents:
         return _check_omitted_bi_tool(case, called_tools & AGENT_ALLOWED_TOOLS["bi"])
     return None
+
+
+def _normalize_unit(unit: str | None) -> str | None:
+    if unit is None:
+        return None
+    low = _normalize_text(unit)
+    if not low:
+        return None
+    if low in _UNIT_ALIASES:
+        return _UNIT_ALIASES[low]
+    folded = fold_ascii(low)
+    return _UNIT_ALIASES.get(folded, folded)
+
+
+def _units_compatible(expected_unit: str | None, actual_unit: str | None) -> bool:
+    exp = _normalize_unit(expected_unit)
+    act = _normalize_unit(actual_unit)
+    if exp is None or act is None:
+        return True
+    return exp == act
+
+
+def _match_bool_evidence(expected: bool, ev: EvidenceItem) -> bool:
+    if not isinstance(ev.value, str):
+        return False
+    low = _normalize_text(ev.value)
+    if expected is True:
+        return low in {"true", "allowed", "permitted", "yes"}
+    return low in {"false", "not_allowed", "prohibited", "no"}
+
+
+def _match_date_evidence(exp_str: str, ev: EvidenceItem) -> bool:
+    exp_date = _normalize_date_str(exp_str)
+    if exp_date is None:
+        return False
+    if isinstance(ev.value, str) and _normalize_date_str(ev.value) == exp_date:
+        return True
+    return bool(
+        ev.agent == "bi" and ev.tool == "describe_dataset" and ev.quote and exp_date in ev.quote
+    )
+
+
+def _match_string_evidence(exp_str: str, ev: EvidenceItem) -> bool:
+    exp_key = exp_str.lower()
+    candidates: list[str] = []
+    if ev.value is not None:
+        candidates.append(_normalize_text(str(ev.value)))
+    if ev.agent == "bi" and exp_key == "known_zero" and ev.quote:
+        candidates.append(_normalize_text(ev.quote))
+
+    if exp_key in _TOKEN_SYNONYMS:
+        synonyms = _TOKEN_SYNONYMS[exp_key]
+        return any(any(syn in cand for syn in synonyms) for cand in candidates)
+
+    norm_exp = _normalize_text(exp_str)
+    folded_exp = fold_ascii(norm_exp)
+    for cand in candidates:
+        if norm_exp == cand or norm_exp in cand:
+            return True
+        if len(folded_exp) >= 6 and folded_exp in fold_ascii(cand):
+            return True
+    return False
+
+
+def _evidence_item_matches_fact(fact: RequiredFact, ev: EvidenceItem) -> bool:
+    if ev.agent != fact.source_agent:
+        return False
+    if (
+        fact.source_agent == "legal"
+        and fact.article_ref is not None
+        and not _article_ref_present_in_source_refs(fact.article_ref, [ev.source_ref])
+    ):
+        return False
+
+    expected = fact.expected_value
+    if isinstance(expected, bool):
+        return _match_bool_evidence(expected, ev)
+    if isinstance(expected, (int, Decimal)):
+        actual_dec = _to_decimal_safe(ev.value)
+        return (
+            actual_dec is not None
+            and actual_dec == Decimal(expected)
+            and _units_compatible(fact.unit, ev.unit)
+        )
+
+    exp_str = str(expected).strip()
+    if fact.unit == "date" or ISO_DATE_RE.fullmatch(exp_str) is not None:
+        return _match_date_evidence(exp_str, ev)
+    return _match_string_evidence(exp_str, ev)
+
+
+def _evidence_contains_fact_value(
+    fact: RequiredFact,
+    evidence_store: Sequence[EvidenceItem],
+) -> bool:
+    return any(_evidence_item_matches_fact(fact, ev) for ev in evidence_store)

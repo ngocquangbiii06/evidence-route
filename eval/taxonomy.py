@@ -23,6 +23,7 @@ from eval._taxonomy_parts.legal import (
 from eval._taxonomy_parts.matchers import (
     _check_bi_scope_retrieval_miss,
     _check_omitted_specialist_tool,
+    _evidence_contains_fact_value,
 )
 from eval._taxonomy_parts.models import (
     ALLOWED_TAXONOMY_SPLITS,
@@ -48,7 +49,6 @@ from eval._taxonomy_parts.models import (
     assert_allowed_taxonomy_path,
     is_sealed_taxonomy_path,
 )
-from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 from eval.datasets.schema import (
     DIFFICULTY_TAG_ORDER as _DIFFICULTY_TAG_ORDER,
 )
@@ -63,7 +63,6 @@ from eval.datasets.schema import (
 from eval.grade import CaseGrade, FactCheck, grade_case
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
-from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.tool_registry import (
     AGENT_ALLOWED_TOOLS,
     ALLOWED_TOOLS,
@@ -103,47 +102,6 @@ _ARG_REJECTION_MARKERS: tuple[str, ...] = (
     "invalid_dimension",
 )
 
-_UNIT_ALIASES: dict[str, str] = {
-    "vnd": "vnd",
-    "vnđ": "vnd",
-    "đồng": "vnd",
-    "dong": "vnd",
-    "đ": "vnd",
-    "%": "percent",
-    "percent": "percent",
-    "pct": "percent",
-    "phần trăm": "percent",
-    "phan tram": "percent",
-    "hour": "hours",
-    "hours": "hours",
-    "hr": "hours",
-    "hrs": "hours",
-    "h": "hours",
-    "giờ": "hours",
-    "gio": "hours",
-    "day": "days",
-    "days": "days",
-    "ngày": "days",
-    "ngay": "days",
-    "business_day": "business_days",
-    "business_days": "business_days",
-    "working_day": "business_days",
-    "working_days": "business_days",
-    "ngày làm việc": "business_days",
-    "ngay lam viec": "business_days",
-    "month": "months",
-    "months": "months",
-    "tháng": "months",
-    "thang": "months",
-    "year": "years",
-    "years": "years",
-    "năm": "years",
-    "nam": "years",
-    "day_of_month": "day_of_month",
-    "date": "date",
-    "rows": "rows",
-}
-
 _RECEIPT_EVIDENCE_ID_RE = re.compile(r"^EV_REC_(r\d{4})_([a-z0-9_]+)\Z", re.IGNORECASE)
 _RECEIPT_FIELD_ALIASES: dict[str, str] = {
     "total": "total",
@@ -182,36 +140,6 @@ _ALL_RECEIPT_FIELDS: tuple[str, ...] = (
 )
 _NUMERIC_RECEIPT_FIELDS: frozenset[str] = frozenset({"total", "subtotal", "discount", "vat"})
 
-_TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "known_zero": ("known_zero", "bằng 0", "0 vnd", "0 vnđ", "0 đồng"),
-    "exceeds_limit": ("exceeds_limit", "vượt hạn mức", "vượt quá hạn mức"),
-    "within_limit": ("within_limit", "không vượt", "trong hạn mức"),
-    "bank_transfer": ("bank_transfer", "bank transfer", "chuyển khoản"),
-    "cash": ("cash", "tiền mặt"),
-    "e_wallet": ("e_wallet", "e-wallet", "ewallet", "ví điện tử"),
-    "card": ("card", "thanh toán thẻ", "thẻ ngân hàng"),
-}
-
-
-# ---------------------------------------------------------------------------
-# Text & Legal Article Reference Normalization
-# ---------------------------------------------------------------------------
-
-
-_strip_diacritics = fold_ascii
-
-
-def _normalize_unit(unit: str | None) -> str | None:
-    if unit is None:
-        return None
-    low = _normalize_text(unit)
-    if not low:
-        return None
-    if low in _UNIT_ALIASES:
-        return _UNIT_ALIASES[low]
-    folded = _strip_diacritics(low)
-    return _UNIT_ALIASES.get(folded, folded)
-
 
 # ---------------------------------------------------------------------------
 # Helper Extractors for Waterfall Classifier
@@ -249,77 +177,6 @@ def _has_disallowed_tool_step(trace: Sequence[TraceStep]) -> bool:
         if step.agent in _AGENT_ALLOWED_TOOLS and step.tool not in _AGENT_ALLOWED_TOOLS[step.agent]:
             return True
     return False
-
-
-def _units_compatible(expected_unit: str | None, actual_unit: str | None) -> bool:
-    exp = _normalize_unit(expected_unit)
-    act = _normalize_unit(actual_unit)
-    if exp is None or act is None:
-        return True
-    return exp == act
-
-
-def _evidence_item_matches_fact(fact: RequiredFact, ev: EvidenceItem) -> bool:
-    if ev.agent != fact.source_agent:
-        return False
-    if fact.source_agent == "legal" and fact.article_ref is not None:
-        if not _article_ref_present_in_source_refs(fact.article_ref, [ev.source_ref]):
-            return False
-
-    expected = fact.expected_value
-    if isinstance(expected, bool):
-        if isinstance(ev.value, str):
-            low = _normalize_text(ev.value)
-            if expected is True:
-                return low in {"true", "allowed", "permitted", "yes"}
-            return low in {"false", "not_allowed", "prohibited", "no"}
-        return False
-
-    if isinstance(expected, (int, Decimal)):
-        expected_dec = Decimal(expected)
-        actual_dec = _to_decimal_safe(ev.value)
-        if actual_dec is None or actual_dec != expected_dec:
-            return False
-        return _units_compatible(fact.unit, ev.unit)
-
-    exp_str = str(expected).strip()
-    if fact.unit == "date" or _ISO_DATE_RE.fullmatch(exp_str) is not None:
-        exp_date = _normalize_date_str(exp_str)
-        if isinstance(ev.value, str):
-            act_date = _normalize_date_str(ev.value)
-            if exp_date is not None and act_date == exp_date:
-                return True
-        if ev.agent == "bi" and ev.tool == "describe_dataset" and ev.quote:
-            if exp_date is not None and exp_date in ev.quote:
-                return True
-        return False
-
-    exp_key = exp_str.lower()
-    candidates: list[str] = []
-    if ev.value is not None:
-        candidates.append(_normalize_text(str(ev.value)))
-    if ev.agent == "bi" and exp_key == "known_zero" and ev.quote:
-        candidates.append(_normalize_text(ev.quote))
-
-    if exp_key in _TOKEN_SYNONYMS:
-        synonyms = _TOKEN_SYNONYMS[exp_key]
-        return any(any(syn in cand for syn in synonyms) for cand in candidates)
-
-    norm_exp = _normalize_text(exp_str)
-    folded_exp = _strip_diacritics(norm_exp)
-    for cand in candidates:
-        if norm_exp == cand or norm_exp in cand:
-            return True
-        if len(folded_exp) >= 6 and folded_exp in _strip_diacritics(cand):
-            return True
-    return False
-
-
-def _evidence_contains_fact_value(
-    fact: RequiredFact,
-    evidence_store: Sequence[EvidenceItem],
-) -> bool:
-    return any(_evidence_item_matches_fact(fact, ev) for ev in evidence_store)
 
 
 # ---------------------------------------------------------------------------
