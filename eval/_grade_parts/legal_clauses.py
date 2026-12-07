@@ -202,19 +202,14 @@ def _expand_subclause_with_context(
     active_art: str | None,
     active_clause: str | None,
 ) -> tuple[str, str | None, str | None]:
+    next_cl = clauses[-1] if len(clauses) == 1 else None
     if arts:
-        return base_text, arts[-1], (clauses[-1] if len(clauses) == 1 else None)
+        return base_text, arts[-1], next_cl
     if clauses and active_art is not None:
-        return (
-            f"điều {active_art} {base_text}",
-            active_art,
-            (clauses[-1] if len(clauses) == 1 else None),
-        )
+        return f"điều {active_art} {base_text}", active_art, next_cl
     if has_point and active_art is not None:
         prefix = (
-            f"điều {active_art} khoản {active_clause}"
-            if active_clause is not None
-            else f"điều {active_art}"
+            f"điều {active_art} khoản {active_clause}" if active_clause else f"điều {active_art}"
         )
         return f"{prefix} {base_text}", active_art, active_clause
     return base_text, active_art, active_clause
@@ -246,11 +241,8 @@ def _collect_matching_legal_subs(
     sub_has_ref: Sequence[bool],
     sub_match_flags: Sequence[bool],
 ) -> str | None:
-    if not any(sub_match_flags):
-        return None
-    if not any(
-        has_ref and not matched
-        for has_ref, matched in zip(sub_has_ref, sub_match_flags, strict=True)
+    if not any(sub_match_flags) or not any(
+        r and not m for r, m in zip(sub_has_ref, sub_match_flags, strict=True)
     ):
         return None
     matched_subs: list[str] = []

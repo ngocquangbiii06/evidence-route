@@ -14,6 +14,9 @@ from eval._grade_parts.models import (
 
 _POINT_MENTION_RE = re.compile(r"(?:điểm|điem|diem)\s+[a-zđ](?!\w)", re.IGNORECASE)
 _VN_POINT_ORDER: tuple[str, ...] = tuple("abcdđefghijklmnopqrstuvwxyz")
+_GAP_ART = r"(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n])"
+_GAP_CL = r"(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|v76|l91)\b)[^.;\n])"
+_GAP_PT = r"(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|điểm|điem|diem|v76|l91)\b)[^.;\n])"
 
 
 def _expand_article_shorthand(text: str) -> str:
@@ -53,23 +56,16 @@ def _parse_article_points(seg: str) -> list[str]:
     return re.findall(r"(?<!\w)[a-zđ](?!\w)", cleaned)
 
 
-def _match_point_without_clause(
-    pt_list: str,
-    art_tok: str,
-    exp_norm: str,
-    dbar: str,
-) -> bool:
-    forward_pt = rf"\b{art_tok}(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n]){{0,45}}?{pt_list}"
+def _match_point_without_clause(pt_list: str, art_tok: str, exp_norm: str, dbar: str) -> bool:
+    forward_pt = rf"\b{art_tok}{_GAP_ART}{{0,45}}?{pt_list}"
     if re.search(forward_pt, exp_norm) or re.search(forward_pt, dbar):
         return True
     fwd_art_pt_re = (
         r"\b(?:điều|đieu|dieu)\s+\d+\s*,?\s*(?:điểm|điem|diem)\s+[a-zđ](?!\w)"
         r"(?:\s*(?:[-–,&]|và|va)\s*[a-zđ](?!\w))*"
     )
-    stripped_norm = re.sub(fwd_art_pt_re, " ; ", exp_norm)
-    stripped_dbar = re.sub(fwd_art_pt_re, " ; ", dbar)
-    reverse_pt = rf"{pt_list}(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n]){{0,35}}?\b{art_tok}"
-    return bool(re.search(reverse_pt, stripped_norm) or re.search(reverse_pt, stripped_dbar))
+    reverse_pt = rf"{pt_list}{_GAP_ART}{{0,35}}?\b{art_tok}"
+    return any(re.search(reverse_pt, re.sub(fwd_art_pt_re, " ; ", txt)) for txt in (exp_norm, dbar))
 
 
 def _match_point_with_clause(
@@ -82,66 +78,34 @@ def _match_point_with_clause(
     dbar: str,
 ) -> bool:
     cl_list = rf"(?:khoản|khoan)\s*(?:\d+\s*(?:[-–,&]|và|va)\s*)*{clause_num}\b"
-    # 1. Forward: Điều <art> ... khoản <cl> ... điểm <pt>
-    forward_full = (
-        rf"\b{art_tok}(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n]){{0,40}}?"
-        rf"\b{cl_list}(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|v76|l91)\b)[^.;\n]){{0,40}}?"
-        rf"{pt_list}"
-    )
-    # 2. Semi-reverse: khoản <cl> Điều <art> ... điểm <pt>
-    cl_art_pt = (
-        rf"\b{cl_list}(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n]){{0,30}}?"
-        rf"\b{art_tok}(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|v76|l91)\b)[^.;\n]){{0,40}}?"
-        rf"{pt_list}"
-    )
-    # 3. Article-point-clause: Điều <art> ... điểm <pt> ... khoản <cl>
-    art_pt_cl = (
-        rf"\b{art_tok}(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|v76|l91)\b)[^.;\n]){{0,40}}?"
-        rf"{pt_list}(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|v76|l91)\b)[^.;\n]){{0,30}}?"
-        rf"\b{cl_list}"
-    )
-    # 4. Slug: dieu_25_khoan_2_diem_dd / diem_đ / diem_a
+    forward_full = rf"\b{art_tok}{_GAP_ART}{{0,40}}?\b{cl_list}{_GAP_CL}{{0,40}}?{pt_list}"
+    cl_art_pt = rf"\b{cl_list}{_GAP_ART}{{0,30}}?\b{art_tok}{_GAP_CL}{{0,40}}?{pt_list}"
+    art_pt_cl = rf"\b{art_tok}{_GAP_CL}{{0,40}}?{pt_list}{_GAP_CL}{{0,30}}?\b{cl_list}"
     slug_pt = "(?:đ|dd)" if point == "đ" else re.escape(point)
     slug_full = (
         rf"(?:đieu|dieu|d)[_-]?{article_num}[_-]?(?:khoan|k)[_-]?{clause_num}"
         rf"[_-]?(?:điem|diem|pt)[_-]?{slug_pt}(?!\w)"
     )
-    direct_checks = (
-        (forward_full, exp_norm),
-        (forward_full, dbar),
-        (cl_art_pt, exp_norm),
-        (cl_art_pt, dbar),
-        (art_pt_cl, exp_norm),
-        (art_pt_cl, dbar),
-        (slug_full, dbar),
-    )
-    if any(re.search(pat, txt) for pat, txt in direct_checks):
+    if any(
+        re.search(pat, txt)
+        for pat in (forward_full, cl_art_pt, art_pt_cl)
+        for txt in (exp_norm, dbar)
+    ) or re.search(slug_full, dbar):
         return True
 
-    # 5. Standard Vietnamese reverse: điểm ... <pt> ... khoản ... <cl> ... Điều <art>
     fwd_clause_re = (
         r"\b(?:điều|đieu|dieu)\s+\d+\s*,?\s*(?:khoản|khoan)\s+\d+"
         r"(?:\s*(?:[-–,&]|và|va)\s*(?:(?:khoản|khoan)\s+)?\d+)*"
         r"(?:\s*,?\s*(?:điểm|điem|diem)\s+[a-zđ](?!\w)"
         r"(?:\s*(?:[-–,&]|và|va)\s*[a-zđ](?!\w))*)?"
     )
-    stripped_norm = re.sub(fwd_clause_re, " ; ", exp_norm)
-    stripped_dbar = re.sub(fwd_clause_re, " ; ", dbar)
-    reverse_full = (
-        rf"{pt_list}"
-        rf"(?:(?!\b(?:điều|đieu|dieu|khoản|khoan|điểm|điem|diem|v76|l91)\b)[^.;\n]){{0,30}}?"
-        rf"\b{cl_list}(?:(?!\b(?:điều|đieu|dieu|v76|l91)\b)[^.;\n]){{0,30}}?\b{art_tok}"
+    reverse_full = rf"{pt_list}{_GAP_PT}{{0,30}}?\b{cl_list}{_GAP_ART}{{0,30}}?\b{art_tok}"
+    return any(
+        re.search(reverse_full, re.sub(fwd_clause_re, " ; ", txt)) for txt in (exp_norm, dbar)
     )
-    return bool(re.search(reverse_full, stripped_norm) or re.search(reverse_full, stripped_dbar))
 
 
-def _match_plain_clause(
-    article_num: str,
-    clause_num: str,
-    exp_norm: str,
-    exp_folded: str,
-) -> bool:
-    # Forward order: "Điều <art> ... khoản ... <cl>"
+def _match_plain_clause(article_num: str, clause_num: str, exp_norm: str, exp_folded: str) -> bool:
     forward_norm = (
         rf"\bđiều\s+{article_num}\b(?:(?!\b(?:điều|v76|l91)\b)[^.;\n]){{0,40}}?"
         rf"\bkhoản\s*(?:\d+\s*(?:[-–,&]|và)\s*)*{clause_num}\b"
@@ -151,7 +115,6 @@ def _match_plain_clause(
         rf"\bkhoan\s*(?:\d+\s*(?:[-–,&]|va)\s*)*{clause_num}\b"
     )
     slug_folded = rf"(?:dieu|d)[_-]?{article_num}[_-]?(?:khoan|k)[_-]?{clause_num}\b"
-
     if (
         re.search(forward_norm, exp_norm)
         or re.search(forward_folded, exp_folded)
@@ -159,13 +122,10 @@ def _match_plain_clause(
     ):
         return True
 
-    # Reverse order: "khoản ... <cl> ... Điều <art>" (skip clauses owned by an earlier Điều)
-    stripped_forward_norm = re.sub(
-        r"\bđiều\s+\d+\s*,?\s*khoản\s+\d+(?:\s*(?:[-–,&]|và)\s*(?:khoản\s+)?\d+)*",
-        " ; ",
-        exp_norm,
+    stripped_norm = re.sub(
+        r"\bđiều\s+\d+\s*,?\s*khoản\s+\d+(?:\s*(?:[-–,&]|và)\s*(?:khoản\s+)?\d+)*", " ; ", exp_norm
     )
-    stripped_forward_folded = re.sub(
+    stripped_folded = re.sub(
         r"\bdieu\s+\d+\s*,?\s*khoan\s+\d+(?:\s*(?:[-–,&]|va)\s*(?:khoan\s+)?\d+)*",
         " ; ",
         exp_folded,
@@ -179,8 +139,7 @@ def _match_plain_clause(
         rf"(?:(?!\b(?:dieu|v76|l91)\b)[^.;\n]){{0,30}}?\bdieu\s+{article_num}\b"
     )
     return bool(
-        re.search(reverse_norm, stripped_forward_norm)
-        or re.search(reverse_folded, stripped_forward_folded)
+        re.search(reverse_norm, stripped_norm) or re.search(reverse_folded, stripped_folded)
     )
 
 

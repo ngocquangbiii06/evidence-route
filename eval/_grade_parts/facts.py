@@ -240,18 +240,19 @@ def _find_canonical_run_id(
     evidence_by_id: Mapping[str, EvidenceItem],
 ) -> str | None:
     """Establish canonical run_id from untainted trace evidence first, else first cited item."""
-    for step in trace:
-        if _is_tainted_status(step.status):
-            continue
-        for eid in step.evidence_ids:
-            ev = evidence_by_id.get(eid)
-            if ev is not None and ev.run_id.strip():
-                return ev.run_id
-    for claim in response.claims:
-        for eid in claim.evidence_ids:
-            ev = evidence_by_id.get(eid)
-            if ev is not None and ev.run_id.strip():
-                return ev.run_id
+    eids = [
+        *(
+            eid
+            for step in trace
+            if not _is_tainted_status(step.status)
+            for eid in step.evidence_ids
+        ),
+        *(eid for claim in response.claims for eid in claim.evidence_ids),
+    ]
+    for eid in eids:
+        ev = evidence_by_id.get(eid)
+        if ev is not None and ev.run_id.strip():
+            return ev.run_id
     return None
 
 
