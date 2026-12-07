@@ -6,15 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 
-from eval._grade_parts.bi import (
-    _CURR_ROLE_RE,
-    _PREV_ROLE_RE,
-    _extract_bi_groups,
-    _extract_compare_ev_role_and_month,
-    _extract_fact_target_month,
-    _extract_group_ev_meta,
-    _split_bi_clauses,
-)
+from eval._grade_parts.bi import _resolve_bi_scoped_text
 from eval._grade_parts.legal_clauses import (
     _format_legal_ev_text,
     _matching_legal_subclauses_text,
@@ -505,141 +497,10 @@ def _match_required_fact(
     combined_scoped = "\n".join(scoped_claim_texts)
 
     if fact.source_agent == "bi":
-        target_month = _extract_fact_target_month(fact)
-        fact_groups = _extract_bi_groups(f"{fact.fact_id} {fact.description}")
-        target_compare_role: str | None = None
-        candidate_claims = scoped_claims
-
-        if isinstance(expected, (int, Decimal)) and not isinstance(expected, bool):
-            expected_dec = Decimal(expected)
-            unit_norm = fact.unit.lower() if fact.unit else None
-            has_agg_ev = any(ev.tool == "aggregate_metric" for ev in source_items)
-
-            compare_period_evs = [
-                (ev, role, mon)
-                for ev in source_items
-                for role, mon in [_extract_compare_ev_role_and_month(ev)]
-                if role is not None
-            ]
-            if target_month is not None and compare_period_evs:
-                dated_cmp = [
-                    (ev, role, mon) for ev, role, mon in compare_period_evs if mon is not None
-                ]
-                if dated_cmp:
-                    matched_cmp = [(ev, role) for ev, role, mon in dated_cmp if mon == target_month]
-                    if not matched_cmp and not has_agg_ev:
-                        return FactCheck(
-                            fact_id=fact.fact_id,
-                            matched=False,
-                            detail=(
-                                f"Granular compare_periods evidence does not cover target "
-                                f"period {target_month[0]:04d}-{target_month[1]:02d}."
-                            ),
-                        )
-                    if matched_cmp:
-                        matched_cmp_evs = [ev for ev, _role in matched_cmp]
-                        if not any(
-                            isinstance(ev.value, Decimal) and ev.value == expected_dec
-                            for ev in matched_cmp_evs
-                        ):
-                            return FactCheck(
-                                fact_id=fact.fact_id,
-                                matched=False,
-                                detail=(
-                                    f"Granular compare_periods evidence for "
-                                    f"{target_month[0]:04d}-{target_month[1]:02d} does not match "
-                                    f"expected value {expected!r}."
-                                ),
-                            )
-                        target_compare_role = matched_cmp[0][1]
-                        matched_eids = {ev.evidence_id for ev in matched_cmp_evs}
-                        candidate_claims = [
-                            claim
-                            for claim in candidate_claims
-                            if any(eid in matched_eids for eid in claim.evidence_ids)
-                        ]
-
-            group_evs: list[tuple[EvidenceItem, str, str]] = []
-            for ev in source_items:
-                meta = _extract_group_ev_meta(ev)
-                if meta is not None:
-                    group_evs.append((ev, meta[0], meta[1]))
-            if fact_groups and group_evs:
-                target_slot = (
-                    "delta"
-                    if unit_norm == "vnd"
-                    else ("contrib" if unit_norm == "percent" else None)
-                )
-                matched_grp_evs = [
-                    ev
-                    for ev, grp, slot in group_evs
-                    if grp in fact_groups and (target_slot is None or slot == target_slot)
-                ]
-                if not matched_grp_evs and not has_agg_ev:
-                    return FactCheck(
-                        fact_id=fact.fact_id,
-                        matched=False,
-                        detail=(
-                            f"Granular breakdown_change evidence missing target group "
-                            f"{sorted(fact_groups)}."
-                        ),
-                    )
-                if matched_grp_evs:
-                    if not any(
-                        isinstance(ev.value, Decimal) and ev.value == expected_dec
-                        for ev in matched_grp_evs
-                    ):
-                        return FactCheck(
-                            fact_id=fact.fact_id,
-                            matched=False,
-                            detail=(
-                                f"Granular breakdown_change evidence for {sorted(fact_groups)} "
-                                f"does not match expected value {expected!r}."
-                            ),
-                        )
-                    matched_grp_eids = {ev.evidence_id for ev in matched_grp_evs}
-                    candidate_claims = [
-                        claim
-                        for claim in candidate_claims
-                        if any(eid in matched_grp_eids for eid in claim.evidence_ids)
-                    ]
-
-        if not candidate_claims:
-            return FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=f"No claim cites granular BI evidence bound to {fact.fact_id!r}.",
-            )
-
-        filtered_clauses = [
-            clause for claim in candidate_claims for clause in _split_bi_clauses(claim.text)
-        ]
-
-        if target_month is not None:
-            if any(c_months for _, _, c_months in filtered_clauses):
-                filtered_clauses = [
-                    clause for clause in filtered_clauses if target_month in clause[2]
-                ]
-            elif target_compare_role is not None:
-                role_re = _PREV_ROLE_RE if target_compare_role == "previous" else _CURR_ROLE_RE
-                has_any_role = any(
-                    _PREV_ROLE_RE.search(_strip_diacritics(_normalize_text(clause[0])))
-                    or _CURR_ROLE_RE.search(_strip_diacritics(_normalize_text(clause[0])))
-                    for clause in filtered_clauses
-                )
-                if has_any_role:
-                    filtered_clauses = [
-                        clause
-                        for clause in filtered_clauses
-                        if role_re.search(_strip_diacritics(_normalize_text(clause[0])))
-                    ]
-
-        if fact_groups and any(c_groups for _, c_groups, _ in filtered_clauses):
-            filtered_clauses = [
-                clause for clause in filtered_clauses if fact_groups.issubset(clause[1])
-            ]
-
-        combined_scoped = "\n".join(clause[0] for clause in filtered_clauses)
+        scoped_text, failure = _resolve_bi_scoped_text(fact, scoped_claims, source_items)
+        if failure is not None:
+            return failure
+        combined_scoped = scoped_text or ""
     elif fact.source_agent == "receipt":
         target_slot = _infer_receipt_slot(fact)
         candidate_claims = scoped_claims

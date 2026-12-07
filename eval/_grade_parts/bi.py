@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
 
-from eval._grade_parts.models import _normalize_text, _split_top_level, _strip_diacritics
+from eval._grade_parts.models import (
+    FactCheck,
+    _normalize_text,
+    _split_top_level,
+    _strip_diacritics,
+)
 from eval._grade_parts.values import _extract_numbers
 from eval.common.bi_time import (
     FACT_MONTH_NAME_RE as _FACT_MONTH_NAME_RE,
@@ -21,7 +27,7 @@ from eval.common.bi_time import (
     month_from_iso_bounds as _month_from_iso_bounds,
 )
 from eval.datasets.schema import RequiredFact
-from evidence_route.contracts import EvidenceItem
+from evidence_route.contracts import Claim, EvidenceItem
 
 _COMPARISON_METRIC_RE = re.compile(
     r"(?<![a-z0-9])(?:delta|vs|growth|contrib|ratio|chenh\s+lech|tang\s+truong|"
@@ -194,3 +200,198 @@ def _split_bi_clauses(text: str) -> list[tuple[str, set[str], set[tuple[int, int
 
             results.append((sub, clause_groups, clause_months))
     return results
+
+
+def _scope_bi_compare_claims(
+    fact: RequiredFact,
+    target_month: tuple[int, int] | None,
+    expected_dec: Decimal,
+    has_agg_ev: bool,
+    source_items: Sequence[EvidenceItem],
+    candidate_claims: Sequence[Claim],
+) -> tuple[list[Claim], str | None, FactCheck | None]:
+    compare_period_evs = [
+        (ev, role, mon)
+        for ev in source_items
+        for role, mon in [_extract_compare_ev_role_and_month(ev)]
+        if role is not None
+    ]
+    dated_cmp = [(ev, role, mon) for ev, role, mon in compare_period_evs if mon is not None]
+    if target_month is None or not dated_cmp:
+        return list(candidate_claims), None, None
+
+    matched_cmp = [(ev, role) for ev, role, mon in dated_cmp if mon == target_month]
+    if not matched_cmp:
+        if has_agg_ev:
+            return list(candidate_claims), None, None
+        return (
+            [],
+            None,
+            FactCheck(
+                fact_id=fact.fact_id,
+                matched=False,
+                detail=(
+                    f"Granular compare_periods evidence does not cover target "
+                    f"period {target_month[0]:04d}-{target_month[1]:02d}."
+                ),
+            ),
+        )
+
+    matched_cmp_evs = [ev for ev, _role in matched_cmp]
+    if not any(
+        isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_cmp_evs
+    ):
+        return (
+            [],
+            None,
+            FactCheck(
+                fact_id=fact.fact_id,
+                matched=False,
+                detail=(
+                    f"Granular compare_periods evidence for "
+                    f"{target_month[0]:04d}-{target_month[1]:02d} does not match "
+                    f"expected value {fact.expected_value!r}."
+                ),
+            ),
+        )
+    matched_eids = {ev.evidence_id for ev in matched_cmp_evs}
+    narrowed = [
+        claim
+        for claim in candidate_claims
+        if any(eid in matched_eids for eid in claim.evidence_ids)
+    ]
+    return narrowed, matched_cmp[0][1], None
+
+
+def _scope_bi_group_claims(
+    fact: RequiredFact,
+    fact_groups: set[str],
+    expected_dec: Decimal,
+    unit_norm: str | None,
+    has_agg_ev: bool,
+    source_items: Sequence[EvidenceItem],
+    candidate_claims: Sequence[Claim],
+) -> tuple[list[Claim], FactCheck | None]:
+    group_evs = [
+        (ev, meta[0], meta[1])
+        for ev in source_items
+        for meta in [_extract_group_ev_meta(ev)]
+        if meta is not None
+    ]
+    if not fact_groups or not group_evs:
+        return list(candidate_claims), None
+
+    target_slot = "delta" if unit_norm == "vnd" else ("contrib" if unit_norm == "percent" else None)
+    matched_grp_evs = [
+        ev
+        for ev, grp, slot in group_evs
+        if grp in fact_groups and (target_slot is None or slot == target_slot)
+    ]
+    if not matched_grp_evs:
+        if has_agg_ev:
+            return list(candidate_claims), None
+        return (
+            [],
+            FactCheck(
+                fact_id=fact.fact_id,
+                matched=False,
+                detail=(
+                    f"Granular breakdown_change evidence missing target group "
+                    f"{sorted(fact_groups)}."
+                ),
+            ),
+        )
+
+    if not any(
+        isinstance(ev.value, Decimal) and ev.value == expected_dec for ev in matched_grp_evs
+    ):
+        return (
+            [],
+            FactCheck(
+                fact_id=fact.fact_id,
+                matched=False,
+                detail=(
+                    f"Granular breakdown_change evidence for {sorted(fact_groups)} "
+                    f"does not match expected value {fact.expected_value!r}."
+                ),
+            ),
+        )
+    matched_grp_eids = {ev.evidence_id for ev in matched_grp_evs}
+    narrowed = [
+        claim
+        for claim in candidate_claims
+        if any(eid in matched_grp_eids for eid in claim.evidence_ids)
+    ]
+    return narrowed, None
+
+
+def _filter_bi_clauses(
+    candidate_claims: Sequence[Claim],
+    target_month: tuple[int, int] | None,
+    target_compare_role: str | None,
+    fact_groups: set[str],
+) -> str:
+    filtered_clauses = [
+        clause for claim in candidate_claims for clause in _split_bi_clauses(claim.text)
+    ]
+    if target_month is not None:
+        if any(c_months for _, _, c_months in filtered_clauses):
+            filtered_clauses = [clause for clause in filtered_clauses if target_month in clause[2]]
+        elif target_compare_role is not None:
+            role_re = _PREV_ROLE_RE if target_compare_role == "previous" else _CURR_ROLE_RE
+            has_any_role = any(
+                _PREV_ROLE_RE.search(_strip_diacritics(_normalize_text(clause[0])))
+                or _CURR_ROLE_RE.search(_strip_diacritics(_normalize_text(clause[0])))
+                for clause in filtered_clauses
+            )
+            if has_any_role:
+                filtered_clauses = [
+                    clause
+                    for clause in filtered_clauses
+                    if role_re.search(_strip_diacritics(_normalize_text(clause[0])))
+                ]
+    if fact_groups and any(c_groups for _, c_groups, _ in filtered_clauses):
+        filtered_clauses = [
+            clause for clause in filtered_clauses if fact_groups.issubset(clause[1])
+        ]
+    return "\n".join(clause[0] for clause in filtered_clauses)
+
+
+def _resolve_bi_scoped_text(
+    fact: RequiredFact,
+    scoped_claims: Sequence[Claim],
+    source_items: Sequence[EvidenceItem],
+) -> tuple[str | None, FactCheck | None]:
+    target_month = _extract_fact_target_month(fact)
+    fact_groups = _extract_bi_groups(f"{fact.fact_id} {fact.description}")
+    target_compare_role: str | None = None
+    candidate_claims = list(scoped_claims)
+
+    expected = fact.expected_value
+    if isinstance(expected, (int, Decimal)) and not isinstance(expected, bool):
+        expected_dec = Decimal(expected)
+        unit_norm = fact.unit.lower() if fact.unit else None
+        has_agg_ev = any(ev.tool == "aggregate_metric" for ev in source_items)
+
+        candidate_claims, target_compare_role, failure = _scope_bi_compare_claims(
+            fact, target_month, expected_dec, has_agg_ev, source_items, candidate_claims
+        )
+        if failure is not None:
+            return None, failure
+
+        candidate_claims, failure = _scope_bi_group_claims(
+            fact, fact_groups, expected_dec, unit_norm, has_agg_ev, source_items, candidate_claims
+        )
+        if failure is not None:
+            return None, failure
+
+    if not candidate_claims:
+        return None, FactCheck(
+            fact_id=fact.fact_id,
+            matched=False,
+            detail=f"No claim cites granular BI evidence bound to {fact.fact_id!r}.",
+        )
+
+    return _filter_bi_clauses(
+        candidate_claims, target_month, target_compare_role, fact_groups
+    ), None
