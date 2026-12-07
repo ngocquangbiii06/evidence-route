@@ -20,6 +20,7 @@ from eval.grade.legal_refs import (
 from eval.grade.models import (
     KNOWN_RULE_IDS,
     FactCheck,
+    RubricVersion,
     _fold_keep_d_bar,
     _normalize_text,
 )
@@ -50,6 +51,7 @@ def _match_legal_segment_claim(
     has_point_req: bool,
     claim_text: str,
     claim_legal_evs: Sequence[EvidenceItem],
+    rubric_version: RubricVersion = "v2",
 ) -> bool:
     ref_target = clause_only_ref or seg_ref
     seg_evs: list[EvidenceItem] = []
@@ -68,20 +70,24 @@ def _match_legal_segment_claim(
     seg_ev_refs = [ev.source_ref for ev in seg_evs]
     if not _match_article_ref(seg_ref, [claim_text, *seg_ev_refs]):
         return False
-    if not _match_fact_value(fact, claim_text, seg_evs):
+    if not _match_fact_value(fact, claim_text, seg_evs, rubric_version=rubric_version):
         return False
     if not isinstance(fact.expected_value, bool):
         ev_text = _format_legal_ev_text(seg_evs)
-        if ev_text and not _match_fact_value(fact, ev_text, seg_evs):
+        if ev_text and not _match_fact_value(fact, ev_text, seg_evs, rubric_version=rubric_version):
             return False
     matching_subs_text = _matching_legal_subclauses_text(claim_text, seg_ref, clause_only_ref)
-    return matching_subs_text is None or _match_fact_value(fact, matching_subs_text, seg_evs)
+    return matching_subs_text is None or _match_fact_value(
+        fact, matching_subs_text, seg_evs, rubric_version=rubric_version
+    )
 
 
 def _match_legal_required_fact(
     fact: RequiredFact,
     scoped_claims: Sequence[Claim],
     cited_evidence: Mapping[str, EvidenceItem],
+    *,
+    rubric_version: RubricVersion = "v2",
 ) -> FactCheck:
     assert fact.article_ref is not None
     segments = _split_article_ref_segments(fact.article_ref)
@@ -112,6 +118,7 @@ def _match_legal_required_fact(
                 has_point_req=has_point_req,
                 claim_text=claim_text,
                 claim_legal_evs=claim_legal_evs,
+                rubric_version=rubric_version,
             )
             for claim_text, claim_legal_evs in grounded_legal_claims
         )
@@ -145,11 +152,13 @@ def _match_non_legal_fact(
     scoped_claims: Sequence[Claim],
     source_items: Sequence[EvidenceItem],
     cited_evidence: Mapping[str, EvidenceItem],
+    *,
+    rubric_version: RubricVersion = "v2",
 ) -> FactCheck:
     combined_scoped, failure = _scope_non_legal_text(fact, scoped_claims, source_items)
     if failure is not None:
         return failure
-    if not _match_fact_value(fact, combined_scoped, source_items):
+    if not _match_fact_value(fact, combined_scoped, source_items, rubric_version=rubric_version):
         return _fact_fail(
             fact,
             f"Expected value {fact.expected_value!r} (unit={fact.unit!r}) not matched "
@@ -170,6 +179,8 @@ def _match_required_fact(
     fact: RequiredFact,
     response: FinalResponse,
     cited_evidence: Mapping[str, EvidenceItem],
+    *,
+    rubric_version: RubricVersion = "v2",
 ) -> FactCheck:
     """Check one RequiredFact against cited evidence and response claims."""
     source_items = [ev for ev in cited_evidence.values() if ev.agent == fact.source_agent]
@@ -184,8 +195,17 @@ def _match_required_fact(
         return _fact_fail(fact, f"No claim cites evidence from source_agent={fact.source_agent!r}.")
 
     if fact.source_agent == "legal" and fact.article_ref is not None:
-        return _match_legal_required_fact(fact, scoped_claims, cited_evidence)
-    return _match_non_legal_fact(fact, response, scoped_claims, source_items, cited_evidence)
+        return _match_legal_required_fact(
+            fact, scoped_claims, cited_evidence, rubric_version=rubric_version
+        )
+    return _match_non_legal_fact(
+        fact,
+        response,
+        scoped_claims,
+        source_items,
+        cited_evidence,
+        rubric_version=rubric_version,
+    )
 
 
 def _is_tainted_status(status: str) -> bool:

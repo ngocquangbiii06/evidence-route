@@ -385,3 +385,49 @@ def test_v3_markdown_and_json_report_rendering() -> None:
     assert solo_payload["schema_version"] == "3.0"
     assert solo_payload["primary_verdict"]["status"] == "h1_not_evaluated"
     assert "## Paraphrase Consistency (v3)" in render_markdown_report(solo)
+
+
+def test_v3_rubric_unit_aliases_and_percent_rounding_tolerance() -> None:
+    from decimal import Decimal
+
+    from eval.datasets.schema import RequiredFact
+    from eval.grade.values import _match_fact_value
+
+    pct_fact = RequiredFact(
+        fact_id="ratio_pct",
+        description="Tỷ trọng",
+        expected_value=Decimal("3.16"),
+        unit="%",
+        source_agent="rules",
+    )
+    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,1579%.", [], rubric_version="v2") is False
+    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,1579%.", [], rubric_version="v3") is True
+    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,18%.", [], rubric_version="v3") is False
+
+    mid_fact = RequiredFact(
+        fact_id="mid_pct",
+        description="Điểm giữa",
+        expected_value=Decimal("1.13"),
+        unit="%",
+        source_agent="rules",
+    )
+    assert _match_fact_value(mid_fact, "Tỷ lệ là 1,125%.", [], rubric_version="v3") is True
+    assert _match_fact_value(mid_fact, "Tỷ lệ là 1,12%.", [], rubric_version="v3") is True
+
+    vi_units = [
+        (Decimal(3), "tháng", "Thời hạn là 3 tháng.", "Thời hạn là 3 năm."),
+        (Decimal(15), "ngày", "Trong vòng 15 ngày.", "Trong vòng 15 tháng."),
+        (Decimal(5), "ngày làm việc", "Chậm nhất 5 ngày làm việc.", "Chậm nhất 5 ngày."),
+        (Decimal(2), "năm", "Lưu trữ tối thiểu 2 năm.", "Lưu trữ tối thiểu 2 tháng."),
+        (Decimal(72), "giờ", "Báo cáo trong 72 giờ.", "Báo cáo trong 72 ngày."),
+    ]
+    for val, unit_str, ok_text, wrong_unit_text in vi_units:
+        fact = RequiredFact(
+            fact_id="u",
+            description="Đơn vị TV",
+            expected_value=val,
+            unit=unit_str,
+            source_agent="legal",
+        )
+        assert _match_fact_value(fact, ok_text, [], rubric_version="v3") is True
+        assert _match_fact_value(fact, wrong_unit_text, [], rubric_version="v3") is False

@@ -9,7 +9,12 @@ from decimal import Decimal, InvalidOperation
 
 from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 from eval.datasets.schema import RequiredFact
-from eval.grade.models import _ExtractedNumber, _normalize_text, _strip_diacritics
+from eval.grade.models import (
+    RubricVersion,
+    _ExtractedNumber,
+    _normalize_text,
+    _strip_diacritics,
+)
 from evidence_route.contracts import EvidenceItem
 
 
@@ -263,12 +268,41 @@ def _match_bool(expected: bool, text: str) -> bool:
     return has_true and not has_false
 
 
-def _match_number(expected: Decimal, unit: str | None, text: str) -> bool:
+_V3_UNIT_ALIASES: dict[str, str] = {
+    "%": "percent",
+    "phan tram": "percent",
+    "thang": "months",
+    "ngay": "days",
+    "ngay lam viec": "business_days",
+    "nam": "years",
+    "gio": "hours",
+    "ngay trong thang": "day_of_month",
+}
+_V3_PCT_TOLERANCE = Decimal("0.01")
+
+
+def _normalize_unit(unit: str | None, rubric_version: RubricVersion) -> str | None:
+    if not unit:
+        return None
+    if rubric_version == "v2":
+        return unit.lower()
+    folded = _strip_diacritics(_normalize_text(unit))
+    return _V3_UNIT_ALIASES.get(folded, folded)
+
+
+def _match_number(
+    expected: Decimal,
+    unit: str | None,
+    text: str,
+    *,
+    rubric_version: RubricVersion = "v2",
+) -> bool:
     numbers = _extract_numbers(text)
-    unit_norm = unit.lower() if unit else None
+    unit_norm = _normalize_unit(unit, rubric_version)
 
     if unit_norm == "percent":
-        return any(item.is_percent and item.value == expected for item in numbers)
+        tol = _V3_PCT_TOLERANCE if rubric_version == "v3" else Decimal(0)
+        return any(item.is_percent and abs(item.value - expected) <= tol for item in numbers)
 
     if unit_norm == "vnd":
         return any(
@@ -353,6 +387,8 @@ def _match_fact_value(
     fact: RequiredFact,
     text: str,
     source_items: Sequence[EvidenceItem],
+    *,
+    rubric_version: RubricVersion = "v2",
 ) -> bool:
     if not text.strip():
         return False
@@ -360,7 +396,7 @@ def _match_fact_value(
     if isinstance(expected, bool):
         return _match_bool(expected, text)
     if isinstance(expected, (int, Decimal)):
-        return _match_number(Decimal(expected), fact.unit, text)
+        return _match_number(Decimal(expected), fact.unit, text, rubric_version=rubric_version)
     if fact.unit == "date" or (
         isinstance(expected, str) and _ISO_DATE_RE.fullmatch(expected.strip()) is not None
     ):

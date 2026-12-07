@@ -79,7 +79,8 @@ def grade_case(
     all_claims_grounded = claims_grounded == claims_total
 
     fact_checks = [
-        _match_required_fact(fact, response, valid_cited) for fact in case.required_facts
+        _match_required_fact(fact, response, valid_cited, rubric_version=rubric_version)
+        for fact in case.required_facts
     ]
     required_facts_matched = sum(1 for fc in fact_checks if fc.matched)
     all_required_facts_present = required_facts_matched == len(fact_checks)
