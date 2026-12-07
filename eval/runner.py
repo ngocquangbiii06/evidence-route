@@ -11,15 +11,34 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Protocol, cast
+from typing import Any, cast
 
 import anyio
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from eval._runner_parts.config import (
+    _LOCKED_TEST_FILENAMES,
+    _LOCKED_TEST_SPLITS,
+    _REPO_ROOT,
+    DEFAULT_BOOTSTRAP_RESAMPLES,
+    DEFAULT_DATASET_PATH,
+    DEFAULT_RECEIPTS_DIR,
+    DEFAULT_SEED,
+    DEFAULT_V2_VARIANTS,
+    DEFAULT_VARIANTS,
+    REGISTERED_TEST_V2_MODEL,
+    EvalMode,
+    EvalRunBundle,
+    EvalRunnerConfig,
+    VariantRunnerFactory,
+    VariantRunnerProtocol,
+    _is_v2_variants,
+    _validate_runner_paths,
+    parse_variants,
+)
 from eval.common.telemetry import (
     CaseIsolatedReplayStore as _CaseIsolatedReplayStore,
 )
@@ -44,7 +63,6 @@ from eval.common.telemetry import (
 from eval.datasets.schema import EvalCase, validate_eval_dataset
 from eval.grade import grade_case
 from eval.metrics import (
-    BenchmarkMetrics,
     CaseExecutionRecord,
     VariantName,
     compute_benchmark_metrics,
@@ -86,114 +104,9 @@ from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 from evidence_route.shared.stdio import configure_utf8_stdio
 
-EvalMode = Literal["offline", "live"]
-
-DEFAULT_DATASET_PATH = Path("eval/datasets/dev.jsonl")
-DEFAULT_RECEIPTS_DIR = Path("data/receipts")
-DEFAULT_VARIANTS: tuple[VariantName, ...] = ("M", "S", "K")
-DEFAULT_V2_VARIANTS: tuple[VariantName, ...] = ("M_v2", "S_v2", "K_v2", "M_v1")
-DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
-DEFAULT_SEED = 42
-REGISTERED_TEST_V2_MODEL = "claude-haiku-5-5"
-
-_V1_VALID_VARIANTS: frozenset[str] = frozenset({"M", "S", "K"})
-_V1_REQUIRED_VARIANTS: frozenset[str] = frozenset({"M", "S"})
-_V2_VALID_VARIANTS: frozenset[str] = frozenset({"M_v2", "S_v2", "K_v2", "M_v1"})
-_V2_COMPARATORS: frozenset[str] = frozenset({"M_v1", "S_v2"})
-_VALID_VARIANTS: frozenset[str] = _V1_VALID_VARIANTS | _V2_VALID_VARIANTS
-_LOCKED_TEST_FILENAMES: frozenset[str] = frozenset({"test.jsonl", "test_v2.jsonl"})
-_LOCKED_TEST_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
 _SHA256_CHUNK_SIZE = 65_536
 _BARE_SHA256_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})\Z")
 _SHA256SUM_LINE_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})[ \t]+(?:\*)?(?P<filename>.+?)\Z")
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-class VariantRunnerProtocol(Protocol):
-    """Minimal async interface implemented by OrchestratorEngine and SingleAgentRunner."""
-
-    async def run(
-        self,
-        query: str,
-        *,
-        attached_receipt_ids: Sequence[str] = (),
-        run_id: str | None = None,
-        trace_id: str | None = None,
-    ) -> EngineRunResult: ...
-
-
-VariantRunnerFactory = Callable[[VariantName, MCPToolPool, LLMClient], VariantRunnerProtocol]
-
-
-def _is_v2_variants(variants: Sequence[str]) -> bool:
-    return any(variant in _V2_VALID_VARIANTS for variant in variants)
-
-
-def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
-    """Parse and validate a comma-separated string or sequence of v1 or v2 system variants.
-
-    Preserves caller ordering, rejects duplicates, unknown variants, and mixed v1/v2 sets.
-    - v1 runs accept subsets of ``('M', 'S', 'K')`` requiring both ``'M'`` and ``'S'``.
-    - v2 runs accept subsets of ``('M_v2', 'S_v2', 'K_v2', 'M_v1')`` requiring ``'M_v2'``
-      plus at least one confirmatory comparator (``'M_v1'`` or ``'S_v2'``).
-    """
-    if isinstance(raw, str):
-        tokens = [part.strip() for part in raw.split(",")]
-        if not tokens or any(not tok for tok in tokens):
-            raise ValueError(
-                f"Invalid variants specification {raw!r}; expected comma-separated subset of "
-                "M,S,K or M_v2,S_v2,K_v2,M_v1."
-            )
-    elif isinstance(raw, Sequence):
-        tokens = []
-        for item in raw:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError(
-                    f"Invalid variant entry {item!r}; expected one of 'M', 'S', 'K' or "
-                    "'M_v2', 'S_v2', 'K_v2', 'M_v1'."
-                )
-            tokens.append(item.strip())
-    else:
-        raise ValueError(f"Unsupported variants value type: {type(raw).__name__}.")
-
-    ordered: list[VariantName] = []
-    seen: set[str] = set()
-    for token in tokens:
-        if token not in _VALID_VARIANTS:
-            raise ValueError(
-                f"Unsupported variant {token!r}; allowed variants are 'M', 'S', 'K' (v1) "
-                "or 'M_v2', 'S_v2', 'K_v2', 'M_v1' (v2)."
-            )
-        if token in seen:
-            raise ValueError(f"Duplicate variant {token!r} in variants list.")
-        seen.add(token)
-        ordered.append(cast(VariantName, token))
-
-    has_v1 = bool(seen & _V1_VALID_VARIANTS)
-    has_v2 = bool(seen & _V2_VALID_VARIANTS)
-    if has_v1 and has_v2:
-        raise ValueError(f"Cannot mix v1 and v2 variants in one evaluation run: {sorted(seen)}.")
-
-    if has_v2:
-        if "M_v2" not in seen:
-            raise ValueError(
-                "v2 variants must include 'M_v2' and at least one comparator ('M_v1' or 'S_v2'); "
-                "missing ['M_v2']."
-            )
-        if not (seen & _V2_COMPARATORS):
-            raise ValueError(
-                "v2 variants must include at least one comparator ('M_v1' or 'S_v2') "
-                "alongside 'M_v2'."
-            )
-        return ordered
-
-    missing_required = sorted(_V1_REQUIRED_VARIANTS - seen)
-    if missing_required:
-        raise ValueError(
-            f"Variants must include both 'M' and 'S' for primary evaluation; "
-            f"missing {missing_required}."
-        )
-    return ordered
 
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -211,122 +124,6 @@ def is_locked_test_path(dataset_path: Path) -> bool:
         if "private" in parts_lower or candidate.name.lower() in _LOCKED_TEST_FILENAMES:
             return True
     return False
-
-
-def _validate_runner_paths(
-    *,
-    dataset_path: Path,
-    manifest_path: Path | None,
-    output_json: Path | None,
-    output_md: Path | None,
-    adjudication_out: Path | None,
-    adjudication_key_out: Path | None,
-) -> None:
-    if (adjudication_out is None) != (adjudication_key_out is None):
-        raise ValueError("--adjudication-out and --adjudication-key-out must be provided together.")
-
-    named_outputs: list[tuple[str, Path]] = []
-    for flag, path in (
-        ("--output-json", output_json),
-        ("--output-md", output_md),
-        ("--adjudication-out", adjudication_out),
-        ("--adjudication-key-out", adjudication_key_out),
-    ):
-        if path is not None:
-            named_outputs.append((flag, path))
-    if output_json is not None:
-        named_outputs.append(
-            ("--output-json checkpoint", output_json.with_name(f"{output_json.name}.partial.json"))
-        )
-
-    seen_outputs: dict[Path, str] = {}
-    for flag, path in named_outputs:
-        resolved = path.resolve()
-        if resolved in seen_outputs:
-            raise ValueError(
-                f"{seen_outputs[resolved]} and {flag} must be distinct paths "
-                f"(both resolve to {resolved})."
-            )
-        seen_outputs[resolved] = flag
-
-    named_inputs: list[tuple[str, Path]] = [("--dataset", dataset_path)]
-    if manifest_path is not None:
-        named_inputs.append(("--manifest", manifest_path))
-    for out_flag, out_path in named_outputs:
-        resolved_out = out_path.resolve()
-        for in_flag, in_path in named_inputs:
-            if resolved_out == in_path.resolve():
-                raise ValueError(
-                    f"{out_flag} must not resolve to input path {in_flag} ({resolved_out})."
-                )
-
-
-class EvalRunnerConfig(BaseModel):
-    """Validated configuration for an EvidenceRoute evaluation benchmark run."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
-    dataset_path: Path = Field(default=DEFAULT_DATASET_PATH)
-    receipts_dir: Path = Field(default=DEFAULT_RECEIPTS_DIR)
-    mode: EvalMode = Field(default="offline")
-    variants: list[VariantName] = Field(default_factory=lambda: list(DEFAULT_VARIANTS))
-    n_runs: int = Field(default=1, ge=1, le=10)
-    manifest_path: Path | None = None
-    confirm_locked_test_run: bool = False
-    bootstrap_resamples: int = Field(default=DEFAULT_BOOTSTRAP_RESAMPLES, ge=100)
-    seed: int = Field(default=DEFAULT_SEED)
-    output_json: Path | None = None
-    output_md: Path | None = None
-    adjudication_out: Path | None = None
-    adjudication_key_out: Path | None = None
-    model: str | None = None
-    prompt_version: str = Field(default=DEFAULT_PROMPT_VERSION, min_length=1)
-    data_version: str = Field(default=DEFAULT_DATA_VERSION, min_length=1)
-    replay_dir: Path | None = None
-    record_replay: bool = False
-    v1_worktree_dir: Path | None = None
-
-    @field_validator("mode", mode="before")
-    @classmethod
-    def _normalize_mode(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip().lower()
-        return value
-
-    @field_validator("variants", mode="before")
-    @classmethod
-    def _validate_variants(cls, value: Any) -> list[VariantName]:
-        return parse_variants(value)
-
-    @model_validator(mode="after")
-    def _validate_adjudication_paths(self) -> EvalRunnerConfig:
-        _validate_runner_paths(
-            dataset_path=self.dataset_path,
-            manifest_path=self.manifest_path,
-            output_json=self.output_json,
-            output_md=self.output_md,
-            adjudication_out=self.adjudication_out,
-            adjudication_key_out=self.adjudication_key_out,
-        )
-        return self
-
-
-class EvalRunBundle(BaseModel):
-    """Complete artifacts and telemetry produced by one evaluation runner execution."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
-    config: EvalRunnerConfig
-    dataset_name: str
-    split: str
-    is_locked_test_run: bool
-    manifest_sha256: str | None = None
-    execution_order: list[tuple[str, VariantName]]
-    records_by_variant: dict[VariantName, list[CaseExecutionRecord]]
-    metrics: BenchmarkMetrics
-    markdown_report: str
-    json_report: str
-    llm_client: str = ""
 
 
 def compute_file_sha256(path: Path) -> str:
