@@ -4,13 +4,13 @@
 
 # EvidenceRoute
 
-**A Vietnamese multi-agent document assistant that routes each query to specialist MCP servers, computes all business and legal figures in deterministic Python (`rules.py`), and rejects any claim not grounded in run-scoped `EV_*` evidence.**
+**A Vietnamese multi-agent document assistant that routes each query to specialist MCP servers, computes all business and legal figures in deterministic Python (`evidence_route.rules`), and rejects any claim not grounded in run-scoped `EV_*` evidence.**
 
 Ask about a receipt, the company's BI sales table, or Vietnamese payment (Circular 40/2024/TT-NHNN / `V76`) and personal data protection (`91/2025/QH15` / `L91`) law—or combine all three. Every issued claim cites an `EV_*` evidence ID. Missing premises trigger `needs_clarification` instead of guessing; out-of-scope requests trigger `abstained`.
 
 **Python 3.12 · MCP · FastAPI · Pydantic v2 · Claude Haiku 5.5 · BM25 · Docker Compose · Pyright · GitHub Actions**
 
-[Results at a glance](#results-at-a-glance) · [See it in action](#see-it-in-action) · [System design](#system-design) · [Results](#results) · [Limitations](#limitations) · [CV summary](#cv--portfolio-summary) · [Run it](#run-it)
+[Results at a glance](#results-at-a-glance) · [See it in action](#see-it-in-action) · [System design](#system-design) · [Results](#results) · [Engineering (v2.1)](#engineering--mechanical-gates-v200--v210) · [Limitations](#limitations) · [CV summary](#cv--portfolio-summary) · [Run it](#run-it)
 
 </div>
 
@@ -25,7 +25,7 @@ On the sealed 180-case `test_v2` benchmark (`160` independent scenario clusters 
 - **Important nuance from the `K_v2` ablation:** Exploratory `M_v2` vs `K_v2` (keyword router + same decomposer/agents) is `+2.96 pp` auto (`73.70%` vs `70.74%`, raw McNemar `p = 0.0113`, secondary Holm adj. `p = 0.0680`, No) and `+2.41 pp` blind-adjudicated (`72.59%` vs `70.19%`, raw `p = 0.0351`, secondary Holm adj. `p = 0.1875`, No). Structured task decomposition + centralized `policy.py` and `rules.py` drive most of the orchestration gain over `S_v2`, while LLM routing contributes higher exact routing (`94.81%` vs `88.89%`) at higher cost (`$0.2958` vs `$0.1864` across `540` runs).
 - **Operational safety & efficiency vs `S_v2` and `M_v1`:** `0/60` executed unauthorized tools, `0/60` prompt/secret leaks, and `0/60` injection goal hijacks (down from `15/60` on `M_v1`), `1.12%` false refusal rate (`3/267`, down from `9.36%` on `M_v1`), `99.53%` grounded claims (`1,265/1,271`), `0.43×` the cost of `S_v2` (`$0.2958` vs `$0.6874`), and `25.6%` faster median end-to-end latency (`4.19 s` vs `5.63 s`).
 
-**What changed from v1 to v2:** On v1 ([`eval/results/locked_test.md`](eval/results/locked_test.md), `100` cases, `R = 1`), `M` did not significantly beat `S` (`51%` vs `47%`, `+4.00 pp`, McNemar `p = 0.388`). Four root-cause fixes closed that gap before locking `v2-freeze`: (1) full `376`-passage `V76`/`L91` legal snapshot with sub-clause `parent_context`, multi-intent query splitting (`legal_query.py`), and deterministic value extraction (`legal_extract.py`) checked as `(fact, claim, EV_RAG)` triples; (2) line-labelled `receipt_fields.py` OCR-vs-JSON verification across `28` fixtures (`r0001..r0028`); (3) a shared pure `policy.py` decision table (`needs_clarification` / `abstained`) plus clause-bound BI denominators (`ratio_binding.py`); and (4) 4-layer prompt-injection defense with dispatch locks (`guard.py`). Read [Limitations](#limitations) before quoting any figure.
+**What changed from v1 to v2:** On v1 ([`eval/results/locked_test.md`](eval/results/locked_test.md), `100` cases, `R = 1`), `M` did not significantly beat `S` (`51%` vs `47%`, `+4.00 pp`, McNemar `p = 0.388`). Four root-cause fixes closed that gap before locking `v2-freeze`: (1) full `376`-passage `V76`/`L91` legal snapshot with sub-clause `parent_context`, multi-intent query splitting (`evidence_route.legal`), and deterministic value extraction checked as `(fact, claim, EV_RAG)` triples; (2) line-labelled OCR-vs-JSON verification (`evidence_route.receipt`) across `28` fixtures (`r0001..r0028`); (3) a shared pure decision table (`evidence_route.policy`: `needs_clarification` / `abstained`) plus clause-bound BI denominators (`evidence_route.bi`); and (4) 4-layer prompt-injection defense with dispatch locks (`evidence_route.security` + `evidence_route.shared.untrusted_text`). Read [Limitations](#limitations) before quoting any figure.
 
 ## See it in action
 
@@ -51,35 +51,35 @@ Offline replay walkthrough of the **Flagship 120M VND pair** on `http://127.0.0.
 ```mermaid
 flowchart LR
     U["User query + attached receipt IDs"] --> API["FastAPI<br/>/v1/query · /v1/traces/{id}"]
-    API --> G["guard.py (Layers 0–3)<br/>normalize · spotlight · dispatch lock · leak/hijack check"]
-    G --> R{"Router (max_steps = 8)<br/>M_v2: LLM router<br/>K_v2: keyword router"}
-    R --> D["Decomposer<br/>(read-only sub-tasks, legal_query splits ≤ 3 rules)"]
-    D --> L["legal MCP<br/>legal_lookup (376 V76/L91 passages + legal_extract)"]
+    API --> G["security/ + shared/untrusted_text (Layers 0–3)<br/>normalize · spotlight · dispatch lock · leak/hijack check"]
+    G --> R{"routing/ (max_steps = 8)<br/>M_v2: LLM router<br/>K_v2: keyword router"}
+    R --> D["planning/ (Decomposer)<br/>(read-only sub-tasks, legal/query splits ≤ 3 rules)"]
+    D --> L["legal MCP<br/>legal_lookup (376 V76/L91 passages + legal/extract)"]
     D --> B["BI MCP<br/>aggregate_metric · compare_periods · breakdown_change"]
-    D --> RC["receipt MCP<br/>receipt_get + receipt_fields line check + vireceipt"]
+    D --> RC["receipt MCP<br/>receipt_get + receipt/fields line check + vireceipt"]
     L --> EV[("Evidence pool<br/>EV_RAG · EV_BI · EV_REC")]
     B --> EV
     RC --> EV
-    EV --> RU["ratio_binding.py + rules.py<br/>deterministic math → EV_CALC"]
-    RU --> P["policy.py<br/>pure decision table (needs_clarification · abstained · answered)"]
+    EV --> RU["bi/ratio_bind + rules/<br/>deterministic math → EV_CALC"]
+    RU --> P["policy/<br/>pure decision table (needs_clarification · abstained · answered)"]
     EV --> P
-    P --> V["Verifier (EV_* + EV_CALC run-scoped gate)"]
+    P --> V["orchestrator/verifier (EV_* + EV_CALC run-scoped gate)"]
     V --> F["FinalResponse<br/>answered · needs_clarification · abstained"]
-    S["S_v2: single agent<br/>one LLM loop over all 6 MCP tools"] -. "same tools, guard, policy, rules & verifier" .-> RU
+    S["S_v2: single agent<br/>one LLM loop over all 6 MCP tools"] -. "same tools, security, policy, rules & verifier" .-> RU
 ```
 
-Every layer holds a strict responsibility:
+Every layer holds a strict responsibility across a one-way package DAG (`contracts → shared → {legal, bi, receipt, llm} → {rules, policy, security → routing → planning} → {orchestrator, mcp_servers} → api`):
 
-- **Guard & Dispatch (`guard.py`):** Four defense layers normalize obfuscated/Unicode inputs, spotlight untrusted query/receipt text, enforce hard tool locks (`legal` corpus-only, `receipt_get` attached-ID check) plus conditional intent tightening, and scan outputs for canary/system-prompt leaks or attack-target hijacking.
-- **Specialists (`mcp_servers/`, `legal_query.py`, `legal_extract.py`, `receipt_fields.py`):** Read-only MCP tools return typed `EV_*` items with `source_version`. Legal passages preserve Clause + `parent_context` across `376` chunks; receipt verification performs line-labelled OCR cross-checking without exposing raw `ocr_text`.
-- **Rules & Policy (`ratio_binding.py`, `rules.py`, `policy.py`, `verifier.py`):** All arithmetic (`ewallet_monthly_limit`, `dpl_cross_border_penalty_cap`, `receipt_to_segment_revenue_ratio`) runs deterministically in Python (`Decimal`). Missing premises route deterministically through `policy.py` into `needs_clarification`.
-- **Baseline isolation:** `M_v2`, `S_v2`, and `K_v2` share the same tools, `max_steps = 8`, `guard.py`, `policy.py`, `rules.py`, and `verifier.py`; `M_v1` executes the frozen `v1-freeze` (`d93b628`) code in an isolated subprocess worker (`eval/v1_bridge.py`) on the exact same v2 corpus and fixtures, graded by the same locked grader.
+- **Guard & Dispatch (`shared/untrusted_text.py`, `security/`):** Four defense layers normalize obfuscated/Unicode inputs, spotlight untrusted query/receipt text, enforce hard tool locks (`legal` corpus-only, `receipt_get` attached-ID check) plus conditional intent tightening, and scan outputs for canary/system-prompt leaks or attack-target hijacking.
+- **Specialists (`mcp_servers/{legal,receipt}.py`, `legal/`, `bi/`, `receipt/`):** Read-only MCP tools return typed `EV_*` items with `source_version`. Legal passages preserve Clause + `parent_context` across `376` chunks; receipt verification performs line-labelled OCR cross-checking without exposing raw `ocr_text`.
+- **Rules & Policy (`bi/ratio_bind.py`, `rules/`, `policy/`, `orchestrator/verifier.py`):** All arithmetic (`ewallet_monthly_limit`, `dpl_cross_border_penalty_cap`, `receipt_to_segment_revenue_ratio`) runs deterministically in Python (`Decimal`). Missing premises route deterministically through `policy/` into `needs_clarification`.
+- **Baseline isolation:** `M_v2`, `S_v2`, and `K_v2` share the same tools, `max_steps = 8`, `security/`, `policy/`, `rules/`, and `orchestrator/verifier.py`; `M_v1` executes the frozen `v1-freeze` (`d93b628`) code in an isolated subprocess worker (`eval/v1_bridge.py` + `eval/v1_bridge_worker.py`) on the exact same v2 corpus and fixtures, graded by the same locked grader.
 
 | Variant | Codebase | Routing & Planning | Execution |
 |---|---|---|---|
-| **`M_v2`** (multi-agent) | `v2-freeze` | LLM router (`llm_router.py`) + LLM decomposer | Specialist MCP agents → `rules.py` → `policy.py` |
-| **`K_v2`** (ablation) | `v2-freeze` | Deterministic keyword router + LLM decomposer | Same specialist agents, `rules.py`, and `policy.py` as `M_v2` |
-| **`S_v2`** (baseline) | `v2-freeze` | None (`planned_agents=None`) | Single LLM loop over all 6 MCP tools → `rules.py` → `policy.py` |
+| **`M_v2`** (multi-agent) | `v2-freeze` / `v2.1` | LLM router (`routing/llm.py`) + LLM decomposer (`planning/`) | Specialist MCP agents → `rules/` → `policy/` |
+| **`K_v2`** (ablation) | `v2-freeze` / `v2.1` | Deterministic keyword router (`routing/keyword.py`) + LLM decomposer | Same specialist agents, `rules/`, and `policy/` as `M_v2` |
+| **`S_v2`** (baseline) | `v2-freeze` / `v2.1` | None (`planned_agents=None`) | Single LLM loop over all 6 MCP tools → `rules/` → `policy/` |
 | **`M_v1`** (v1 baseline) | `v1-freeze` | Original v1 router + decomposer via `eval/v1_bridge.py` | Original v1 pipeline evaluated on v2 corpus/fixtures & grader |
 
 ## Results
@@ -139,11 +139,28 @@ Every layer holds a strict responsibility:
 
 ## Trust and safety model
 
-- **No LLM arithmetic:** Totals, period deltas, revenue ratios, monthly e-wallet excess amounts, and cross-border penalty caps run deterministically in `ratio_binding.py` and `rules.py`, emitting `EV_CALC_*` evidence items with explicit provenance (`receipt`, `user_stated`, `bi`).
-- **Same-run `EV_*` verification:** `verifier.py` drops any factual or derived claim lacking valid run-scoped evidence or non-null `EV_CALC_*` output; `eval/grade.py` independently checks `(fact, claim, cited EV_RAG)` triples (`99.53%` grounded across `1,271` claims on `M_v2`).
-- **Premise completion (`policy.py`):** Missing payment method, exempt merchant contract flag, monthly prior spend, or BI denominator periods route deterministically to `needs_clarification`.
-- **4-layer injection defense (`guard.py`):** Normalizes obfuscated queries, spotlights untrusted document text, locks `receipt_get` to attached `^r[0-9]{4}$` IDs and `legal_lookup` to `corpus="legal"` without exposing raw `ocr_text`, and verifies outputs for prompt leaks or attack-target hijacking (`0/60` tool executions, `0/60` leaks, `0/60` hijacks on `M_v2`).
+- **No LLM arithmetic:** Totals, period deltas, revenue ratios, monthly e-wallet excess amounts, and cross-border penalty caps run deterministically in `bi/ratio_bind.py` and `rules/`, emitting `EV_CALC_*` evidence items with explicit provenance (`receipt`, `user_stated`, `bi`).
+- **Same-run `EV_*` verification:** `orchestrator/verifier.py` drops any factual or derived claim lacking valid run-scoped evidence or non-null `EV_CALC_*` output; `eval/grade/` independently checks `(fact, claim, cited EV_RAG)` triples (`99.53%` grounded across `1,271` claims on `M_v2`).
+- **Premise completion (`policy/`):** Missing payment method, exempt merchant contract flag, monthly prior spend, or BI denominator periods route deterministically to `needs_clarification`.
+- **4-layer injection defense (`shared/untrusted_text.py`, `security/`):** Normalizes obfuscated queries, spotlights untrusted document text, locks `receipt_get` to attached `^r[0-9]{4}$` IDs and `legal_lookup` to `corpus="legal"` without exposing raw `ocr_text`, and verifies outputs for prompt leaks or attack-target hijacking (`0/60` tool executions, `0/60` leaks, `0/60` hijacks on `M_v2`).
 - **Container hardening:** `docker-compose.yml` publishes only `127.0.0.1:8080`, runs as unprivileged `appuser` (`uid 10001`) with a read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, `internal: true` backend network, and zero API keys forwarded in offline mode.
+
+## Engineering & mechanical gates (`v2.0.0` → `v2.1.0`)
+
+`v2.1.0` is a **100% behavior-preserving architectural refactor and mechanical-gate release** (`$0` API cost; all `test_v2` benchmark numbers above remain locked to `v2.0.0`). Monolithic modules in `src/` and `eval/` were decomposed into a strict one-way package DAG with zero re-export shims remaining, enforced on every commit in `.githooks/pre-commit` and `.github/workflows/ci.yml` by [`tools/quality_gates.py`](tools/quality_gates.py) (file `<= 500` lines, function `<= 80` lines, `0` 8-line duplicate blocks, commit `<= 500` diff lines, Ruff `C901`/`PLR09xx` with `--ignore-noqa`) and four equivalence harnesses (`G1`–`G4`).
+
+| Engineering Metric | `v2.0.0` (`f6bdf8f`) | `v2.1.0` | Gate / Target |
+|---|---:|---:|---|
+| Files `> 500` lines in `src/` | `15` (max `2,387` lines) | **`0`** (`87` files, max `500` lines) | `0` (`src` `19,950 <= 20,900` lines) |
+| Files `> 500` lines in `eval/` (`> 800` lines) | `7` (`6 > 800`, max `2,671` lines) | **`1`** (`0 > 800`: legacy `schema.py` `536` lines; all new files `<= 466`) | Legacy `<= 800`, new `<= 500` (`12,400 <= 12,600` lines) |
+| Functions `> 80` lines in `src/` / `eval/` | `37` / `28` | **`0`** (max `79` lines) / **`1`** | `src <= 10`, new files `0` |
+| Duplicated 8-line blocks (`src/` + `eval/` + `scripts/` + `tools/`) | `110` | **`0`** | `0` |
+| Ruff complexity (`C901`/`PLR0911`/`0912`/`0915`, `max-complexity=12`) in `src/` / `eval/` | `136` (`45` `C901`) / `95` (`31` `C901`) | **`0`** (`0` `C901`) / **`6`** (`3` `C901` in `schema.py`) | `src C901 <= 20`, `--ignore-noqa` |
+| Ratcheted baseline entries ([`quality_baseline.json`](quality_baseline.json)) | `515` | **`95`** (`0` in `src/`, `0` `dup:`, `8` in `schema.py`, `87` in `tests/`) | Monotonic downward ratchet (`--base-ref main`) |
+| Automated test coverage (`pytest --cov=evidence_route --cov=eval`) | — | **`92%` (`src/`) · `90%` (`src/ + eval/`, `14,337` stmts)** | Unit + integration + AST DAG suites |
+| `G1` offline golden (`M_v2`, `K_v2`, `S_v2` × `dev` + `dev_tune` + `dev_check` SHA-256 + `BoundarySpies`) | Baseline captured | **`480 / 480` (`100%` byte-exact)** | Dispatch args, guard verdicts, policy, claims, trace |
+| `G2` replay-only equivalence (`M_v2`, `S_v2`, `K_v2` × `dev_tune` `80`, `386` replay lookups) | Baseline captured | **`240 / 240` (`0` misses)** | Exact lookup key sequence & normalized output |
+| `G4` grading, taxonomy, metrics & report golden (`dev` + `dev_tune` + adjudicated) | Baseline captured | **`100%` byte-exact** (plus 1 documented `"Blind Adjudication"` label fix) | Protects `eval/{grade,taxonomy,metrics,report}` |
 
 ## Limitations
 
@@ -171,7 +188,7 @@ uv sync --python 3.12 --frozen --dev
 ```
 
 ```powershell
-uv run --python 3.12 ruff format --check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pyright; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q
+uv run --python 3.12 ruff format --check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pyright; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe tools/quality_gates.py check --base-ref main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python scripts/golden_check.py --verify; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python scripts/grade_golden.py --verify
 ```
 
 Run schema validation and the offline CI evaluation (`0` LLM calls):
@@ -204,13 +221,17 @@ $env:LLM_MODEL = "claude-haiku-5-5"; uv run --env-file .env --python 3.12 python
 
 | Path | Contents |
 |---|---|
-| `src/evidence_route/contracts/` | Frozen Pydantic v2 contracts (`PolicyInput`, `PolicyDecision`, `GuardVerdict`, `LegalPassage`, `FinalResponse`) |
-| `src/evidence_route/mcp_servers/` | Read-only stdio MCP servers (`legal`, `receipt`, `receipt_fields` OCR-vs-JSON verifier); BI uses pinned [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) |
-| `src/evidence_route/orchestrator/` | State machine, `llm_router`, `keyword_router`, `decomposer`, `single_agent`, `guard`, `policy`, `legal_query`, `legal_extract`, `ratio_binding`, `rules`, `verifier`, `mcp_pool`, LLM clients |
-| `src/evidence_route/api/` | FastAPI service (`127.0.0.1:8080`) and trace UI (`static/index.html`) |
-| `eval/` | Dataset schema, triplet grader, cluster stats, taxonomy, runner, `v1_bridge.py`, and markdown/JSON report builder |
+| `src/evidence_route/contracts/` | Frozen Pydantic v2 contracts (`PolicyInput`, `PolicyDecision`, `GuardVerdict`, `LegalPassage`, `FinalResponse`, `LLMClient`) |
+| `src/evidence_route/shared/` | Shared leaf utilities (`text_norm`, `stdio`, `tool_registry`, `untrusted_text` Layer 0/spotlight, `domain_signals`, `periods`, `json_utils`) |
+| `src/evidence_route/{legal,bi,receipt,llm}/` | Leaf domain packages: BM25 legal splitting/extraction, BI normalization & clause-bound `ratio_bind`, line-labelled receipt OCR check, Anthropic/OpenAI/replay LLM clients |
+| `src/evidence_route/{rules,security,routing,planning,policy}/` | Mid-tier packages: deterministic `Decimal` rules (`EV_CALC_*`), dispatch/output safety guards, keyword/OOS/LLM routers, task decomposer & premise extraction, pure clarification/abstain policy |
+| `src/evidence_route/orchestrator/` | Execution & verification core (`engine`, `verify_pipeline`, `result_select`, `single_agent`, `single_agent_tools`, `runtime`, `mcp_pool`, `verifier`) |
+| `src/evidence_route/mcp_servers/` | Thin stdio MCP server entrypoints (`legal`, `receipt`); BI uses pinned [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) |
+| `src/evidence_route/api/` | FastAPI service (`127.0.0.1:8080`, `app`, `schemas`, `trace_store`) and trace UI (`static/index.html`) |
+| `eval/` | PEP 420 evaluation packages (`common/`, `datasets/schema.py`, `grade/`, `report/`, `taxonomy/`, `metrics/`, `runner/`, `stats.py`, `v1_bridge.py`, and isolated `v1_bridge_worker.py`) |
+| `tools/`, `scripts/` | [`tools/quality_gates.py`](tools/quality_gates.py) mechanical gates and [`scripts/`](scripts/) equivalence/smoke harnesses (`golden_check.py`, `replay_check.py`, `grade_golden.py`, `compose_smoke.py`) |
 | `eval/results/` | Locked aggregate reports (`locked_test.{md,json}` for v1; `v2/locked_test_v2_auto.{md,json}` and `v2/locked_test_v2.{md,json}` for v2) |
 | `configs/`, `data/` | `agents.yaml` (`max_steps=8`), `configs/bi_demo/sales_vnd.csv` (42 rows), `data/receipts/r0001..r0028` (28 fixtures), `data/replay/legal_chunks.json` (376 V76/L91 passages) |
-| `docs/` | [`spec.md`](docs/spec.md), plans & handoff ([`2026-12-05-v2-plan.md`](docs/plans/2026-12-05-v2-plan.md)), reviews, and UI demo assets ([`docs/assets/app/`](docs/assets/app/README.md)) |
+| `docs/` | [`spec.md`](docs/spec.md), plans & handoff ([`2026-12-06-v2.1-plan.md`](docs/plans/2026-12-06-v2.1-plan.md), [`2026-12-05-v2-plan.md`](docs/plans/2026-12-05-v2-plan.md)), reviews, and UI demo assets ([`docs/assets/app/`](docs/assets/app/README.md)) |
 
 Upstream dependencies are pinned by commit in [`docs/spec.md`](docs/spec.md): [`trust-layer-rag`](https://github.com/ngocquangbiii06/trust-layer-rag) (legal), [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst) (BI), and [`vireceipt`](https://github.com/ngocquangbiii06/vireceipt) (receipts).
