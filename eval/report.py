@@ -105,9 +105,7 @@ def _validate_report_cli_paths(args: argparse.Namespace) -> None:
             )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for ``python -m eval.report``."""
-    configure_utf8_stdio(errors="replace")
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.report",
         description=(
@@ -163,43 +161,57 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--export-adjudication-sheet (must be a distinct path)."
         ),
     )
+    return parser
 
-    args = parser.parse_args(list(argv) if argv is not None else None)
+
+def _export_from_report_payload(payload: Mapping[str, Any], args: argparse.Namespace) -> None:
+    parsed_records = _parse_execution_records(payload.get("execution_records"))
+    if not parsed_records:
+        raise ValueError(
+            f"{args.report_json}: missing 'execution_records' required to export blind "
+            "adjudication sheet."
+        )
+    cases_by_id: dict[str, EvalCase] = {}
+    for recs in parsed_records.values():
+        for rec in recs:
+            cases_by_id.setdefault(rec.case.case_id, rec.case)
+    ordered_cases = [cases_by_id[cid] for cid in sorted(cases_by_id.keys())]
+    rows, key_map_out = export_blind_adjudication_sheet(ordered_cases, parsed_records)
+    write_blind_adjudication_artifacts(
+        args.export_adjudication_sheet,
+        args.export_key_map,
+        rows,
+        key_map_out,
+    )
+
+
+def _apply_adjudications_from_args(
+    payload: Mapping[str, Any],
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    adjudications = _load_adjudications_file(args.adjudications)
+    key_map_data: Mapping[str, Any] | None = None
+    if args.key_map is not None:
+        if not args.key_map.is_file():
+            raise FileNotFoundError(f"Key map file not found: {args.key_map}")
+        key_map_data = json.loads(args.key_map.read_text(encoding="utf-8-sig"))
+    return apply_human_adjudications(payload, adjudications, key_map=key_map_data)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for ``python -m eval.report``."""
+    configure_utf8_stdio(errors="replace")
+    args = _build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         _validate_report_cli_paths(args)
-
         if not args.report_json.is_file():
             raise FileNotFoundError(f"Report JSON file not found: {args.report_json}")
         payload: dict[str, Any] = json.loads(args.report_json.read_text(encoding="utf-8-sig"))
 
         if args.export_adjudication_sheet is not None and args.export_key_map is not None:
-            parsed_records = _parse_execution_records(payload.get("execution_records"))
-            if not parsed_records:
-                raise ValueError(
-                    f"{args.report_json}: missing 'execution_records' required to export blind "
-                    "adjudication sheet."
-                )
-            cases_by_id: dict[str, EvalCase] = {}
-            for recs in parsed_records.values():
-                for rec in recs:
-                    cases_by_id.setdefault(rec.case.case_id, rec.case)
-            ordered_cases = [cases_by_id[cid] for cid in sorted(cases_by_id.keys())]
-            rows, key_map_out = export_blind_adjudication_sheet(ordered_cases, parsed_records)
-            write_blind_adjudication_artifacts(
-                args.export_adjudication_sheet,
-                args.export_key_map,
-                rows,
-                key_map_out,
-            )
-
+            _export_from_report_payload(payload, args)
         if args.adjudications is not None:
-            adjudications = _load_adjudications_file(args.adjudications)
-            key_map_data: Mapping[str, Any] | None = None
-            if args.key_map is not None:
-                if not args.key_map.is_file():
-                    raise FileNotFoundError(f"Key map file not found: {args.key_map}")
-                key_map_data = json.loads(args.key_map.read_text(encoding="utf-8-sig"))
-            payload = apply_human_adjudications(payload, adjudications, key_map=key_map_data)
+            payload = _apply_adjudications_from_args(payload, args)
 
         auto_raw = payload.get("auto_metrics", payload.get("metrics"))
         if auto_raw is None:
