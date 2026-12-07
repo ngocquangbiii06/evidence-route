@@ -14,10 +14,15 @@ from pathlib import Path
 
 import anyio
 
-from eval._runner_parts.client_clone import (
-    _build_error_run_result,
-    _clone_isolated_injected_client,
+from eval._runner_parts.case_exec import (
+    _execute_in_process_case,
+    _execute_v1_bridge_case,
+    _record_case_result,
+    _resolve_dataset_split,
+    _run_single_replicate_v1,
+    _write_utf8_output,
 )
+from eval._runner_parts.client_clone import _clone_isolated_injected_client
 from eval._runner_parts.config import (
     _LOCKED_TEST_SPLITS,
     _REPO_ROOT,
@@ -38,7 +43,6 @@ from eval._runner_parts.config import (
     parse_variants,
 )
 from eval._runner_parts.isolation import (
-    _build_in_process_variant_runner,
     _build_shared_mcp_pool,
     _innermost_llm_client,
     _require_locked_live_replay_policy,
@@ -62,17 +66,7 @@ from eval.common.telemetry import (
 from eval.common.telemetry import (
     merge_secrets as _merge_secrets,
 )
-from eval.common.telemetry import (
-    scrub_evidence_items as _scrub_evidence_items,
-)
-from eval.common.telemetry import (
-    scrub_final_response as _scrub_final_response,
-)
-from eval.common.telemetry import (
-    scrub_trace_steps as _scrub_trace_steps,
-)
-from eval.datasets.schema import EvalCase, validate_eval_dataset
-from eval.grade import grade_case
+from eval.datasets.schema import validate_eval_dataset
 from eval.metrics import (
     CaseExecutionRecord,
     VariantName,
@@ -88,7 +82,6 @@ from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import (
     FallbackFn,
-    LLMClientError,
     OpenAICompatLLMClient,
     TokenBucketPacer,
     scrub_secrets,
@@ -103,19 +96,6 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
     raw = env.get("EVIDENCE_ROUTE_MODE", "offline")
     cleaned = raw.strip().lower()
     return cleaned or "offline"
-
-
-def _resolve_dataset_split(cases: Sequence[EvalCase]) -> str:
-    splits = sorted({case.split for case in cases})
-    if len(splits) == 1:
-        return splits[0]
-    return "+".join(splits)
-
-
-def _write_utf8_output(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
 
 
 async def run_evaluation(
@@ -237,100 +217,23 @@ async def run_evaluation(
     )
 
     if not use_isolated_per_variant_replay:
-        # Preserve exact v1 single-replicate shared-client behavior.
-        if is_locked_test_run and effective_config.mode == "live":
-            _require_locked_live_replay_policy(
-                record_replay=effective_config.record_replay,
-                replay_dir=(
-                    replay_store.base_dir
-                    if replay_store is not None
-                    else effective_config.replay_dir
-                ),
-            )
-        owns_llm_client = llm_client is None
-        if llm_client is not None:
-            if is_locked_test_run:
-                _validate_injected_llm_client_for_locked_test(
-                    llm_client, mode=effective_config.mode
-                )
-            base_llm_client = llm_client
-        else:
-            effective_replay_store = (
-                replay_store
-                if replay_store is not None
-                else ReplayStore(base_dir=effective_config.replay_dir)
-            )
-            base_llm_client = build_locked_llm_client(
-                mode=effective_config.mode,
-                is_locked_test_run=is_locked_test_run,
-                replay_store=effective_replay_store,
-                pacer=pacer,
-                model=effective_model,
-                prompt_version=effective_config.prompt_version,
-                data_version=effective_config.data_version,
-                record_replay=effective_config.record_replay,
-                fallback_fn=fallback_fn,
-                environ=environ,
-            )
-
-        counting_client = _CountingLLMClient(base_llm_client)
-        active_secrets = _merge_secrets(
-            active_secrets, _extract_client_secrets(base_llm_client, environ=environ)
+        llm_client_label = await _run_single_replicate_v1(
+            effective_config,
+            cases,
+            variants,
+            effective_pool=effective_pool,
+            effective_model=effective_model,
+            is_locked_test_run=is_locked_test_run,
+            llm_client=llm_client,
+            replay_store=replay_store,
+            pacer=pacer,
+            fallback_fn=fallback_fn,
+            runner_factory=runner_factory,
+            environ=environ,
+            active_secrets=active_secrets,
+            records_by_variant=records_by_variant,
+            execution_order=execution_order,
         )
-        llm_client_label = scrub_secrets(repr(base_llm_client), secrets=active_secrets)
-
-        async with AsyncExitStack() as exit_stack:
-            if owns_llm_client and isinstance(base_llm_client, OpenAICompatLLMClient):
-                await exit_stack.enter_async_context(base_llm_client)
-
-            for case_idx, case in enumerate(cases):
-                offset = case_idx % len(variants)
-                rotated = variants[offset:] + variants[:offset]
-
-                for variant in rotated:
-                    execution_order.append((case.case_id, variant))
-                    run_id = f"eval_{variant.lower()}_{case.case_id}"
-                    trace_id = f"trace_{variant.lower()}_{case.case_id}"
-
-                    if runner_factory is not None:
-                        runner = runner_factory(variant, effective_pool, counting_client)
-                    else:
-                        runner = _build_in_process_variant_runner(
-                            variant, effective_pool, counting_client
-                        )
-
-                    with counting_client.capture() as telemetry:
-                        try:
-                            result = await runner.run(
-                                case.query,
-                                attached_receipt_ids=case.attached_receipt_ids,
-                                run_id=run_id,
-                                trace_id=trace_id,
-                            )
-                        except (TimeoutError, LLMClientError, RuntimeError) as exc:
-                            result = _build_error_run_result(
-                                run_id=run_id,
-                                trace_id=trace_id,
-                                exc=exc,
-                                secrets=active_secrets,
-                            )
-
-                    grade = grade_case(case, result.response, result.trace, result.evidence)
-                    safe_trace = _scrub_trace_steps(result.trace, secrets=active_secrets)
-                    safe_response = _scrub_final_response(result.response, secrets=active_secrets)
-                    safe_evidence = _scrub_evidence_items(result.evidence, secrets=active_secrets)
-                    records_by_variant[variant].append(
-                        CaseExecutionRecord(
-                            case=case,
-                            grade=grade,
-                            trace=safe_trace,
-                            response=safe_response,
-                            evidence=safe_evidence,
-                            run_index=0,
-                            cache_hits=telemetry.cache_hits,
-                            estimated_cost_usd=telemetry.cost_usd,
-                        )
-                    )
     else:
         # v2 or multi-replicate (R > 1) path: isolate LLM replay dirs per (replicate, variant).
         if llm_client is not None:
@@ -451,69 +354,41 @@ async def run_evaluation(
 
                             if variant == "M_v1" and runner_factory is None:
                                 assert rep_v1_bridge is not None
-                                try:
-                                    result = await rep_v1_bridge.run(
-                                        case.query,
-                                        attached_receipt_ids=case.attached_receipt_ids,
-                                        run_id=run_id,
-                                        trace_id=trace_id,
-                                    )
-                                    run_cache_hits = rep_v1_bridge.last_cache_hits
-                                    run_cost_usd = rep_v1_bridge.last_cost_usd
-                                except (TimeoutError, LLMClientError, RuntimeError) as exc:
-                                    result = _build_error_run_result(
-                                        run_id=run_id,
-                                        trace_id=trace_id,
-                                        exc=exc,
-                                        secrets=active_secrets,
-                                    )
-                                    run_cache_hits = 0
-                                    run_cost_usd = 0.0
-                            else:
-                                variant_client = rep_clients[variant]
-                                if runner_factory is not None:
-                                    runner = runner_factory(variant, effective_pool, variant_client)
-                                else:
-                                    runner = _build_in_process_variant_runner(
-                                        variant, effective_pool, variant_client
-                                    )
-                                with variant_client.capture() as telemetry:
-                                    try:
-                                        result = await runner.run(
-                                            case.query,
-                                            attached_receipt_ids=case.attached_receipt_ids,
-                                            run_id=run_id,
-                                            trace_id=trace_id,
-                                        )
-                                    except (TimeoutError, LLMClientError, RuntimeError) as exc:
-                                        result = _build_error_run_result(
-                                            run_id=run_id,
-                                            trace_id=trace_id,
-                                            exc=exc,
-                                            secrets=active_secrets,
-                                        )
-                                run_cache_hits = telemetry.cache_hits
-                                run_cost_usd = telemetry.cost_usd
-
-                            grade = grade_case(case, result.response, result.trace, result.evidence)
-                            safe_trace = _scrub_trace_steps(result.trace, secrets=active_secrets)
-                            safe_response = _scrub_final_response(
-                                result.response, secrets=active_secrets
-                            )
-                            safe_evidence = _scrub_evidence_items(
-                                result.evidence, secrets=active_secrets
-                            )
-                            records_by_variant[variant].append(
-                                CaseExecutionRecord(
-                                    case=case,
-                                    grade=grade,
-                                    trace=safe_trace,
-                                    response=safe_response,
-                                    evidence=safe_evidence,
-                                    run_index=run_index,
-                                    cache_hits=run_cache_hits,
-                                    estimated_cost_usd=run_cost_usd,
+                                (
+                                    result,
+                                    run_cache_hits,
+                                    run_cost_usd,
+                                ) = await _execute_v1_bridge_case(
+                                    rep_v1_bridge,
+                                    case,
+                                    run_id=run_id,
+                                    trace_id=trace_id,
+                                    active_secrets=active_secrets,
                                 )
+                            else:
+                                (
+                                    result,
+                                    run_cache_hits,
+                                    run_cost_usd,
+                                ) = await _execute_in_process_case(
+                                    variant,
+                                    case,
+                                    effective_pool=effective_pool,
+                                    counting_client=rep_clients[variant],
+                                    runner_factory=runner_factory,
+                                    run_id=run_id,
+                                    trace_id=trace_id,
+                                    active_secrets=active_secrets,
+                                )
+                            _record_case_result(
+                                records_by_variant,
+                                variant,
+                                case,
+                                result,
+                                run_index=run_index,
+                                cache_hits=run_cache_hits,
+                                cost_usd=run_cost_usd,
+                                active_secrets=active_secrets,
                             )
 
                 if partial_json_path is not None:
