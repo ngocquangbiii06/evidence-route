@@ -38,36 +38,38 @@ from evidence_route.orchestrator.result_select import (
 )
 from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
-    EngineRunResult as EngineRunResult,
-)
-from evidence_route.orchestrator.runtime import (
-    EngineState as EngineState,
-)
-from evidence_route.orchestrator.runtime import (
+    EngineRunResult,
+    EngineState,
     RunSession,
+    TraceCollector,
     build_blocked_tool_result,
+    build_default_mcp_pool,
+    format_tool_trace_status,
+    load_runtime_budgets,
     record_budget_exceeded,
+    scan_receipt_result_for_taint,
 )
-from evidence_route.orchestrator.runtime import (
-    TraceCollector as TraceCollector,
-)
-from evidence_route.orchestrator.runtime import (
-    build_default_mcp_pool as build_default_mcp_pool,
-)
-from evidence_route.orchestrator.runtime import (
-    format_tool_trace_status as format_tool_trace_status,
-)
-from evidence_route.orchestrator.runtime import (
-    load_runtime_budgets as load_runtime_budgets,
-)
-from evidence_route.orchestrator.runtime import (
-    scan_receipt_result_for_taint as scan_receipt_result_for_taint,
-)
-from evidence_route.orchestrator.verify_pipeline import (
-    evaluate_rules_and_verify as evaluate_rules_and_verify,
-)
+from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
 
 EngineVariant = Literal["M", "K"]
+
+
+def _record_stage_step(
+    collector: TraceCollector,
+    started_ms: int,
+    status: str,
+    usage: LLMUsage | None,
+) -> None:
+    collector.record(
+        agent=None,
+        tool=None,
+        started_ms=started_ms,
+        latency_ms=collector.current_ms() - started_ms,
+        status=status,
+        evidence_ids=[],
+        tokens_in=usage.tokens_in if usage is not None else 0,
+        tokens_out=usage.tokens_out if usage is not None else 0,
+    )
 
 
 RouterFn = Callable[[str, Sequence[str]], list[SpecialistAgentName] | RouterResult | Awaitable[Any]]
@@ -343,89 +345,28 @@ class OrchestratorEngine:
             record_prompt_leak_step=True,
         )
 
-    async def run(
+    def _verify_and_finalize_plan(
         self,
+        session: RunSession,
         query: str,
-        *,
-        attached_receipt_ids: Sequence[str] = (),
-        run_id: str | None = None,
-        trace_id: str | None = None,
+        premises: ExtractedPremises,
+        plan: ExecutionPlan,
+        routed_agents: Sequence[SpecialistAgentName],
+        subtask_results: Mapping[str, ToolResult],
+        tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]],
+        attached_receipt_ids: Sequence[str],
+        guard_verdict: GuardVerdict,
+        budget_exceeded: bool,
+        raw_assistant_texts: Sequence[str],
+        states: list[EngineState],
     ) -> EngineRunResult:
-        """Execute route -> decompose -> delegate -> verify -> respond."""
-        session = RunSession.create(run_id, trace_id)
-        collector = session.collector
-        states: list[EngineState] = ["route"]
-        sanitized_query, guard_verdict = inspect_and_normalize_query(
-            query,
-            attached_receipt_ids=attached_receipt_ids,
-        )
-        tainted_snippets: list[str] = []
-        raw_assistant_texts: list[str] = []
-
-        route_start = collector.current_ms()
-        routed_agents, route_usage, route_raw_texts = await self._run_router(
-            query, attached_receipt_ids
-        )
-        raw_assistant_texts.extend(route_raw_texts)
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=route_start,
-            latency_ms=collector.current_ms() - route_start,
-            status="routed" if routed_agents else "abstained",
-            evidence_ids=[],
-            tokens_in=route_usage.tokens_in if route_usage is not None else 0,
-            tokens_out=route_usage.tokens_out if route_usage is not None else 0,
-        )
-        if not routed_agents:
-            return self._finalize_unrouted_run(
-                session=session,
-                query=query,
-                attached_receipt_ids=attached_receipt_ids,
-                guard_verdict=guard_verdict,
-                raw_assistant_texts=raw_assistant_texts,
-                states=states,
-            )
-
-        states.append("decompose")
-        decomp_start = collector.current_ms()
-        plan, premises, decomp_usage, decomp_raw_texts = await self._run_decomposer(
-            query, routed_agents, attached_receipt_ids
-        )
-        raw_assistant_texts.extend(decomp_raw_texts)
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=decomp_start,
-            latency_ms=collector.current_ms() - decomp_start,
-            status="decomposed",
-            evidence_ids=[],
-            tokens_in=decomp_usage.tokens_in if decomp_usage is not None else 0,
-            tokens_out=decomp_usage.tokens_out if decomp_usage is not None else 0,
-        )
-
-        states.append("delegate")
-        (
-            subtask_results,
-            tool_invocations,
-            guard_verdict,
-            budget_exceeded,
-        ) = await self._delegate_plan(
-            plan,
-            session=session,
-            sanitized_query=sanitized_query,
-            attached_receipt_ids=attached_receipt_ids,
-            guard_verdict=guard_verdict,
-            tainted_snippets=tainted_snippets,
-        )
-
         states.append("verify")
-        verify_start = collector.current_ms()
-        rule_outcomes: list[RuleOutcome] = []
+        verify_start = session.collector.current_ms()
         if self._verifier is not None and not budget_exceeded:
             response, verified_evidence = self._verifier(
                 session.run_id, session.trace_id, plan, subtask_results
             )
+            rule_outcomes: list[RuleOutcome] = []
         else:
             response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
                 run_id=session.run_id,
@@ -441,7 +382,6 @@ class OrchestratorEngine:
                 budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
                 raw_assistant_texts=raw_assistant_texts,
             )
-
         states.append("respond")
         return session.finalize(
             response,
@@ -451,6 +391,77 @@ class OrchestratorEngine:
             plan=plan,
             rule_outcomes=rule_outcomes,
             record_prompt_leak_step=True,
+        )
+
+    async def run(
+        self,
+        query: str,
+        *,
+        attached_receipt_ids: Sequence[str] = (),
+        run_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> EngineRunResult:
+        """Execute route -> decompose -> delegate -> verify -> respond."""
+        session = RunSession.create(run_id, trace_id)
+        collector = session.collector
+        states: list[EngineState] = ["route"]
+        sanitized_query, guard_verdict = inspect_and_normalize_query(
+            query, attached_receipt_ids=attached_receipt_ids
+        )
+        tainted_snippets: list[str] = []
+        raw_assistant_texts: list[str] = []
+
+        route_start = collector.current_ms()
+        routed_agents, route_usage, route_raw = await self._run_router(query, attached_receipt_ids)
+        raw_assistant_texts.extend(route_raw)
+        _record_stage_step(
+            collector, route_start, "routed" if routed_agents else "abstained", route_usage
+        )
+        if not routed_agents:
+            return self._finalize_unrouted_run(
+                session=session,
+                query=query,
+                attached_receipt_ids=attached_receipt_ids,
+                guard_verdict=guard_verdict,
+                raw_assistant_texts=raw_assistant_texts,
+                states=states,
+            )
+
+        states.append("decompose")
+        decomp_start = collector.current_ms()
+        plan, premises, decomp_usage, decomp_raw = await self._run_decomposer(
+            query, routed_agents, attached_receipt_ids
+        )
+        raw_assistant_texts.extend(decomp_raw)
+        _record_stage_step(collector, decomp_start, "decomposed", decomp_usage)
+
+        states.append("delegate")
+        (
+            subtask_results,
+            tool_invocations,
+            guard_verdict,
+            budget_exceeded,
+        ) = await self._delegate_plan(
+            plan,
+            session=session,
+            sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids,
+            guard_verdict=guard_verdict,
+            tainted_snippets=tainted_snippets,
+        )
+        return self._verify_and_finalize_plan(
+            session,
+            query,
+            premises,
+            plan,
+            routed_agents,
+            subtask_results,
+            tool_invocations,
+            attached_receipt_ids,
+            guard_verdict,
+            budget_exceeded,
+            raw_assistant_texts,
+            states,
         )
 
 
