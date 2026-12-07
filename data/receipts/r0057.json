@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0057",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Lá Nâu\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-03-28  Giờ: 09:15\nThùng bìa\nSL: 2  Đơn giá: 6.900.000đ  Thành tiền: 13.800.000đ\nTạm tính: 13.800.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 13.800.000đ\nHình thức thanh toán: Thẻ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Lá Nâu",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-03-28",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Thùng bìa",
+        "quantity": 2,
+        "unit_price": 6900000,
+        "amount": 13800000
+      }
+    ],
+    "subtotal": 13800000,
+    "discount": 0,
+    "vat": 0,
+    "total": 13800000,
+    "currency": "VND",
+    "payment_method": "card"
+  }
+}

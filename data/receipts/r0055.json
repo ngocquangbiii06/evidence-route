@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0055",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Sa Kỳ\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-03-04  Giờ: 09:15\nPhí viễn thông\nSL: 2  Đơn giá: 31.000.000đ  Thành tiền: 62.000.000đ\nTạm tính: 62.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 62.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Sa Kỳ",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-03-04",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Phí viễn thông",
+        "quantity": 2,
+        "unit_price": 31000000,
+        "amount": 62000000
+      }
+    ],
+    "subtotal": 62000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 62000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0049",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Mộc Sa\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-03-22  Giờ: 09:15\nTấm cách âm\nSL: 2  Đơn giá: 33.000.000đ  Thành tiền: 66.000.000đ\nTạm tính: 66.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 66.000.000đ\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Mộc Sa",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-03-22",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Tấm cách âm",
+        "quantity": 2,
+        "unit_price": 33000000,
+        "amount": 66000000
+      }
+    ],
+    "subtotal": 66000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 66000000,
+    "currency": "VND",
+    "payment_method": null
+  }
+}

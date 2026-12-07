@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0056",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Đông Nam\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-26  Giờ: 09:15\nChi phí theo phụ lục\nSL: 2  Đơn giá: 19.000.000đ  Thành tiền: 38.000.000đ\nTạm tính: 38.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 38.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Đông Nam",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-01-26",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Chi phí theo phụ lục",
+        "quantity": 2,
+        "unit_price": 19000000,
+        "amount": 38000000
+      }
+    ],
+    "subtotal": 38000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 38000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}
