@@ -8,7 +8,13 @@ from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from eval.metrics import BenchmarkMetrics, CaseExecutionRecord, VariantName
+from eval.grade import RubricVersion
+from eval.metrics import (
+    BenchmarkMetrics,
+    CaseExecutionRecord,
+    V3BenchmarkMetrics,
+    VariantName,
+)
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import DEFAULT_DATA_VERSION, DEFAULT_PROMPT_VERSION
 from evidence_route.orchestrator.engine import EngineRunResult
@@ -20,17 +26,24 @@ DEFAULT_DATASET_PATH = Path("eval/datasets/dev.jsonl")
 DEFAULT_RECEIPTS_DIR = Path("data/receipts")
 DEFAULT_VARIANTS: tuple[VariantName, ...] = ("M", "S", "K")
 DEFAULT_V2_VARIANTS: tuple[VariantName, ...] = ("M_v2", "S_v2", "K_v2", "M_v1")
+DEFAULT_V3_VARIANTS: tuple[VariantName, ...] = ("M_v3", "M_v2", "S_v3", "K_v3")
 DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
 DEFAULT_SEED = 42
 REGISTERED_TEST_V2_MODEL = "claude-haiku-5-5"
+REGISTERED_TEST_V3_MODEL = "claude-haiku-5-5"
 
 _V1_VALID_VARIANTS: frozenset[str] = frozenset({"M", "S", "K"})
 _V1_REQUIRED_VARIANTS: frozenset[str] = frozenset({"M", "S"})
 _V2_VALID_VARIANTS: frozenset[str] = frozenset({"M_v2", "S_v2", "K_v2", "M_v1"})
+_V2_ONLY_VARIANTS: frozenset[str] = frozenset({"S_v2", "K_v2", "M_v1"})
 _V2_COMPARATORS: frozenset[str] = frozenset({"M_v1", "S_v2"})
-_VALID_VARIANTS: frozenset[str] = _V1_VALID_VARIANTS | _V2_VALID_VARIANTS
-_LOCKED_TEST_FILENAMES: frozenset[str] = frozenset({"test.jsonl", "test_v2.jsonl"})
-_LOCKED_TEST_SPLITS: frozenset[str] = frozenset({"test", "test_v2"})
+_V3_VALID_VARIANTS: frozenset[str] = frozenset(DEFAULT_V3_VARIANTS)
+_V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
+_V3_COMPARATORS: frozenset[str] = frozenset({"M_v2", "S_v3", "K_v3"})
+_VALID_VARIANTS: frozenset[str] = _V1_VALID_VARIANTS | _V2_VALID_VARIANTS | _V3_VALID_VARIANTS
+V3_DATASET_SPLITS: frozenset[str] = frozenset({"dev_v3_tune", "dev_v3_check", "test_v3"})
+_LOCKED_TEST_FILENAMES: frozenset[str] = frozenset({"test.jsonl", "test_v2.jsonl", "test_v3.jsonl"})
+_LOCKED_TEST_SPLITS: frozenset[str] = frozenset({"test", "test_v2", "test_v3"})
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -52,6 +65,28 @@ VariantRunnerFactory = Callable[[VariantName, MCPToolPool, LLMClient], VariantRu
 
 def _is_v2_variants(variants: Sequence[str]) -> bool:
     return any(variant in _V2_VALID_VARIANTS for variant in variants)
+
+
+def _is_v3_variants(variants: Sequence[str]) -> bool:
+    return any(variant in _V3_ONLY_VARIANTS for variant in variants)
+
+
+def _is_v3_split(split: str) -> bool:
+    return any(part in V3_DATASET_SPLITS for part in split.split("+"))
+
+
+def _resolve_use_v2_bridge(cfg: EvalRunnerConfig, variants: Sequence[str], split: str) -> bool:
+    if cfg.m_v2_source == "tag":
+        return True
+    if cfg.m_v2_source == "current":
+        return False
+    return _is_v3_variants(variants) or _is_v3_split(split)
+
+
+def _resolve_rubric_version(cfg: EvalRunnerConfig, split: str) -> RubricVersion:
+    if cfg.rubric_version != "auto":
+        return cfg.rubric_version
+    return "v3" if _is_v3_split(split) else "v2"
 
 
 def _tokenize_variants(raw: str | Sequence[str]) -> list[str]:
@@ -78,9 +113,19 @@ def _tokenize_variants(raw: str | Sequence[str]) -> list[str]:
 
 def _validate_variant_family(seen: set[str]) -> None:
     has_v1 = bool(seen & _V1_VALID_VARIANTS)
+    has_v3_only = bool(seen & _V3_ONLY_VARIANTS)
     has_v2 = bool(seen & _V2_VALID_VARIANTS)
-    if has_v1 and has_v2:
-        raise ValueError(f"Cannot mix v1 and v2 variants in one evaluation run: {sorted(seen)}.")
+    if has_v1 and (has_v2 or has_v3_only):
+        raise ValueError(f"Cannot mix v1 and v2/v3 variants in one evaluation run: {sorted(seen)}.")
+    if has_v3_only and bool(seen & _V2_ONLY_VARIANTS):
+        raise ValueError(f"Cannot mix v2 and v3 variants in one evaluation run: {sorted(seen)}.")
+    if has_v3_only:
+        if "M_v3" not in seen or not (seen & _V3_COMPARATORS):
+            raise ValueError(
+                "v3 variants must include 'M_v3' and at least one comparator "
+                "('M_v2', 'S_v3', or 'K_v3')."
+            )
+        return
     if has_v2:
         if "M_v2" not in seen:
             raise ValueError(
@@ -102,14 +147,14 @@ def _validate_variant_family(seen: set[str]) -> None:
 
 
 def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
-    """Parse and validate a comma-separated string or sequence of v1 or v2 system variants."""
+    """Parse and validate a comma-separated string or sequence of v1, v2, or v3 system variants."""
     ordered: list[VariantName] = []
     seen: set[str] = set()
     for token in _tokenize_variants(raw):
         if token not in _VALID_VARIANTS:
             raise ValueError(
-                f"Unsupported variant {token!r}; allowed variants are 'M', 'S', 'K' (v1) "
-                "or 'M_v2', 'S_v2', 'K_v2', 'M_v1' (v2)."
+                f"Unsupported variant {token!r}; allowed variants are 'M', 'S', 'K' (v1), "
+                "'M_v2', 'S_v2', 'K_v2', 'M_v1' (v2), or 'M_v3', 'M_v2', 'S_v3', 'K_v3' (v3)."
             )
         if token in seen:
             raise ValueError(f"Duplicate variant {token!r} in variants list.")
@@ -192,6 +237,9 @@ class EvalRunnerConfig(BaseModel):
     replay_dir: Path | None = None
     record_replay: bool = False
     v1_worktree_dir: Path | None = None
+    m_v2_source: Literal["auto", "tag", "current"] = "auto"
+    v2_ref: str = Field(default="v2.1.0", min_length=1)
+    rubric_version: Literal["auto", "v2", "v3"] = "auto"
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -228,7 +276,7 @@ class EvalRunBundle(BaseModel):
     manifest_sha256: str | None = None
     execution_order: list[tuple[str, VariantName]]
     records_by_variant: dict[VariantName, list[CaseExecutionRecord]]
-    metrics: BenchmarkMetrics
+    metrics: V3BenchmarkMetrics | BenchmarkMetrics
     markdown_report: str
     json_report: str
     llm_client: str = ""

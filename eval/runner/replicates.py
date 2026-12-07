@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
@@ -19,7 +21,7 @@ from eval.common.telemetry import (
     scrub_trace_steps,
 )
 from eval.datasets.schema import EvalCase
-from eval.grade import grade_case
+from eval.grade import RubricVersion, grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
 from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
 from eval.runner.isolation import (
@@ -63,6 +65,10 @@ class _ReplicateRunState:
     records_by_variant: dict[VariantName, list[CaseExecutionRecord]]
     execution_order: list[tuple[str, VariantName]]
     llm_client_label: str = ""
+    rubric_version: RubricVersion = "v2"
+    use_v2_bridge: bool = False
+    v2_checkout_dir: Path | None = None
+    v2_verify_tag: bool = True
 
 
 def _resolve_dataset_split(cases: Sequence[EvalCase]) -> str:
@@ -86,7 +92,9 @@ def _record_case_result(
     cache_hits: int,
     cost_usd: float,
 ) -> None:
-    grade = grade_case(case, result.response, result.trace, result.evidence)
+    grade = grade_case(
+        case, result.response, result.trace, result.evidence, rubric_version=state.rubric_version
+    )
     state.records_by_variant[variant].append(
         CaseExecutionRecord(
             case=case,
@@ -101,6 +109,9 @@ def _record_case_result(
     )
 
 
+_V3_IN_PROC_MAP: dict[str, str] = {"M_v3": "M", "S_v3": "S", "K_v3": "K"}
+
+
 async def _execute_in_process_case(
     state: _ReplicateRunState,
     variant: VariantName,
@@ -113,7 +124,9 @@ async def _execute_in_process_case(
     runner = (
         state.runner_factory(variant, state.effective_pool, counting_client)
         if state.runner_factory is not None
-        else _build_in_process_variant_runner(variant, state.effective_pool, counting_client)
+        else _build_in_process_variant_runner(
+            _V3_IN_PROC_MAP.get(variant, variant), state.effective_pool, counting_client
+        )
     )
     with counting_client.capture() as telemetry:
         try:
@@ -131,7 +144,7 @@ async def _execute_in_process_case(
 
 
 async def _execute_v1_bridge_case(
-    rep_v1_bridge: V1FreezeBridgeRunner,
+    rep_v1_bridge: Any,
     case: EvalCase,
     *,
     run_id: str,
@@ -203,7 +216,7 @@ async def _run_single_replicate_v1(
         if state.llm_client is None and isinstance(base_client, OpenAICompatLLMClient):
             await exit_stack.enter_async_context(base_client)
         shared_clients = {variant: counting_client for variant in state.variants}
-        await _run_replicate_cases(state, 1, shared_clients, {}, None)
+        await _run_replicate_cases(state, 1, shared_clients, {}, {})
     return label
 
 
@@ -251,6 +264,20 @@ def _build_v1_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> V1F
     )
 
 
+def _build_v2_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> Any:
+    bridge_mod = importlib.import_module("eval.version_bridge")
+    return bridge_mod.build_runner_bridge(
+        config=state.config,
+        repo_root=_REPO_ROOT,
+        effective_model=state.effective_model,
+        is_locked_test_run=state.is_locked_test_run,
+        replay_dir=variant_replay_dir,
+        checkout_dir=state.v2_checkout_dir,
+        verify_tag=state.v2_verify_tag,
+        environ=state.environ,
+    )
+
+
 async def _prepare_replicate_clients(
     state: _ReplicateRunState,
     isolated_replay_root: Path,
@@ -259,18 +286,23 @@ async def _prepare_replicate_clients(
 ) -> tuple[
     dict[VariantName, CountingLLMClient],
     dict[VariantName, CaseIsolatedReplayStore],
-    V1FreezeBridgeRunner | None,
+    dict[VariantName, Any],
 ]:
     cfg = state.config
     rep_clients: dict[VariantName, CountingLLMClient] = {}
     rep_stores: dict[VariantName, CaseIsolatedReplayStore] = {}
-    rep_v1_bridge: V1FreezeBridgeRunner | None = None
+    rep_bridges: dict[VariantName, Any] = {}
 
     for variant in state.variants:
         variant_replay_dir = isolated_replay_root / f"rep_{rep_num}" / variant
         if variant == "M_v1" and state.runner_factory is None:
-            rep_v1_bridge = await rep_stack.enter_async_context(
+            rep_bridges[variant] = await rep_stack.enter_async_context(
                 _build_v1_bridge(state, variant_replay_dir)
+            )
+            continue
+        if variant == "M_v2" and state.use_v2_bridge and state.runner_factory is None:
+            rep_bridges[variant] = await rep_stack.enter_async_context(
+                _build_v2_bridge(state, variant_replay_dir)
             )
             continue
 
@@ -312,7 +344,7 @@ async def _prepare_replicate_clients(
         rep_stores[variant] = variant_store
         rep_clients[variant] = CountingLLMClient(variant_base)
 
-    return rep_clients, rep_stores, rep_v1_bridge
+    return rep_clients, rep_stores, rep_bridges
 
 
 async def _run_replicate_cases(
@@ -320,7 +352,7 @@ async def _run_replicate_cases(
     rep_num: int,
     rep_clients: Mapping[VariantName, CountingLLMClient],
     rep_stores: Mapping[VariantName, CaseIsolatedReplayStore],
-    rep_v1_bridge: V1FreezeBridgeRunner | None,
+    rep_bridges: Mapping[VariantName, Any],
 ) -> None:
     run_index = rep_num - 1
     rep_suffix = f"_rep{rep_num}" if state.config.n_runs > 1 else ""
@@ -332,10 +364,9 @@ async def _run_replicate_cases(
             trace_id = f"trace_{variant.lower()}_{case.case_id}{rep_suffix}"
             if variant in rep_stores:
                 rep_stores[variant].set_active_case(case.case_id)
-            if variant == "M_v1" and state.runner_factory is None:
-                assert rep_v1_bridge is not None
+            if variant in rep_bridges:
                 result, hits, cost = await _execute_v1_bridge_case(
-                    rep_v1_bridge,
+                    rep_bridges[variant],
                     case,
                     run_id=run_id,
                     trace_id=trace_id,
@@ -374,10 +405,10 @@ async def _run_isolated_replicates(
         )
         for rep_num in range(1, state.config.n_runs + 1):
             async with AsyncExitStack() as rep_stack:
-                rep_clients, rep_stores, rep_v1_bridge = await _prepare_replicate_clients(
+                rep_clients, rep_stores, rep_bridges = await _prepare_replicate_clients(
                     state, isolated_root, rep_num, rep_stack
                 )
-                await _run_replicate_cases(state, rep_num, rep_clients, rep_stores, rep_v1_bridge)
+                await _run_replicate_cases(state, rep_num, rep_clients, rep_stores, rep_bridges)
             if partial_json_path is not None:
                 _write_replicate_checkpoint(
                     partial_json_path, state, rep_num=rep_num, manifest_sha256=verified_sha256

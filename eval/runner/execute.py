@@ -22,11 +22,16 @@ from eval.report import (
 from eval.runner.config import (
     _LOCKED_TEST_SPLITS,
     DEFAULT_V2_VARIANTS,
+    DEFAULT_V3_VARIANTS,
     REGISTERED_TEST_V2_MODEL,
+    REGISTERED_TEST_V3_MODEL,
     EvalRunBundle,
     EvalRunnerConfig,
     VariantRunnerFactory,
     _is_v2_variants,
+    _is_v3_variants,
+    _resolve_rubric_version,
+    _resolve_use_v2_bridge,
 )
 from eval.runner.isolation import (
     _build_shared_mcp_pool,
@@ -59,6 +64,8 @@ class RunEvaluationKwargs(TypedDict, total=False):
     environ: Mapping[str, str] | None
     v1_checkout_dir: Path | None
     v1_verify_commit: bool
+    v2_checkout_dir: Path | None
+    v2_verify_tag: bool
 
 
 def _load_and_guard_cases(
@@ -102,15 +109,20 @@ def _enforce_sealed_test_v2_locks(
     llm_client: LLMClient | None,
     environ: Mapping[str, str] | None,
 ) -> str | None:
-    if "test_v2" not in locked_splits and cfg.dataset_path.name.lower() != "test_v2.jsonl":
+    name_lo = cfg.dataset_path.name.lower()
+    if "test_v3" in locked_splits or name_lo == "test_v3.jsonl":
+        label, req_variants, req_model = "test_v3", DEFAULT_V3_VARIANTS, REGISTERED_TEST_V3_MODEL
+    elif "test_v2" in locked_splits or name_lo == "test_v2.jsonl":
+        label, req_variants, req_model = "test_v2", DEFAULT_V2_VARIANTS, REGISTERED_TEST_V2_MODEL
+    else:
         return cfg.model
-    if set(variants) != set(DEFAULT_V2_VARIANTS):
+    if set(variants) != set(req_variants):
         raise ValueError(
-            f"Sealed test_v2 evaluation requires all 4 registered variants "
-            f"{list(DEFAULT_V2_VARIANTS)}, got {list(variants)}."
+            f"Sealed {label} evaluation requires all 4 registered variants "
+            f"{list(req_variants)}, got {list(variants)}."
         )
     if cfg.n_runs != 3:
-        raise ValueError(f"Sealed test_v2 evaluation requires n_runs=3, got {cfg.n_runs}.")
+        raise ValueError(f"Sealed {label} evaluation requires n_runs=3, got {cfg.n_runs}.")
     if cfg.mode != "live":
         return cfg.model
 
@@ -121,13 +133,12 @@ def _enforce_sealed_test_v2_locks(
         candidate = getattr(_innermost_llm_client(llm_client), "model", None)
     else:
         env_map = environ if environ is not None else os.environ
-        candidate = (cfg.model or env_map.get("LLM_MODEL") or REGISTERED_TEST_V2_MODEL).strip()
-    if candidate != REGISTERED_TEST_V2_MODEL:
+        candidate = (cfg.model or env_map.get("LLM_MODEL") or req_model).strip()
+    if candidate != req_model:
         raise ValueError(
-            f"Sealed live test_v2 runs require registered model "
-            f"{REGISTERED_TEST_V2_MODEL!r}, got {candidate!r}."
+            f"Sealed live {label} runs require registered model {req_model!r}, got {candidate!r}."
         )
-    return REGISTERED_TEST_V2_MODEL
+    return req_model
 
 
 def _finalize_run_bundle(
@@ -191,16 +202,17 @@ async def run_evaluation(
     environ: Mapping[str, str] | None = None,
     v1_checkout_dir: Path | None = None,
     v1_verify_commit: bool = True,
+    v2_checkout_dir: Path | None = None,
+    v2_verify_tag: bool = True,
 ) -> EvalRunBundle:
-    """Execute interleaved v1 (M/S/K) or v2 (M_v2/S_v2/K_v2/M_v1) benchmark evaluation."""
+    """Execute interleaved v1 (M/S/K), v2, or v3 (M_v3/M_v2/S_v3/K_v3) benchmark evaluation."""
     cfg = config if config is not None else EvalRunnerConfig()
     cases, locked_splits, is_locked_test_run, verified_sha256 = _load_and_guard_cases(cfg)
     if is_locked_test_run and fallback_fn is not None:
-        raise ValueError(
-            "fallback_fn is forbidden on locked test runs (single-provider lock per plan §5)."
-        )
-
+        raise ValueError("fallback_fn is forbidden on locked test runs (single-provider lock).")
     variants = list(cfg.variants)
+    resolved_split = _resolve_dataset_split(cases)
+    use_v2_bridge = _resolve_use_v2_bridge(cfg, variants, resolved_split)
     effective_model = _enforce_sealed_test_v2_locks(
         cfg,
         variants,
@@ -209,7 +221,7 @@ async def run_evaluation(
         llm_client=llm_client,
         environ=environ,
     )
-    partial_json_path = (
+    partial_path = (
         cfg.output_json.with_name(f"{cfg.output_json.name}.partial.json")
         if cfg.output_json is not None
         else None
@@ -231,23 +243,27 @@ async def run_evaluation(
         active_secrets=extract_client_secrets(llm_client, environ=environ),
         records_by_variant={v: [] for v in variants},
         execution_order=[],
+        rubric_version=_resolve_rubric_version(cfg, resolved_split),
+        use_v2_bridge=use_v2_bridge,
+        v2_checkout_dir=v2_checkout_dir,
+        v2_verify_tag=v2_verify_tag,
     )
-    if cfg.n_runs <= 1 and not _is_v2_variants(variants):
-        llm_client_label = await _run_single_replicate_v1(
-            run_state, replay_store=replay_store, pacer=pacer
-        )
+    if cfg.n_runs <= 1 and not (
+        _is_v2_variants(variants) or _is_v3_variants(variants) or use_v2_bridge
+    ):
+        label = await _run_single_replicate_v1(run_state, replay_store=replay_store, pacer=pacer)
     else:
-        llm_client_label = await _run_isolated_replicates(
+        label = await _run_isolated_replicates(
             run_state,
             replay_store=replay_store,
             verified_sha256=verified_sha256,
-            partial_json_path=partial_json_path,
+            partial_json_path=partial_path,
         )
     return _finalize_run_bundle(
         run_state,
         verified_sha256=verified_sha256,
-        partial_json_path=partial_json_path,
-        llm_client_label=llm_client_label,
+        partial_json_path=partial_path,
+        llm_client_label=label,
     )
 
 
