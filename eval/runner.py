@@ -84,6 +84,130 @@ def _runs_arg_type(raw: str) -> int:
     return value
 
 
+def _add_eval_core_args(parser: argparse.ArgumentParser, default_mode: str) -> None:
+    add = parser.add_argument
+    add(
+        "--dataset",
+        type=Path,
+        default=DEFAULT_DATASET_PATH,
+        help=f"Path to eval JSONL dataset (default: {DEFAULT_DATASET_PATH.as_posix()}).",
+    )
+    add(
+        "--receipts-dir",
+        type=Path,
+        default=DEFAULT_RECEIPTS_DIR,
+        help=(
+            "Directory containing synthetic receipt fixtures "
+            f"(default: {DEFAULT_RECEIPTS_DIR.as_posix()})."
+        ),
+    )
+    add(
+        "--mode",
+        choices=("offline", "live"),
+        type=lambda s: s.strip().lower(),
+        default=default_mode if default_mode in {"offline", "live"} else None,
+        help="Execution mode: 'offline' or 'live' (default: EVIDENCE_ROUTE_MODE or 'offline').",
+    )
+    add(
+        "--variants",
+        type=_variants_arg_type,
+        default=list(DEFAULT_VARIANTS),
+        help=(
+            "Comma-separated variants subset: v1 (M,S,K requiring M,S; default: M,S,K) "
+            "or v2 (M_v2,S_v2,K_v2,M_v1 requiring M_v2 and M_v1 or S_v2)."
+        ),
+    )
+    add(
+        "--runs",
+        type=_runs_arg_type,
+        default=1,
+        help="Number of independent replicates per variant (1-10, default: 1).",
+    )
+    add(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Path to SHA-256 manifest file (mandatory for private/test datasets).",
+    )
+    add(
+        "--confirm-locked-test-run",
+        action="store_true",
+        help="Explicitly confirm execution against a locked private/test dataset.",
+    )
+    add(
+        "--bootstrap-resamples",
+        type=_bootstrap_arg_type,
+        default=DEFAULT_BOOTSTRAP_RESAMPLES,
+        help=f"Cluster-bootstrap resample count >= 100 (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
+    )
+    add(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
+    )
+
+
+def _add_eval_io_args(parser: argparse.ArgumentParser) -> None:
+    add = parser.add_argument
+    add(
+        "--replay-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Replay store directory (default: data/replay for v1; isolated per rep/variant "
+            "for v2 or --runs > 1). Locked live runs require a new, empty directory."
+        ),
+    )
+    add(
+        "--record-replay",
+        action="store_true",
+        help=(
+            "Record live replies into --replay-dir. Multi-replicate and v2 runs isolate "
+            "replays under <replay_dir>/rep_{r}/{variant}/."
+        ),
+    )
+    add(
+        "--v1-worktree-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Path for the detached v1-freeze git worktree used by M_v1 "
+            "(default: $EVIDENCE_ROUTE_V1_WORKTREE_DIR or <tempdir>/er-v1-freeze)."
+        ),
+    )
+    add(
+        "--output-json",
+        type=Path,
+        default=None,
+        help="Optional output path to write the UTF-8 JSON benchmark report.",
+    )
+    add(
+        "--output-md",
+        type=Path,
+        default=None,
+        help="Optional output path to write the UTF-8 Markdown benchmark report.",
+    )
+    add(
+        "--adjudication-out",
+        type=Path,
+        default=None,
+        help=(
+            "Optional output path for the variant-blind human adjudication sheet "
+            "(requires --adjudication-key-out)."
+        ),
+    )
+    add(
+        "--adjudication-key-out",
+        type=Path,
+        default=None,
+        help=(
+            "Optional output path for the sealed decoding key map paired with "
+            "--adjudication-out (must be a distinct path)."
+        ),
+    )
+
+
 def parse_args(
     argv: Sequence[str] | None = None,
     *,
@@ -99,122 +223,8 @@ def parse_args(
             "anti-leakage guards."
         ),
     )
-    parser.add_argument(
-        "--dataset",
-        type=Path,
-        default=DEFAULT_DATASET_PATH,
-        help=f"Path to eval JSONL dataset (default: {DEFAULT_DATASET_PATH.as_posix()}).",
-    )
-    parser.add_argument(
-        "--receipts-dir",
-        type=Path,
-        default=DEFAULT_RECEIPTS_DIR,
-        help=(
-            "Directory containing synthetic receipt fixtures "
-            f"(default: {DEFAULT_RECEIPTS_DIR.as_posix()})."
-        ),
-    )
-    parser.add_argument(
-        "--mode",
-        choices=("offline", "live"),
-        type=lambda s: s.strip().lower(),
-        default=default_mode if default_mode in {"offline", "live"} else None,
-        help="Execution mode: 'offline' or 'live' (default: EVIDENCE_ROUTE_MODE or 'offline').",
-    )
-    parser.add_argument(
-        "--variants",
-        type=_variants_arg_type,
-        default=list(DEFAULT_VARIANTS),
-        help=(
-            "Comma-separated variants subset: v1 (M,S,K requiring M,S; default: M,S,K) "
-            "or v2 (M_v2,S_v2,K_v2,M_v1 requiring M_v2 and M_v1 or S_v2)."
-        ),
-    )
-    parser.add_argument(
-        "--runs",
-        type=_runs_arg_type,
-        default=1,
-        help="Number of independent replicates per variant (1-10, default: 1).",
-    )
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="Path to SHA-256 manifest file (mandatory for private/test datasets).",
-    )
-    parser.add_argument(
-        "--confirm-locked-test-run",
-        action="store_true",
-        help="Explicitly confirm execution against a locked private/test dataset.",
-    )
-    parser.add_argument(
-        "--bootstrap-resamples",
-        type=_bootstrap_arg_type,
-        default=DEFAULT_BOOTSTRAP_RESAMPLES,
-        help=f"Cluster-bootstrap resample count >= 100 (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
-    )
-    parser.add_argument(
-        "--seed",
-        type=int,
-        default=DEFAULT_SEED,
-        help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
-    )
-    parser.add_argument(
-        "--replay-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Replay store directory (default: data/replay for v1; isolated per rep/variant "
-            "for v2 or --runs > 1). Locked live runs require a new, empty directory."
-        ),
-    )
-    parser.add_argument(
-        "--record-replay",
-        action="store_true",
-        help=(
-            "Record live replies into --replay-dir. Multi-replicate and v2 runs isolate "
-            "replays under <replay_dir>/rep_{r}/{variant}/."
-        ),
-    )
-    parser.add_argument(
-        "--v1-worktree-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Path for the detached v1-freeze git worktree used by M_v1 "
-            "(default: $EVIDENCE_ROUTE_V1_WORKTREE_DIR or <tempdir>/er-v1-freeze)."
-        ),
-    )
-    parser.add_argument(
-        "--output-json",
-        type=Path,
-        default=None,
-        help="Optional output path to write the UTF-8 JSON benchmark report.",
-    )
-    parser.add_argument(
-        "--output-md",
-        type=Path,
-        default=None,
-        help="Optional output path to write the UTF-8 Markdown benchmark report.",
-    )
-    parser.add_argument(
-        "--adjudication-out",
-        type=Path,
-        default=None,
-        help=(
-            "Optional output path for the variant-blind human adjudication sheet "
-            "(requires --adjudication-key-out)."
-        ),
-    )
-    parser.add_argument(
-        "--adjudication-key-out",
-        type=Path,
-        default=None,
-        help=(
-            "Optional output path for the sealed decoding key map paired with "
-            "--adjudication-out (must be a distinct path)."
-        ),
-    )
+    _add_eval_core_args(parser, default_mode)
+    _add_eval_io_args(parser)
 
     ns = parser.parse_args(list(argv) if argv is not None else None)
     if ns.mode is None:
