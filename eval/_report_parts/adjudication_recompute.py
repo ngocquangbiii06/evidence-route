@@ -19,6 +19,17 @@ from eval.stats import (
 )
 
 
+def _group_by_cluster(
+    cids: Sequence[str],
+    rates: Mapping[str, float],
+    case_to_cluster: Mapping[str, str],
+) -> dict[str, list[float]]:
+    grouped: dict[str, list[float]] = defaultdict(list)
+    for cid in cids:
+        grouped[case_to_cluster[cid]].append(float(rates[cid]))
+    return grouped
+
+
 def recompute_paired_from_case_rates(
     old_comp: Mapping[str, Any],
     *,
@@ -33,16 +44,9 @@ def recompute_paired_from_case_rates(
     seed: int,
 ) -> dict[str, Any]:
     ordered_cids = sorted(case_ids)
-    clusters_a: dict[str, list[float]] = defaultdict(list)
-    clusters_b: dict[str, list[float]] = defaultdict(list)
-    for cid in ordered_cids:
-        sid = case_to_cluster[cid]
-        clusters_a[sid].append(float(rates_a[cid]))
-        clusters_b[sid].append(float(rates_b[cid]))
-
     boot = cluster_bootstrap_diff_ci(
-        clusters_a,
-        clusters_b,
+        _group_by_cluster(ordered_cids, rates_a, case_to_cluster),
+        _group_by_cluster(ordered_cids, rates_b, case_to_cluster),
         n_resamples=bootstrap_resamples,
         confidence=0.95,
         seed=seed,
@@ -50,8 +54,7 @@ def recompute_paired_from_case_rates(
     a_wins = b_wins = ties_pass = ties_fail = 0
     for r_idx in range(n_runs):
         for cid in ordered_cids:
-            pa = bool(exec_a[(r_idx, cid)])
-            pb = bool(exec_b[(r_idx, cid)])
+            pa, pb = bool(exec_a[(r_idx, cid)]), bool(exec_b[(r_idx, cid)])
             if pa and not pb:
                 a_wins += 1
             elif not pa and pb:
@@ -61,13 +64,11 @@ def recompute_paired_from_case_rates(
             else:
                 ties_fail += 1
 
-    n_c = len(ordered_cids)
-    n_execs = n_c * n_runs
-    mcnemar = mcnemar_exact_test(a_wins, b_wins)
+    n_execs = len(ordered_cids) * n_runs
     updated_comp = copy.deepcopy(dict(old_comp))
     updated_comp.update(
         {
-            "n_cases": n_c,
+            "n_cases": len(ordered_cids),
             "n_clusters": boot.n_clusters,
             "rate_a_pct": clean_zero(((a_wins + ties_pass) / n_execs) * 100.0),
             "rate_b_pct": clean_zero(((b_wins + ties_pass) / n_execs) * 100.0),
@@ -78,7 +79,7 @@ def recompute_paired_from_case_rates(
             "ties_both_fail": ties_fail,
             "ci_95_low_pct": boot.ci_low_pct,
             "ci_95_high_pct": boot.ci_high_pct,
-            "mcnemar": mcnemar.model_dump(mode="json"),
+            "mcnemar": mcnemar_exact_test(a_wins, b_wins).model_dump(mode="json"),
         }
     )
     return updated_comp
@@ -108,12 +109,10 @@ def _resolve_fractional_case_runs(
     remaining_passes = expected_passes - known_passes
     if remaining_passes < 0 or remaining_passes > len(unknown_runs):
         raise ValueError(f"Inconsistent known auto_task_success for {sys_name!r}/{cid!r}.")
-    if remaining_passes == 0:
+    if remaining_passes in (0, len(unknown_runs)):
+        fill = remaining_passes == len(unknown_runs)
         for r_idx in unknown_runs:
-            known_for_case[r_idx] = False
-    elif remaining_passes == len(unknown_runs):
-        for r_idx in unknown_runs:
-            known_for_case[r_idx] = True
+            known_for_case[r_idx] = fill
     else:
         raise ValueError(
             "Cannot recompute exact multi-run paired win counts without "
@@ -178,9 +177,7 @@ def recompute_variant_system_stats(
     }
     sys_dict["per_case_success_rate"] = per_case
 
-    clusters_grouped: dict[str, list[float]] = defaultdict(list)
-    for cid in ordered_all_cids:
-        clusters_grouped[case_to_cluster[cid]].append(float(per_case[cid]))
+    clusters_grouped = _group_by_cluster(ordered_all_cids, per_case, case_to_cluster)
     sys_dict["per_cluster_success_rate"] = {
         sid: math.fsum(vals) / len(vals) for sid, vals in sorted(clusters_grouped.items())
     }
@@ -196,17 +193,16 @@ def recompute_variant_system_stats(
         fam_cids = [cid for cid in ordered_all_cids if case_to_family[cid] == fam_name]
         if not fam_cids:
             continue
-        fam_execs = len(fam_cids) * sys_n_runs
         fam_success = sum(
             1 for r_idx in range(sys_n_runs) for cid in fam_cids if sys_exec[(r_idx, cid)]
         )
         fam_dict["task_success_count"] = fam_success
-        fam_dict["task_success_rate_pct"] = (fam_success / fam_execs) * 100.0
-        fam_clusters: dict[str, list[float]] = defaultdict(list)
-        for cid in fam_cids:
-            fam_clusters[case_to_cluster[cid]].append(float(per_case[cid]))
+        fam_dict["task_success_rate_pct"] = (fam_success / (len(fam_cids) * sys_n_runs)) * 100.0
         fam_boot = cluster_bootstrap_mean_ci(
-            fam_clusters, n_resamples=bootstrap_resamples, confidence=0.95, seed=seed
+            _group_by_cluster(fam_cids, per_case, case_to_cluster),
+            n_resamples=bootstrap_resamples,
+            confidence=0.95,
+            seed=seed,
         )
         fam_dict["ci_95_low_pct"] = fam_boot.ci_low_pct
         fam_dict["ci_95_high_pct"] = fam_boot.ci_high_pct

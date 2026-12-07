@@ -48,25 +48,25 @@ def normalize_key_map(
 
 def _resolve_from_key_entry(
     adj: HumanAdjudication,
-    key_entry: BlindAdjudicationKey,
+    k: BlindAdjudicationKey,
 ) -> ResolvedAdjudication:
-    if adj.variant is not None and adj.variant != key_entry.variant:
+    if adj.variant is not None and adj.variant != k.variant:
         raise ValueError(
             f"Adjudication {adj.item_id!r} variant {adj.variant!r} conflicts with "
-            f"key_map variant {key_entry.variant!r}."
+            f"key_map variant {k.variant!r}."
         )
-    if adj.case_id is not None and adj.case_id != key_entry.case_id:
+    if adj.case_id is not None and adj.case_id != k.case_id:
         raise ValueError(
             f"Adjudication {adj.item_id!r} case_id {adj.case_id!r} conflicts with "
-            f"key_map case_id {key_entry.case_id!r}."
+            f"key_map case_id {k.case_id!r}."
         )
     return (
-        key_entry.variant,
-        key_entry.run_index,
-        key_entry.case_id,
-        key_entry.scenario_id,
-        key_entry.scenario_family,
-        key_entry.auto_task_success,
+        k.variant,
+        k.run_index,
+        k.case_id,
+        k.scenario_id,
+        k.scenario_family,
+        k.auto_task_success,
         adj.human_task_success,
     )
 
@@ -80,9 +80,8 @@ def _resolve_explicit_adjudication(
             f"Adjudication {adj.item_id!r} requires key_map entry or explicit "
             "'variant' and 'case_id'."
         )
-    if adj.auto_task_success is not None:
-        auto_ts = adj.auto_task_success
-    else:
+    auto_ts = adj.auto_task_success
+    if auto_ts is None:
         sys_auto = auto_metrics_model.systems.get(adj.variant)
         if (
             sys_auto is not None

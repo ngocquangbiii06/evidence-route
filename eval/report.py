@@ -64,45 +64,40 @@ def _validate_report_cli_paths(args: argparse.Namespace) -> None:
             "--export-adjudication-sheet and --export-key-map must be provided together."
         )
 
-    outputs: list[tuple[str, Path | None]] = [
-        ("--export-adjudication-sheet", args.export_adjudication_sheet),
-        ("--export-key-map", args.export_key_map),
-        ("--output-json", args.output_json),
-        ("--output-md", args.output_md),
-    ]
-    inputs: list[tuple[str, Path | None]] = [
-        ("--report-json", args.report_json),
-        ("--adjudications", args.adjudications),
-        ("--key-map", args.key_map),
-    ]
-    seen_outputs: dict[Path, str] = {}
-    for flag, path in outputs:
-        if path is None:
-            continue
-        resolved = path.resolve()
-        if resolved in seen_outputs:
-            raise ValueError(
-                f"{seen_outputs[resolved]} and {flag} must be distinct paths "
-                f"(both resolve to {resolved})."
-            )
-        seen_outputs[resolved] = flag
+    def _collect_unique(
+        pairs: Sequence[tuple[str, Path | None]],
+        forbidden: Mapping[Path, str],
+    ) -> dict[Path, str]:
+        seen: dict[Path, str] = {}
+        for flag, path in pairs:
+            if path is None:
+                continue
+            resolved = path.resolve()
+            conflict = seen.get(resolved) or forbidden.get(resolved)
+            if conflict is not None:
+                raise ValueError(
+                    f"{conflict} and {flag} must be distinct paths (both resolve to {resolved})."
+                )
+            seen[resolved] = flag
+        return seen
 
-    seen_inputs: dict[Path, str] = {}
-    for in_flag, in_path in inputs:
-        if in_path is None:
-            continue
-        resolved_in = in_path.resolve()
-        if resolved_in in seen_inputs:
-            raise ValueError(
-                f"{seen_inputs[resolved_in]} and {in_flag} must be distinct paths "
-                f"(both resolve to {resolved_in})."
-            )
-        seen_inputs[resolved_in] = in_flag
-        if resolved_in in seen_outputs:
-            raise ValueError(
-                f"{seen_outputs[resolved_in]} and {in_flag} must be distinct paths "
-                f"(both resolve to {resolved_in})."
-            )
+    seen_outputs = _collect_unique(
+        [
+            ("--export-adjudication-sheet", args.export_adjudication_sheet),
+            ("--export-key-map", args.export_key_map),
+            ("--output-json", args.output_json),
+            ("--output-md", args.output_md),
+        ],
+        {},
+    )
+    _collect_unique(
+        [
+            ("--report-json", args.report_json),
+            ("--adjudications", args.adjudications),
+            ("--key-map", args.key_map),
+        ],
+        seen_outputs,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -119,48 +114,27 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Path to an existing JSON benchmark report produced by eval.runner / eval.report.",
     )
-    parser.add_argument(
-        "--adjudications",
-        type=Path,
-        default=None,
-        help="Optional JSON or JSONL file of blind HumanAdjudication entries.",
-    )
-    parser.add_argument(
-        "--key-map",
-        type=Path,
-        default=None,
-        help="Optional JSON file mapping blind item_id values back to variant/case_id/run_index.",
-    )
-    parser.add_argument(
-        "--output-md",
-        type=Path,
-        default=None,
-        help="Optional output path for the UTF-8 LF Markdown report.",
-    )
-    parser.add_argument(
-        "--output-json",
-        type=Path,
-        default=None,
-        help="Optional output path for the UTF-8 LF JSON report.",
-    )
-    parser.add_argument(
-        "--export-adjudication-sheet",
-        type=Path,
-        default=None,
-        help=(
+    optional_path_flags = (
+        ("--adjudications", "Optional JSON or JSONL file of blind HumanAdjudication entries."),
+        (
+            "--key-map",
+            "Optional JSON file mapping blind item_id values back to variant/case_id/run_index.",
+        ),
+        ("--output-md", "Optional output path for the UTF-8 LF Markdown report."),
+        ("--output-json", "Optional output path for the UTF-8 LF JSON report."),
+        (
+            "--export-adjudication-sheet",
             "Optional output path to export a variant-blind adjudication sheet from "
-            "embedded execution_records (requires --export-key-map)."
+            "embedded execution_records (requires --export-key-map).",
         ),
-    )
-    parser.add_argument(
-        "--export-key-map",
-        type=Path,
-        default=None,
-        help=(
+        (
+            "--export-key-map",
             "Optional output path to write the sealed decoding key map alongside "
-            "--export-adjudication-sheet (must be a distinct path)."
+            "--export-adjudication-sheet (must be a distinct path).",
         ),
     )
+    for flag, help_text in optional_path_flags:
+        parser.add_argument(flag, type=Path, default=None, help=help_text)
     return parser
 
 
