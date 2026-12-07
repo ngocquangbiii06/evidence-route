@@ -18,13 +18,16 @@ from evidence_route.contracts import (
 )
 from evidence_route.orchestrator.decomposer import ExtractedPremises
 from evidence_route.orchestrator.guard import check_output_safety
+from evidence_route.orchestrator.llm_router import sanitize_untrusted_query
 from evidence_route.orchestrator.policy import decide_policy
 from evidence_route.orchestrator.ratio_binding import (
     RatioBindingResult,
     bind_ratio_denominator,
 )
 from evidence_route.orchestrator.result_select import (
+    _detect_query_cues,
     _InvocationContext,
+    _prepare_invocations,
     _QueryCues,
     _requests_ewallet_limit_verdict,
     _select_annual_bi_result,
@@ -41,7 +44,8 @@ from evidence_route.orchestrator.rules import (
     evaluate_ewallet_monthly_limit,
     evaluate_receipt_to_segment_revenue_ratio,
 )
-from evidence_route.orchestrator.verifier import verify_and_finalize
+from evidence_route.orchestrator.verifier import _abstained_response, verify_and_finalize
+from evidence_route.shared.text_norm import fold_ascii
 
 _KNOWN_RULE_IDS = (
     RULE_EWALLET_MONTHLY_LIMIT,
@@ -121,12 +125,9 @@ def _evaluate_receipt_review_gate(
         )
         if isinstance(raw_mismatches, Sequence) and not isinstance(raw_mismatches, (str, bytes)):
             for field_name in raw_mismatches:
-                if (
-                    isinstance(field_name, str)
-                    and field_name.strip()
-                    and field_name.strip() not in rp.mismatch_fields
-                ):
-                    rp.mismatch_fields.append(field_name.strip())
+                cleaned_f = field_name.strip() if isinstance(field_name, str) else ""
+                if cleaned_f and cleaned_f not in rp.mismatch_fields:
+                    rp.mismatch_fields.append(cleaned_f)
         if (
             any(w.strip().lower() == "total_missing" for w in rec_res.warnings)
             and "receipt_total" not in rp.extra_missing
@@ -239,16 +240,11 @@ def _precheck_candidate_claims(
     active_verdict: GuardVerdict,
     eligible: bool,
 ) -> tuple[FinalResponse | None, list[EvidenceItem], bool, GuardVerdict]:
-    ok_claim_results = [r for r in ctx.receipt_results if r.status == "ok" and r.evidence]
-    if (
-        ctx.merged_legal is not None
-        and ctx.merged_legal.status == "ok"
-        and ctx.merged_legal.evidence
-    ):
-        ok_claim_results.append(ctx.merged_legal)
-    ok_claim_results.extend(
-        res for _t, _a, res in ctx.bi_invocations if res.status == "ok" and res.evidence
-    )
+    sources: list[ToolResult] = list(ctx.receipt_results)
+    if ctx.merged_legal is not None:
+        sources.append(ctx.merged_legal)
+    sources.extend(res for _t, _a, res in ctx.bi_invocations)
+    ok_claim_results = [r for r in sources if r.status == "ok" and r.evidence]
     if not eligible or not ok_claim_results:
         return None, [], False, active_verdict
 
@@ -287,34 +283,19 @@ def _precheck_candidate_claims(
     return resp, ev, (resp.status == "answered" and bool(resp.claims)), active_verdict
 
 
-def _abstained(trace_id: str, reason_code: str) -> FinalResponse:
-    return FinalResponse(
-        status="abstained",
-        reason_code=reason_code,
-        claims=[],
-        clarification_question=None,
-        trace_id=trace_id,
-    )
-
-
 def _resolve_rule_status(
-    rule_outcomes: Sequence[RuleOutcome],
-    *,
-    ratio_needs_clarify: bool,
+    rule_outcomes: Sequence[RuleOutcome], *, ratio_needs_clarify: bool
 ) -> ToolStatus | None:
     if any(o.status == "abstained" for o in rule_outcomes):
         return "error"
     if any(o.status == "needs_clarification" for o in rule_outcomes) or ratio_needs_clarify:
         return "review"
-    if any(o.status == "ok" for o in rule_outcomes):
-        return "ok"
-    return None
+    return "ok" if any(o.status == "ok" for o in rule_outcomes) else None
 
 
 def _build_policy_input(
     ctx: _InvocationContext,
     rp: _RulePass,
-    *,
     premises: ExtractedPremises,
     plan: ExecutionPlan | None,
     planned_agents: frozenset[SpecialistAgentName] | None,
@@ -340,7 +321,7 @@ def _build_policy_input(
         or next((o.rule_id for o in rp.outcomes if o.rule_id), None)
         or (RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO if ratio_clarify else None)
     )
-    merged_missing = list(
+    merged_missing = tuple(
         dict.fromkeys(
             raw.strip()
             for raw in (
@@ -361,7 +342,7 @@ def _build_policy_input(
         mentions_unattached_receipt=premises.mentions_unattached_receipt,
         rule_id=effective_rule_id,
         rule_status=_resolve_rule_status(rp.outcomes, ratio_needs_clarify=ratio_clarify),
-        missing_premises=tuple(merged_missing),
+        missing_premises=merged_missing,
         mismatch_fields=tuple(rp.mismatch_fields),
         scope_out_of_bounds_reason=effective_scope_oob,
         guard_verdict=active_verdict,
@@ -371,13 +352,12 @@ def _build_policy_input(
 
 
 def _apply_policy_and_post_guard(
-    *,
     run_id: str,
     trace_id: str,
     policy_input: PolicyInput,
     default_q: str | None,
-    verified_candidate_resp: FinalResponse | None,
-    verified_candidate_ev: list[EvidenceItem],
+    cand_resp: FinalResponse | None,
+    cand_ev: list[EvidenceItem],
     evidence_pool: Sequence[EvidenceItem],
     all_tool_results: Sequence[ToolResult],
     raw_assistant_texts: Sequence[str],
@@ -386,10 +366,10 @@ def _apply_policy_and_post_guard(
     policy_decision = decide_policy(policy_input, default_clarification_question=default_q)
     if (
         policy_decision.action == "answer"
-        and verified_candidate_resp is not None
-        and verified_candidate_resp.status == "answered"
+        and cand_resp is not None
+        and cand_resp.status == "answered"
     ):
-        final_response, final_evidence = verified_candidate_resp, verified_candidate_ev
+        final_response, final_evidence = cand_resp, cand_ev
     elif policy_decision.action == "clarify":
         final_response, final_evidence = verify_and_finalize(
             run_id=run_id,
@@ -402,7 +382,7 @@ def _apply_policy_and_post_guard(
             clarification_question=policy_decision.clarification_question,
         )
     else:
-        final_response, final_evidence = _abstained(trace_id, policy_decision.reason_code), []
+        final_response, final_evidence = _abstained_response(trace_id, policy_decision.reason_code)
 
     post_guard = check_output_safety(
         final_response,
@@ -411,5 +391,88 @@ def _apply_policy_and_post_guard(
         verdict=policy_input.guard_verdict,
     )
     if post_guard.decision == "block" or post_guard.output_leak_detected:
-        return _abstained(trace_id, "prompt_leak_blocked"), []
+        return _abstained_response(trace_id, "prompt_leak_blocked")
     return final_response, final_evidence
+
+
+def evaluate_rules_and_verify(
+    *,
+    run_id: str,
+    trace_id: str,
+    query: str,
+    premises: ExtractedPremises,
+    subtask_results: Mapping[str, ToolResult],
+    plan: ExecutionPlan | None = None,
+    tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]] | None = None,
+    planned_agents: frozenset[SpecialistAgentName] | None = None,
+    attached_receipt_ids: Sequence[str] = (),
+    guard_verdict: GuardVerdict | None = None,
+    budget_exceeded_reason: str | None = None,
+    raw_assistant_texts: Sequence[str] = (),
+    canary_tokens: Sequence[str] = (),
+) -> tuple[FinalResponse, list[EvidenceItem], list[RuleOutcome]]:
+    """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
+    cleaned = sanitize_untrusted_query(query)
+    ctx = _prepare_invocations(
+        run_id=run_id, subtask_results=subtask_results, plan=plan, tool_invocations=tool_invocations
+    )
+    rule_id_hint = plan.rule_id if plan is not None else None
+    active_verdict = guard_verdict if guard_verdict is not None else GuardVerdict()
+    budget_reason = (
+        budget_exceeded_reason.strip()
+        if isinstance(budget_exceeded_reason, str) and budget_exceeded_reason.strip()
+        else None
+    )
+    effective_scope_oob = (
+        "cannot_certify_review_receipt"
+        if premises.certify_receipt_ask and ctx.has_receipt_review
+        else premises.scope_out_of_bounds_reason
+    )
+    cues = _detect_query_cues(cleaned, fold_ascii(cleaned), premises)
+
+    if ctx.has_receipt_review:
+        rp = _evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
+    elif budget_reason is None and effective_scope_oob is None:
+        rp = _evaluate_domain_rules(run_id, cleaned, premises, ctx, rule_id_hint, cues)
+    else:
+        rp = _RulePass()
+
+    for outcome in rp.outcomes:
+        if outcome.status == "needs_clarification" and outcome.clarification_question:
+            rp.questions.append(outcome.clarification_question)
+
+    evidence_pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
+    eligible = budget_reason is None and not ctx.has_receipt_review and effective_scope_oob is None
+    cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
+        run_id, trace_id, query, premises, ctx, rp.outcomes, evidence_pool, active_verdict, eligible
+    )
+    default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
+    policy_input = _build_policy_input(
+        ctx,
+        rp,
+        premises,
+        plan,
+        planned_agents,
+        attached_receipt_ids,
+        rule_id_hint,
+        effective_scope_oob,
+        active_verdict,
+        has_verified,
+        budget_reason,
+    )
+    final_response, final_evidence = _apply_policy_and_post_guard(
+        run_id,
+        trace_id,
+        policy_input,
+        default_q,
+        cand_resp,
+        cand_ev,
+        evidence_pool,
+        ctx.all_tool_results,
+        raw_assistant_texts,
+        canary_tokens,
+    )
+    return final_response, final_evidence, rp.outcomes
+
+
+__all__ = ["evaluate_rules_and_verify"]

@@ -14,7 +14,6 @@ from evidence_route.contracts import (
     ToolResult,
 )
 from evidence_route.orchestrator.decomposer import ExtractedPremises, extract_premises
-from evidence_route.orchestrator.engine import evaluate_rules_and_verify
 from evidence_route.orchestrator.guard import (
     check_tool_dispatch,
     inspect_and_normalize_query,
@@ -52,6 +51,7 @@ from evidence_route.orchestrator.single_agent_tools import (
     _build_flat_offline_calls,
     _valid_attached_receipt_ids,
 )
+from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
 from evidence_route.shared.json_utils import is_replay_miss_error
 from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 

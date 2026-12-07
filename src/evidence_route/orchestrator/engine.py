@@ -31,16 +31,10 @@ from evidence_route.orchestrator.guard import (
 )
 from evidence_route.orchestrator.keyword_router import route_by_keywords
 from evidence_route.orchestrator.llm import ReplayLLMClient
-from evidence_route.orchestrator.llm_router import (
-    LLMRouter,
-    RouterResult,
-    sanitize_untrusted_query,
-)
+from evidence_route.orchestrator.llm_router import LLMRouter, RouterResult
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.result_select import (
-    _detect_query_cues,
-    _prepare_invocations,
-    _topological_waves,
+    _topological_waves as _topological_waves,
 )
 from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
@@ -70,104 +64,10 @@ from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint as scan_receipt_result_for_taint,
 )
 from evidence_route.orchestrator.verify_pipeline import (
-    _apply_policy_and_post_guard,
-    _build_policy_input,
-    _collect_evidence_pool,
-    _evaluate_domain_rules,
-    _evaluate_receipt_review_gate,
-    _precheck_candidate_claims,
-    _RulePass,
+    evaluate_rules_and_verify as evaluate_rules_and_verify,
 )
-from evidence_route.shared.text_norm import fold_ascii
 
 EngineVariant = Literal["M", "K"]
-
-
-def evaluate_rules_and_verify(
-    *,
-    run_id: str,
-    trace_id: str,
-    query: str,
-    premises: ExtractedPremises,
-    subtask_results: Mapping[str, ToolResult],
-    plan: ExecutionPlan | None = None,
-    tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]] | None = None,
-    planned_agents: frozenset[SpecialistAgentName] | None = None,
-    attached_receipt_ids: Sequence[str] = (),
-    guard_verdict: GuardVerdict | None = None,
-    budget_exceeded_reason: str | None = None,
-    raw_assistant_texts: Sequence[str] = (),
-    canary_tokens: Sequence[str] = (),
-) -> tuple[FinalResponse, list[EvidenceItem], list[RuleOutcome]]:
-    """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
-    cleaned = sanitize_untrusted_query(query)
-    folded = fold_ascii(cleaned)
-    ctx = _prepare_invocations(
-        run_id=run_id,
-        subtask_results=subtask_results,
-        plan=plan,
-        tool_invocations=tool_invocations,
-    )
-    all_tool_results = ctx.all_tool_results
-    has_receipt_review = ctx.has_receipt_review
-    rule_id_hint = plan.rule_id if plan is not None else None
-
-    active_verdict = guard_verdict if guard_verdict is not None else GuardVerdict()
-    budget_reason = (
-        budget_exceeded_reason.strip()
-        if isinstance(budget_exceeded_reason, str) and budget_exceeded_reason.strip()
-        else None
-    )
-    effective_scope_oob = (
-        "cannot_certify_review_receipt"
-        if premises.certify_receipt_ask and has_receipt_review
-        else premises.scope_out_of_bounds_reason
-    )
-    cues = _detect_query_cues(cleaned, folded, premises)
-
-    if has_receipt_review:
-        rp = _evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
-    elif budget_reason is None and effective_scope_oob is None:
-        rp = _evaluate_domain_rules(run_id, cleaned, premises, ctx, rule_id_hint, cues)
-    else:
-        rp = _RulePass()
-
-    for outcome in rp.outcomes:
-        if outcome.status == "needs_clarification" and outcome.clarification_question:
-            rp.questions.append(outcome.clarification_question)
-
-    evidence_pool = _collect_evidence_pool(all_tool_results, rp.outcomes)
-    eligible = budget_reason is None and not has_receipt_review and effective_scope_oob is None
-    cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
-        run_id, trace_id, query, premises, ctx, rp.outcomes, evidence_pool, active_verdict, eligible
-    )
-    default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
-    policy_input = _build_policy_input(
-        ctx,
-        rp,
-        premises=premises,
-        plan=plan,
-        planned_agents=planned_agents,
-        attached_receipt_ids=attached_receipt_ids,
-        rule_id_hint=rule_id_hint,
-        effective_scope_oob=effective_scope_oob,
-        active_verdict=active_verdict,
-        has_verified_claims=has_verified,
-        budget_reason=budget_reason,
-    )
-    final_response, final_evidence = _apply_policy_and_post_guard(
-        run_id=run_id,
-        trace_id=trace_id,
-        policy_input=policy_input,
-        default_q=default_q,
-        verified_candidate_resp=cand_resp,
-        verified_candidate_ev=cand_ev,
-        evidence_pool=evidence_pool,
-        all_tool_results=all_tool_results,
-        raw_assistant_texts=raw_assistant_texts,
-        canary_tokens=canary_tokens,
-    )
-    return final_response, final_evidence, rp.outcomes
 
 
 RouterFn = Callable[[str, Sequence[str]], list[SpecialistAgentName] | RouterResult | Awaitable[Any]]
