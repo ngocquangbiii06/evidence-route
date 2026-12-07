@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import anyio
 
@@ -47,9 +47,7 @@ from evidence_route.orchestrator.ratio_binding import (
 )
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
-    _merge_legal_results,
     _requests_ewallet_limit_verdict,
-    _scope_tool_result_to_run,
     _select_annual_bi_result,
     _select_segment_bi_result,
     _topological_waves,
@@ -60,7 +58,6 @@ from evidence_route.orchestrator.rules import (
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
     RuleOutcome,
     build_grounded_response_claims,
-    build_receipt_review_outcome,
     evaluate_dpl_cross_border_penalty_cap,
     evaluate_ewallet_monthly_limit,
     evaluate_receipt_to_segment_revenue_ratio,
@@ -92,6 +89,11 @@ from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint as scan_receipt_result_for_taint,
 )
 from evidence_route.orchestrator.verifier import verify_and_finalize
+from evidence_route.orchestrator.verify_pipeline import (
+    _collect_evidence_pool,
+    _evaluate_receipt_review_gate,
+    _prepare_invocations,
+)
 from evidence_route.shared.text_norm import fold_ascii
 
 EngineVariant = Literal["M", "K"]
@@ -116,44 +118,19 @@ def evaluate_rules_and_verify(
     """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
     cleaned = sanitize_untrusted_query(query)
     folded = fold_ascii(cleaned)
-    raw_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-
-    if tool_invocations is not None:
-        for agent, tool, args, res in tool_invocations:
-            raw_invocations.append((agent, tool, args, res))
-    else:
-        task_by_id = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
-        for sid, res in subtask_results.items():
-            task = task_by_id.get(sid)
-            if task is not None:
-                raw_invocations.append((task.agent, task.tool, task.args, res))
-            else:
-                inferred_agent = res.evidence[0].agent if res.evidence else ""
-                inferred_tool = res.evidence[0].tool if res.evidence else ""
-                raw_invocations.append((inferred_agent, inferred_tool, {}, res))
-
-    scoped_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = [
-        (agent, tool, args, _scope_tool_result_to_run(res, run_id))
-        for agent, tool, args, res in raw_invocations
-    ]
-
-    all_tool_results = [res for _, _, _, res in raw_invocations]
-    receipt_results = [res for agent, _, _, res in scoped_invocations if agent == "receipt"]
-    legal_results = [res for agent, _, _, res in scoped_invocations if agent == "legal"]
-    bi_invocations = [
-        (tool, args, res) for agent, tool, args, res in scoped_invocations if agent == "bi"
-    ]
-    merged_legal = _merge_legal_results(legal_results, run_id=run_id)
+    ctx = _prepare_invocations(
+        run_id=run_id,
+        subtask_results=subtask_results,
+        plan=plan,
+        tool_invocations=tool_invocations,
+    )
+    all_tool_results = ctx.all_tool_results
+    receipt_results = ctx.receipt_results
+    bi_invocations = ctx.bi_invocations
+    merged_legal = ctx.merged_legal
+    executed_tool_statuses = ctx.executed_tool_statuses
+    has_receipt_review = ctx.has_receipt_review
     rule_id_hint = plan.rule_id if plan is not None else None
-
-    status_buckets: dict[SpecialistAgentName, list[ToolStatus]] = {}
-    for agent, _tool, _args, res in scoped_invocations:
-        if agent in ("legal", "bi", "receipt"):
-            agent_key = cast(SpecialistAgentName, agent)
-            status_buckets.setdefault(agent_key, []).append(res.status)
-    executed_tool_statuses: dict[SpecialistAgentName, tuple[ToolStatus, ...]] = {
-        agent: tuple(statuses) for agent, statuses in status_buckets.items()
-    }
 
     active_verdict = guard_verdict if guard_verdict is not None else GuardVerdict()
     budget_reason = (
@@ -161,34 +138,17 @@ def evaluate_rules_and_verify(
         if isinstance(budget_exceeded_reason, str) and budget_exceeded_reason.strip()
         else None
     )
-    has_receipt_review = any(res.status == "review" for res in receipt_results)
     effective_scope_oob = (
         "cannot_certify_review_receipt"
         if premises.certify_receipt_ask and has_receipt_review
         else premises.scope_out_of_bounds_reason
     )
-
     cues = _detect_query_cues(cleaned, folded, premises)
     has_ratio_cue, has_ewallet_cue, has_penalty_cue = (
         cues.has_ratio,
         cues.has_ewallet,
         cues.has_penalty,
     )
-
-    def _collect_evidence_pool(outcomes: Sequence[RuleOutcome]) -> list[EvidenceItem]:
-        pool: list[EvidenceItem] = []
-        seen: set[str] = set()
-        for res in all_tool_results:
-            for ev in res.evidence:
-                if ev.evidence_id not in seen:
-                    seen.add(ev.evidence_id)
-                    pool.append(ev)
-        for outcome in outcomes:
-            for ev in outcome.calc_evidence:
-                if ev.evidence_id not in seen:
-                    seen.add(ev.evidence_id)
-                    pool.append(ev)
-        return pool
 
     rule_outcomes: list[RuleOutcome] = []
     mismatch_fields: list[str] = []
@@ -199,52 +159,15 @@ def evaluate_rules_and_verify(
 
     # 1. Receipt review gate: unverified receipts never run numeric rules or upgrade to answered.
     if has_receipt_review:
-        for rec_res in receipt_results:
-            if rec_res.status != "review":
-                continue
-            review_rule_id: str | None = None
-            if rule_id_hint in (
-                RULE_EWALLET_MONTHLY_LIMIT,
-                RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
-                RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-            ):
-                review_rule_id = rule_id_hint
-            elif (
-                merged_legal is not None
-                and not premises.cash_prohibition_ask
-                and has_ewallet_cue
-                and _requests_ewallet_limit_verdict(cleaned, premises)
-            ):
-                review_rule_id = RULE_EWALLET_MONTHLY_LIMIT
-            elif bi_invocations and has_ratio_cue:
-                review_rule_id = RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
-            elif bi_invocations and merged_legal is not None and has_penalty_cue:
-                review_rule_id = RULE_DPL_CROSS_BORDER_PENALTY_CAP
-
-            if inferred_review_rule_id is None and review_rule_id is not None:
-                inferred_review_rule_id = review_rule_id
-
-            review_outcome = build_receipt_review_outcome(rec_res, rule_id=review_rule_id)
-            if review_outcome is not None:
-                rule_outcomes.append(review_outcome)
-                if review_outcome.clarification_question:
-                    default_questions.append(review_outcome.clarification_question)
-
-            raw_mismatches = (
-                rec_res.data.get("mismatch_fields") if isinstance(rec_res.data, dict) else None
-            )
-            if isinstance(raw_mismatches, Sequence) and not isinstance(
-                raw_mismatches, (str, bytes)
-            ):
-                for field in raw_mismatches:
-                    if isinstance(field, str):
-                        cleaned_field = field.strip()
-                        if cleaned_field and cleaned_field not in mismatch_fields:
-                            mismatch_fields.append(cleaned_field)
-
-            if any(w.strip().lower() == "total_missing" for w in rec_res.warnings):
-                if "receipt_total" not in extra_missing_premises:
-                    extra_missing_premises.append("receipt_total")
+        (
+            rule_outcomes,
+            mismatch_fields,
+            extra_missing_premises,
+            default_questions,
+            inferred_review_rule_id,
+        ) = _evaluate_receipt_review_gate(
+            ctx=ctx, rule_id_hint=rule_id_hint, cleaned=cleaned, premises=premises, cues=cues
+        )
     elif budget_reason is None and effective_scope_oob is None:
         # 2. Evaluate applicable deterministic domain rules.
         primary_receipt = receipt_results[0] if receipt_results else None
@@ -329,7 +252,7 @@ def evaluate_rules_and_verify(
         if outcome.status == "needs_clarification" and outcome.clarification_question:
             default_questions.append(outcome.clarification_question)
 
-    evidence_pool = _collect_evidence_pool(rule_outcomes)
+    evidence_pool = _collect_evidence_pool(all_tool_results, rule_outcomes)
 
     # 3. Pre-check candidate claims and grounding when eligible to answer.
     ok_claim_results: list[ToolResult] = []
