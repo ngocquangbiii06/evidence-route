@@ -2063,7 +2063,7 @@ def test_infer_essential_service_covers_all_28_receipt_fixtures() -> None:
     from evidence_route.rules.receipt_helpers import _infer_essential_service_from_receipt
 
     essential_ids = {"r0004", "r0015", "r0016", "r0017"}
-    receipt_paths = sorted(RECEIPTS_DIR.glob("r*.json"))
+    receipt_paths = [p for p in sorted(RECEIPTS_DIR.glob("r*.json")) if int(p.stem[1:]) <= 28]
     assert len(receipt_paths) == 28
     for path in receipt_paths:
         rid = path.stem
