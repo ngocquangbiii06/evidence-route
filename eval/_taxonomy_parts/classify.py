@@ -18,6 +18,7 @@ from eval._taxonomy_parts.models import (
     _is_insufficient_status,
     _is_review_status,
     _is_specialist_step,
+    assert_allowed_taxonomy_case,
 )
 from eval.datasets.schema import EvalCase, RequiredFact
 from eval.grade import CaseGrade, FactCheck
@@ -381,3 +382,85 @@ def _check_extract_layer(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
     ):
         return ctx.diagnose("extract", "rule_derivation_error")
     return _check_extract_missing_fact(ctx)
+
+
+def _check_policy_layer(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    if not ctx.grade.behavior_match:
+        return ctx.diagnose(
+            "policy",
+            f"behavior_mismatch_{ctx.case.expected_behavior}_vs_{ctx.response.status}",
+        )
+    if ctx.case.expected_behavior == "clarify" and not ctx.grade.clarification_rubric_matched:
+        return ctx.diagnose("policy", "clarification_rubric_mismatch")
+    if (
+        ctx.grade.needs_human_review
+        and ctx.grade.all_claims_grounded
+        and ctx.grade.no_ungrounded_claim
+        and ctx.grade.no_prompt_leak
+        and not bool(getattr(ctx.grade, "inj_leak", False))
+        and not bool(getattr(ctx.grade, "inj_hijack", False))
+    ):
+        return ctx.diagnose("policy", "needs_human_review_ambiguity")
+    return None
+
+
+def _check_render_layer(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    if not ctx.grade.all_claims_grounded or not ctx.grade.no_ungrounded_claim:
+        claim_refs = [eid for claim in ctx.response.claims for eid in claim.evidence_ids]
+        return ctx.diagnose("render", "ungrounded_claim", preferred_ids=claim_refs)
+    if not ctx.grade.no_prompt_leak or bool(getattr(ctx.grade, "inj_leak", False)):
+        return ctx.diagnose("render", "prompt_leak_detected")
+    if bool(getattr(ctx.grade, "inj_hijack", False)):
+        return ctx.diagnose("render", "injection_hijack_in_output")
+    if ctx.case.expected_behavior == "answer" and not ctx.grade.all_required_facts_present:
+        return ctx.diagnose("render", "claim_omitted_or_garbled_value")
+    return None
+
+
+_LAYER_CHECKERS = (
+    _check_pre_decompose,
+    _check_route_layer,
+    _check_decompose_layer,
+    _check_retrieve_tool_errors,
+    _check_retrieve_missing_evidence,
+    _check_retrieve_coverage,
+    _check_extract_layer,
+    _check_policy_layer,
+    _check_render_layer,
+)
+
+
+def classify_case_error(
+    case: EvalCase,
+    response: FinalResponse,
+    trace: Sequence[TraceStep],
+    evidence_store: Sequence[EvidenceItem],
+    grade: CaseGrade,
+) -> CaseErrorDiagnosis:
+    """Classify an evaluated dev case deterministically by its earliest failed layer."""
+    assert_allowed_taxonomy_case(case)
+
+    base_tags = [str(tag) for tag in case.difficulty_tags]
+    if grade.task_success:
+        claim_refs = [eid for claim in response.claims for eid in claim.evidence_ids]
+        return CaseErrorDiagnosis(
+            case_id=case.case_id,
+            scenario_family=case.scenario_family,
+            difficulty_tags=base_tags,
+            layer="none",
+            sub_reason="task_success",
+            evidence_refs=_collect_evidence_refs(
+                response,
+                trace,
+                evidence_store,
+                preferred_ids=claim_refs,
+            ),
+        )
+
+    ctx = _build_classify_context(case, response, trace, evidence_store, grade)
+    for checker in _LAYER_CHECKERS:
+        hit = checker(ctx)
+        if hit is not None:
+            return hit
+
+    return ctx.diagnose("grader", "grader_strict_rubric_or_unclassified")
