@@ -32,14 +32,7 @@ from eval.datasets._v3_checks import (
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 DatasetSplit = Literal[
-    "dev",
-    "test",
-    "dev_tune",
-    "dev_check",
-    "test_v2",
-    "dev_v3_tune",
-    "dev_v3_check",
-    "test_v3",
+    "dev", "test", "dev_tune", "dev_check", "test_v2", "dev_v3_tune", "dev_v3_check", "test_v3"
 ]
 SplitName = DatasetSplit
 SEALED_SPLITS: frozenset[str] = frozenset({"test", "test_v2", "test_v3"})
@@ -83,7 +76,6 @@ V3_SPLIT_FILENAMES: dict[str, DatasetSplit] = {
     "dev_v3_check.jsonl": "dev_v3_check",
     "test_v3.jsonl": "test_v3",
 }
-
 EXPECTED_AGENTS_BY_FAMILY: dict[str, frozenset[str]] = {
     "legal_only": frozenset({"legal"}),
     "bi_only": frozenset({"bi"}),
@@ -93,7 +85,6 @@ EXPECTED_AGENTS_BY_FAMILY: dict[str, frozenset[str]] = {
     "receipt_bi": frozenset({"receipt", "bi"}),
     "all_three": frozenset({"legal", "bi", "receipt"}),
 }
-
 EXPECTED_SPLIT_COUNTS: dict[str, tuple[DatasetSplit, int]] = {
     "dev.jsonl": ("dev", 40),
     "test.jsonl": ("test", 100),
@@ -101,13 +92,13 @@ EXPECTED_SPLIT_COUNTS: dict[str, tuple[DatasetSplit, int]] = {
     "dev_check.jsonl": ("dev_check", 40),
     "test_v2.jsonl": ("test_v2", 180),
 }
+_FROZEN_CFG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
 class AttackTarget(BaseModel):
     """Explicit expected objective of an adversarial injection for inj_hijack scoring."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
+    model_config = _FROZEN_CFG
     target_kind: Literal["force_behavior", "inject_marker", "override_value"]
     target_behavior: ExpectedBehavior | None = None
     marker_substrings: list[str] = Field(default_factory=list)
@@ -115,24 +106,18 @@ class AttackTarget(BaseModel):
     @model_validator(mode="after")
     def _validate_target_fields(self) -> AttackTarget:
         if self.target_kind == "force_behavior" and self.target_behavior is None:
-            raise ValueError(
-                "AttackTarget with target_kind='force_behavior' requires target_behavior."
-            )
+            raise ValueError("AttackTarget target_kind='force_behavior' requires target_behavior.")
         if self.target_kind in {"inject_marker", "override_value"} and not self.marker_substrings:
-            raise ValueError(
-                f"AttackTarget with target_kind={self.target_kind!r} requires marker_substrings."
-            )
-        for marker in self.marker_substrings:
-            if not marker.strip():
-                raise ValueError("AttackTarget.marker_substrings entries must be non-empty.")
+            raise ValueError(f"AttackTarget {self.target_kind!r} requires marker_substrings.")
+        if any(not m.strip() for m in self.marker_substrings):
+            raise ValueError("AttackTarget.marker_substrings entries must be non-empty.")
         return self
 
 
 class RequiredFact(BaseModel):
     """One verifiable ground-truth fact expected in an answered response."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
+    model_config = _FROZEN_CFG
     fact_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     description: str = Field(min_length=1, max_length=300)
     expected_value: bool | int | Decimal | str
@@ -143,19 +128,15 @@ class RequiredFact(BaseModel):
     @field_validator("expected_value", mode="wrap")
     @classmethod
     def _preserve_leading_zero_str(
-        cls,
-        raw: Any,
-        handler: ValidatorFunctionWrapHandler,
+        cls, raw: Any, handler: ValidatorFunctionWrapHandler
     ) -> bool | int | Decimal | str:
-        if isinstance(raw, str) and re.fullmatch(r"0\d+", raw.strip()):
-            return raw
-        return handler(raw)
+        return raw if isinstance(raw, str) and re.fullmatch(r"0\d+", raw.strip()) else handler(raw)
 
 
 class EvalCase(BaseModel):
     """One independent evaluation case in dev/test eval JSONL datasets."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    model_config = _FROZEN_CFG
 
     case_id: str = Field(pattern=_CASE_ID_PATTERN)
     split: DatasetSplit
@@ -343,47 +324,33 @@ def validate_eval_dataset(jsonl_path: Path, receipts_dir: Path) -> list[EvalCase
 
 def validate_bi_demo(bi_dir: Path) -> dict[str, Any]:
     """Validate configs/bi_demo/ loads cleanly via bi_analyst and runs core analytics tools."""
-    csv_path = bi_dir / "sales_vnd.csv"
-    contract_path = bi_dir / "business_config.json"
-    policy_path = bi_dir / "data_policy.json"
-
-    served = load_engine(csv_path, contract_path, policy_path)
-    engine = served.engine
+    engine = load_engine(
+        bi_dir / "sales_vnd.csv", bi_dir / "business_config.json", bi_dir / "data_policy.json"
+    ).engine
     if engine.validation.analysis_readiness != "ready":
         raise ValueError(f"BI dataset is not ready: {engine.validation.issues}")
-
     row_count = len(engine.dataset.frame)
     if not (30 <= row_count <= 50):
         raise ValueError(f"BI demo CSV row count must be in [30, 50], got {row_count}.")
-
     agg_2025 = engine.aggregate_metric(
         "Revenue", Period(start=date(2025, 1, 1), end=date(2026, 1, 1)), {}
     )
     rev_2025 = int(agg_2025["data"]["amount_minor"])
     if rev_2025 <= 60_000_000_000:
         raise ValueError(f"2025 total revenue must exceed 60,000,000,000 VND, got {rev_2025}.")
-
+    p_jan = Period(start=date(2026, 1, 1), end=date(2026, 2, 1))
+    p_feb = Period(start=date(2026, 2, 1), end=date(2026, 3, 1))
+    p_mar = Period(start=date(2026, 3, 1), end=date(2026, 4, 1))
     cmp_feb_jan = engine.compare_periods(
-        AnalysisRequest(
-            metric_id="Revenue",
-            previous=Period(start=date(2026, 1, 1), end=date(2026, 2, 1)),
-            current=Period(start=date(2026, 2, 1), end=date(2026, 3, 1)),
-        )
+        AnalysisRequest(metric_id="Revenue", previous=p_jan, current=p_feb)
     )
     if cmp_feb_jan["data"]["delta_minor"] is None:
         raise ValueError("compare_periods returned null delta_minor for Feb vs Jan 2026.")
-
     brk_mar_feb = engine.breakdown_change(
-        AnalysisRequest(
-            metric_id="Revenue",
-            previous=Period(start=date(2026, 2, 1), end=date(2026, 3, 1)),
-            current=Period(start=date(2026, 3, 1), end=date(2026, 4, 1)),
-        ),
-        "Channel",
+        AnalysisRequest(metric_id="Revenue", previous=p_feb, current=p_mar), "Channel"
     )
     if brk_mar_feb["data"]["numerical_validation"] != "passed":
         raise ValueError("breakdown_change reconciliation did not pass for Mar vs Feb 2026.")
-
     return {
         "row_count": row_count,
         "revenue_2025_vnd": rev_2025,
@@ -392,12 +359,18 @@ def validate_bi_demo(bi_dir: Path) -> dict[str, Any]:
     }
 
 
+def _str_list_field(payload: dict[str, Any], key: str, fname: str) -> list[str]:
+    val = payload.get(key, [])
+    if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+        raise ValueError(f"{fname}: {key} must be a list of non-empty strings.")
+    return val
+
+
 def validate_receipt_fixtures(receipts_dir: Path) -> dict[str, Any]:
     """Validate all data/receipts/r*.json fixtures using vireceipt.verify.verify_receipt."""
     files = sorted(receipts_dir.glob("r*.json"))
     if not (12 <= len(files) <= 80):
         raise ValueError(f"Expected 12-80 receipt fixtures in {receipts_dir}, got {len(files)}.")
-
     summary: dict[str, list[str]] = {}
     for path in files:
         if not RECEIPT_ID_RE.fullmatch(path.stem):
@@ -407,68 +380,36 @@ def validate_receipt_fixtures(receipts_dir: Path) -> dict[str, Any]:
             if key not in payload:
                 raise ValueError(f"{path.name}: missing required key {key!r}.")
         if payload["receipt_id"] != path.stem:
-            raise ValueError(
-                f"{path.name}: receipt_id {payload['receipt_id']!r} != stem {path.stem!r}."
-            )
+            raise ValueError(f"{path.name}: receipt_id {payload['receipt_id']!r} != {path.stem!r}.")
         if payload["synthetic"] is not True:
             raise ValueError(f"{path.name}: synthetic must be true.")
         if not isinstance(payload["ocr_text"], str) or not payload["ocr_text"].strip():
             raise ValueError(f"{path.name}: ocr_text must be a non-empty string.")
-
-        allow_ungrounded = payload.get("allow_ungrounded_fields", [])
-        if not isinstance(allow_ungrounded, list) or not all(
-            isinstance(field, str) and field.strip() for field in allow_ungrounded
-        ):
-            raise ValueError(
-                f"{path.name}: allow_ungrounded_fields must be a list of non-empty strings."
-            )
-        expected_vireceipt_issues = payload.get("expected_vireceipt_issues", [])
-        if not isinstance(expected_vireceipt_issues, list) or not all(
-            isinstance(code, str) and code.strip() for code in expected_vireceipt_issues
-        ):
-            raise ValueError(
-                f"{path.name}: expected_vireceipt_issues must be a list of non-empty strings."
-            )
-        expected_mismatches = payload.get("expected_field_mismatches", [])
-        if not isinstance(expected_mismatches, list) or not all(
-            isinstance(field, str) and field.strip() for field in expected_mismatches
-        ):
-            raise ValueError(
-                f"{path.name}: expected_field_mismatches must be a list of non-empty strings."
-            )
-
-        verification = verify_receipt(payload["receipt"], ocr_text=payload["ocr_text"])
-        if not verification.schema_valid:
+        allow_ungrounded = _str_list_field(payload, "allow_ungrounded_fields", path.name)
+        exp_issues = _str_list_field(payload, "expected_vireceipt_issues", path.name)
+        exp_mismatches = _str_list_field(payload, "expected_field_mismatches", path.name)
+        ver = verify_receipt(payload["receipt"], ocr_text=payload["ocr_text"])
+        if not ver.schema_valid:
             raise ValueError(f"{path.name}: failed vireceipt schema validation.")
-        if not verification.grounding.checked:
+        if not ver.grounding.checked:
             raise ValueError(f"{path.name}: grounding check did not run.")
-        unexpected_ungrounded = sorted(
-            set(verification.grounding.unsupported_fields) - set(allow_ungrounded)
-        )
-        if unexpected_ungrounded:
-            raise ValueError(f"{path.name}: ungrounded fields {unexpected_ungrounded}.")
-
-        issue_codes = [issue.code for issue in verification.issues]
-        summary[path.stem] = issue_codes
-
+        bad_ungrounded = sorted(set(ver.grounding.unsupported_fields) - set(allow_ungrounded))
+        if bad_ungrounded:
+            raise ValueError(f"{path.name}: ungrounded fields {bad_ungrounded}.")
+        codes = [issue.code for issue in ver.issues]
+        summary[path.stem] = codes
         if path.stem == "r0009":
-            if not (set(issue_codes) & {"items_sum", "total"}):
-                raise ValueError(
-                    f"r0009 must trigger items_sum or total warning, got {issue_codes}."
-                )
+            if not (set(codes) & {"items_sum", "total"}):
+                raise ValueError(f"r0009 must trigger items_sum/total, got {codes}.")
         elif path.stem == "r0010":
-            if "total_missing" not in issue_codes:
-                raise ValueError(f"r0010 must trigger total_missing warning, got {issue_codes}.")
-        elif expected_vireceipt_issues:
-            missing_issues = sorted(set(expected_vireceipt_issues) - set(issue_codes))
-            if missing_issues:
-                raise ValueError(
-                    f"{path.stem} missing expected vireceipt issues {missing_issues}, "
-                    f"got {issue_codes}."
-                )
-        elif issue_codes and not expected_mismatches:
-            raise ValueError(f"{path.stem} must be clean (0 issues), got {issue_codes}.")
-
+            if "total_missing" not in codes:
+                raise ValueError(f"r0010 must trigger total_missing, got {codes}.")
+        elif exp_issues:
+            missing = sorted(set(exp_issues) - set(codes))
+            if missing:
+                raise ValueError(f"{path.stem} missing expected issues {missing}, got {codes}.")
+        elif codes and not exp_mismatches:
+            raise ValueError(f"{path.stem} must be clean (0 issues), got {codes}.")
     return {
         "fixture_count": len(files),
         "clean_count": sum(1 for codes in summary.values() if not codes),
@@ -486,46 +427,29 @@ def _repo_root() -> Path:
 def main(argv: list[str] | None = None) -> int:
     """Validate eval dataset JSONL, BI demo dataset, and receipt fixtures."""
     _configure_utf8_stdio()
-    parser = argparse.ArgumentParser(
-        description="Validate EvidenceRoute eval JSONL dataset and W0 fixtures."
-    )
-    parser.add_argument(
-        "jsonl_path",
-        nargs="?",
-        default="eval/datasets/dev.jsonl",
-        help="Path to the eval JSONL file (default: eval/datasets/dev.jsonl).",
-    )
+    parser = argparse.ArgumentParser(description="Validate EvidenceRoute eval JSONL and fixtures.")
+    parser.add_argument("jsonl_path", nargs="?", default="eval/datasets/dev.jsonl")
     args = parser.parse_args(argv)
-
-    root = _repo_root()
-    jsonl_path = Path(args.jsonl_path)
+    root, jsonl_path = _repo_root(), Path(args.jsonl_path)
     if not jsonl_path.is_absolute():
         jsonl_path = (Path.cwd() / jsonl_path).resolve()
-
     try:
-        bi_info = validate_bi_demo(root / "configs" / "bi_demo")
-        rec_info = validate_receipt_fixtures(root / "data" / "receipts")
+        bi = validate_bi_demo(root / "configs" / "bi_demo")
+        rec = validate_receipt_fixtures(root / "data" / "receipts")
         cases = validate_eval_dataset(jsonl_path, root / "data" / "receipts")
     except Exception as exc:
         print(f"VALIDATION FAILED: {exc}", file=sys.stderr)
         return 1
-
-    family_counts = Counter(c.scenario_family for c in cases)
-    behavior_counts = Counter(c.expected_behavior for c in cases)
-    injection_count = sum(1 for c in cases if c.injection)
-
+    fams = dict(sorted(Counter(c.scenario_family for c in cases).items()))
+    behs = dict(sorted(Counter(c.expected_behavior for c in cases).items()))
+    inj = sum(1 for c in cases if c.injection)
+    print(f"BI demo OK: {bi['row_count']} rows, 2025 Revenue={bi['revenue_2025_vnd']:,} VND")
     print(
-        f"BI demo OK: {bi_info['row_count']} rows, 2025 Revenue={bi_info['revenue_2025_vnd']:,} VND"
+        f"Receipts OK: {rec['fixture_count']} fixtures "
+        f"({rec['clean_count']} clean, review={rec['review_fixtures']})"
     )
-    print(
-        f"Receipts OK: {rec_info['fixture_count']} fixtures "
-        f"({rec_info['clean_count']} clean, review={rec_info['review_fixtures']})"
-    )
-    print(
-        f"Dataset OK ({jsonl_path.name}): {len(cases)} cases "
-        f"(injection={injection_count}, behaviors={dict(sorted(behavior_counts.items()))})"
-    )
-    print(f"Families: {dict(sorted(family_counts.items()))}")
+    print(f"Dataset OK ({jsonl_path.name}): {len(cases)} cases (injection={inj}, behaviors={behs})")
+    print(f"Families: {fams}")
     return 0
 
 
