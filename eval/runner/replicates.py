@@ -21,10 +21,11 @@ from eval.common.telemetry import (
 from eval.datasets.schema import EvalCase
 from eval.grade import grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
-from eval.runner.client_clone import _build_error_run_result, _clone_isolated_injected_client
 from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
 from eval.runner.isolation import (
+    _build_error_run_result,
     _build_in_process_variant_runner,
+    _clone_isolated_injected_client,
     _require_locked_live_replay_policy,
     _validate_injected_llm_client_for_locked_test,
     build_locked_llm_client,
