@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from eval._report_parts.adjudication_recompute import (
+    RecomputeContext,
     recompute_confirmatory_comparisons,
     recompute_paired_and_holm,
     recompute_variant_system_stats,
@@ -187,22 +188,20 @@ def recompute_metrics_from_records(
     bootstrap_resamples: int,
     seed: int,
 ) -> BenchmarkMetrics:
-    overrides_by_key: dict[tuple[str, int, str], bool] = {
-        (variant, r_idx, cid): human_ts
-        for variant, r_idx, cid, _sid, _fam, _auto_ts, human_ts in resolved
-    }
-    updated_records: dict[str, list[CaseExecutionRecord]] = {}
-    for variant, recs in effective_records.items():
-        adj_recs: list[CaseExecutionRecord] = []
-        for rec in recs:
-            override = overrides_by_key.get((variant, rec.run_index, rec.case.case_id))
-            if override is not None and override != rec.grade.task_success:
-                new_grade = rec.grade.model_copy(update={"task_success": override})
-                adj_recs.append(rec.model_copy(update={"grade": new_grade}))
-            else:
-                adj_recs.append(rec)
-        updated_records[variant] = adj_recs
+    overrides_by_key = {(v, r_idx, cid): human_ts for v, r_idx, cid, _, _, _, human_ts in resolved}
 
+    def _override_rec(variant: str, rec: CaseExecutionRecord) -> CaseExecutionRecord:
+        override = overrides_by_key.get((variant, rec.run_index, rec.case.case_id))
+        if override is not None and override != rec.grade.task_success:
+            return rec.model_copy(
+                update={"grade": rec.grade.model_copy(update={"task_success": override})}
+            )
+        return rec
+
+    updated_records = {
+        variant: [_override_rec(variant, rec) for rec in recs]
+        for variant, recs in effective_records.items()
+    }
     return compute_benchmark_metrics(
         updated_records,
         dataset_name=auto_metrics_model.dataset_name,
@@ -319,29 +318,19 @@ def _recompute_metrics_from_summary_dict(
     if has_full_families:
         adj_dict["case_to_family"] = {cid: case_to_family[cid] for cid in ordered_all_cids}
 
-    modified_variants = {v for v, _, _, _, _, auto_ts, human_ts in resolved if human_ts != auto_ts}
-    for variant in modified_variants:
-        recompute_variant_system_stats(
-            adj_dict["systems"][variant],
-            exec_outcomes[variant],
-            ordered_all_cids,
-            case_to_cluster,
-            case_to_family,
-            has_full_families=has_full_families,
-            bootstrap_resamples=bootstrap_resamples,
-            seed=seed,
-        )
-    recompute_confirmatory_comparisons(adj_dict, bootstrap_resamples=bootstrap_resamples, seed=seed)
-    recompute_paired_and_holm(
-        adj_dict,
-        exec_outcomes,
-        ordered_all_cids,
-        case_to_cluster,
-        case_to_family,
+    ctx = RecomputeContext(
+        ordered_cids=tuple(ordered_all_cids),
+        case_to_cluster=case_to_cluster,
+        case_to_family=case_to_family,
         has_full_families=has_full_families,
         bootstrap_resamples=bootstrap_resamples,
         seed=seed,
     )
+    modified_variants = {v for v, _, _, _, _, auto_ts, human_ts in resolved if human_ts != auto_ts}
+    for variant in modified_variants:
+        recompute_variant_system_stats(adj_dict["systems"][variant], exec_outcomes[variant], ctx)
+    recompute_confirmatory_comparisons(adj_dict, bootstrap_resamples=bootstrap_resamples, seed=seed)
+    recompute_paired_and_holm(adj_dict, exec_outcomes, ctx)
     return BenchmarkMetrics.model_validate(adj_dict)
 
 
@@ -364,22 +353,19 @@ def apply_human_adjudications(
         raise ValueError("report_payload must contain 'metrics' or 'auto_metrics'.")
 
     updated: dict[str, Any] = copy.deepcopy(dict(report_payload))
-    raw_auto = (
-        updated["auto_metrics"] if "auto_metrics" in updated else copy.deepcopy(updated["metrics"])
-    )
+    raw_auto = updated.get("auto_metrics")
+    if "auto_metrics" not in updated:
+        raw_auto = copy.deepcopy(updated["metrics"])
     auto_metrics_model = BenchmarkMetrics.model_validate(raw_auto)
     auto_metrics_dict = auto_metrics_model.model_dump(mode="json")
     updated["auto_metrics"] = copy.deepcopy(auto_metrics_dict)
-    if "metrics" not in updated:
-        updated["metrics"] = copy.deepcopy(auto_metrics_dict)
+    updated.setdefault("metrics", copy.deepcopy(auto_metrics_dict))
 
     effective_key_map = normalize_key_map(
         key_map if key_map is not None else updated.get("adjudication_key_map")
     )
     resolved = resolve_adjudications(adjudications, effective_key_map, auto_metrics_model)
     adjudication_summary = summarize_adjudications(resolved)
-    overrides_count = int(adjudication_summary["overrides_count"])
-
     effective_records = records_by_variant
     if effective_records is None and isinstance(updated.get("execution_records"), Mapping):
         effective_records = parse_execution_records(updated.get("execution_records"))
@@ -398,17 +384,16 @@ def apply_human_adjudications(
             auto_metrics_dict,
             effective_key_map,
             resolved,
-            overrides_count=overrides_count,
+            overrides_count=int(adjudication_summary["overrides_count"]),
             bootstrap_resamples=bootstrap_resamples,
             seed=seed,
         )
 
     updated["adjudicated_metrics"] = adjudicated_model.model_dump(mode="json")
     updated["adjudication_summary"] = adjudication_summary
-    is_v2_adj = is_v2_metrics(adjudicated_model)
     updated["adjudicated_primary_verdict"] = (
         v2_primary_verdict(adjudicated_model)
-        if is_v2_adj
+        if is_v2_metrics(adjudicated_model)
         else primary_verdict(adjudicated_model.primary_m_vs_s)
     )
     if adjudicated_model.confirmatory_comparisons:

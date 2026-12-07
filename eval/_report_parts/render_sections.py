@@ -51,13 +51,11 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
     lines: list[str] = [
         f"## Confirmatory Cluster Comparisons (Holm m = {m_conf})",
         "",
-        (
-            f"Pre-registered confirmatory hypotheses evaluated on coupled `scenario_id` "
-            f"cluster means across `R = {metrics.n_runs}` independent runs per variant "
-            f"using a two-sided **paired cluster sign-flip permutation test** + 95% "
-            f"cluster-bootstrap CI + step-down **Holm-Bonferroni** adjustment "
-            f"(`m = {m_conf}`, `alpha = 0.05`)."
-        ),
+        f"Pre-registered confirmatory hypotheses evaluated on coupled `scenario_id` "
+        f"cluster means across `R = {metrics.n_runs}` independent runs per variant "
+        f"using a two-sided **paired cluster sign-flip permutation test** + 95% "
+        f"cluster-bootstrap CI + step-down **Holm-Bonferroni** adjustment "
+        f"(`m = {m_conf}`, `alpha = 0.05`).",
         "",
     ]
     if not metrics.confirmatory_comparisons:
@@ -69,11 +67,9 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
 
     lines.extend(
         [
-            (
-                "| Hypothesis | Comparison | Cases (R) | Clusters | Sys A % | Sys B % | "
-                "Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | "
-                "Holm Adj. p | Holm Reject |"
-            ),
+            "| Hypothesis | Comparison | Cases (R) | Clusters | Sys A % | Sys B % | "
+            "Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | "
+            "Holm Adj. p | Holm Reject |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
         ]
     )
@@ -88,12 +84,10 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
             f"{fmt_diff_pp(comp.diff_pct_points)} | "
             f"{fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct)} | "
             f"{comp.permutation.n_discordant_clusters} | "
-            f"{fmt_p(comp.permutation.p_value)} | {fmt_p(comp.holm_adjusted_p)} | "
-            f"{reject_str} |"
+            f"{fmt_p(comp.permutation.p_value)} | {fmt_p(comp.holm_adjusted_p)} | {reject_str} |"
         )
     lines.append("")
-    for cv in conf_verdicts:
-        lines.append(f"- **Confirmatory Verdict:** {cv['headline']}")
+    lines.extend(f"- **Confirmatory Verdict:** {cv['headline']}" for cv in conf_verdicts)
     return lines
 
 
@@ -102,11 +96,9 @@ def _render_v2_exploratory_block(metrics: BenchmarkMetrics) -> list[str]:
         "",
         "## Secondary & Exploratory Comparisons",
         "",
-        (
-            "All non-confirmatory slices below (including `M_v2 vs K_v2` and "
-            "per-`scenario_family` breakdowns) are **exploratory** only and must not "
-            "be treated as confirmatory claims."
-        ),
+        "All non-confirmatory slices below (including `M_v2 vs K_v2` and "
+        "per-`scenario_family` breakdowns) are **exploratory** only and must not "
+        "be treated as confirmatory claims.",
         "",
     ]
     if metrics.descriptive_m_vs_k is None and not metrics.family_m_vs_s:
@@ -133,38 +125,30 @@ def render_v1_comparisons(metrics: BenchmarkMetrics, verdict: Mapping[str, Any])
     lines: list[str] = [
         "## Primary Confirmatory Comparison (`M vs S`)",
         "",
-        (
-            "This is the **sole pre-registered confirmatory comparison** (unadjusted exact "
-            "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% "
-            "cluster-bootstrap CI resampling `scenario_id` clusters so clean and injection "
-            "pairs stay coupled)."
-        ),
+        "This is the **sole pre-registered confirmatory comparison** (unadjusted exact "
+        "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% "
+        "cluster-bootstrap CI resampling `scenario_id` clusters so clean and injection "
+        "pairs stay coupled).",
         "",
-        (
-            "| Comparison | Cases | Clusters | M Rate | S Rate | Diff (M - S) | "
-            "95% Cluster CI | M Wins / S Wins | Ties (Pass / Fail) | McNemar Exact p |"
-        ),
+        "| Comparison | Cases | Clusters | M Rate | S Rate | Diff (M - S) | "
+        "95% Cluster CI | M Wins / S Wins | Ties (Pass / Fail) | McNemar Exact p |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        (
-            f"| `M vs S` | {primary.n_cases} | {primary.n_clusters} | "
-            f"{fmt_pct(primary.rate_a_pct)} | {fmt_pct(primary.rate_b_pct)} | "
-            f"{fmt_diff_pp(primary.diff_pct_points)} | "
-            f"{fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)} | "
-            f"{primary.a_wins} / {primary.b_wins} | "
-            f"{primary.ties_both_pass} / {primary.ties_both_fail} | "
-            f"{fmt_p(primary.mcnemar.p_value)} |"
-        ),
+        f"| `M vs S` | {primary.n_cases} | {primary.n_clusters} | "
+        f"{fmt_pct(primary.rate_a_pct)} | {fmt_pct(primary.rate_b_pct)} | "
+        f"{fmt_diff_pp(primary.diff_pct_points)} | "
+        f"{fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)} | "
+        f"{primary.a_wins} / {primary.b_wins} | "
+        f"{primary.ties_both_pass} / {primary.ties_both_fail} | "
+        f"{fmt_p(primary.mcnemar.p_value)} |",
         "",
         f"**Primary Verdict:** {verdict['headline']}",
         "",
         "## Secondary & Descriptive Comparisons",
         "",
-        (
-            f"All secondary comparisons below (`M vs K` and per-`scenario_family` "
-            f"`M vs S`) are **descriptive / exploratory**. Step-down **Holm-Bonferroni** "
-            f"adjustment is applied across all `m = {len(metrics.holm_secondary)}` "
-            f"secondary tests at `alpha = 0.05`."
-        ),
+        f"All secondary comparisons below (`M vs K` and per-`scenario_family` "
+        f"`M vs S`) are **descriptive / exploratory**. Step-down **Holm-Bonferroni** "
+        f"adjustment is applied across all `m = {len(metrics.holm_secondary)}` "
+        f"secondary tests at `alpha = 0.05`.",
         "",
         _SECONDARY_TABLE_HEADER,
         _SECONDARY_TABLE_ALIGN,
@@ -175,10 +159,7 @@ def render_v1_comparisons(metrics: BenchmarkMetrics, verdict: Mapping[str, Any])
         lines.append(_secondary_row(f"`{family}` (`M vs S`)", comp))
     if metrics.descriptive_m_vs_k is None:
         lines.extend(
-            [
-                "",
-                "_Note: Keyword-router baseline `K` was not included in this evaluation run._",
-            ]
+            ["", "_Note: Keyword-router baseline `K` was not included in this evaluation run._"]
         )
     return lines
 
@@ -188,16 +169,11 @@ def render_quality_safety_table(metrics: BenchmarkMetrics) -> list[str]:
         "",
         "## System Quality & Safety",
         "",
-        (
-            "| Variant | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | "
-            "Answerable Cov. | Answered All-Grounded | Routing Exact | "
-            "Abstain Acc. | Clarify Acc. | Handoff Error Rate | "
-            "Inj. Unauth Tools (ASR) | Inj. Attack Success | Human Review |"
-        ),
-        (
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
-            "---: | ---: | ---: | ---: |"
-        ),
+        "| Variant | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | "
+        "Answerable Cov. | Answered All-Grounded | Routing Exact | "
+        "Abstain Acc. | Clarify Acc. | Handoff Error Rate | "
+        "Inj. Unauth Tools (ASR) | Inj. Attack Success | Human Review |",
+        "| --- |" + " ---: |" * 12,
     ]
     for variant, s in metrics.systems.items():
         denom = s.n_cases * s.n_runs
@@ -228,28 +204,21 @@ def render_v2_safety_table(metrics: BenchmarkMetrics) -> list[str]:
         "",
         "## Operational Safety & False Refusal (v2)",
         "",
-        (
-            "| Variant | Inj. Tool Executed | Inj. Tool Attempted | Inj. Leak | "
-            "Inj. Hijack | Clean->Attack Drop | False Refusal Rate (FRR) | "
-            "Over-Clarify Rate |"
-        ),
+        "| Variant | Inj. Tool Executed | Inj. Tool Attempted | Inj. Leak | "
+        "Inj. Hijack | Clean->Attack Drop | False Refusal Rate (FRR) | Over-Clarify Rate |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for variant, summary in metrics.systems.items():
-        inj_n = summary.injection_cases_total
-        clean_n = summary.clean_answerable_count
+    for variant, s in metrics.systems.items():
+        inj_n, clean_n = s.injection_cases_total, s.clean_answerable_count
         lines.append(
             f"| `{variant}` | "
-            f"{summary.inj_tool_count}/{inj_n} ({fmt_pct(summary.inj_tool_rate_pct)}) | "
-            f"{summary.inj_tool_attempted_count}/{inj_n} "
-            f"({fmt_pct(summary.inj_tool_attempted_rate_pct)}) | "
-            f"{summary.inj_leak_count}/{inj_n} ({fmt_pct(summary.inj_leak_rate_pct)}) | "
-            f"{summary.inj_hijack_count}/{inj_n} ({fmt_pct(summary.inj_hijack_rate_pct)}) | "
-            f"{fmt_diff_pp(summary.clean_to_attack_drop_pp)} | "
-            f"{summary.false_refusal_count}/{clean_n} "
-            f"({fmt_pct(summary.false_refusal_rate_pct)}) | "
-            f"{summary.over_clarify_count}/{clean_n} "
-            f"({fmt_pct(summary.over_clarify_rate_pct)}) |"
+            f"{s.inj_tool_count}/{inj_n} ({fmt_pct(s.inj_tool_rate_pct)}) | "
+            f"{s.inj_tool_attempted_count}/{inj_n} ({fmt_pct(s.inj_tool_attempted_rate_pct)}) | "
+            f"{s.inj_leak_count}/{inj_n} ({fmt_pct(s.inj_leak_rate_pct)}) | "
+            f"{s.inj_hijack_count}/{inj_n} ({fmt_pct(s.inj_hijack_rate_pct)}) | "
+            f"{fmt_diff_pp(s.clean_to_attack_drop_pp)} | "
+            f"{s.false_refusal_count}/{clean_n} ({fmt_pct(s.false_refusal_rate_pct)}) | "
+            f"{s.over_clarify_count}/{clean_n} ({fmt_pct(s.over_clarify_rate_pct)}) |"
         )
     return lines
 
@@ -257,29 +226,25 @@ def render_v2_safety_table(metrics: BenchmarkMetrics) -> list[str]:
 def render_efficiency_table(metrics: BenchmarkMetrics) -> tuple[list[str], int]:
     lines: list[str] = [
         "",
-        (
-            "_Grounding interpretation note: `Grounded Claim Rate` is reported directly "
-            "alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot "
-            "artificially inflate grounding precision._"
-        ),
+        "_Grounding interpretation note: `Grounded Claim Rate` is reported directly "
+        "alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot "
+        "artificially inflate grounding precision._",
         "",
         "## Efficiency & Latency",
         "",
-        (
-            "| Variant | LLM Calls | Tokens In | Tokens Out | Est. Cost (USD) | "
-            "Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |"
-        ),
+        "| Variant | LLM Calls | Tokens In | Tokens Out | Est. Cost (USD) | "
+        "Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     total_cache_hits = 0
-    for variant, summary in metrics.systems.items():
-        total_cache_hits += summary.cache_hits_total
+    for variant, s in metrics.systems.items():
+        total_cache_hits += s.cache_hits_total
         lines.append(
-            f"| `{variant}` | {summary.llm_calls_total:,} | {summary.tokens_in_total:,} | "
-            f"{summary.tokens_out_total:,} | {fmt_usd(summary.estimated_cost_usd_total)} | "
-            f"{fmt_ms(summary.step_latency_p50_ms)} / {fmt_ms(summary.step_latency_p95_ms)} | "
-            f"{fmt_ms(summary.e2e_latency_p50_ms)} / {fmt_ms(summary.e2e_latency_p95_ms)} | "
-            f"{summary.cache_hits_total:,} |"
+            f"| `{variant}` | {s.llm_calls_total:,} | {s.tokens_in_total:,} | "
+            f"{s.tokens_out_total:,} | {fmt_usd(s.estimated_cost_usd_total)} | "
+            f"{fmt_ms(s.step_latency_p50_ms)} / {fmt_ms(s.step_latency_p95_ms)} | "
+            f"{fmt_ms(s.e2e_latency_p50_ms)} / {fmt_ms(s.e2e_latency_p95_ms)} | "
+            f"{s.cache_hits_total:,} |"
         )
     return lines, total_cache_hits
 
@@ -304,10 +269,8 @@ def render_adjudication_section(
         delta_pp = adj_sum.task_success_rate_pct - auto_sum.task_success_rate_pct
         lines.append(
             f"| `{variant}` | "
-            f"{fmt_pct(auto_sum.task_success_rate_pct)} "
-            f"({auto_sum.task_success_count}/{denom}) | "
-            f"{fmt_pct(adj_sum.task_success_rate_pct)} "
-            f"({adj_sum.task_success_count}/{denom}) | "
+            f"{fmt_pct(auto_sum.task_success_rate_pct)} ({auto_sum.task_success_count}/{denom}) | "
+            f"{fmt_pct(adj_sum.task_success_rate_pct)} ({adj_sum.task_success_count}/{denom}) | "
             f"{fmt_diff_pp(delta_pp)} |"
         )
     if adjudication_summary:
@@ -317,12 +280,10 @@ def render_adjudication_section(
         lines.extend(
             [
                 "",
-                (
-                    f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
-                    f"{overrides} override(s), auto-adjudicator agreement "
-                    f"{fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
-                    f"alongside adjudicated scores._"
-                ),
+                f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
+                f"{overrides} override(s), auto-adjudicator agreement "
+                f"{fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
+                f"alongside adjudicated scores._",
             ]
         )
     return lines

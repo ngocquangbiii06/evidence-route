@@ -6,6 +6,7 @@ import copy
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from eval._report_parts.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA, clean_zero
@@ -17,6 +18,16 @@ from eval.stats import (
     mcnemar_exact_test,
     paired_cluster_permutation_test,
 )
+
+
+@dataclass(frozen=True)
+class RecomputeContext:
+    ordered_cids: tuple[str, ...]
+    case_to_cluster: Mapping[str, str]
+    case_to_family: Mapping[str, str]
+    has_full_families: bool
+    bootstrap_resamples: int
+    seed: int
 
 
 def _group_by_cluster(
@@ -158,39 +169,32 @@ def reconstruct_exec_outcomes(
 def recompute_variant_system_stats(
     sys_dict: dict[str, Any],
     sys_exec: Mapping[tuple[int, str], bool],
-    ordered_all_cids: Sequence[str],
-    case_to_cluster: Mapping[str, str],
-    case_to_family: Mapping[str, str],
-    *,
-    has_full_families: bool,
-    bootstrap_resamples: int,
-    seed: int,
+    ctx: RecomputeContext,
 ) -> None:
     sys_n_runs = int(sys_dict.get("n_runs", 1))
-    total_execs = len(ordered_all_cids) * sys_n_runs
     new_count = sum(1 for val in sys_exec.values() if val)
     sys_dict["task_success_count"] = new_count
-    sys_dict["task_success_rate_pct"] = (new_count / total_execs) * 100.0
+    sys_dict["task_success_rate_pct"] = (new_count / (len(ctx.ordered_cids) * sys_n_runs)) * 100.0
     per_case = {
         cid: sum(1 for r_idx in range(sys_n_runs) if sys_exec[(r_idx, cid)]) / sys_n_runs
-        for cid in ordered_all_cids
+        for cid in ctx.ordered_cids
     }
     sys_dict["per_case_success_rate"] = per_case
-
-    clusters_grouped = _group_by_cluster(ordered_all_cids, per_case, case_to_cluster)
+    clusters_grouped = _group_by_cluster(ctx.ordered_cids, per_case, ctx.case_to_cluster)
     sys_dict["per_cluster_success_rate"] = {
         sid: math.fsum(vals) / len(vals) for sid, vals in sorted(clusters_grouped.items())
     }
     sys_boot = cluster_bootstrap_mean_ci(
-        clusters_grouped, n_resamples=bootstrap_resamples, confidence=0.95, seed=seed
+        clusters_grouped, n_resamples=ctx.bootstrap_resamples, confidence=0.95, seed=ctx.seed
     )
-    sys_dict["ci_95_low_pct"] = sys_boot.ci_low_pct
-    sys_dict["ci_95_high_pct"] = sys_boot.ci_high_pct
-
-    if not has_full_families:
+    sys_dict["ci_95_low_pct"], sys_dict["ci_95_high_pct"] = (
+        sys_boot.ci_low_pct,
+        sys_boot.ci_high_pct,
+    )
+    if not ctx.has_full_families:
         return
     for fam_name, fam_dict in sys_dict.get("by_family", {}).items():
-        fam_cids = [cid for cid in ordered_all_cids if case_to_family[cid] == fam_name]
+        fam_cids = [cid for cid in ctx.ordered_cids if ctx.case_to_family[cid] == fam_name]
         if not fam_cids:
             continue
         fam_success = sum(
@@ -199,10 +203,10 @@ def recompute_variant_system_stats(
         fam_dict["task_success_count"] = fam_success
         fam_dict["task_success_rate_pct"] = (fam_success / (len(fam_cids) * sys_n_runs)) * 100.0
         fam_boot = cluster_bootstrap_mean_ci(
-            _group_by_cluster(fam_cids, per_case, case_to_cluster),
-            n_resamples=bootstrap_resamples,
+            _group_by_cluster(fam_cids, per_case, ctx.case_to_cluster),
+            n_resamples=ctx.bootstrap_resamples,
             confidence=0.95,
-            seed=seed,
+            seed=ctx.seed,
         )
         fam_dict["ci_95_low_pct"] = fam_boot.ci_low_pct
         fam_dict["ci_95_high_pct"] = fam_boot.ci_high_pct
@@ -294,19 +298,12 @@ def _apply_secondary_holm(
 def recompute_paired_and_holm(
     adj_dict: dict[str, Any],
     exec_outcomes: Mapping[str, Mapping[tuple[int, str], bool]],
-    ordered_all_cids: Sequence[str],
-    case_to_cluster: Mapping[str, str],
-    case_to_family: Mapping[str, str],
-    *,
-    has_full_families: bool,
-    bootstrap_resamples: int,
-    seed: int,
+    ctx: RecomputeContext,
 ) -> None:
     n_runs_global = int(adj_dict.get("n_runs", 1))
 
     def _recompute_entry(old_comp: Mapping[str, Any], cids: Sequence[str]) -> dict[str, Any]:
-        sys_a = old_comp["system_a"]
-        sys_b = old_comp["system_b"]
+        sys_a, sys_b = old_comp["system_a"], old_comp["system_b"]
         return recompute_paired_from_case_rates(
             old_comp,
             rates_a=adj_dict["systems"][sys_a]["per_case_success_rate"],
@@ -314,25 +311,25 @@ def recompute_paired_and_holm(
             exec_a=exec_outcomes[sys_a],
             exec_b=exec_outcomes[sys_b],
             case_ids=cids,
-            case_to_cluster=case_to_cluster,
+            case_to_cluster=ctx.case_to_cluster,
             n_runs=n_runs_global,
-            bootstrap_resamples=bootstrap_resamples,
-            seed=seed,
+            bootstrap_resamples=ctx.bootstrap_resamples,
+            seed=ctx.seed,
         )
 
-    adj_dict["primary_m_vs_s"] = _recompute_entry(adj_dict["primary_m_vs_s"], ordered_all_cids)
+    adj_dict["primary_m_vs_s"] = _recompute_entry(adj_dict["primary_m_vs_s"], ctx.ordered_cids)
     secondary_p_inputs: dict[str, float] = {}
     desc_old = adj_dict.get("descriptive_m_vs_k")
     if isinstance(desc_old, dict):
-        desc_new = _recompute_entry(desc_old, ordered_all_cids)
+        desc_new = _recompute_entry(desc_old, ctx.ordered_cids)
         adj_dict["descriptive_m_vs_k"] = desc_new
         secondary_p_inputs[str(desc_new["comparison_id"])] = float(desc_new["mcnemar"]["p_value"])
 
     fam_comps_old = adj_dict.get("family_m_vs_s")
-    if isinstance(fam_comps_old, dict) and fam_comps_old and has_full_families:
+    if isinstance(fam_comps_old, dict) and fam_comps_old and ctx.has_full_families:
         new_fam_comps: dict[str, Any] = {}
         for fam_name, fam_comp_old in fam_comps_old.items():
-            fam_cids = [cid for cid in ordered_all_cids if case_to_family[cid] == fam_name]
+            fam_cids = [cid for cid in ctx.ordered_cids if ctx.case_to_family[cid] == fam_name]
             if not fam_cids:
                 new_fam_comps[fam_name] = fam_comp_old
                 continue

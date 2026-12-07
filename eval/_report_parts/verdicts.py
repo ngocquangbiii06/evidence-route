@@ -39,12 +39,7 @@ def fmt_ms(value: float) -> str:
 
 
 def _primary_positive_narrative(
-    primary: PairedComparison,
-    *,
-    alpha: float,
-    p_str: str,
-    ci_str: str,
-    wins_str: str,
+    primary: PairedComparison, alpha: float, p_str: str, ci_str: str, wins_str: str
 ) -> tuple[str, bool, str, str]:
     diff_str = fmt_diff_pp(primary.diff_pct_points)
     sys_a, sys_b = primary.system_a, primary.system_b
@@ -81,12 +76,7 @@ def _primary_positive_narrative(
 
 
 def _primary_nonpositive_narrative(
-    primary: PairedComparison,
-    *,
-    alpha: float,
-    p_str: str,
-    ci_str: str,
-    wins_str: str,
+    primary: PairedComparison, alpha: float, p_str: str, ci_str: str, wins_str: str
 ) -> tuple[str, bool, str, str]:
     diff = primary.diff_pct_points
     diff_str = fmt_diff_pp(diff)
@@ -141,9 +131,7 @@ def primary_verdict(
         if primary.diff_pct_points > 0.0
         else _primary_nonpositive_narrative
     )
-    status, m_beats_s, headline, statement = fn(
-        primary, alpha=alpha, p_str=p_str, ci_str=ci_str, wins_str=wins_str
-    )
+    status, m_beats_s, headline, statement = fn(primary, alpha, p_str, ci_str, wins_str)
     return {
         "comparison_id": primary.comparison_id,
         "alpha": alpha,
@@ -158,7 +146,6 @@ def primary_verdict(
 
 def _cluster_narrative(
     comp: ClusterHypothesisComparison,
-    *,
     alpha: float,
     raw_p_str: str,
     adj_p_str: str,
@@ -245,11 +232,11 @@ def cluster_hypothesis_verdict(
     method_label = "exact" if comp.permutation.exact else f"MC ({comp.permutation.n_permutations})"
     status, a_beats_b, headline, statement = _cluster_narrative(
         comp,
-        alpha=alpha,
-        raw_p_str=fmt_p(raw_p),
-        adj_p_str=fmt_p(adj_p),
-        ci_str=fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct),
-        method_label=method_label,
+        alpha,
+        fmt_p(raw_p),
+        fmt_p(adj_p),
+        fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct),
+        method_label,
     )
     return {
         "hypothesis_id": comp.hypothesis_id,

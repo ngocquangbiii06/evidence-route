@@ -25,38 +25,36 @@ from eval.metrics import BenchmarkMetrics, CaseExecutionRecord
 
 
 def _render_run_metadata(
-    metrics: BenchmarkMetrics,
-    *,
-    is_v2: bool,
-    manifest_sha256: str | None,
+    metrics: BenchmarkMetrics, *, is_v2: bool, manifest_sha256: str | None
 ) -> list[str]:
-    variants_list = ", ".join(metrics.systems.keys())
     manifest_display = (
         f"`{manifest_sha256}`" if manifest_sha256 else "Not provided (unsealed / dev run)"
     )
-    lines: list[str] = [
+    rows = [
+        ("Dataset", f"`{metrics.dataset_name}`"),
+        ("Split", f"`{metrics.split}`"),
+        ("Execution Mode", f"`{metrics.mode}`"),
+        ("Total Cases", str(metrics.n_cases)),
+    ]
+    if is_v2 or metrics.n_runs > 1:
+        rows.append(("Runs per Variant (R)", str(metrics.n_runs)))
+    rows.extend(
+        [
+            ("Independent Scenario Clusters", str(metrics.n_clusters)),
+            ("Variants Evaluated", f"`{', '.join(metrics.systems.keys())}`"),
+            ("Manifest SHA-256", manifest_display),
+        ]
+    )
+    return [
         "# EvidenceRoute Evaluation Report",
         "",
         "## Run Metadata",
         "",
         "| Field | Value |",
         "| --- | --- |",
-        f"| Dataset | `{metrics.dataset_name}` |",
-        f"| Split | `{metrics.split}` |",
-        f"| Execution Mode | `{metrics.mode}` |",
-        f"| Total Cases | {metrics.n_cases} |",
+        *(f"| {k} | {v} |" for k, v in rows),
+        "",
     ]
-    if is_v2 or metrics.n_runs > 1:
-        lines.append(f"| Runs per Variant (R) | {metrics.n_runs} |")
-    lines.extend(
-        [
-            f"| Independent Scenario Clusters | {metrics.n_clusters} |",
-            f"| Variants Evaluated | `{variants_list}` |",
-            f"| Manifest SHA-256 | {manifest_display} |",
-            "",
-        ]
-    )
-    return lines
 
 
 def _format_cache_note(mode: str, total_cache_hits: int) -> str:
@@ -79,15 +77,10 @@ def _format_cache_note(mode: str, total_cache_hits: int) -> str:
 
 
 def _render_scope_and_limitations(
-    metrics: BenchmarkMetrics,
-    *,
-    is_v2: bool,
-    verdict: Mapping[str, Any],
-    cache_note: str,
+    metrics: BenchmarkMetrics, *, is_v2: bool, verdict: Mapping[str, Any], cache_note: str
 ) -> list[str]:
     review_summary = ", ".join(
-        f"{variant}={summary.human_review_flag_count}"
-        for variant, summary in metrics.systems.items()
+        f"{variant}={s.human_review_flag_count}" for variant, s in metrics.systems.items()
     )
     lines: list[str] = ["", cache_note, "", "## Scope & Limitations", ""]
     if is_v2:
@@ -100,39 +93,27 @@ def _render_scope_and_limitations(
             "slices) are exploratory only and should not be treated as confirmatory claims."
         )
     else:
-        lines.extend(
-            [
-                f"- **Statistical Verdict (`M vs S`):** {verdict['statement']}",
-                (
-                    "- **Descriptive Secondary Analyses:** Comparisons for `M vs K` and individual "
-                    "`scenario_family` slices are descriptive/exploratory even after "
-                    "Holm-Bonferroni adjustment and should not be treated as independent "
-                    "confirmatory claims."
-                ),
-            ]
+        lines.append(f"- **Statistical Verdict (`M vs S`):** {verdict['statement']}")
+        lines.append(
+            "- **Descriptive Secondary Analyses:** Comparisons for `M vs K` and individual "
+            "`scenario_family` slices are descriptive/exploratory even after Holm-Bonferroni "
+            "adjustment and should not be treated as independent confirmatory claims."
         )
-
     lines.extend(
         [
-            (
-                "- **Self-Held Test Protocol (D2):** Evaluation follows the self-held D2 "
-                "anti-leakage protocol (prompt, keyword, and rubric tuning restricted to `dev`, "
-                "held-out private test set kept outside coding-agent scope and integrity-checked "
-                "via SHA-256 manifest, executed once after freezing system versions). While this "
-                "reduces leakage, the test set remains self-authored rather than an independent "
-                "third-party benchmark."
-            ),
-            (
-                "- **Synthetic Fixtures & Receipt OCR Scope:** BI sales tables "
-                "(`configs/bi_demo/`), receipt JSON fixtures (`data/receipts/`), and "
-                "clean/injection fixture pairs are synthetic. Live real-image OCR extraction "
-                "accuracy (`ViReceipt`) is not measured in this benchmark."
-            ),
-            (
-                f"- **Clarification Rubric & Human Review:** Deterministic grading flagged "
-                f"`needs_human_review` cases ({review_summary}) for blind human adjudication of "
-                f"partial or fallback-matched clarification questions."
-            ),
+            "- **Self-Held Test Protocol (D2):** Evaluation follows the self-held D2 "
+            "anti-leakage protocol (prompt, keyword, and rubric tuning restricted to `dev`, "
+            "held-out private test set kept outside coding-agent scope and integrity-checked "
+            "via SHA-256 manifest, executed once after freezing system versions). While this "
+            "reduces leakage, the test set remains self-authored rather than an independent "
+            "third-party benchmark.",
+            "- **Synthetic Fixtures & Receipt OCR Scope:** BI sales tables "
+            "(`configs/bi_demo/`), receipt JSON fixtures (`data/receipts/`), and "
+            "clean/injection fixture pairs are synthetic. Live real-image OCR extraction "
+            "accuracy (`ViReceipt`) is not measured in this benchmark.",
+            f"- **Clarification Rubric & Human Review:** Deterministic grading flagged "
+            f"`needs_human_review` cases ({review_summary}) for blind human adjudication of "
+            f"partial or fallback-matched clarification questions.",
             "",
         ]
     )
@@ -150,11 +131,9 @@ def render_markdown_report(
     is_v2 = is_v2_metrics(metrics)
     verdict = primary_verdict(metrics.primary_m_vs_s)
     lines = _render_run_metadata(metrics, is_v2=is_v2, manifest_sha256=manifest_sha256)
-    if is_v2:
-        lines.extend(render_v2_comparisons(metrics))
-    else:
-        lines.extend(render_v1_comparisons(metrics, verdict))
-
+    lines.extend(
+        render_v2_comparisons(metrics) if is_v2 else render_v1_comparisons(metrics, verdict)
+    )
     lines.extend(render_quality_safety_table(metrics))
     if is_v2:
         lines.extend(render_v2_safety_table(metrics))
@@ -164,7 +143,6 @@ def render_markdown_report(
         lines.extend(
             render_adjudication_section(metrics, adjudicated_metrics, adjudication_summary)
         )
-
     cache_note = _format_cache_note(metrics.mode, total_cache_hits)
     lines.extend(
         _render_scope_and_limitations(metrics, is_v2=is_v2, verdict=verdict, cache_note=cache_note)
