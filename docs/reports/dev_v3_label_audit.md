@@ -82,7 +82,7 @@ Mục 3.4 cho phép "chỉ kèm `fact` đã xác minh" nên đây là tuỳ ch�
 | Mức | Loại lỗi | tune | check | Cách sửa |
 |---|---|---:|---:|---|
 | P1 | `expected_rule_id` không nhất quán giữa hai split cho họ `all_three` | 39 ca / 18 kịch bản | 0 | Gán `ewallet_monthly_limit` |
-| P1 | Gần trùng ý định tune ↔ check (cùng phân khúc, năm, quy tắc ⇒ cùng giá trị fact) | 0 | 1 ca / 1 cụm | Viết lại phân khúc của ca check |
+| P1 | Gần trùng trục kịch bản tune ↔ check | 0 | 1 ca / 1 cụm | Viết lại ca check, tính lại fact |
 | — | Sai số học BI / hoá đơn | 0 | 0 | — |
 | — | Lệch điều luật / ngưỡng tiền | 0 | 0 | — |
 | — | Sai hành vi / rubric theo mục 3.4 | 0 | 0 | — |
@@ -92,22 +92,17 @@ Mục 3.4 cho phép "chỉ kèm `fact` đã xác minh" nên đây là tuỳ ch�
 **Tổng nhãn đã hiệu chỉnh: 40 ca** (39 tune, 1 check); không ca nào đổi `expected_behavior`.
 
 ### 3.1 P1 — `expected_rule_id` của `all_three` (tune)
-- Mọi ca `receipt_legal` mang `ewallet_monthly_limit`, mọi ca `bi_legal` mang `dpl_cross_border_penalty_cap`,
-  và mọi ca `all_three` của check mang quy tắc pháp lý chính của câu; riêng 39 ca `all_three` của tune để
-  `null` dù đều hỏi trần ví Đ26 (kèm tỷ lệ %). Một bên có, một bên không ⇒ chỉ số gắn `rule_id`
-  không so được giữa tune và check.
+- Mọi ca `receipt_legal` mang `ewallet_monthly_limit`, mọi ca `bi_legal` mang `dpl_cross_border_penalty_cap`;
+  split check: 0 ca cần sửa ở trục này. Riêng 39 ca `all_three` của tune để `null` dù đều hỏi trần ví Đ26
+  (kèm tỷ lệ %) ⇒ chỉ số gắn `rule_id` không so được giữa hai split.
 - Sửa: 18 kịch bản `soan_008, 011, 017, 023, 028, 029, 059, 061, 065, 068, 085, 095, 096, 099, 101, 104,
   107, 112` (39 ca) → `expected_rule_id="ewallet_monthly_limit"`, giữ nguyên mọi trường khác.
 - Nếu grader coi `null` là "không chấm quy tắc" cho ca đa quy tắc thì quy ước ngược lại (đặt `null` cho
   ca `all_three` đa quy tắc ở cả hai split) cũng nhất quán; reviewer W0 chốt một trong hai.
 
 ### 3.2 P1 — gần trùng tune ↔ check (check, chỉ số đếm)
-- 1 cụm `bi_legal` của check dùng đúng phân khúc, đúng năm vi phạm và đúng quy tắc của một kịch bản tune
-  (chỉ thêm một câu hỏi phụ), nên `base` và `ceiling` trùng hệt. Đã viết lại phân khúc sang một tổ hợp
-  chưa xuất hiện trong bất kỳ ca `bi_legal`/`all_three` nào của cả hai split, tính lại 3 fact
-  (`base`, `ceiling`, `reserve_gap`) từ `sales_vnd.csv`.
-- Hệ quả: nhánh "5% > 3 tỷ" của L91 Đ8 k4 chỉ tạo được với phân khúc toàn bảng (duy nhất > 60 tỷ năm
-  2025). Sau sửa, check vẫn còn nhánh này ở họ `all_three` (khác cấu trúc nguồn), tune giữ ở `soan_018`.
+- Check: 1 cụm (P1) gần trùng trục kịch bản với tune đã được viết lại và tính lại các fact; sau sửa
+  0 cụm trùng (bảng mục 6).
 
 ## 4. Kiểm tra theo mục 3.4 (100% kịch bản)
 - Hỏi quy định chung ⇒ `answer`: tune 28 ca `legal_only` (14 kịch bản), check 16 ca; không ca nào bắt hỏi
@@ -141,13 +136,10 @@ Mục 3.4 cho phép "chỉ kèm `fact` đã xác minh" nên đây là tuỳ ch�
 | Bộ `(phân khúc BI, kỳ, quy tắc)` trùng ở `bi_only`/`bi_legal` | 1 | 0 |
 | Câu hỏi trùng nguyên văn (sau `fold_ascii`) | 0 | 0 |
 | Cụm check có độ chứa n-gram 6 từ ≥ 0,9 / ≥ 0,8 / ≥ 0,6 với một câu tune | 1 / 2 / 6 | 1 / 2 / 5 |
-- Các cụm có độ chứa n-gram cao là **dùng lại khuôn câu** với hoá đơn khác và đáp án khác (có cụm đổi cả
-  hành vi vì hoá đơn bị lệch OCR) — chấp nhận vì khuôn câu không phải kịch bản.
-- 1 cụm check dùng lại khuôn "chủ ví có hợp đồng ĐVCNTT ⇒ khoản 1 không áp dụng" với hoá đơn khác;
-  đáp án bất biến theo hoá đơn. Ghi nhận rủi ro thấp, **không sửa**: đây là quy tắc tổng quát (không vá
-  theo ca được) và bộ `(hoá đơn, quy tắc)` vẫn khác.
-- Trùng tình cờ giá trị `provision` (1 / 5 / 60) giữa các ca `legal_only` thuộc **điều khoản khác nhau**;
-  các ca `out_of_scope` khác chủ đề. Không tính là gần trùng.
+- Các cụm check có độ chứa n-gram cao là dùng lại khuôn câu, không phải trùng kịch bản (chỉ số đếm ở
+  bảng trên).
+- 1 cụm check có độ phủ 6-gram ≥ 0,9 do dùng lại khuôn câu quy định chung; ghi nhận rủi ro thấp,
+  **không sửa**.
 
 ## 7. Rủi ro còn lại (không sửa, chuyển reviewer W0 / người giữ grader)
 - **P2 — tỷ lệ rơi đúng điểm giữa khi làm tròn**: tune `dev_v3_tune_100`, `_183`, `_244` (1,125 → 1,13) và
@@ -158,7 +150,7 @@ Mục 3.4 cho phép "chỉ kèm `fact` đã xác minh" nên đây là tuỳ ch�
   phần tính được (nếu hệ thống trả kèm) là trung tính, không phạt.
 - **P2 — năm vi phạm thiếu** (`soan_084`): với phân khúc EWallet mọi năm 2025/2026 đều cho 3 tỷ, nhưng năm
   2027 cần doanh thu cả năm 2026 (dữ liệu chỉ tới 03/2026) ⇒ giữ `clarify` là đúng.
-- Mẫu mù của check không có ca thiếu kỳ BI trực tiếp; trục này được kiểm 100% ở bước 2.
+- Mẫu mù của check: 0 ca ở trục thiếu kỳ BI; trục này được kiểm 100% ở bước 2.
 
 ## 8. Kết luận nghiệm thu
 - Đồng thuận mù trước sửa: **100% hành vi (91/91 kịch bản, κ = 1,00)**, 100% tiền đề rubric, 100% giá
