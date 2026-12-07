@@ -9,19 +9,6 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from eval._runner_parts.case_exec import (
-    _execute_in_process_case,
-    _execute_v1_bridge_case,
-    _record_case_result,
-    _write_utf8_output,
-)
-from eval._runner_parts.client_clone import _clone_isolated_injected_client
-from eval._runner_parts.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
-from eval._runner_parts.isolation import (
-    _require_locked_live_replay_policy,
-    _validate_injected_llm_client_for_locked_test,
-    build_locked_llm_client,
-)
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
     CountingLLMClient,
@@ -30,6 +17,19 @@ from eval.common.telemetry import (
 )
 from eval.datasets.schema import EvalCase
 from eval.metrics import CaseExecutionRecord, VariantName
+from eval.runner.case_exec import (
+    _execute_in_process_case,
+    _execute_v1_bridge_case,
+    _record_case_result,
+    _write_utf8_output,
+)
+from eval.runner.client_clone import _clone_isolated_injected_client
+from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
+from eval.runner.isolation import (
+    _require_locked_live_replay_policy,
+    _validate_injected_llm_client_for_locked_test,
+    build_locked_llm_client,
+)
 from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import (

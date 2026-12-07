@@ -7,14 +7,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from eval._runner_parts.config import (
+from eval.metrics import VariantName
+from eval.runner.config import (
     _LOCKED_TEST_FILENAMES,
     _REPO_ROOT,
     EvalMode,
     EvalRunnerConfig,
     VariantRunnerProtocol,
 )
-from eval.metrics import VariantName
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import (
     DEFAULT_DATA_VERSION,

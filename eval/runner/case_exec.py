@@ -6,14 +6,6 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from eval._runner_parts.client_clone import _build_error_run_result
-from eval._runner_parts.config import EvalRunnerConfig, VariantRunnerFactory
-from eval._runner_parts.isolation import (
-    _build_in_process_variant_runner,
-    _require_locked_live_replay_policy,
-    _validate_injected_llm_client_for_locked_test,
-    build_locked_llm_client,
-)
 from eval.common.telemetry import (
     CountingLLMClient as _CountingLLMClient,
 )
@@ -35,6 +27,14 @@ from eval.common.telemetry import (
 from eval.datasets.schema import EvalCase
 from eval.grade import grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
+from eval.runner.client_clone import _build_error_run_result
+from eval.runner.config import EvalRunnerConfig, VariantRunnerFactory
+from eval.runner.isolation import (
+    _build_in_process_variant_runner,
+    _require_locked_live_replay_policy,
+    _validate_injected_llm_client_for_locked_test,
+    build_locked_llm_client,
+)
 from eval.v1_bridge import V1FreezeBridgeRunner
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import (

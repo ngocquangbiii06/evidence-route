@@ -1,4 +1,4 @@
-"""Fair interleaved evaluation runner with SHA-256 manifest verification and anti-leakage locks."""
+"""CLI argument parsing, summary formatting, and entrypoint for ``python -m eval.runner``."""
 
 from __future__ import annotations
 
@@ -8,46 +8,21 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from eval._runner_parts.config import (
+from eval.metrics import VariantName
+from eval.runner.config import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_DATASET_PATH,
     DEFAULT_RECEIPTS_DIR,
     DEFAULT_SEED,
-    DEFAULT_V2_VARIANTS,
     DEFAULT_VARIANTS,
-    EvalMode,
     EvalRunBundle,
     EvalRunnerConfig,
-    VariantRunnerFactory,
-    VariantRunnerProtocol,
     _validate_runner_paths,
     parse_variants,
 )
-from eval._runner_parts.execute import run_evaluation, run_evaluation_sync
-from eval._runner_parts.isolation import (
-    _build_shared_mcp_pool as _build_shared_mcp_pool,
-)
-from eval._runner_parts.isolation import (
-    _require_isolated_replay_dir as _require_isolated_replay_dir,
-)
-from eval._runner_parts.isolation import (
-    _require_locked_live_replay_policy as _require_locked_live_replay_policy,
-)
-from eval._runner_parts.isolation import (
-    _validate_injected_llm_client_for_locked_test as _validate_injected_llm_client_for_locked_test,
-)
-from eval._runner_parts.isolation import (
-    build_locked_llm_client,
-    is_locked_test_path,
-)
-from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
-from eval.common.telemetry import CaseIsolatedReplayStore, CountingLLMClient
-from eval.metrics import VariantName
+from eval.runner.execute import run_evaluation_sync
 from evidence_route.llm import scrub_secrets
 from evidence_route.shared.stdio import configure_utf8_stdio
-
-_CaseIsolatedReplayStore = CaseIsolatedReplayStore
-_CountingLLMClient = CountingLLMClient
 
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -336,31 +311,3 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(_format_cli_summary(bundle))
     return 0
-
-
-__all__ = [
-    "DEFAULT_BOOTSTRAP_RESAMPLES",
-    "DEFAULT_DATASET_PATH",
-    "DEFAULT_RECEIPTS_DIR",
-    "DEFAULT_SEED",
-    "DEFAULT_V2_VARIANTS",
-    "DEFAULT_VARIANTS",
-    "EvalMode",
-    "EvalRunBundle",
-    "EvalRunnerConfig",
-    "VariantRunnerFactory",
-    "VariantRunnerProtocol",
-    "build_locked_llm_client",
-    "compute_file_sha256",
-    "is_locked_test_path",
-    "main",
-    "parse_args",
-    "parse_variants",
-    "run_evaluation",
-    "run_evaluation_sync",
-    "verify_manifest_sha256",
-]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

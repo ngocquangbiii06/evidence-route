@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
-from eval._runner_parts.config import _REPO_ROOT
+from eval.runner.config import _REPO_ROOT
 
 _SHA256_CHUNK_SIZE = 65_536
 _BARE_SHA256_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})\Z")

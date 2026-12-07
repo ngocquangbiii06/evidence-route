@@ -10,29 +10,6 @@ from typing import TypedDict, Unpack
 
 import anyio
 
-from eval._runner_parts.case_exec import (
-    _resolve_dataset_split,
-    _run_single_replicate_v1,
-    _write_utf8_output,
-)
-from eval._runner_parts.config import (
-    _LOCKED_TEST_SPLITS,
-    DEFAULT_V2_VARIANTS,
-    REGISTERED_TEST_V2_MODEL,
-    EvalRunBundle,
-    EvalRunnerConfig,
-    VariantRunnerFactory,
-    _is_v2_variants,
-)
-from eval._runner_parts.isolation import (
-    _build_shared_mcp_pool,
-    _innermost_llm_client,
-    _require_locked_live_replay_policy,
-    _validate_injected_llm_client_for_locked_test,
-    is_locked_test_path,
-)
-from eval._runner_parts.manifest import verify_manifest_sha256
-from eval._runner_parts.replicates import _ReplicateRunState, _run_isolated_replicates
 from eval.common.telemetry import extract_client_secrets
 from eval.datasets.schema import EvalCase, validate_eval_dataset
 from eval.metrics import VariantName, compute_benchmark_metrics
@@ -42,6 +19,29 @@ from eval.report import (
     render_markdown_report,
     write_blind_adjudication_artifacts,
 )
+from eval.runner.case_exec import (
+    _resolve_dataset_split,
+    _run_single_replicate_v1,
+    _write_utf8_output,
+)
+from eval.runner.config import (
+    _LOCKED_TEST_SPLITS,
+    DEFAULT_V2_VARIANTS,
+    REGISTERED_TEST_V2_MODEL,
+    EvalRunBundle,
+    EvalRunnerConfig,
+    VariantRunnerFactory,
+    _is_v2_variants,
+)
+from eval.runner.isolation import (
+    _build_shared_mcp_pool,
+    _innermost_llm_client,
+    _require_locked_live_replay_policy,
+    _validate_injected_llm_client_for_locked_test,
+    is_locked_test_path,
+)
+from eval.runner.manifest import verify_manifest_sha256
+from eval.runner.replicates import _ReplicateRunState, _run_isolated_replicates
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import FallbackFn, TokenBucketPacer
 from evidence_route.llm.replay import ReplayStore
