@@ -47,9 +47,7 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for ``python -m eval.taxonomy``."""
-    _configure_utf8_stdio()
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.taxonomy",
         description=(
@@ -101,23 +99,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional output path for UTF-8 Markdown taxonomy report.",
     )
+    return parser
 
-    args = parser.parse_args(list(argv) if argv is not None else None)
+
+def _resolve_receipts_dir(requested: Path | None) -> Path | None:
+    if requested is not None:
+        if not requested.is_dir():
+            raise FileNotFoundError(f"Receipts directory not found: {requested}")
+        return requested
+    default_dir = _repo_root() / DEFAULT_RECEIPTS_DIR
+    return default_dir if default_dir.is_dir() else None
+
+
+def _format_cli_summary(summary: TaxonomySummary) -> str:
+    layer_brief = ", ".join(
+        f"{layer}={summary.layer_counts[layer]}"
+        for layer in FAILURE_LAYER_ORDER
+        if summary.layer_counts[layer] > 0
+    )
+    recall_brief = (
+        f"{summary.mean_legal_recall_at_k * 100.0:.2f}%"
+        if summary.mean_legal_recall_at_k is not None
+        else "n/a"
+    )
+    return (
+        f"EvidenceRoute Taxonomy ({summary.split}): "
+        f"pass={summary.passed_cases}/{summary.total_cases} "
+        f"({summary.task_success_rate * 100.0:.2f}%), "
+        f"failures=[{layer_brief or 'none'}], "
+        f"legal_recall@{summary.recall_k}={recall_brief}"
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for ``python -m eval.taxonomy``."""
+    _configure_utf8_stdio()
+    args = _build_arg_parser().parse_args(list(argv) if argv is not None else None)
 
     try:
         # Enforce sealed-split path guard BEFORE touching disk.
         assert_allowed_taxonomy_path(args.dataset)
         assert_allowed_taxonomy_path(args.results)
 
-        receipts_dir: Path | None
-        if args.receipts_dir is not None:
-            if not args.receipts_dir.is_dir():
-                raise FileNotFoundError(f"Receipts directory not found: {args.receipts_dir}")
-            receipts_dir = args.receipts_dir
-        else:
-            default_dir = _repo_root() / DEFAULT_RECEIPTS_DIR
-            receipts_dir = default_dir if default_dir.is_dir() else None
-
+        receipts_dir = _resolve_receipts_dir(args.receipts_dir)
         records = load_taxonomy_records(
             args.dataset,
             args.results,
@@ -135,23 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"TAXONOMY FAILED: {exc}", file=sys.stderr)
         return 1
 
-    layer_brief = ", ".join(
-        f"{layer}={summary.layer_counts[layer]}"
-        for layer in FAILURE_LAYER_ORDER
-        if summary.layer_counts[layer] > 0
-    )
-    recall_brief = (
-        f"{summary.mean_legal_recall_at_k * 100.0:.2f}%"
-        if summary.mean_legal_recall_at_k is not None
-        else "n/a"
-    )
-    print(
-        f"EvidenceRoute Taxonomy ({summary.split}): "
-        f"pass={summary.passed_cases}/{summary.total_cases} "
-        f"({summary.task_success_rate * 100.0:.2f}%), "
-        f"failures=[{layer_brief or 'none'}], "
-        f"legal_recall@{summary.recall_k}={recall_brief}"
-    )
+    print(_format_cli_summary(summary))
     return 0
 
 
