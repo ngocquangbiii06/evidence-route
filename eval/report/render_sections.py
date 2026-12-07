@@ -133,42 +133,38 @@ def render_v2_comparisons(metrics: BenchmarkMetrics) -> list[str]:
 
 
 def render_v1_comparisons(metrics: BenchmarkMetrics, verdict: Mapping[str, Any]) -> list[str]:
-    primary = metrics.primary_m_vs_s
+    p = metrics.primary_m_vs_s
     lines: list[str] = [
         "## Primary Confirmatory Comparison (`M vs S`)",
         "",
         "This is the **sole pre-registered confirmatory comparison** (unadjusted exact "
-        "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% "
-        "cluster-bootstrap CI resampling `scenario_id` clusters so clean and injection "
-        "pairs stay coupled).",
+        "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% cluster-bootstrap CI "
+        "resampling `scenario_id` clusters so clean and injection pairs stay coupled).",
         "",
         "| Comparison | Cases | Clusters | M Rate | S Rate | Diff (M - S) | "
         "95% Cluster CI | M Wins / S Wins | Ties (Pass / Fail) | McNemar Exact p |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        f"| `M vs S` | {primary.n_cases} | {primary.n_clusters} | "
-        f"{fmt_pct(primary.rate_a_pct)} | {fmt_pct(primary.rate_b_pct)} | "
-        f"{fmt_diff_pp(primary.diff_pct_points)} | "
-        f"{fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)} | "
-        f"{primary.a_wins} / {primary.b_wins} | "
-        f"{primary.ties_both_pass} / {primary.ties_both_fail} | "
-        f"{fmt_p(primary.mcnemar.p_value)} |",
+        f"| `M vs S` | {p.n_cases} | {p.n_clusters} | {fmt_pct(p.rate_a_pct)} | "
+        f"{fmt_pct(p.rate_b_pct)} | {fmt_diff_pp(p.diff_pct_points)} | "
+        f"{fmt_ci_pp(p.ci_95_low_pct, p.ci_95_high_pct)} | {p.a_wins} / {p.b_wins} | "
+        f"{p.ties_both_pass} / {p.ties_both_fail} | {fmt_p(p.mcnemar.p_value)} |",
         "",
         f"**Primary Verdict:** {verdict['headline']}",
         "",
         "## Secondary & Descriptive Comparisons",
         "",
-        f"All secondary comparisons below (`M vs K` and per-`scenario_family` "
-        f"`M vs S`) are **descriptive / exploratory**. Step-down **Holm-Bonferroni** "
-        f"adjustment is applied across all `m = {len(metrics.holm_secondary)}` "
-        f"secondary tests at `alpha = 0.05`.",
+        f"All secondary comparisons below (`M vs K` and per-`scenario_family` `M vs S`) are "
+        f"**descriptive / exploratory**. Step-down **Holm-Bonferroni** adjustment is applied "
+        f"across all `m = {len(metrics.holm_secondary)}` secondary tests at `alpha = 0.05`.",
         "",
         _SECONDARY_TABLE_HEADER,
         _SECONDARY_TABLE_ALIGN,
     ]
     if metrics.descriptive_m_vs_k is not None:
         lines.append(_secondary_row("`M vs K` (overall)", metrics.descriptive_m_vs_k))
-    for family, comp in metrics.family_m_vs_s.items():
-        lines.append(_secondary_row(f"`{family}` (`M vs S`)", comp))
+    lines.extend(
+        _secondary_row(f"`{fam}` (`M vs S`)", c) for fam, c in metrics.family_m_vs_s.items()
+    )
     if metrics.descriptive_m_vs_k is None:
         lines.extend(
             ["", "_Note: Keyword-router baseline `K` was not included in this evaluation run._"]

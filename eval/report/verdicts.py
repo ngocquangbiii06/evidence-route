@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
-from eval.metrics import BenchmarkMetrics, ClusterHypothesisComparison, PairedComparison
+from eval.metrics import (
+    BenchmarkMetrics,
+    ClusterHypothesisComparison,
+    PairedComparison,
+    V3BenchmarkMetrics,
+)
 from eval.report.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA
 
 _V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
@@ -12,6 +18,24 @@ _V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
 
 def is_v3_metrics(metrics: BenchmarkMetrics) -> bool:
     return bool(set(metrics.systems.keys()) & _V3_ONLY_VARIANTS)
+
+
+def validate_benchmark_metrics(raw: Any, *, schema_version: Any = None) -> BenchmarkMetrics:
+    """Validate metrics JSON into V3BenchmarkMetrics when v3 schema/fields are present."""
+    if isinstance(raw, BenchmarkMetrics):
+        return raw
+    is_v3 = str(schema_version) == "3.0" or (
+        isinstance(raw, Mapping)
+        and (
+            "paraphrase_consistency" in raw
+            or "exploratory_comparisons" in raw
+            or (
+                isinstance(raw.get("systems"), Mapping)
+                and bool(set(raw["systems"].keys()) & _V3_ONLY_VARIANTS)
+            )
+        )
+    )
+    return (V3BenchmarkMetrics if is_v3 else BenchmarkMetrics).model_validate(raw)
 
 
 def fmt_pct(value: float) -> str:
@@ -119,25 +143,23 @@ def _primary_nonpositive_narrative(
     )
 
 
-def primary_verdict(
-    primary: PairedComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
-) -> dict[str, Any]:
+def primary_verdict(primary: PairedComparison, *, alpha: float = PRIMARY_ALPHA) -> dict[str, Any]:
     """Produce a strictly honest statistical verdict for the primary M vs S test."""
-    p_val = primary.mcnemar.p_value
-    p_str = fmt_p(p_val)
-    ci_str = fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)
-    wins_str = (
-        f"discordant wins {primary.system_a}={primary.a_wins} vs "
-        f"{primary.system_b}={primary.b_wins}"
-    )
+    p = primary
+    p_val = p.mcnemar.p_value
+    wins_str = f"discordant wins {p.system_a}={p.a_wins} vs {p.system_b}={p.b_wins}"
     fn = (
         _primary_positive_narrative
         if primary.diff_pct_points > 0.0
         else _primary_nonpositive_narrative
     )
-    status, m_beats_s, headline, statement = fn(primary, alpha, p_str, ci_str, wins_str)
+    status, m_beats_s, headline, statement = fn(
+        primary,
+        alpha,
+        fmt_p(p_val),
+        fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct),
+        wins_str,
+    )
     return {
         "comparison_id": primary.comparison_id,
         "alpha": alpha,
@@ -228,13 +250,10 @@ def _cluster_narrative(
 
 
 def cluster_hypothesis_verdict(
-    comp: ClusterHypothesisComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
+    comp: ClusterHypothesisComparison, *, alpha: float = PRIMARY_ALPHA
 ) -> dict[str, Any]:
     """Produce a strictly honest statistical verdict for a v2 confirmatory cluster hypothesis."""
-    raw_p = comp.permutation.p_value
-    adj_p = comp.holm_adjusted_p
+    raw_p, adj_p = comp.permutation.p_value, comp.holm_adjusted_p
     method_label = "exact" if comp.permutation.exact else f"MC ({comp.permutation.n_permutations})"
     status, a_beats_b, headline, statement = _cluster_narrative(
         comp,

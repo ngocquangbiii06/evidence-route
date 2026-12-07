@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from collections.abc import Mapping, Sequence
@@ -26,40 +27,32 @@ _BLIND_TRACE_OR_EVAL_ID_RE = re.compile(
     re.IGNORECASE,
 )
 _BLIND_VARIANT_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
+    r"(?<![A-Za-z0-9])(?:M_v3|S_v3|K_v3|M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
 )
+_V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
+_V3_SPLITS: frozenset[str] = frozenset({"dev_v3_tune", "dev_v3_check", "test_v3"})
 
 
-def scrub_blind_text(
-    text: str,
-    *,
-    ev_aliases: Mapping[str, str],
-    exact_ids: Sequence[str],
-) -> str:
+def scrub_blind_text(text: str, *, ev_aliases: Mapping[str, str], exact_ids: Sequence[str]) -> str:
     """Scrub raw evidence IDs, trace/run IDs, and variant names from blind adjudication text."""
     if not text:
         return text
-    scrubbed = text
-    if ev_aliases:
-        ordered_eids = sorted((eid for eid in ev_aliases if eid), key=len, reverse=True)
-        if ordered_eids:
-            ev_pattern = re.compile("|".join(re.escape(eid) for eid in ordered_eids))
-            scrubbed = ev_pattern.sub(lambda m: ev_aliases[m.group(0)], scrubbed)
-    scrubbed = _RESIDUAL_EVIDENCE_ID_RE.sub(
-        lambda m: "EV_CALC_REDACTED" if m.group(0).startswith("EV_CALC_") else "EV_REDACTED",
-        scrubbed,
+    out = text
+    ordered_eids = sorted((eid for eid in ev_aliases if eid), key=len, reverse=True)
+    if ordered_eids:
+        out = re.sub(
+            "|".join(re.escape(e) for e in ordered_eids), lambda m: ev_aliases[m.group(0)], out
+        )
+    out = _RESIDUAL_EVIDENCE_ID_RE.sub(
+        lambda m: "EV_CALC_REDACTED" if m.group(0).startswith("EV_CALC_") else "EV_REDACTED", out
     )
-    cleaned_exact_ids = sorted(
-        {val.strip() for val in exact_ids if isinstance(val, str) and val.strip()},
-        key=len,
-        reverse=True,
+    cleaned = sorted(
+        {v.strip() for v in exact_ids if isinstance(v, str) and v.strip()}, key=len, reverse=True
     )
-    if cleaned_exact_ids:
-        id_pattern = re.compile("|".join(re.escape(val) for val in cleaned_exact_ids))
-        scrubbed = id_pattern.sub("[REDACTED_ID]", scrubbed)
-    scrubbed = _BLIND_TRACE_OR_EVAL_ID_RE.sub("[REDACTED_ID]", scrubbed)
-    scrubbed = _BLIND_VARIANT_RE.sub("[REDACTED_VARIANT]", scrubbed)
-    return scrubbed
+    if cleaned:
+        out = re.sub("|".join(re.escape(v) for v in cleaned), "[REDACTED_ID]", out)
+    out = _BLIND_TRACE_OR_EVAL_ID_RE.sub("[REDACTED_ID]", out)
+    return _BLIND_VARIANT_RE.sub("[REDACTED_VARIANT]", out)
 
 
 def select_blind_evidence_and_ids(
@@ -76,38 +69,26 @@ def select_blind_evidence_and_ids(
                     selected_evs.append(ev_by_id[eid])
     elif rec.evidence:
         selected_evs = list(rec.evidence)
-
     ev_aliases: dict[str, str] = {}
     for ev in [*selected_evs, *rec.evidence]:
-        if ev.evidence_id not in ev_aliases:
-            ev_aliases[ev.evidence_id] = f"EV_{len(ev_aliases) + 1}"
-
-    exact_ids: list[str] = []
-    if rec.response is not None and rec.response.trace_id:
-        exact_ids.append(rec.response.trace_id)
+        ev_aliases.setdefault(ev.evidence_id, f"EV_{len(ev_aliases) + 1}")
+    exact_ids = [*([rec.response.trace_id] if rec.response and rec.response.trace_id else [])]
     exact_ids.extend(ev.run_id for ev in rec.evidence if ev.run_id)
     exact_ids.extend(step.trace_id for step in rec.trace if step.trace_id)
     return selected_evs, ev_aliases, exact_ids
 
 
 def format_cited_evidence_summaries(
-    selected_evs: Sequence[EvidenceItem],
-    ev_aliases: Mapping[str, str],
-    exact_ids: Sequence[str],
+    selected_evs: Sequence[EvidenceItem], ev_aliases: Mapping[str, str], exact_ids: Sequence[str]
 ) -> list[str]:
-    def _scrub(text: str) -> str:
+    def _s(text: str) -> str:
         return scrub_blind_text(text, ev_aliases=ev_aliases, exact_ids=exact_ids)
 
-    summaries: list[str] = []
-    for ev in selected_evs:
-        clean_source_ref = _scrub(ev.source_ref)
-        clean_val_or_quote = (
-            _scrub(str(ev.value)) if ev.value is not None else _scrub(ev.quote or "")[:160]
-        )
-        summaries.append(
-            f"{ev_aliases[ev.evidence_id]} [{ev.agent}:{clean_source_ref}] = {clean_val_or_quote}"
-        )
-    return summaries
+    return [
+        f"{ev_aliases[ev.evidence_id]} [{ev.agent}:{_s(ev.source_ref)}] = "
+        f"{_s(str(ev.value)) if ev.value is not None else _s(ev.quote or '')[:160]}"
+        for ev in selected_evs
+    ]
 
 
 def _select_adjudication_records(
@@ -115,6 +96,7 @@ def _select_adjudication_records(
     records_by_variant: Mapping[str, Sequence[CaseExecutionRecord]],
     *,
     min_unflagged_sample: int,
+    unflagged_sample_ratio: float,
     seed: int,
 ) -> list[tuple[str, CaseExecutionRecord, Literal["flagged", "unflagged_sample"]]]:
     flagged: list[tuple[str, CaseExecutionRecord]] = []
@@ -125,17 +107,27 @@ def _select_adjudication_records(
                 raise ValueError(
                     f"Record case_id {rec.case.case_id!r} for variant {variant!r} not in cases."
                 )
-            if rec.grade.needs_human_review:
-                flagged.append((variant, rec))
-            else:
-                unflagged.append((variant, rec))
+            (flagged if rec.grade.needs_human_review else unflagged).append((variant, rec))
 
     flagged.sort(key=lambda pair: (pair[1].case.case_id, pair[1].run_index, pair[0]))
     unflagged.sort(key=lambda pair: (pair[1].case.case_id, pair[1].run_index, pair[0]))
 
     rng = random.Random(seed)
-    sample_count = min(min_unflagged_sample, len(unflagged))
-    sampled_unflagged = rng.sample(unflagged, sample_count) if sample_count > 0 else []
+    if unflagged_sample_ratio > 0.0:
+        auto_passed = [pair for pair in unflagged if pair[1].grade.task_success]
+        pool = auto_passed if auto_passed else unflagged
+        target_n = min(
+            len(unflagged),
+            max(min_unflagged_sample, math.ceil(unflagged_sample_ratio * len(pool))),
+        )
+        if target_n <= len(pool):
+            sampled_unflagged = rng.sample(pool, target_n) if target_n > 0 else []
+        else:
+            rest = [pair for pair in unflagged if not pair[1].grade.task_success]
+            sampled_unflagged = [*pool, *rng.sample(rest, target_n - len(pool))]
+    else:
+        sample_count = min(min_unflagged_sample, len(unflagged))
+        sampled_unflagged = rng.sample(unflagged, sample_count) if sample_count > 0 else []
 
     selected: list[tuple[str, CaseExecutionRecord, Literal["flagged", "unflagged_sample"]]] = [
         (variant, rec, "flagged") for variant, rec in flagged
@@ -157,23 +149,13 @@ def _build_blind_row_and_key(
     ]
     selected_evs, ev_aliases, exact_ids = select_blind_evidence_and_ids(rec)
 
-    reason_code = ""
-    clarification_question: str | None = None
-    response_claims: list[str] = []
-    if rec.response is not None:
-        reason_code = scrub_blind_text(
-            rec.response.reason_code, ev_aliases=ev_aliases, exact_ids=exact_ids
-        )
-        if rec.response.clarification_question is not None:
-            clarification_question = scrub_blind_text(
-                rec.response.clarification_question, ev_aliases=ev_aliases, exact_ids=exact_ids
-            )
-        response_claims = [
-            scrub_blind_text(claim.text, ev_aliases=ev_aliases, exact_ids=exact_ids)
-            for claim in rec.response.claims
-        ]
+    def _s(text: str) -> str:
+        return scrub_blind_text(text, ev_aliases=ev_aliases, exact_ids=exact_ids)
 
-    cited_evidence_summaries = format_cited_evidence_summaries(selected_evs, ev_aliases, exact_ids)
+    reason_code = _s(rec.response.reason_code) if rec.response else ""
+    q = rec.response.clarification_question if rec.response else None
+    clar_q = _s(q) if q is not None else None
+    claims = [_s(c.text) for c in rec.response.claims] if rec.response else []
     row = BlindAdjudicationRow(
         item_id=item_id,
         case_id=case.case_id,
@@ -190,9 +172,11 @@ def _build_blind_row_and_key(
         auto_clarification_rubric_matched=rec.grade.clarification_rubric_matched,
         fact_summary=fact_summary,
         reason_code=reason_code,
-        clarification_question=clarification_question,
-        response_claims=response_claims,
-        cited_evidence_summaries=cited_evidence_summaries,
+        clarification_question=clar_q,
+        response_claims=claims,
+        cited_evidence_summaries=format_cited_evidence_summaries(
+            selected_evs, ev_aliases, exact_ids
+        ),
     )
     key = BlindAdjudicationKey(
         item_id=item_id,
@@ -212,14 +196,10 @@ def export_blind_adjudication_sheet(
     records_by_variant: Mapping[str, Sequence[CaseExecutionRecord]],
     *,
     min_unflagged_sample: int = 20,
+    unflagged_sample_ratio: float | None = None,
     seed: int = 20261205,
 ) -> tuple[list[BlindAdjudicationRow], dict[str, BlindAdjudicationKey]]:
-    """Export variant-blind randomized adjudication rows plus a separate decoding key map.
-
-    Includes ALL records flagged with ``needs_human_review=True`` across all variants and
-    runs, plus a deterministic random sample of ``min(min_unflagged_sample, n_unflagged)``
-    unflagged records. Variant identifiers are never exposed in ``BlindAdjudicationRow``.
-    """
+    """Export variant-blind randomized adjudication rows plus a separate decoding key map."""
     if (
         isinstance(min_unflagged_sample, bool)
         or not isinstance(min_unflagged_sample, int)
@@ -228,14 +208,31 @@ def export_blind_adjudication_sheet(
         raise ValueError(
             f"min_unflagged_sample must be a non-negative integer, got {min_unflagged_sample!r}."
         )
+    if unflagged_sample_ratio is not None and (
+        isinstance(unflagged_sample_ratio, bool)
+        or not isinstance(unflagged_sample_ratio, (int, float))
+        or not (0.0 <= float(unflagged_sample_ratio) <= 1.0)
+    ):
+        raise ValueError(
+            f"unflagged_sample_ratio must be in [0.0, 1.0], got {unflagged_sample_ratio!r}."
+        )
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"seed must be an integer, got {seed!r}.")
 
+    is_v3 = bool(set(records_by_variant.keys()) & _V3_ONLY_VARIANTS) or any(
+        c.split in _V3_SPLITS for c in cases
+    )
+    eff_ratio = (
+        float(unflagged_sample_ratio)
+        if unflagged_sample_ratio is not None
+        else (0.20 if is_v3 else 0.0)
+    )
     cases_by_id = {c.case_id: c for c in cases}
     selected = _select_adjudication_records(
         cases_by_id,
         records_by_variant,
         min_unflagged_sample=min_unflagged_sample,
+        unflagged_sample_ratio=eff_ratio,
         seed=seed,
     )
 

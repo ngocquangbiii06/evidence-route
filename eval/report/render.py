@@ -40,13 +40,11 @@ def _render_run_metadata(
     ]
     if is_v2 or metrics.n_runs > 1:
         rows.append(("Runs per Variant (R)", str(metrics.n_runs)))
-    rows.extend(
-        [
-            ("Independent Scenario Clusters", str(metrics.n_clusters)),
-            ("Variants Evaluated", f"`{', '.join(metrics.systems.keys())}`"),
-            ("Manifest SHA-256", manifest_display),
-        ]
-    )
+    rows += [
+        ("Independent Scenario Clusters", str(metrics.n_clusters)),
+        ("Variants Evaluated", f"`{', '.join(metrics.systems.keys())}`"),
+        ("Manifest SHA-256", manifest_display),
+    ]
     return [
         "# EvidenceRoute Evaluation Report",
         "",
