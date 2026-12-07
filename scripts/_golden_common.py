@@ -83,13 +83,11 @@ def _canon_scalar(obj: Any) -> Any:
     raise TypeError(f"Cannot canonicalize {type(obj).__name__}.")
 
 
-_V3_DEFAULT_CONTRACT_FIELDS: dict[tuple[str, str], Any] = {
-    ("SubTask", "bindings"): [],
-    ("ExecutionPlan", "rule_steps"): [],
-    ("PolicyInput", "mandatory_missing_keys"): (),
-    ("PolicyInput", "optional_missing_keys"): (),
-    ("PolicyInput", "query_scope"): "specific_transaction",
-}
+_NO_DEFAULT = object()  # v3 contract fields left at their default stay out of v2 goldens
+_V3_DEFAULT_CONTRACT_FIELDS: dict[tuple[str, str], Any] = dict.fromkeys(
+    [("SubTask", "bindings"), ("ExecutionPlan", "rule_steps")], ()
+) | {("PolicyInput", k): () for k in ("mandatory_missing_keys", "optional_missing_keys")}
+_V3_DEFAULT_CONTRACT_FIELDS[("PolicyInput", "query_scope")] = "specific_transaction"
 
 
 def canon(obj: Any) -> Any:
@@ -100,8 +98,8 @@ def canon(obj: Any) -> Any:
             name: canon(val)
             for name in type(obj).model_fields
             for val in (getattr(obj, name),)
-            if (cls_name, name) not in _V3_DEFAULT_CONTRACT_FIELDS
-            or val != _V3_DEFAULT_CONTRACT_FIELDS[(cls_name, name)]
+            if (tuple(val) if isinstance(val, list) else val)
+            != _V3_DEFAULT_CONTRACT_FIELDS.get((cls_name, name), _NO_DEFAULT)
         }
     if isinstance(obj, set | frozenset):
         return sorted((canon(item) for item in obj), key=_sort_key)

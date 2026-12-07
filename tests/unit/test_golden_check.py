@@ -13,7 +13,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pydantic
 import pytest
+from pydantic import Field
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -233,9 +235,57 @@ def test_dev_check_manifest_contains_only_digests(tmp_path: Path) -> None:
     assert SECRET not in text
     assert "claim two" not in text
     assert set(manifest["digests"]) == set(common.VARIANTS)
-    digest = manifest["digests"]["M_v2"]["dev_check_001"]
+    digest = manifest["digests"]["M_v2"][gc.blind_key("dev_check", "dev_check_001")]
     assert len(digest) == 64
+    assert "dev_check_001" not in text
     assert not (gdir / "dev_check.json").exists()
+
+
+def test_sealed_collect_errors_carry_only_the_exception_type(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def boom(name: str) -> Any:
+        raise ValueError(f"{SECRET} {name}_007 bad field")
+
+    monkeypatch.setattr(gc, "_collect_async", boom)
+    with pytest.raises(gc.SealedCollectError) as caught:
+        gc.collect_dataset("dev_v3_check")
+    assert str(caught.value) == "dev_v3_check: ValueError (details withheld)"
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    with pytest.raises(ValueError, match=SECRET):
+        gc.collect_dataset("dev")
+    assert gc.main(["--verify", "--datasets", "dev_v3_check"], collect=gc.collect_dataset) == 1
+    out = capsys.readouterr()
+    assert "COLLECT FAILED: dev_v3_check: ValueError" in out.err
+    assert SECRET not in out.out + out.err and "_007" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda g: g.update(extra=1),
+        lambda g: g.update(schema_version="0"),
+        lambda g: g.update(dataset="dev_tune"),
+        lambda g: g["records"].pop("S_v2"),
+    ],
+)
+def test_allow_diff_still_checks_the_golden_envelope(
+    tmp_path: Path, mutate: Callable[[dict[str, Any]], None]
+) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev", "dev_001")
+    path = tmp_path / "g" / "dev.json"
+    golden = json.loads(path.read_text(encoding="utf-8"))
+    mutate(golden)
+    path.write_bytes(common.dump_bytes(golden))
+    assert _verify_allow(tmp_path, data, "dev", {"dev": [_group("dev_001")]}) == 1
+
+
+@pytest.mark.parametrize("kind", [tuple[str, ...], list[str]])
+def test_v3_default_contract_fields_are_dropped_as_tuple_or_list(kind: Any) -> None:
+    model = pydantic.create_model("SubTask", bindings=(kind, Field(default_factory=kind)))
+    assert common.canon(model()) == {}
+    assert common.canon(model(bindings=kind(["x"]))) == {"bindings": ["x"]}
 
 
 def test_sealed_v3_split_is_registered_hash_only(tmp_path: Path) -> None:
@@ -371,6 +421,7 @@ def test_allow_diff_without_entry_for_dataset_stays_strict(tmp_path: Path) -> No
         {"dev_check": {"rule": _RULE, "reason": _REASON, "max_changed": True}},
         {"dev_check": {"rule": _RULE, "max_changed": 1}},
         {"dev_check": [_group("dev_check_001")]},
+        {"deev": [_group("dev_001")]},
     ],
 )
 def test_allow_diff_rejects_invalid_manifest(
