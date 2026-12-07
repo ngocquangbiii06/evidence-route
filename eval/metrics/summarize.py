@@ -12,6 +12,7 @@ from eval.metrics.models import (
     _HANDOFF_ERROR_PREFIXES,
     CaseExecutionRecord,
     FamilySummary,
+    ParaphraseConsistency,
     SystemSummary,
     VariantName,
 )
@@ -337,4 +338,46 @@ def _summarize_system(
         **_collect_behavior_fields(records),
         **_collect_trace_fields(records),
         **_collect_injection_fields(records),
+    )
+
+
+def compute_paraphrase_consistency(
+    records: Sequence[CaseExecutionRecord],
+) -> ParaphraseConsistency:
+    """Compute 3-way paraphrase consistency and same-query replicate flip baseline."""
+    by_case: dict[str, set[bool]] = defaultdict(set)
+    runs: set[int] = set()
+    grp_runs: dict[str, dict[int, list[bool]]] = defaultdict(lambda: defaultdict(list))
+    grp_cases: dict[str, set[str]] = defaultdict(set)
+    for rec in records:
+        ok = bool(rec.grade.task_success)
+        runs.add(rec.run_index)
+        by_case[rec.case.case_id].add(ok)
+        pg_id = rec.case.paraphrase_group_id
+        if pg_id is not None:
+            grp_cases[pg_id].add(rec.case.case_id)
+            grp_runs[pg_id][rec.run_index].append(ok)
+    rep_flip = (
+        sum(len(v) > 1 for v in by_case.values()) / len(by_case)
+        if len(runs) >= 2 and by_case
+        else None
+    )
+    valid = [g for g, cids in sorted(grp_cases.items()) if len(cids) >= 2]
+    outs_list = [
+        grp_runs[g][r] for g in valid for r in sorted(grp_runs[g]) if len(grp_runs[g][r]) >= 2
+    ]
+    ap = sum(all(o) for o in outs_list)
+    af = sum(not any(o) for o in outs_list)
+    fl = len(outs_list) - ap - af
+    tot = len(outs_list)
+    return ParaphraseConsistency(
+        group_count=len(valid),
+        replicate_group_count=tot,
+        all_pass_count=ap,
+        flip_count=fl,
+        all_fail_count=af,
+        all_pass_rate=(ap / tot) if tot else None,
+        flip_rate=(fl / tot) if tot else None,
+        all_fail_rate=(af / tot) if tot else None,
+        same_query_replicate_flip_rate=rep_flip,
     )

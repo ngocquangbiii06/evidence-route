@@ -9,30 +9,34 @@ from eval.datasets.schema import EvalCase
 from eval.metrics.models import (
     _V1_VARIANT_ORDER,
     _V2_VARIANT_ORDER,
+    _V3_VARIANT_ORDER,
     CaseExecutionRecord,
 )
 
 
-def _resolve_variant_mode(keys: set[str]) -> tuple[tuple[str, ...], bool, str]:
-    v1_set = set(_V1_VARIANT_ORDER)
-    v2_set = set(_V2_VARIANT_ORDER)
-    unknown = sorted(keys - (v1_set | v2_set))
+def _resolve_variant_mode(keys: set[str]) -> tuple[tuple[str, ...], str, str]:
+    v1_set, v2_set, v3_set = set(_V1_VARIANT_ORDER), set(_V2_VARIANT_ORDER), set(_V3_VARIANT_ORDER)
+    unknown = sorted(keys - (v1_set | v2_set | v3_set))
     if unknown:
         raise ValueError(
-            f"Unsupported system variant(s): {unknown}. "
-            f"Allowed variants: {list(_V1_VARIANT_ORDER)} or {list(_V2_VARIANT_ORDER)}."
+            f"Unsupported system variant(s): {unknown}. Allowed variants: "
+            f"{list(_V1_VARIANT_ORDER)}, {list(_V2_VARIANT_ORDER)}, or {list(_V3_VARIANT_ORDER)}."
         )
     has_v1 = bool(keys & v1_set)
-    has_v2 = bool(keys & v2_set)
-    if has_v1 and has_v2:
-        raise ValueError(f"Cannot mix v1 and v2 system variants in one evaluation: {sorted(keys)}.")
-
-    if not has_v2:
+    has_v3_only = bool(keys & (v3_set - v2_set))
+    has_v2_only = bool(keys & (v2_set - v3_set))
+    if has_v1 and (has_v3_only or bool(keys & v2_set)):
+        raise ValueError(f"Cannot mix v1 and v2/v3 system variants in one run: {sorted(keys)}.")
+    if has_v3_only and has_v2_only:
+        raise ValueError(f"Cannot mix v2 and v3 system variants in one run: {sorted(keys)}.")
+    if has_v3_only:
+        ref = "M_v3" if "M_v3" in keys else next(v for v in _V3_VARIANT_ORDER if v in keys)
+        return _V3_VARIANT_ORDER, "v3", ref
+    if not (keys & v2_set):
         for required in ("M", "S"):
             if required not in keys:
                 raise ValueError(f"runs_by_variant must include required variant {required!r}.")
-        return _V1_VARIANT_ORDER, False, "M"
-
+        return _V1_VARIANT_ORDER, "v1", "M"
     if "M_v2" not in keys:
         raise ValueError("runs_by_variant must include required variant 'M_v2'.")
     if len(keys) < 2:
@@ -40,7 +44,7 @@ def _resolve_variant_mode(keys: set[str]) -> tuple[tuple[str, ...], bool, str]:
             "v2 runs_by_variant must include 'M_v2' and at least one comparison variant "
             "('S_v2', 'K_v2', or 'M_v1')."
         )
-    return _V2_VARIANT_ORDER, True, "M_v2"
+    return _V2_VARIANT_ORDER, "v2", "M_v2"
 
 
 def _index_single_variant(
@@ -138,6 +142,7 @@ def _validate_case_metadata_alignment(
     cid = rec.case.case_id
     for field_name in (
         "scenario_id",
+        "paraphrase_group_id",
         "scenario_family",
         "expected_behavior",
         "injection",
@@ -154,11 +159,11 @@ def _validate_case_metadata_alignment(
 
 def _index_and_validate_runs(
     runs_by_variant: Mapping[str, Sequence[CaseExecutionRecord]],
-) -> tuple[dict[str, list[CaseExecutionRecord]], tuple[str, ...], bool, int]:
+) -> tuple[dict[str, list[CaseExecutionRecord]], tuple[str, ...], str, str, int]:
     if not runs_by_variant:
-        raise ValueError("runs_by_variant must contain at least two system variants.")
+        raise ValueError("runs_by_variant must contain at least one system variant.")
 
-    variant_order, is_v2, ref_variant = _resolve_variant_mode(set(runs_by_variant.keys()))
+    variant_order, suite_version, ref_variant = _resolve_variant_mode(set(runs_by_variant.keys()))
 
     indexed_by_variant: dict[str, dict[tuple[int, str], CaseExecutionRecord]] = {}
     case_ids_by_variant: dict[str, set[str]] = {}
@@ -192,4 +197,10 @@ def _index_and_validate_runs(
             ordered_recs.append(rec)
         aligned[variant] = ordered_recs
 
-    return aligned, variant_order, is_v2, len(run_indices_by_variant[ref_variant])
+    return (
+        aligned,
+        variant_order,
+        suite_version,
+        ref_variant,
+        len(run_indices_by_variant[ref_variant]),
+    )

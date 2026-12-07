@@ -13,6 +13,9 @@ VariantName = str
 
 _V1_VARIANT_ORDER: tuple[str, ...] = ("M", "S", "K")
 _V2_VARIANT_ORDER: tuple[str, ...] = ("M_v2", "S_v2", "K_v2", "M_v1")
+_V3_VARIANT_ORDER: tuple[str, ...] = ("M_v3", "M_v2", "S_v3", "K_v3")
+V3_VARIANT_ORDER: tuple[str, ...] = _V3_VARIANT_ORDER
+MULTI_SOURCE_FAMILIES: tuple[str, ...] = ("receipt_legal", "bi_legal", "receipt_bi", "all_three")
 _VARIANT_ORDER: tuple[str, ...] = _V1_VARIANT_ORDER
 _FAMILY_ORDER: tuple[str, ...] = (
     "legal_only",
@@ -220,3 +223,24 @@ class BenchmarkMetrics(_MetricsModel):
     confirmatory_comparisons: list[ClusterHypothesisComparison] = Field(default_factory=list)
     case_to_cluster: dict[str, str] = Field(default_factory=dict)
     case_to_family: dict[str, str] = Field(default_factory=dict)
+
+
+class ParaphraseConsistency(_MetricsModel):
+    """3-way paraphrase consistency and same-query replicate flip baseline."""
+
+    group_count: int = Field(default=0, ge=0)
+    replicate_group_count: int = Field(default=0, ge=0)
+    all_pass_count: int = Field(default=0, ge=0)
+    flip_count: int = Field(default=0, ge=0)
+    all_fail_count: int = Field(default=0, ge=0)
+    all_pass_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    flip_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    all_fail_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    same_query_replicate_flip_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class V3BenchmarkMetrics(BenchmarkMetrics):
+    """Extended v3 benchmark metrics with paraphrase consistency and exploratory slices."""
+
+    paraphrase_consistency: dict[str, ParaphraseConsistency] = Field(default_factory=dict)
+    exploratory_comparisons: dict[str, PairedComparison] = Field(default_factory=dict)
