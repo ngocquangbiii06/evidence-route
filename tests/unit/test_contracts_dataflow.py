@@ -19,8 +19,12 @@ from evidence_route.contracts import (
     RuleStep,
     SubTask,
 )
+from evidence_route.contracts.dataflow import AGENT_SOURCE_FIELDS
 
 _CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "src" / "evidence_route" / "contracts"
+_R_EW = "ewallet_monthly_limit"
+_R_DPL = "dpl_cross_border_penalty_cap"
+_R_RAT = "receipt_to_segment_revenue_ratio"
 
 
 def _b(target: Any, src: str = "st_rec", field: Any = "issued_date", tf: Any = "identity") -> Any:
@@ -35,25 +39,27 @@ def _st(
     )
 
 
-def _rs(sid: str, rid: str, inputs: dict[Any, str] | None = None) -> RuleStep:
-    return RuleStep(step_id=sid, rule_id=rid, inputs=inputs or {})
+def _rs(sid: str, rid: Any, inputs: dict[Any, str]) -> RuleStep:
+    return RuleStep(step_id=sid, rule_id=rid, inputs=inputs)
 
 
 def test_v3_dataflow_exports_frozen_forbid_extra_and_schemas() -> None:
     expected = (
         "ArgBinding", "BIBindingField", "BindingSourceField", "BindingTargetArg",
-        "BindingTransform", "LegalBindingField", "PremiseNeed", "PremiseRequirementKind",
+        "BindingTransform", "KnownRuleId", "PremiseNeed", "PremiseRequirementKind",
         "QueryScope", "ReceiptBindingField", "RuleInputSlot", "RuleStep",
     )  # fmt: skip
     assert set(expected).issubset(set(contracts.__all__))
+    assert "LegalBindingField" not in contracts.__all__
+    assert AGENT_SOURCE_FIELDS["legal"] == frozenset()
     assert all(getattr(contracts, name, None) is not None for name in expected)
     ab_in = _b("period_bounds", "st_rec", "issued_month", "month_bounds").model_dump()
     samples: list[tuple[type[BaseModel], dict[str, Any], str]] = [
         (ArgBinding, ab_in, "transform"),
-        (RuleStep, {"step_id": "rs_1", "rule_id": "r1", "inputs": {"receipt": "s1"}}, "rule_id"),
+        (RuleStep, {"step_id": "rs_1", "rule_id": _R_EW, "inputs": {"receipt": "s1"}}, "rule_id"),
         (
             PremiseNeed,
-            {"key": "payment_method", "requirement": "mandatory", "rule_id": "r1"},
+            {"key": "payment_method", "requirement": "mandatory", "rule_id": _R_EW, "step_id": "s"},
             "key",
         ),
     ]
@@ -67,19 +73,22 @@ def test_v3_dataflow_exports_frozen_forbid_extra_and_schemas() -> None:
             setattr(inst, attr, "mutated")
     assert "rule_steps" in ExecutionPlan.model_json_schema()["properties"]
     assert "query_scope" in PolicyInput.model_json_schema()["properties"]
+    assert "blocking_missing_keys" not in PolicyInput.model_fields
 
 
 def test_v2_backward_compatible_defaults() -> None:
     st = _st("st_rec", "receipt")
     assert st.bindings == []
-    plan = ExecutionPlan(intent="legacy", subtasks=[st], rule_id="ewallet_monthly_limit")
-    assert plan.rule_steps == [] and plan.rule_id == "ewallet_monthly_limit"
+    plan = ExecutionPlan(intent="legacy", subtasks=[st], rule_id=_R_EW)
+    assert plan.rule_steps == [] and plan.rule_id == _R_EW
     assert ExecutionPlan.model_validate_json(plan.model_dump_json()) == plan
 
     p0 = PolicyInput()
     assert p0.missing_premises == () and p0.query_scope == "specific_transaction"
     assert p0.mandatory_missing_keys == () and p0.optional_missing_keys == ()
+    assert p0.blocking_missing_keys == ()
     p_v2 = PolicyInput(missing_premises=("payment_method",))
+    assert p_v2.blocking_missing_keys == ("payment_method",)
     assert PolicyInput.model_validate_json(p_v2.model_dump_json()) == p_v2
 
 
@@ -97,14 +106,12 @@ def test_valid_all_three_multisource_plan_with_two_rule_steps_roundtrip() -> Non
         _st("st_leg", "legal", ["st_rec"], [b_topic]),
     ]
     steps = [
-        _rs(
-            "rs_1",
-            "ewallet_monthly_limit",
-            {"receipt": "st_rec", "bi": "st_bi_m", "legal": "st_leg"},
-        ),
-        _rs("rs_2", "receipt_to_segment_revenue_ratio", {"receipt": "st_rec", "bi": "st_bi_p"}),
+        _rs("rs_1", _R_EW, {"receipt": "st_rec", "bi": "st_bi_m", "legal": "st_leg"}),
+        _rs("rs_2", _R_RAT, {"receipt": "st_rec", "bi": "st_bi_p"}),
     ]
-    plan = ExecutionPlan(intent="all_three_ewallet_and_ratio", subtasks=subtasks, rule_steps=steps)
+    plan = ExecutionPlan(
+        intent="all_three_ewallet_and_ratio", rule_id=_R_EW, subtasks=subtasks, rule_steps=steps
+    )
     restored = ExecutionPlan.model_validate_json(plan.model_dump_json())
     assert restored == plan and len(restored.rule_steps) == 2
 
@@ -117,7 +124,6 @@ def test_arg_binding_valid_and_rejected_combinations() -> None:
         ("issued_date", "month_bounds", "period_bounds"),
         ("issued_month", "month_bounds", "start"),
         ("issued_year", "year_bounds", "period_bounds"),
-        ("prior_year", "year_bounds", "period_bounds"),
         ("issued_date", "prior_calendar_year_bounds", "period_bounds"),
         ("issued_year", "prior_calendar_year_bounds", "end"),
         ("payment_method", "to_bi_channel", "filters.Channel"),
@@ -132,11 +138,10 @@ def test_arg_binding_valid_and_rejected_combinations() -> None:
         ("seller_name", "identity", "query"),
         ("item_names", "to_legal_rule_topic", "query"),
         ("ocr_text", "to_bi_channel", "filters.Channel"),
+        ("prior_year", "year_bounds", "period_bounds"),
         ("issued_date", "raw_eval", "start"),
         ("issued_date", "identity", "receipt_id"),
         ("issued_year", "month_bounds", "period_bounds"),
-        ("prior_year", "month_bounds", "period_bounds"),
-        ("prior_year", "prior_calendar_year_bounds", "period_bounds"),
         ("issued_month", "identity", "start"),
         ("issued_date", "identity", "period_bounds"),
         ("payment_method", "identity", "filters.Channel"),
@@ -202,44 +207,119 @@ def test_subtask_and_plan_binding_invariants() -> None:
             ExecutionPlan(intent="src_mismatch", subtasks=[*subs, bad_dst])
 
 
-def test_rule_step_premise_need_and_policy_input_invariants() -> None:
-    st_rec, st_bi = _st("st_rec", "receipt"), _st("st_bi", "bi")
+def test_rule_step_receipt_lineage_and_rule_id_consistency() -> None:
+    r1, r2 = _st("r1", "receipt"), _st("r2", "receipt")
+    bi1 = _st("bi1", "bi", ["r1"], [_b("period_bounds", "r1", "issued_month", "month_bounds")])
+    bi2 = _st("bi2", "bi", ["r2"], [_b("period_bounds", "r2", "issued_month", "month_bounds")])
+    bi2_t = _st("bi2_t", "bi", ["bi2"], [_b("start", "bi2", "bi_period_start")])
+    leg2 = _st(
+        "leg2", "legal", ["r2"], [_b("rule_topic", "r2", "payment_method", "to_legal_rule_topic")]
+    )
+    bi_mix = _st(
+        "bi_mix",
+        "bi",
+        ["r1", "r2"],
+        [
+            _b("period_bounds", "r1", "issued_month", "month_bounds"),
+            _b("filters.Channel", "r2", "payment_method", "to_bi_channel"),
+        ],
+    )
+    # Valid: separate RuleSteps per receipt, plus sequential receipt ordering without bindings
+    r2_seq = _st("r2", "receipt", ["r1"])
+    ok_two = ExecutionPlan(
+        intent="two_receipts",
+        subtasks=[r1, r2_seq, bi1, bi2],
+        rule_steps=[
+            _rs("s1", _R_EW, {"receipt": "r1", "bi": "bi1"}),
+            _rs("s2", _R_RAT, {"receipt": "r2", "bi": "bi2"}),
+        ],
+    )
+    assert len(ok_two.rule_steps) == 2
+
+    # P1-1: direct, transitive, cross-slot, and dual-bound cross-receipt mixing rejected
+    for bad_inputs in (
+        {"receipt": "r1", "bi": "bi2"},
+        {"receipt": "r1", "bi": "bi2_t"},
+        {"bi": "bi1", "legal": "leg2"},
+        {"bi": "bi_mix"},
+    ):
+        with pytest.raises(ValidationError, match="mixes receipts"):
+            ExecutionPlan(
+                intent="cross_receipt",
+                subtasks=[r1, r2, bi1, bi2, bi2_t, leg2, bi_mix],
+                rule_steps=[_rs("rs_bad", _R_EW, bad_inputs)],
+            )
+
+    # P2-1: empty inputs, unknown rule_id, and ExecutionPlan.rule_id mismatch rejected
     for bad_rs in (
-        {"step_id": " ", "rule_id": "r1"},
-        {"step_id": "s1", "rule_id": ""},
-        {"step_id": "s1", "rule_id": "r1", "inputs": {"receipt": "  "}},
-        {"step_id": "s1", "rule_id": "r1", "inputs": {"rules": "st_rec"}},
+        {"step_id": " ", "rule_id": _R_EW, "inputs": {"receipt": "r1"}},
+        {"step_id": "s1", "rule_id": "unknown_rule", "inputs": {"receipt": "r1"}},
+        {"step_id": "s1", "rule_id": _R_EW, "inputs": {}},
+        {"step_id": "s1", "rule_id": _R_EW},
+        {"step_id": "s1", "rule_id": _R_EW, "inputs": {"receipt": "  "}},
+        {"step_id": "s1", "rule_id": _R_EW, "inputs": {"rules": "r1"}},
     ):
         with pytest.raises(ValidationError):
             RuleStep(**bad_rs)  # type: ignore[arg-type]
-    for bad_steps in (
-        [_rs("rs1", "r1", {"bi": "st_missing"})],
-        [_rs("rs1", "r1", {"receipt": "st_bi"})],
-        [_rs("rs1", "r1", {"receipt": "st_rec"}), _rs("rs1", "r2", {"bi": "st_bi"})],
+    for kw in (
+        {"rule_steps": [_rs("rs1", _R_EW, {"bi": "st_missing"})]},
+        {"rule_steps": [_rs("rs1", _R_EW, {"receipt": "bi1"})]},
+        {"rule_steps": [_rs("rs1", _R_EW, {"receipt": "r1"}), _rs("rs1", _R_RAT, {"bi": "bi1"})]},
+        {"rule_id": _R_DPL, "rule_steps": [_rs("rs1", _R_EW, {"receipt": "r1"})]},
     ):
         with pytest.raises(ValidationError):
-            ExecutionPlan(intent="bad_rs", subtasks=[st_rec, st_bi], rule_steps=bad_steps)
+            ExecutionPlan(intent="bad_rs", subtasks=[r1, bi1], **kw)  # type: ignore[arg-type]
 
-    assert PremiseNeed(key="payment_method").requirement == "mandatory"
+
+def test_premise_need_and_policy_input_v3_invariants() -> None:
+    need = PremiseNeed(key="payment_method", step_id="rs_1")
+    assert need.requirement == "mandatory" and need.step_id == "rs_1"
     for bad_need in (
         {"key": "  "},
         {"key": "k", "requirement": "req"},
         {"key": "k", "rule_id": " "},
+        {"key": "k", "step_id": ""},
     ):
         with pytest.raises(ValidationError):
             PremiseNeed(**bad_need)  # type: ignore[arg-type]
 
-    ok_pol = PolicyInput(
+    # P1-2: unclassified keys remain blocking (fail-closed)
+    pol_spec = PolicyInput(
+        missing_premises=("payment_method", "bi_period_year", "channel"),
         mandatory_missing_keys=("payment_method",),
+        optional_missing_keys=("channel",),
+    )
+    assert pol_spec.blocking_missing_keys == ("payment_method", "bi_period_year")
+    assert PolicyInput.model_validate_json(pol_spec.model_dump_json()) == pol_spec
+
+    pol_gen = PolicyInput(
+        missing_premises=("channel",),
         optional_missing_keys=("channel",),
         query_scope="general_rule",
     )
-    assert PolicyInput.model_validate_json(ok_pol.model_dump_json()) == ok_pol
+    assert pol_gen.blocking_missing_keys == ()
+    assert PolicyInput.model_validate_json(pol_gen.model_dump_json()) == pol_gen
+
     for bad_pol in (
-        {"mandatory_missing_keys": ("k",), "optional_missing_keys": ("k",)},
-        {"mandatory_missing_keys": ("k",), "optional_missing_keys": (" k ",)},
-        {"mandatory_missing_keys": ("",)},
-        {"optional_missing_keys": ("  ",)},
+        {
+            "missing_premises": ("k",),
+            "mandatory_missing_keys": ("k",),
+            "optional_missing_keys": ("k",),
+        },
+        {
+            "missing_premises": ("k",),
+            "mandatory_missing_keys": ("k",),
+            "optional_missing_keys": (" k ",),
+        },
+        {"missing_premises": (), "mandatory_missing_keys": ("k",)},
+        {"missing_premises": ("a",), "optional_missing_keys": ("b",)},
+        {
+            "missing_premises": ("k",),
+            "mandatory_missing_keys": ("k",),
+            "query_scope": "general_rule",
+        },
+        {"missing_premises": ("k",), "mandatory_missing_keys": ("",)},
+        {"missing_premises": ("k",), "optional_missing_keys": ("  ",)},
         {"query_scope": "both"},
     ):
         with pytest.raises(ValidationError):

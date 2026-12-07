@@ -7,17 +7,10 @@ from typing import Annotated, Literal, get_args
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 ReceiptBindingField = Literal[
-    "payment_method",
-    "issued_date",
-    "issued_month",
-    "issued_year",
-    "prior_year",
-    "total_vnd",
-    "currency",
+    "payment_method", "issued_date", "issued_month", "issued_year", "currency"
 ]
-BIBindingField = Literal["bi_total_vnd", "bi_row_count", "bi_period_start", "bi_period_end"]
-LegalBindingField = Literal["legal_threshold_vnd", "legal_rate_pct"]
-BindingSourceField = ReceiptBindingField | BIBindingField | LegalBindingField
+BIBindingField = Literal["bi_period_start", "bi_period_end"]
+BindingSourceField = ReceiptBindingField | BIBindingField
 BindingTransform = Literal[
     "identity",
     "to_bi_channel",
@@ -30,6 +23,9 @@ BindingTargetArg = Literal[
     "start", "end", "period_bounds", "filters.Channel", "query", "rule_topic"
 ]
 RuleInputSlot = Literal["receipt", "bi", "legal"]
+KnownRuleId = Literal[
+    "ewallet_monthly_limit", "dpl_cross_border_penalty_cap", "receipt_to_segment_revenue_ratio"
+]
 QueryScope = Literal["general_rule", "specific_transaction"]
 PremiseRequirementKind = Literal["mandatory", "optional"]
 
@@ -41,16 +37,13 @@ _YEAR_F = frozenset({"issued_date", "issued_month", "issued_year"})
 _TRANSFORM_COMPAT: dict[BindingTransform, tuple[frozenset[str], frozenset[str]]] = {
     "identity": (frozenset({"issued_date", "bi_period_start", "bi_period_end"}), _DATE_T),
     "month_bounds": (frozenset({"issued_date", "issued_month"}), _BOUNDS_T),
-    "year_bounds": (_YEAR_F | {"prior_year"}, _BOUNDS_T),
+    "year_bounds": (_YEAR_F, _BOUNDS_T),
     "prior_calendar_year_bounds": (_YEAR_F, _BOUNDS_T),
     "to_bi_channel": (frozenset({"payment_method"}), frozenset({"filters.Channel"})),
     "to_legal_rule_topic": (frozenset({"payment_method", "currency"}), _LEGAL_T),
 }
-AGENT_SOURCE_FIELDS: dict[RuleInputSlot, frozenset[str]] = {
-    "receipt": frozenset(get_args(ReceiptBindingField)),
-    "bi": frozenset(get_args(BIBindingField)),
-    "legal": frozenset(get_args(LegalBindingField)),
-}
+_R_F, _B_F = frozenset(get_args(ReceiptBindingField)), frozenset(get_args(BIBindingField))
+AGENT_SOURCE_FIELDS = {"receipt": _R_F, "bi": _B_F, "legal": frozenset[str]()}
 AGENT_TARGET_ARGS = {"receipt": frozenset[str](), "bi": _BI_T, "legal": _LEGAL_T}
 
 
@@ -85,11 +78,12 @@ class ArgBinding(ContractModel):
 
 class RuleStep(ContractModel):
     step_id: NonEmptyStr
-    rule_id: NonEmptyStr
-    inputs: dict[RuleInputSlot, NonEmptyStr] = Field(default_factory=dict)
+    rule_id: KnownRuleId
+    inputs: dict[RuleInputSlot, NonEmptyStr] = Field(min_length=1)
 
 
 class PremiseNeed(ContractModel):
     key: NonEmptyStr
     requirement: PremiseRequirementKind = "mandatory"
     rule_id: NonEmptyStr | None = None
+    step_id: NonEmptyStr | None = None
