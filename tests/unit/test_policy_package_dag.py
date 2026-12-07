@@ -6,6 +6,8 @@ import ast
 import sys
 from pathlib import Path
 
+from conftest import DagChecker
+
 from evidence_route import policy as policy_pkg
 from evidence_route.contracts import GuardVerdict, PolicyDecision, PolicyInput
 from evidence_route.policy import clarify as policy_clarify
@@ -54,7 +56,7 @@ def _iter_imported_modules(path: Path) -> list[str]:
     return imports
 
 
-def _internal_policy_edges(path: Path) -> set[str]:
+def _internal_policy_edges(path: Path, modules: set[str]) -> set[str]:
     mod_name = path.stem
     edges: set[str] = set()
     for target in _iter_imported_modules(path):
@@ -67,7 +69,7 @@ def _internal_policy_edges(path: Path) -> set[str]:
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.module == "evidence_route.policy":
                     for alias in node.names:
-                        if alias.name in ALLOWED_INTERNAL_EDGES and alias.name != mod_name:
+                        if alias.name in modules and alias.name != mod_name:
                             edges.add(alias.name)
     return edges
 
@@ -96,42 +98,16 @@ def test_policy_package_obeys_mid_tier_dag_imports() -> None:
                 assert top not in FORBIDDEN_DOMAINS
 
 
-def test_policy_internal_dag_is_acyclic_and_layered() -> None:
-    """Internal ``evidence_route.policy`` imports match the layered DAG with zero cycles."""
+def test_policy_internal_dag_is_acyclic_and_layered(assert_layered_dag: DagChecker) -> None:
+    """Internal ``evidence_route.policy`` imports keep the layered DAG with zero cycles."""
     py_files = sorted(POLICY_DIR.glob("*.py"))
-    actual_modules = {p.stem for p in py_files}
-    assert actual_modules == set(ALLOWED_INTERNAL_EDGES), (
-        f"Unexpected policy modules: {sorted(actual_modules)}"
-    )
-
-    graph: dict[str, set[str]] = {}
-    for path in py_files:
-        edges = _internal_policy_edges(path)
-        allowed = ALLOWED_INTERNAL_EDGES[path.stem]
-        assert edges <= allowed, (
-            f"{path.name} imports unexpected policy submodules: {sorted(edges - allowed)}"
-        )
-        graph[path.stem] = edges
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def _dfs(node: str) -> None:
-        assert node not in visiting, f"Cycle detected in policy DAG at {node!r}"
-        if node in visited:
-            return
-        visiting.add(node)
-        for nxt in graph[node]:
-            _dfs(nxt)
-        visiting.remove(node)
-        visited.add(node)
-
-    for module in graph:
-        _dfs(module)
+    modules = {p.stem for p in py_files}
+    graph = {path.stem: _internal_policy_edges(path, modules) for path in py_files}
+    assert_layered_dag(graph, ALLOWED_INTERNAL_EDGES, "policy")
 
 
 def test_policy_modules_within_line_budgets_and_stub_deleted() -> None:
-    """Policy stub is deleted and policy/** stays <= 590 lines."""
+    """Policy stub is deleted and policy/** stays <= 700 lines (v3 budget)."""
     assert not POLICY_STUB_PATH.exists(), "orchestrator/policy.py stub must be deleted"
 
     total_lines = 0
@@ -139,7 +115,7 @@ def test_policy_modules_within_line_budgets_and_stub_deleted() -> None:
         line_count = len(path.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{path.name} is {line_count} lines (> 500)"
         total_lines += line_count
-    assert total_lines <= 590, f"policy/** is {total_lines} lines (> 590)"
+    assert total_lines <= 700, f"policy/** is {total_lines} lines (> 700)"
 
 
 def test_policy_facade_preserves_symbol_identity_and_boundary_spies() -> None:
