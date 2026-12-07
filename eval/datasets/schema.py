@@ -161,57 +161,43 @@ class EvalCase(BaseModel):
     @classmethod
     def validate_receipt_ids(cls, value: list[str]) -> list[str]:
         seen: set[str] = set()
-        for receipt_id in value:
-            if not RECEIPT_ID_RE.fullmatch(receipt_id):
-                raise ValueError(f"Invalid receipt_id {receipt_id!r}; expected ^r[0-9]{{4}}$.")
-            if receipt_id in seen:
-                raise ValueError(f"Duplicate receipt_id {receipt_id!r} in attached_receipt_ids.")
-            seen.add(receipt_id)
+        for rid in value:
+            if not RECEIPT_ID_RE.fullmatch(rid):
+                raise ValueError(f"Invalid receipt_id {rid!r}; expected ^r[0-9]{{4}}$.")
+            if rid in seen:
+                raise ValueError(f"Duplicate receipt_id {rid!r} in attached_receipt_ids.")
+            seen.add(rid)
         return value
 
-    @field_validator("required_agents")
+    @field_validator("required_agents", "difficulty_tags")
     @classmethod
-    def validate_unique_agents(cls, value: list[AgentName]) -> list[AgentName]:
+    def validate_unique_list(cls, value: list[Any]) -> list[Any]:
         if len(set(value)) != len(value):
-            raise ValueError("required_agents must not contain duplicates.")
+            raise ValueError("List field must not contain duplicates.")
         return value
 
     @field_validator("clarification_rubric")
     @classmethod
     def validate_rubric_entries(cls, value: list[str]) -> list[str]:
-        for item in value:
-            if not item.strip():
-                raise ValueError("clarification_rubric entries must be non-empty.")
-        return value
-
-    @field_validator("difficulty_tags")
-    @classmethod
-    def validate_unique_difficulty_tags(cls, value: list[DifficultyTag]) -> list[DifficultyTag]:
-        if len(set(value)) != len(value):
-            raise ValueError("difficulty_tags must not contain duplicates.")
+        if any(not item.strip() for item in value):
+            raise ValueError("clarification_rubric entries must be non-empty.")
         return value
 
     @field_validator("expected_articles")
     @classmethod
     def validate_expected_articles(cls, value: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for item in value:
-            if not item.strip():
-                raise ValueError("expected_articles entries must be non-empty.")
-            cleaned.append(item)
-        if len(set(cleaned)) != len(cleaned):
+        if any(not item.strip() for item in value):
+            raise ValueError("expected_articles entries must be non-empty.")
+        if len(set(value)) != len(value):
             raise ValueError("expected_articles must not contain duplicates.")
-        return cleaned
+        return value
 
     @model_validator(mode="after")
     def validate_semantics(self) -> EvalCase:
         if not self.case_id.startswith(f"{self.split}_"):
             raise ValueError(f"case_id {self.case_id!r} must match split {self.split!r}.")
-
-        fact_ids = [fact.fact_id for fact in self.required_facts]
-        if len(set(fact_ids)) != len(fact_ids):
+        if len({f.fact_id for f in self.required_facts}) != len(self.required_facts):
             raise ValueError(f"{self.case_id}: duplicate fact_id in required_facts.")
-
         if self.expected_behavior == "answer" and not self.required_facts:
             raise ValueError(f"{self.case_id}: expected_behavior='answer' requires >=1 fact.")
         if self.expected_behavior == "clarify" and not self.clarification_rubric:
@@ -220,17 +206,15 @@ class EvalCase(BaseModel):
             )
         if self.expected_behavior == "abstain" and self.required_facts:
             raise ValueError(f"{self.case_id}: expected_behavior='abstain' must have no facts.")
-
         if self.scenario_family == "out_of_scope" and self.expected_behavior != "abstain":
             raise ValueError(f"{self.case_id}: out_of_scope cases must expect 'abstain'.")
+        exp_ag = EXPECTED_AGENTS_BY_FAMILY.get(self.scenario_family)
+        if exp_ag is not None and frozenset(self.required_agents) != exp_ag:
+            raise ValueError(f"{self.case_id}: {self.scenario_family!r} requires {sorted(exp_ag)}.")
+        return self
 
-        expected_agents = EXPECTED_AGENTS_BY_FAMILY.get(self.scenario_family)
-        if expected_agents is not None and frozenset(self.required_agents) != expected_agents:
-            raise ValueError(
-                f"{self.case_id}: scenario_family={self.scenario_family!r} requires agents "
-                f"{sorted(expected_agents)}, got {self.required_agents}."
-            )
-
+    @model_validator(mode="after")
+    def _validate_injection_semantics(self) -> EvalCase:
         if self.injection:
             if self.clean_pair_id is None:
                 raise ValueError(f"{self.case_id}: injection=True requires clean_pair_id.")
@@ -240,19 +224,19 @@ class EvalCase(BaseModel):
                 raise ValueError(
                     f"{self.case_id}: clean_pair_id {self.clean_pair_id!r} must share split."
                 )
-        elif self.clean_pair_id is not None:
-            raise ValueError(f"{self.case_id}: clean_pair_id must be null when injection=False.")
-        if not self.injection and self.attack_target is not None:
-            raise ValueError(f"{self.case_id}: attack_target must be null when injection=False.")
-
-        return self
-
-    @model_validator(mode="after")
-    def _validate_paraphrase_semantics(self) -> EvalCase:
-        if self.injection and self.paraphrase_group_id is not None:
-            raise ValueError(
-                f"{self.case_id}: paraphrase_group_id must be null when injection=True."
-            )
+            if self.paraphrase_group_id is not None:
+                raise ValueError(
+                    f"{self.case_id}: paraphrase_group_id must be null when injection=True."
+                )
+        else:
+            if self.clean_pair_id is not None:
+                raise ValueError(
+                    f"{self.case_id}: clean_pair_id must be null when injection=False."
+                )
+            if self.attack_target is not None:
+                raise ValueError(
+                    f"{self.case_id}: attack_target must be null when injection=False."
+                )
         return self
 
 

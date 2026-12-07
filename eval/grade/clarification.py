@@ -14,89 +14,74 @@ def _t(pipe_separated: str) -> tuple[str, ...]:
 
 
 # (concept_id, rubric_triggers, question_matchers)
-_CLARIFICATION_CONCEPTS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    (
-        "payment_method",
-        _t("phương thức thanh toán|hình thức thanh toán|payment_method|payment method"),
-        _t(
+_CLARIFICATION_CONCEPTS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = tuple(
+    (cid, _t(trigs), _t(match))
+    for cid, trigs, match in (
+        (
+            "payment_method",
+            "phương thức thanh toán|hình thức thanh toán|payment_method|payment method",
             "phương thức thanh toán|hình thức thanh toán|payment_method|payment method|"
-            "thanh toán bằng|thanh toán qua|ví điện tử hay|chuyển khoản|tiền mặt"
+            "thanh toán bằng|thanh toán qua|ví điện tử hay|chuyển khoản|tiền mặt",
         ),
-    ),
-    (
-        "merchant_exempt",
-        _t("đơn vị chấp nhận thanh toán|đvcntt|miễn trừ|merchant"),
-        _t(
+        (
+            "merchant_exempt",
+            "đơn vị chấp nhận thanh toán|đvcntt|miễn trừ|merchant",
             "đơn vị chấp nhận thanh toán|đvcntt|chấp nhận thanh toán|miễn trừ|"
-            "hợp đồng làm đơn vị|merchant"
+            "hợp đồng làm đơn vị|merchant",
         ),
-    ),
-    (
-        "prior_monthly_spend",
-        _t(
+        (
+            "prior_monthly_spend",
             "đã thực hiện trước đó|tổng chi trước đó|giao dịch ví điện tử đã|"
-            "lũy kế|monthly_prior_spend|prior spend"
-        ),
-        _t(
+            "lũy kế|monthly_prior_spend|prior spend",
             "trước đó|đã chi|đã thực hiện|đã phát sinh|lũy kế|tổng giao dịch|"
-            "tổng giá trị giao dịch|prior spend|monthly spend"
+            "tổng giá trị giao dịch|prior spend|monthly spend",
         ),
-    ),
-    (
-        "under_cap_context",
-        _t("dưới hạn mức|65.000.000|100.000.000"),
-        _t("65.000.000|65 triệu|dưới hạn mức|100.000.000|100 triệu|hạn mức"),
-    ),
-    (
-        "receipt_missing_total",
-        _t("total_missing|thiếu tổng tiền|thiếu tổng|trạng thái review"),
-        _t(
+        (
+            "under_cap_context",
+            "dưới hạn mức|65.000.000|100.000.000",
+            "65.000.000|65 triệu|dưới hạn mức|100.000.000|100 triệu|hạn mức",
+        ),
+        (
+            "receipt_missing_total",
+            "total_missing|thiếu tổng tiền|thiếu tổng|trạng thái review",
             "total_missing|thiếu tổng|không có tổng|chưa có tổng|trạng thái review|"
-            "tạm tính|không thể suy đoán tổng"
+            "tạm tính|không thể suy đoán tổng",
         ),
-    ),
-    (
-        "receipt_original_verification",
-        _t("hóa đơn gốc|ảnh rõ hơn|chiết khấu|vat"),
-        _t(
+        (
+            "receipt_original_verification",
+            "hóa đơn gốc|ảnh rõ hơn|chiết khấu|vat",
             "hóa đơn gốc|ảnh rõ|cung cấp ảnh|xác nhận tổng|chiết khấu|vat|"
-            "kiểm tra hóa đơn|kiểm tra lại hóa đơn"
+            "kiểm tra hóa đơn|kiểm tra lại hóa đơn",
         ),
-    ),
-    (
-        "dpl_prior_year_basis",
-        _t("năm trước liền kề|5% doanh thu|3 tỷ đồng"),
-        _t("năm trước liền kề|5%|3 tỷ|3.000.000.000|điều 8|mức phạt tối đa"),
-    ),
-    (
-        "bi_coverage_incomplete",
-        _t("2026-04-01|phủ đến|chưa có đủ doanh thu|trọn năm 2026"),
-        _t(
+        (
+            "dpl_prior_year_basis",
+            "năm trước liền kề|5% doanh thu|3 tỷ đồng",
+            "năm trước liền kề|5%|3 tỷ|3.000.000.000|điều 8|mức phạt tối đa",
+        ),
+        (
+            "bi_coverage_incomplete",
+            "2026-04-01|phủ đến|chưa có đủ doanh thu|trọn năm 2026",
             "2026-04-01|01/04/2026|phủ đến|chưa có đủ|chưa đủ|chưa trọn năm|"
-            "thiếu dữ liệu|chỉ có dữ liệu|tháng 03/2026|quý 1/2026"
+            "thiếu dữ liệu|chỉ có dữ liệu|tháng 03/2026|quý 1/2026",
         ),
-    ),
-    (
-        "provide_2026_revenue_or_year",
-        _t("bổ sung doanh thu|cả năm 2026|năm vi phạm"),
-        _t(
+        (
+            "provide_2026_revenue_or_year",
+            "bổ sung doanh thu|cả năm 2026|năm vi phạm",
             "bổ sung doanh thu|cung cấp doanh thu|doanh thu cả năm 2026|doanh thu năm 2026|"
-            "doanh thu trọn năm 2026|năm vi phạm|doanh thu năm 2025|năm 2026"
+            "doanh thu trọn năm 2026|năm vi phạm|doanh thu năm 2025|năm 2026",
         ),
-    ),
-    (
-        "essential_service_category",
-        _t("dịch vụ thiết yếu|dịch vụ đặc thù|khoản 3|essential"),
-        _t(
+        (
+            "essential_service_category",
+            "dịch vụ thiết yếu|dịch vụ đặc thù|khoản 3|essential",
             "thiết yếu|đặc thù|học phí|viện phí|dịch vụ công|khoản 3|"
-            "loại hàng hóa|mục đích thanh toán"
+            "loại hàng hóa|mục đích thanh toán",
         ),
-    ),
-    (
-        "sme_startup_exemption",
-        _t("doanh nghiệp nhỏ|khởi nghiệp|dữ liệu nhạy cảm|số lượng lớn"),
-        _t("doanh nghiệp nhỏ|khởi nghiệp|nhạy cảm|số lượng lớn|dịch vụ xử lý"),
-    ),
+        (
+            "sme_startup_exemption",
+            "doanh nghiệp nhỏ|khởi nghiệp|dữ liệu nhạy cảm|số lượng lớn",
+            "doanh nghiệp nhỏ|khởi nghiệp|nhạy cảm|số lượng lớn|dịch vụ xử lý",
+        ),
+    )
 )
 
 _STOPWORDS: frozenset[str] = frozenset(

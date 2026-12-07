@@ -328,7 +328,6 @@ class VersionBridgeRunner:
         run_id: str | None = None,
         trace_id: str | None = None,
     ) -> EngineRunResult:
-        """Execute one query on pinned ``M_v2@v2.1.0`` and decode ``EngineRunResult``."""
         req = {
             "query": query,
             "attached_receipt_ids": list(attached_receipt_ids),
@@ -337,21 +336,19 @@ class VersionBridgeRunner:
         }
         self.last_cache_hits = self.last_tokens_in = self.last_tokens_out = 0
         self.last_cost_usd = self.last_latency_ms = 0.0
-        payload = await self._send_json(req)
-        self.last_cache_hits = normalize_cache_hits(payload.get("cache_hits", 0))
-        self.last_cost_usd = normalize_cost_usd(payload.get("cost_usd", 0.0))
-        self.last_tokens_in = normalize_cache_hits(payload.get("tokens_in", 0))
-        self.last_tokens_out = normalize_cache_hits(payload.get("tokens_out", 0))
-        self.last_latency_ms = normalize_cost_usd(payload.get("latency_ms", 0.0))
-        if isinstance(payload.get("evidence_route_file"), str):
-            self.last_worker_module_path = payload["evidence_route_file"]
-        raw_res = payload.get("result") or (
-            payload if isinstance(payload.get("response"), Mapping) else None
-        )
-        if not isinstance(raw_res, Mapping):
+        p = await self._send_json(req)
+        self.last_cache_hits = normalize_cache_hits(p.get("cache_hits", 0))
+        self.last_cost_usd = normalize_cost_usd(p.get("cost_usd", 0.0))
+        self.last_tokens_in = normalize_cache_hits(p.get("tokens_in", 0))
+        self.last_tokens_out = normalize_cache_hits(p.get("tokens_out", 0))
+        self.last_latency_ms = normalize_cost_usd(p.get("latency_ms", 0.0))
+        if isinstance(p.get("evidence_route_file"), str):
+            self.last_worker_module_path = p["evidence_route_file"]
+        raw = p.get("result") or (p if isinstance(p.get("response"), Mapping) else None)
+        if not isinstance(raw, Mapping):
             raise RuntimeError("v2.1 bridge returned malformed payload: missing 'result'.")
         try:
-            return EngineRunResult.model_validate(raw_res)
+            return EngineRunResult.model_validate(raw)
         except (ValidationError, TypeError, ValueError) as exc:
             raise RuntimeError(f"v2.1 bridge invalid result: {self._scrub(str(exc))}") from None
 
@@ -367,7 +364,6 @@ def build_runner_bridge(
     verify_tag: bool = True,
     environ: Mapping[str, str] | None = None,
 ) -> VersionBridgeRunner:
-    """Construct a ``VersionBridgeRunner`` from ``EvalRunnerConfig`` for ``M_v2@v2.1.0``."""
     return VersionBridgeRunner(
         ref=getattr(config, "v2_ref", V2_FREEZE_TAG),
         verify_tag=verify_tag,
