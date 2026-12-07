@@ -1,7 +1,8 @@
 """G1 offline equivalence golden harness: record or verify M_v2/K_v2/S_v2 outputs (0 LLM calls).
 
-``dev`` and ``dev_tune`` keep full canonical JSON under ``tests/golden/``. ``dev_check`` keeps only
-per-(variant, case_id) SHA-256 digests and never prints anything but mismatch counts.
+``dev`` and ``dev_tune`` keep full canonical JSON under ``tests/golden/``. The sealed ``dev_check``
+and ``dev_v3_check`` keep only per-(variant, case_id) SHA-256 digests and never print anything
+but mismatch counts.
 
 ``--allow-diff <manifest>`` accepts pre-declared golden changes: open datasets list literal
 ``case_ids`` per business rule (undeclared or declared-but-unchanged cases fail); hash-only
@@ -34,7 +35,7 @@ from _golden_common import (
     write_golden_bytes,
 )
 
-DATASETS: tuple[str, ...] = ("dev", "dev_tune", "dev_check")
+DATASETS: tuple[str, ...] = ("dev", "dev_tune", "dev_check", "dev_v3_check")
 GOLDEN_DIR = REPO_ROOT / "tests" / "golden"
 
 Records = dict[str, dict[str, Any]]

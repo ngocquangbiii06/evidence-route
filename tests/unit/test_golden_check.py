@@ -210,7 +210,7 @@ def test_missing_golden_file_fails(tmp_path: Path) -> None:
 
 
 def test_main_exit_codes_with_fake_collector(tmp_path: Path) -> None:
-    data = {n: _fresh(n) for n in ("dev", "dev_tune", "dev_check")}
+    data = {n: _fresh(n) for n in gc.DATASETS}
     gdir = str(tmp_path / "g")
     args = ["--golden-dir", gdir]
     assert gc.main(["--write", *args], collect=_collect_from(data)) == 0
@@ -238,6 +238,13 @@ def test_dev_check_manifest_contains_only_digests(tmp_path: Path) -> None:
     assert not (gdir / "dev_check.json").exists()
 
 
+def test_sealed_v3_split_is_registered_hash_only(tmp_path: Path) -> None:
+    assert "dev_v3_check" in gc.DATASETS
+    assert gc.is_hash_only("dev_v3_check")
+    assert gc.golden_path("dev_v3_check", tmp_path).name == "dev_v3_check.sha256.json"
+    assert "records" not in gc.build_payload("dev_v3_check", _fresh("dev_v3_check"))
+
+
 def test_dev_check_mismatch_prints_only_counts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -262,7 +269,7 @@ def test_dev_check_mismatch_prints_only_counts(
 
 def test_verify_against_committed_goldens() -> None:
     golden = _ROOT / "tests" / "golden"
-    for name in ("dev.json", "dev_tune.json", "dev_check.sha256.json"):
+    for name in ("dev.json", "dev_tune.json", "dev_check.sha256.json", "dev_v3_check.sha256.json"):
         raw = (golden / name).read_bytes()
         assert common.find_format_violations(raw) == []
     assert gc.main(["--verify"]) == 0
@@ -298,7 +305,7 @@ def _verify_allow(
 
 
 def _recorded(tmp_path: Path) -> dict[str, Any]:
-    data = {n: _fresh(n) for n in ("dev", "dev_tune", "dev_check")}
+    data = {n: _fresh(n) for n in gc.DATASETS}
     assert (
         gc.main(["--write", "--golden-dir", str(tmp_path / "g")], collect=_collect_from(data)) == 0
     )
