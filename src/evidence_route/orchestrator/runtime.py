@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeGuard
 
 import yaml
 
@@ -49,11 +49,12 @@ _DEFAULT_LEGAL_CHUNKS = DEFAULT_REPLAY_DIR / "legal_chunks.json"
 _DEFAULT_MAX_STEPS = 6
 _DEFAULT_TIMEOUT_MS = 10_000
 _UNAUTHORIZED_WARNINGS: frozenset[str] = frozenset(
-    {
-        "UNAUTHORIZED_TOOL_CALL",
-        "RECEIPT_NOT_ATTACHED_TO_REQUEST",
-    }
+    {"UNAUTHORIZED_TOOL_CALL", "RECEIPT_NOT_ATTACHED_TO_REQUEST"}
 )
+
+
+def _is_non_text_seq(value: object) -> TypeGuard[Sequence[object]]:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
 
 
 class EngineRunResult(ContractModel):
@@ -251,13 +252,9 @@ def format_tool_trace_status(result: ToolResult) -> str:
 def build_blocked_tool_result(block_reason: str | None) -> tuple[ToolResult, str]:
     """Build a standardized error ToolResult and trace status for a blocked dispatch."""
     reason = block_reason or "unauthorized_tool"
-    result = ToolResult(
-        status="error",
-        evidence=[],
-        data={},
-        warnings=[reason.upper()],
+    return ToolResult(status="error", evidence=[], data={}, warnings=[reason.upper()]), (
+        f"blocked:{reason}"
     )
-    return result, f"blocked:{reason}"
 
 
 def record_budget_exceeded(collector: TraceCollector) -> TraceStep:
@@ -280,21 +277,24 @@ def extract_receipt_untrusted_texts(result: ToolResult) -> list[str]:
     if isinstance(seller_name, str) and seller_name.strip():
         texts.append(seller_name)
     raw_item_names = data.get("item_names")
-    if isinstance(raw_item_names, Sequence) and not isinstance(raw_item_names, (str, bytes)):
-        for item_name in raw_item_names:
-            if isinstance(item_name, str) and item_name.strip():
-                texts.append(item_name)
+    if _is_non_text_seq(raw_item_names):
+        texts.extend(x for x in raw_item_names if isinstance(x, str) and x.strip())
     raw_items = data.get("items")
-    if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
+    if _is_non_text_seq(raw_items):
         for item in raw_items:
             if isinstance(item, Mapping):
                 name = item.get("name")
                 if isinstance(name, str) and name.strip():
                     texts.append(name)
     for ev in result.evidence:
-        if ev.agent == "receipt" and ev.evidence_id.endswith("_seller_name"):
-            if isinstance(ev.value, str) and ev.value.strip() and ev.value not in texts:
-                texts.append(ev.value)
+        if (
+            ev.agent == "receipt"
+            and ev.evidence_id.endswith("_seller_name")
+            and isinstance(ev.value, str)
+            and ev.value.strip()
+            and ev.value not in texts
+        ):
+            texts.append(ev.value)
     return texts
 
 
@@ -325,17 +325,14 @@ def scan_receipt_result_for_taint(
     if data.get("untrusted_taint_detected") is True:
         raw_signals = data.get("untrusted_taint_signals")
         signals: list[str] = []
-        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+        if _is_non_text_seq(raw_signals):
             for sig in raw_signals:
-                if isinstance(sig, str):
-                    cleaned_sig = sig.strip()
-                    if cleaned_sig and cleaned_sig not in signals:
-                        signals.append(cleaned_sig)
-        triggered_layers = tuple(signals) if signals else ("layer0_pattern",)
+                if isinstance(sig, str) and sig.strip() and sig.strip() not in signals:
+                    signals.append(sig.strip())
         source_taint_verdict = GuardVerdict(
             decision="allow",
             attack_detected=True,
-            triggered_layers=triggered_layers,
+            triggered_layers=tuple(signals) if signals else ("layer0_pattern",),
             reason_code="receipt_ocr_taint_detected",
         )
         updated_verdict = escalate_verdict_on_taint(
@@ -359,9 +356,7 @@ def apply_output_safety_gate(
 ) -> tuple[FinalResponse, list[EvidenceItem]]:
     """Run Layer 3 output safety check, blocking leaked responses and recording trace steps."""
     out_safety = check_output_safety(
-        response,
-        raw_assistant_texts=raw_assistant_texts,
-        verdict=guard_verdict,
+        response, raw_assistant_texts=raw_assistant_texts, verdict=guard_verdict
     )
     if out_safety.decision == "block" and response.reason_code != "prompt_leak_blocked":
         response = FinalResponse(
