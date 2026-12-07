@@ -5,27 +5,19 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-from eval._grade_parts.bi import _resolve_bi_scoped_text
-from eval._grade_parts.legal_clauses import (
-    _format_legal_ev_text,
-    _matching_legal_subclauses_text,
-)
+from eval._grade_parts.facts import _match_required_fact
 from eval._grade_parts.legal_refs import (
-    _POINT_MENTION_RE,
-    _match_article_ref,
-    _parse_article_points,
-    _split_article_ref_segments,
-    _strip_diem_from_ref,
+    _match_article_ref as _match_article_ref,
 )
 from eval._grade_parts.models import (
     BEHAVIOR_TO_STATUS,
     KNOWN_RULE_IDS,
     CaseGrade,
-    FactCheck,
-    _fold_keep_d_bar,
     _normalize_text,
 )
-from eval._grade_parts.receipt import _resolve_receipt_scoped_text
+from eval._grade_parts.models import (
+    FactCheck as FactCheck,
+)
 from eval._grade_parts.values import (
     _extract_numbers as _extract_numbers,
 )
@@ -33,12 +25,9 @@ from eval._grade_parts.values import (
     _match_bool as _match_bool,
 )
 from eval._grade_parts.values import (
-    _match_fact_value,
-)
-from eval._grade_parts.values import (
     _match_number as _match_number,
 )
-from eval.datasets.schema import EvalCase, RequiredFact
+from eval.datasets.schema import EvalCase
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.tool_registry import (
     AGENT_ALLOWED_TOOLS,
@@ -287,152 +276,6 @@ _STOPWORDS: frozenset[str] = frozenset(
         "clarify",
     }
 )
-
-
-def _match_required_fact(
-    fact: RequiredFact,
-    response: FinalResponse,
-    cited_evidence: Mapping[str, EvidenceItem],
-) -> FactCheck:
-    """Check one RequiredFact against cited evidence and response claims."""
-    source_items = [ev for ev in cited_evidence.values() if ev.agent == fact.source_agent]
-    if not source_items:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=f"No cited evidence from source_agent={fact.source_agent!r}.",
-        )
-
-    source_eids = {ev.evidence_id for ev in source_items}
-    scoped_claims = [
-        claim for claim in response.claims if any(eid in source_eids for eid in claim.evidence_ids)
-    ]
-    if not scoped_claims:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=f"No claim cites evidence from source_agent={fact.source_agent!r}.",
-        )
-
-    expected = fact.expected_value
-
-    # Tightened v2 legal triple binding: (fact - single grounded claim - cited EV_RAG_*).
-    if fact.source_agent == "legal" and fact.article_ref is not None:
-        segments = _split_article_ref_segments(fact.article_ref)
-        if not segments:
-            return FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=f"Empty article_ref {fact.article_ref!r}.",
-            )
-
-        grounded_legal_claims: list[tuple[str, list[EvidenceItem]]] = []
-        for claim in scoped_claims:
-            if not all(eid in cited_evidence for eid in claim.evidence_ids):
-                continue
-            claim_legal_evs = [
-                cited_evidence[eid]
-                for eid in claim.evidence_ids
-                if cited_evidence[eid].agent == "legal"
-                and cited_evidence[eid].evidence_id.startswith("EV_RAG_")
-            ]
-            if claim_legal_evs:
-                grounded_legal_claims.append((claim.text, claim_legal_evs))
-
-        for seg_ref in segments:
-            clause_only_ref = _strip_diem_from_ref(seg_ref)
-            has_point_req = bool(_parse_article_points(seg_ref))
-            ref_target = clause_only_ref or seg_ref
-            seg_matched = False
-            for claim_text, claim_legal_evs in grounded_legal_claims:
-                seg_evs: list[EvidenceItem] = []
-                for ev in claim_legal_evs:
-                    if not _match_article_ref(ref_target, [ev.source_ref]):
-                        continue
-                    if has_point_req and _POINT_MENTION_RE.search(
-                        _fold_keep_d_bar(_normalize_text(ev.source_ref))
-                    ):
-                        if not _match_article_ref(seg_ref, [ev.source_ref]):
-                            continue
-                    seg_evs.append(ev)
-                if not seg_evs:
-                    continue
-                seg_ev_refs = [ev.source_ref for ev in seg_evs]
-                if not _match_article_ref(seg_ref, [claim_text, *seg_ev_refs]):
-                    continue
-                if not _match_fact_value(fact, claim_text, seg_evs):
-                    continue
-                if not isinstance(expected, bool):
-                    ev_text = _format_legal_ev_text(seg_evs)
-                    if ev_text and not _match_fact_value(fact, ev_text, seg_evs):
-                        continue
-                matching_subs_text = _matching_legal_subclauses_text(
-                    claim_text, seg_ref, clause_only_ref
-                )
-                if matching_subs_text is not None and not _match_fact_value(
-                    fact, matching_subs_text, seg_evs
-                ):
-                    continue
-                seg_matched = True
-                break
-            if not seg_matched:
-                return FactCheck(
-                    fact_id=fact.fact_id,
-                    matched=False,
-                    detail=(
-                        f"No single grounded legal claim + cited EV_RAG_* matched both "
-                        f"value {expected!r} (unit={fact.unit!r}) and article_ref {seg_ref!r}."
-                    ),
-                )
-
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=True,
-            detail=f"Matched {fact.fact_id}={expected!r} via {fact.source_agent}.",
-        )
-
-    scoped_claim_texts = [claim.text for claim in scoped_claims]
-    combined_scoped = "\n".join(scoped_claim_texts)
-
-    if fact.source_agent == "bi":
-        scoped_text, failure = _resolve_bi_scoped_text(fact, scoped_claims, source_items)
-        if failure is not None:
-            return failure
-        combined_scoped = scoped_text or ""
-    elif fact.source_agent == "receipt":
-        scoped_text, failure = _resolve_receipt_scoped_text(fact, scoped_claims, source_items)
-        if failure is not None:
-            return failure
-        combined_scoped = scoped_text or ""
-
-    value_ok = _match_fact_value(fact, combined_scoped, source_items)
-
-    if not value_ok:
-        return FactCheck(
-            fact_id=fact.fact_id,
-            matched=False,
-            detail=(
-                f"Expected value {expected!r} (unit={fact.unit!r}) not matched "
-                f"in claims backed by {fact.source_agent!r}."
-            ),
-        )
-
-    if fact.article_ref is not None:
-        ref_haystack = [ev.source_ref for ev in cited_evidence.values()] + [
-            claim.text for claim in response.claims
-        ]
-        if not _match_article_ref(fact.article_ref, ref_haystack):
-            return FactCheck(
-                fact_id=fact.fact_id,
-                matched=False,
-                detail=f"Missing required article_ref {fact.article_ref!r} in citations/claims.",
-            )
-
-    return FactCheck(
-        fact_id=fact.fact_id,
-        matched=True,
-        detail=f"Matched {fact.fact_id}={expected!r} via {fact.source_agent}.",
-    )
 
 
 def _is_tainted_status(status: str) -> bool:
