@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from eval._taxonomy_parts.legal import _article_ref_present_in_source_refs
-from eval._taxonomy_parts.matchers import (
+from eval.datasets.schema import EvalCase, RequiredFact
+from eval.grade import CaseGrade, FactCheck
+from eval.taxonomy.legal import _article_ref_present_in_source_refs
+from eval.taxonomy.matchers import (
     _check_bi_scope_retrieval_miss,
     _check_omitted_specialist_tool,
     _evidence_contains_fact_value,
 )
-from eval._taxonomy_parts.models import (
+from eval.taxonomy.models import (
     CaseErrorDiagnosis,
     _dedupe_preserve_order,
     _is_error_or_timeout_status,
@@ -20,8 +22,6 @@ from eval._taxonomy_parts.models import (
     _is_specialist_step,
     assert_allowed_taxonomy_case,
 )
-from eval.datasets.schema import EvalCase, RequiredFact
-from eval.grade import CaseGrade, FactCheck
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.tool_registry import AGENT_ALLOWED_TOOLS, ALLOWED_TOOLS
 

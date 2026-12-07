@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from eval._taxonomy_parts.models import (
+from eval.taxonomy.models import (
     ERROR_LAYER_ORDER,
     FAILURE_LAYER_ORDER,
     SliceTaxonomySummary,

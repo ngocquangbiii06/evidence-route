@@ -1,4 +1,4 @@
-"""7-layer error taxonomy classifier and dev domain sub-metrics for EvidenceRoute."""
+"""CLI entrypoint for ``python -m eval.taxonomy``."""
 
 from __future__ import annotations
 
@@ -7,31 +7,15 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from eval._taxonomy_parts.classify import classify_case_error
-from eval._taxonomy_parts.legal import (
-    compute_legal_recall_at_k,
-    normalize_article_ref,
-)
-from eval._taxonomy_parts.loader import load_taxonomy_records
-from eval._taxonomy_parts.models import (
-    ALLOWED_TAXONOMY_SPLITS,
+from eval.taxonomy.loader import load_taxonomy_records
+from eval.taxonomy.models import (
     DEFAULT_RECEIPTS_DIR,
-    ERROR_LAYER_ORDER,
     FAILURE_LAYER_ORDER,
-    SEALED_SPLITS,
-    CaseErrorDiagnosis,
-    LayerStat,
-    ReceiptFieldAccuracy,
-    SliceTaxonomySummary,
-    TaxonomyCaseRecord,
     TaxonomySummary,
-    assert_allowed_taxonomy_case,
     assert_allowed_taxonomy_path,
-    is_sealed_taxonomy_path,
 )
-from eval._taxonomy_parts.receipt_acc import compute_receipt_field_accuracy
-from eval._taxonomy_parts.render import render_taxonomy_json, render_taxonomy_markdown
-from eval._taxonomy_parts.summary import build_taxonomy_summary
+from eval.taxonomy.render import render_taxonomy_json, render_taxonomy_markdown
+from eval.taxonomy.summary import build_taxonomy_summary
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 _configure_utf8_stdio = configure_utf8_stdio
@@ -44,7 +28,7 @@ def _write_utf8_lf(path: Path, content: str) -> None:
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(__file__).resolve().parents[2]
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -161,34 +145,3 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(_format_cli_summary(summary))
     return 0
-
-
-__all__ = [
-    "ALLOWED_TAXONOMY_SPLITS",
-    "CaseErrorDiagnosis",
-    "DEFAULT_RECEIPTS_DIR",
-    "ERROR_LAYER_ORDER",
-    "FAILURE_LAYER_ORDER",
-    "LayerStat",
-    "ReceiptFieldAccuracy",
-    "SEALED_SPLITS",
-    "SliceTaxonomySummary",
-    "TaxonomyCaseRecord",
-    "TaxonomySummary",
-    "assert_allowed_taxonomy_case",
-    "assert_allowed_taxonomy_path",
-    "build_taxonomy_summary",
-    "classify_case_error",
-    "compute_legal_recall_at_k",
-    "compute_receipt_field_accuracy",
-    "is_sealed_taxonomy_path",
-    "load_taxonomy_records",
-    "main",
-    "normalize_article_ref",
-    "render_taxonomy_json",
-    "render_taxonomy_markdown",
-]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

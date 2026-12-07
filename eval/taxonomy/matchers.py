@@ -8,13 +8,6 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from eval._taxonomy_parts.legal import _article_ref_present_in_source_refs
-from eval._taxonomy_parts.models import (
-    _BI_ANALYTICS_TOOLS,
-    _normalize_date_str,
-    _normalize_text,
-    _to_decimal_safe,
-)
 from eval.common.bi_time import (
     FACT_MONTH_NAME_RE,
     ISO_DATE_RE,
@@ -26,6 +19,13 @@ from eval.common.bi_time import (
 )
 from eval.datasets.schema import EvalCase, RequiredFact
 from eval.grade import FactCheck
+from eval.taxonomy.legal import _article_ref_present_in_source_refs
+from eval.taxonomy.models import (
+    _BI_ANALYTICS_TOOLS,
+    _normalize_date_str,
+    _normalize_text,
+    _to_decimal_safe,
+)
 from evidence_route.contracts import EvidenceItem, TraceStep
 from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.tool_registry import AGENT_ALLOWED_TOOLS

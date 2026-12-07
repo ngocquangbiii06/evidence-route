@@ -12,7 +12,8 @@ from typing import Any, cast
 
 from vireceipt.verify import verify_receipt
 
-from eval._taxonomy_parts.models import (
+from eval.datasets.schema import EvalCase
+from eval.taxonomy.models import (
     ReceiptFieldAccuracy,
     TaxonomyCaseRecord,
     _dedupe_preserve_order,
@@ -22,7 +23,6 @@ from eval._taxonomy_parts.models import (
     _to_decimal_safe,
     assert_allowed_taxonomy_case,
 )
-from eval.datasets.schema import EvalCase
 from evidence_route.contracts import EvidenceItem, TraceStep
 
 _RECEIPT_EVIDENCE_ID_RE = re.compile(r"^EV_REC_(r\d{4})_([a-z0-9_]+)\Z", re.IGNORECASE)

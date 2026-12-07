@@ -6,8 +6,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from eval._taxonomy_parts.models import assert_allowed_taxonomy_case
 from eval.datasets.schema import EvalCase
+from eval.taxonomy.models import assert_allowed_taxonomy_case
 from evidence_route.contracts import EvidenceItem
 from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar
 

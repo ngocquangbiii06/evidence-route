@@ -7,13 +7,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from eval._taxonomy_parts.models import (
+from eval.datasets.schema import EvalCase, load_eval_cases
+from eval.grade import CaseGrade
+from eval.taxonomy.models import (
     TaxonomyCaseRecord,
     assert_allowed_taxonomy_case,
     assert_allowed_taxonomy_path,
 )
-from eval.datasets.schema import EvalCase, load_eval_cases
-from eval.grade import CaseGrade
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 
 

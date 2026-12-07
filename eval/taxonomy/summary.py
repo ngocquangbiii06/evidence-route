@@ -7,9 +7,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
-from eval._taxonomy_parts.classify import classify_case_error
-from eval._taxonomy_parts.legal import compute_legal_recall_at_k
-from eval._taxonomy_parts.models import (
+from eval.datasets.schema import DIFFICULTY_TAG_ORDER, SCENARIO_FAMILY_ORDER, EvalCase
+from eval.grade import CaseGrade, grade_case
+from eval.taxonomy.classify import classify_case_error
+from eval.taxonomy.legal import compute_legal_recall_at_k
+from eval.taxonomy.models import (
     ERROR_LAYER_ORDER,
     CaseErrorDiagnosis,
     LayerStat,
@@ -18,9 +20,7 @@ from eval._taxonomy_parts.models import (
     TaxonomySummary,
     assert_allowed_taxonomy_case,
 )
-from eval._taxonomy_parts.receipt_acc import compute_receipt_field_accuracy
-from eval.datasets.schema import DIFFICULTY_TAG_ORDER, SCENARIO_FAMILY_ORDER, EvalCase
-from eval.grade import CaseGrade, grade_case
+from eval.taxonomy.receipt_acc import compute_receipt_field_accuracy
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 
 TaxonomyInputRecord = (
