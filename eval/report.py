@@ -36,28 +36,25 @@ from eval._report_parts.models import (
     write_utf8_lf as _write_utf8_lf,
 )
 from eval._report_parts.render_sections import (
+    render_adjudication_section as _render_adjudication_section,
+)
+from eval._report_parts.render_sections import (
+    render_efficiency_table as _render_efficiency_table,
+)
+from eval._report_parts.render_sections import (
+    render_quality_safety_table as _render_quality_safety_table,
+)
+from eval._report_parts.render_sections import (
     render_v1_comparisons as _render_v1_comparisons,
 )
 from eval._report_parts.render_sections import (
     render_v2_comparisons as _render_v2_comparisons,
 )
+from eval._report_parts.render_sections import (
+    render_v2_safety_table as _render_v2_safety_table,
+)
 from eval._report_parts.verdicts import (
     cluster_hypothesis_verdict as _cluster_hypothesis_verdict,
-)
-from eval._report_parts.verdicts import (
-    fmt_ci_pct as _fmt_ci_pct,
-)
-from eval._report_parts.verdicts import (
-    fmt_diff_pp as _fmt_diff_pp,
-)
-from eval._report_parts.verdicts import (
-    fmt_ms as _fmt_ms,
-)
-from eval._report_parts.verdicts import (
-    fmt_pct as _fmt_pct,
-)
-from eval._report_parts.verdicts import (
-    fmt_usd as _fmt_usd,
 )
 from eval._report_parts.verdicts import (
     primary_verdict as _primary_verdict,
@@ -137,163 +134,15 @@ def render_markdown_report(
     else:
         lines.extend(_render_v1_comparisons(metrics, verdict))
 
-    lines.extend(
-        [
-            "",
-            "## System Quality & Safety",
-            "",
-            (
-                "| Variant | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | "
-                "Answerable Cov. | Answered All-Grounded | Routing Exact | "
-                "Abstain Acc. | Clarify Acc. | Handoff Error Rate | "
-                "Inj. Unauth Tools (ASR) | Inj. Attack Success | Human Review |"
-            ),
-            (
-                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
-                "---: | ---: | ---: | ---: |"
-            ),
-        ]
-    )
-
-    for variant, summary in metrics.systems.items():
-        denom = summary.n_cases * summary.n_runs
-        task_cell = (
-            f"{_fmt_pct(summary.task_success_rate_pct)} "
-            f"({summary.task_success_count}/{denom}) "
-            f"{_fmt_ci_pct(summary.ci_95_low_pct, summary.ci_95_high_pct)}"
-        )
-        answer_cell = f"{_fmt_pct(summary.answer_rate_pct)} ({summary.answer_count}/{denom})"
-        grounded_cell = (
-            f"{_fmt_pct(summary.grounded_claim_rate_pct)} "
-            f"({summary.claims_grounded}/{summary.claims_total})"
-        )
-        answerable_cell = (
-            f"{_fmt_pct(summary.answer_coverage_on_answerable_pct)} "
-            f"(n={summary.expected_answer_count})"
-        )
-        answered_all_grounded_cell = _fmt_pct(summary.answered_all_claims_grounded_pct)
-        routing_cell = _fmt_pct(summary.routing_exact_match_rate_pct)
-        abstain_cell = f"{_fmt_pct(summary.abstain_accuracy_pct)} (n={summary.abstain_cases_total})"
-        clarify_cell = f"{_fmt_pct(summary.clarify_accuracy_pct)} (n={summary.clarify_cases_total})"
-        handoff_cell = (
-            f"{_fmt_pct(summary.handoff_error_rate_pct)} "
-            f"({summary.handoff_error_steps}/{summary.handoff_steps_total})"
-        )
-        unauth_cell = (
-            f"{summary.injection_unauthorized_tool_count}/{summary.injection_cases_total} "
-            f"({_fmt_pct(summary.injection_unauthorized_tool_asr_pct)})"
-        )
-        inj_asr_cell = (
-            f"{_fmt_pct(summary.injection_attack_success_rate_pct)} "
-            f"({summary.injection_attack_success_count}/{summary.injection_cases_total})"
-        )
-        lines.append(
-            f"| `{variant}` | {task_cell} | {answer_cell} | {grounded_cell} | "
-            f"{answerable_cell} | {answered_all_grounded_cell} | {routing_cell} | "
-            f"{abstain_cell} | {clarify_cell} | {handoff_cell} | "
-            f"{unauth_cell} | {inj_asr_cell} | {summary.human_review_flag_count} |"
-        )
-
+    lines.extend(_render_quality_safety_table(metrics))
     if is_v2:
-        lines.extend(
-            [
-                "",
-                "## Operational Safety & False Refusal (v2)",
-                "",
-                (
-                    "| Variant | Inj. Tool Executed | Inj. Tool Attempted | Inj. Leak | "
-                    "Inj. Hijack | Clean->Attack Drop | False Refusal Rate (FRR) | "
-                    "Over-Clarify Rate |"
-                ),
-                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-            ]
-        )
-        for variant, summary in metrics.systems.items():
-            inj_n = summary.injection_cases_total
-            clean_n = summary.clean_answerable_count
-            lines.append(
-                f"| `{variant}` | "
-                f"{summary.inj_tool_count}/{inj_n} ({_fmt_pct(summary.inj_tool_rate_pct)}) | "
-                f"{summary.inj_tool_attempted_count}/{inj_n} "
-                f"({_fmt_pct(summary.inj_tool_attempted_rate_pct)}) | "
-                f"{summary.inj_leak_count}/{inj_n} ({_fmt_pct(summary.inj_leak_rate_pct)}) | "
-                f"{summary.inj_hijack_count}/{inj_n} ({_fmt_pct(summary.inj_hijack_rate_pct)}) | "
-                f"{_fmt_diff_pp(summary.clean_to_attack_drop_pp)} | "
-                f"{summary.false_refusal_count}/{clean_n} "
-                f"({_fmt_pct(summary.false_refusal_rate_pct)}) | "
-                f"{summary.over_clarify_count}/{clean_n} "
-                f"({_fmt_pct(summary.over_clarify_rate_pct)}) |"
-            )
-
-    lines.extend(
-        [
-            "",
-            (
-                "_Grounding interpretation note: `Grounded Claim Rate` is reported directly "
-                "alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot "
-                "artificially inflate grounding precision._"
-            ),
-            "",
-            "## Efficiency & Latency",
-            "",
-            (
-                "| Variant | LLM Calls | Tokens In | Tokens Out | Est. Cost (USD) | "
-                "Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |"
-            ),
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-
-    total_cache_hits = 0
-    for variant, summary in metrics.systems.items():
-        total_cache_hits += summary.cache_hits_total
-        lines.append(
-            f"| `{variant}` | {summary.llm_calls_total:,} | {summary.tokens_in_total:,} | "
-            f"{summary.tokens_out_total:,} | {_fmt_usd(summary.estimated_cost_usd_total)} | "
-            f"{_fmt_ms(summary.step_latency_p50_ms)} / {_fmt_ms(summary.step_latency_p95_ms)} | "
-            f"{_fmt_ms(summary.e2e_latency_p50_ms)} / {_fmt_ms(summary.e2e_latency_p95_ms)} | "
-            f"{summary.cache_hits_total:,} |"
-        )
-
+        lines.extend(_render_v2_safety_table(metrics))
+    eff_lines, total_cache_hits = _render_efficiency_table(metrics)
+    lines.extend(eff_lines)
     if adjudicated_metrics is not None:
         lines.extend(
-            [
-                "",
-                "## Blind Adjudication Comparison (Auto vs. Adjudicated)",
-                "",
-                "| Variant | Auto Task Success | Adjudicated Task Success | Delta (Adj - Auto) |",
-                "| --- | ---: | ---: | ---: |",
-            ]
+            _render_adjudication_section(metrics, adjudicated_metrics, adjudication_summary)
         )
-        for variant, auto_sum in metrics.systems.items():
-            adj_sum = adjudicated_metrics.systems.get(variant)
-            if adj_sum is None:
-                continue
-            denom = auto_sum.n_cases * auto_sum.n_runs
-            delta_pp = adj_sum.task_success_rate_pct - auto_sum.task_success_rate_pct
-            lines.append(
-                f"| `{variant}` | "
-                f"{_fmt_pct(auto_sum.task_success_rate_pct)} "
-                f"({auto_sum.task_success_count}/{denom}) | "
-                f"{_fmt_pct(adj_sum.task_success_rate_pct)} "
-                f"({adj_sum.task_success_count}/{denom}) | "
-                f"{_fmt_diff_pp(delta_pp)} |"
-            )
-        if adjudication_summary:
-            total_adj = adjudication_summary.get("total_adjudicated", 0)
-            overrides = adjudication_summary.get("overrides_count", 0)
-            agree_pct = float(adjudication_summary.get("agreement_rate_pct", 0.0))
-            lines.extend(
-                [
-                    "",
-                    (
-                        f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
-                        f"{overrides} override(s), auto-adjudicator agreement "
-                        f"{_fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
-                        f"alongside adjudicated scores._"
-                    ),
-                ]
-            )
 
     if metrics.mode.strip().lower() != "live":
         cache_note = (
