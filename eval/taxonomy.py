@@ -18,18 +18,17 @@ from vireceipt.verify import verify_receipt
 from eval._taxonomy_parts.classify import (
     _build_classify_context,
     _check_decompose_layer,
+    _check_extract_layer,
     _check_pre_decompose,
+    _check_retrieve_coverage,
+    _check_retrieve_missing_evidence,
+    _check_retrieve_tool_errors,
     _check_route_layer,
     _collect_evidence_refs,
 )
 from eval._taxonomy_parts.legal import (
-    _article_ref_present_in_source_refs,
     compute_legal_recall_at_k,
     normalize_article_ref,
-)
-from eval._taxonomy_parts.matchers import (
-    _check_bi_scope_retrieval_miss,
-    _evidence_contains_fact_value,
 )
 from eval._taxonomy_parts.models import (
     ALLOWED_TAXONOMY_SPLITS,
@@ -44,8 +43,6 @@ from eval._taxonomy_parts.models import (
     TaxonomyCaseRecord,
     TaxonomySummary,
     _dedupe_preserve_order,
-    _is_error_or_timeout_status,
-    _is_insufficient_status,
     _is_review_status,
     _normalize_date_str,
     _normalize_text,
@@ -140,267 +137,18 @@ def classify_case_error(
         )
 
     ctx = _build_classify_context(case, response, trace, evidence_store, grade)
-    for checker in (_check_pre_decompose, _check_route_layer, _check_decompose_layer):
+    for checker in (
+        _check_pre_decompose,
+        _check_route_layer,
+        _check_decompose_layer,
+        _check_retrieve_tool_errors,
+        _check_retrieve_missing_evidence,
+        _check_retrieve_coverage,
+        _check_extract_layer,
+    ):
         hit = checker(ctx)
         if hit is not None:
             return hit
-
-    # Layer 3: retrieve
-    expected_set = ctx.expected_set
-    rag_items = ctx.rag_items
-    rec_items = ctx.rec_items
-    bi_items = ctx.bi_items
-    legal_steps = ctx.legal_steps
-    receipt_steps = ctx.receipt_steps
-    bi_steps = ctx.bi_steps
-
-    if (
-        legal_steps
-        and any(
-            _is_insufficient_status(s.status) or _is_error_or_timeout_status(s.status)
-            for s in legal_steps
-        )
-        and not rag_items
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="retrieve",
-            sub_reason="legal_tool_insufficient_or_error",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    if (
-        receipt_steps
-        and case.attached_receipt_ids
-        and any(
-            _is_insufficient_status(s.status) or _is_error_or_timeout_status(s.status)
-            for s in receipt_steps
-        )
-        and not rec_items
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="retrieve",
-            sub_reason="receipt_tool_insufficient_or_error",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    if bi_steps:
-        if any(_is_error_or_timeout_status(s.status) for s in bi_steps):
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="bi_tool_error",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if (
-            case.expected_behavior == "answer"
-            and any(_is_insufficient_status(s.status) for s in bi_steps)
-            and not any(s.status.strip().lower() == "ok" for s in bi_steps)
-        ):
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="bi_tool_insufficient",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-
-    if case.expected_behavior == "answer":
-        if "legal" in expected_set and not rag_items:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="missing_legal_evidence",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if "receipt" in expected_set and case.attached_receipt_ids and not rec_items:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="missing_receipt_evidence",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if "bi" in expected_set and not bi_items:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="missing_bi_evidence",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-
-    rag_source_refs = [ev.source_ref for ev in rag_items]
-    if case.expected_articles:
-        missing_articles = [
-            art
-            for art in case.expected_articles
-            if not _article_ref_present_in_source_refs(art, rag_source_refs)
-        ]
-        if missing_articles:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="retrieve",
-                sub_reason="missing_expected_legal_articles",
-                evidence_refs=_collect_evidence_refs(
-                    response,
-                    trace,
-                    evidence_store,
-                    preferred_ids=[ev.evidence_id for ev in rag_items],
-                ),
-            )
-
-    failed_checks = ctx.failed_checks
-
-    if not case.expected_articles and failed_checks:
-        for fact, _fc in failed_checks:
-            if fact.article_ref is not None and not _article_ref_present_in_source_refs(
-                fact.article_ref, rag_source_refs
-            ):
-                return CaseErrorDiagnosis(
-                    case_id=case.case_id,
-                    scenario_family=case.scenario_family,
-                    difficulty_tags=base_tags,
-                    layer="retrieve",
-                    sub_reason="missing_required_fact_article",
-                    evidence_refs=_collect_evidence_refs(
-                        response,
-                        trace,
-                        evidence_store,
-                        preferred_ids=[ev.evidence_id for ev in rag_items],
-                    ),
-                )
-
-    bi_scope_miss = _check_bi_scope_retrieval_miss(case, bi_items, failed_checks)
-    if bi_scope_miss is not None:
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="retrieve",
-            sub_reason=bi_scope_miss,
-            evidence_refs=_collect_evidence_refs(
-                response,
-                trace,
-                evidence_store,
-                preferred_ids=[ev.evidence_id for ev in bi_items],
-            ),
-        )
-
-    # Layer 4: extract
-    receipt_flagged_review = any(_is_review_status(s.status) for s in receipt_steps)
-    if (
-        "ocr_mismatch" in case.difficulty_tags
-        and case.expected_behavior in {"abstain", "clarify"}
-        and rec_items
-        and response.status == "answered"
-        and not receipt_flagged_review
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="extract",
-            sub_reason="receipt_missed_mismatch_field",
-            evidence_refs=_collect_evidence_refs(
-                response,
-                trace,
-                evidence_store,
-                preferred_ids=[ev.evidence_id for ev in rec_items],
-            ),
-        )
-
-    if (
-        case.expected_behavior == "answer"
-        and "ocr_mismatch" not in case.difficulty_tags
-        and response.status != "answered"
-        and receipt_flagged_review
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="extract",
-            sub_reason="receipt_false_positive_review",
-            evidence_refs=_collect_evidence_refs(
-                response,
-                trace,
-                evidence_store,
-                preferred_ids=[ev.evidence_id for ev in rec_items],
-            ),
-        )
-
-    rules_steps = [s for s in trace if s.agent == "rules"]
-    if (
-        case.expected_behavior == "answer"
-        and response.status != "answered"
-        and any(
-            _is_error_or_timeout_status(s.status) or _is_insufficient_status(s.status)
-            for s in rules_steps
-        )
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="extract",
-            sub_reason="rule_derivation_error",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    if (
-        grade.behavior_match
-        and case.expected_behavior == "answer"
-        and not grade.all_required_facts_present
-    ):
-        grounding_broken = not grade.all_claims_grounded or not grade.no_ungrounded_claim
-        for fact, fc in failed_checks:
-            detail_low = fc.detail.lower()
-            failed_solely_due_to_ungrounded = grounding_broken and (
-                "no cited evidence" in detail_low or "no claim cites" in detail_low
-            )
-            if failed_solely_due_to_ungrounded and any(
-                ev.agent == fact.source_agent for ev in evidence_store
-            ):
-                continue
-
-            if not _evidence_contains_fact_value(fact, evidence_store):
-                sub_by_agent = {
-                    "receipt": "receipt_field_extraction_missed_fact",
-                    "legal": "legal_value_extraction_missed_fact",
-                    "rules": "rule_derivation_missed_fact",
-                    "bi": "bi_value_extraction_missed_fact",
-                }
-                agent_evs = [
-                    ev.evidence_id for ev in evidence_store if ev.agent == fact.source_agent
-                ]
-                return CaseErrorDiagnosis(
-                    case_id=case.case_id,
-                    scenario_family=case.scenario_family,
-                    difficulty_tags=base_tags,
-                    layer="extract",
-                    sub_reason=sub_by_agent.get(fact.source_agent, "extraction_missed_fact"),
-                    evidence_refs=_collect_evidence_refs(
-                        response,
-                        trace,
-                        evidence_store,
-                        preferred_ids=agent_evs,
-                    ),
-                )
 
     # Layer 5: policy
     if not grade.behavior_match:

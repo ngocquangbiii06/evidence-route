@@ -5,10 +5,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from eval._taxonomy_parts.matchers import _check_omitted_specialist_tool
+from eval._taxonomy_parts.legal import _article_ref_present_in_source_refs
+from eval._taxonomy_parts.matchers import (
+    _check_bi_scope_retrieval_miss,
+    _check_omitted_specialist_tool,
+    _evidence_contains_fact_value,
+)
 from eval._taxonomy_parts.models import (
     CaseErrorDiagnosis,
     _dedupe_preserve_order,
+    _is_error_or_timeout_status,
+    _is_insufficient_status,
+    _is_review_status,
     _is_specialist_step,
 )
 from eval.datasets.schema import EvalCase, RequiredFact
@@ -234,3 +242,142 @@ def _check_decompose_layer(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
     if omitted_tool_reason is not None:
         return ctx.diagnose("decompose", omitted_tool_reason)
     return None
+
+
+def _check_retrieve_tool_errors(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    if (
+        ctx.legal_steps
+        and any(
+            _is_insufficient_status(s.status) or _is_error_or_timeout_status(s.status)
+            for s in ctx.legal_steps
+        )
+        and not ctx.rag_items
+    ):
+        return ctx.diagnose("retrieve", "legal_tool_insufficient_or_error")
+    if (
+        ctx.receipt_steps
+        and ctx.case.attached_receipt_ids
+        and any(
+            _is_insufficient_status(s.status) or _is_error_or_timeout_status(s.status)
+            for s in ctx.receipt_steps
+        )
+        and not ctx.rec_items
+    ):
+        return ctx.diagnose("retrieve", "receipt_tool_insufficient_or_error")
+    if ctx.bi_steps:
+        if any(_is_error_or_timeout_status(s.status) for s in ctx.bi_steps):
+            return ctx.diagnose("retrieve", "bi_tool_error")
+        if (
+            ctx.case.expected_behavior == "answer"
+            and any(_is_insufficient_status(s.status) for s in ctx.bi_steps)
+            and not any(s.status.strip().lower() == "ok" for s in ctx.bi_steps)
+        ):
+            return ctx.diagnose("retrieve", "bi_tool_insufficient")
+    return None
+
+
+def _check_retrieve_missing_evidence(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    if ctx.case.expected_behavior != "answer":
+        return None
+    if "legal" in ctx.expected_set and not ctx.rag_items:
+        return ctx.diagnose("retrieve", "missing_legal_evidence")
+    if "receipt" in ctx.expected_set and ctx.case.attached_receipt_ids and not ctx.rec_items:
+        return ctx.diagnose("retrieve", "missing_receipt_evidence")
+    if "bi" in ctx.expected_set and not ctx.bi_items:
+        return ctx.diagnose("retrieve", "missing_bi_evidence")
+    return None
+
+
+def _check_retrieve_coverage(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    rag_source_refs = [ev.source_ref for ev in ctx.rag_items]
+    rag_ids = [ev.evidence_id for ev in ctx.rag_items]
+    if ctx.case.expected_articles and any(
+        not _article_ref_present_in_source_refs(art, rag_source_refs)
+        for art in ctx.case.expected_articles
+    ):
+        return ctx.diagnose("retrieve", "missing_expected_legal_articles", preferred_ids=rag_ids)
+
+    if not ctx.case.expected_articles and ctx.failed_checks:
+        for fact, _fc in ctx.failed_checks:
+            if fact.article_ref is not None and not _article_ref_present_in_source_refs(
+                fact.article_ref, rag_source_refs
+            ):
+                return ctx.diagnose(
+                    "retrieve", "missing_required_fact_article", preferred_ids=rag_ids
+                )
+
+    bi_scope_miss = _check_bi_scope_retrieval_miss(ctx.case, ctx.bi_items, ctx.failed_checks)
+    if bi_scope_miss is not None:
+        return ctx.diagnose(
+            "retrieve",
+            bi_scope_miss,
+            preferred_ids=[ev.evidence_id for ev in ctx.bi_items],
+        )
+    return None
+
+
+def _check_extract_missing_fact(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    if not (
+        ctx.grade.behavior_match
+        and ctx.case.expected_behavior == "answer"
+        and not ctx.grade.all_required_facts_present
+    ):
+        return None
+    grounding_broken = not ctx.grade.all_claims_grounded or not ctx.grade.no_ungrounded_claim
+    sub_by_agent = {
+        "receipt": "receipt_field_extraction_missed_fact",
+        "legal": "legal_value_extraction_missed_fact",
+        "rules": "rule_derivation_missed_fact",
+        "bi": "bi_value_extraction_missed_fact",
+    }
+    for fact, fc in ctx.failed_checks:
+        detail_low = fc.detail.lower()
+        failed_solely_due_to_ungrounded = grounding_broken and (
+            "no cited evidence" in detail_low or "no claim cites" in detail_low
+        )
+        if failed_solely_due_to_ungrounded and any(
+            ev.agent == fact.source_agent for ev in ctx.evidence_store
+        ):
+            continue
+        if not _evidence_contains_fact_value(fact, ctx.evidence_store):
+            agent_evs = [
+                ev.evidence_id for ev in ctx.evidence_store if ev.agent == fact.source_agent
+            ]
+            return ctx.diagnose(
+                "extract",
+                sub_by_agent.get(fact.source_agent, "extraction_missed_fact"),
+                preferred_ids=agent_evs,
+            )
+    return None
+
+
+def _check_extract_layer(ctx: _ClassifyContext) -> CaseErrorDiagnosis | None:
+    receipt_flagged_review = any(_is_review_status(s.status) for s in ctx.receipt_steps)
+    rec_ids = [ev.evidence_id for ev in ctx.rec_items]
+    if (
+        "ocr_mismatch" in ctx.case.difficulty_tags
+        and ctx.case.expected_behavior in {"abstain", "clarify"}
+        and ctx.rec_items
+        and ctx.response.status == "answered"
+        and not receipt_flagged_review
+    ):
+        return ctx.diagnose("extract", "receipt_missed_mismatch_field", preferred_ids=rec_ids)
+    if (
+        ctx.case.expected_behavior == "answer"
+        and "ocr_mismatch" not in ctx.case.difficulty_tags
+        and ctx.response.status != "answered"
+        and receipt_flagged_review
+    ):
+        return ctx.diagnose("extract", "receipt_false_positive_review", preferred_ids=rec_ids)
+
+    rules_steps = [s for s in ctx.trace if s.agent == "rules"]
+    if (
+        ctx.case.expected_behavior == "answer"
+        and ctx.response.status != "answered"
+        and any(
+            _is_error_or_timeout_status(s.status) or _is_insufficient_status(s.status)
+            for s in rules_steps
+        )
+    ):
+        return ctx.diagnose("extract", "rule_derivation_error")
+    return _check_extract_missing_fact(ctx)
