@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 from vireceipt.verify import verify_receipt
 
 from eval._taxonomy_parts.models import (
+    ReceiptFieldAccuracy,
+    TaxonomyCaseRecord,
     _dedupe_preserve_order,
+    _is_review_status,
     _normalize_date_str,
     _normalize_text,
     _to_decimal_safe,
+    assert_allowed_taxonomy_case,
 )
-from evidence_route.contracts import EvidenceItem
+from eval.datasets.schema import EvalCase
+from evidence_route.contracts import EvidenceItem, TraceStep
 
 _RECEIPT_EVIDENCE_ID_RE = re.compile(r"^EV_REC_(r\d{4})_([a-z0-9_]+)\Z", re.IGNORECASE)
 _RECEIPT_FIELD_ALIASES: dict[str, str] = {
@@ -200,3 +208,180 @@ def _warning_mentions_key(key: str, signals: Sequence[str]) -> bool:
         ):
             return True
     return False
+
+
+def _unpack_receipt_tuple(
+    item: tuple[Any, ...],
+) -> tuple[EvalCase, Sequence[EvidenceItem], Sequence[TraceStep], Sequence[str]]:
+    if len(item) == 2:
+        case, evidence = item
+        return cast(EvalCase, case), cast(Sequence[EvidenceItem], evidence), (), ()
+    if len(item) == 3:
+        case, evidence, third = item
+        trace: Sequence[TraceStep] = ()
+        warnings: Sequence[str] = ()
+        if isinstance(third, Sequence) and not isinstance(third, str):
+            if third and isinstance(third[0], TraceStep):
+                trace = cast(Sequence[TraceStep], third)
+            else:
+                warnings = [str(w) for w in third]
+        return cast(EvalCase, case), cast(Sequence[EvidenceItem], evidence), trace, warnings
+    if len(item) in {4, 5}:
+        case, _response, trace_raw, evidence = item[:4]
+        return (
+            cast(EvalCase, case),
+            cast(Sequence[EvidenceItem], evidence),
+            cast(Sequence[TraceStep], trace_raw),
+            (),
+        )
+    if len(item) == 6:
+        case, _response, trace_raw, evidence, _grade, warnings_raw = item
+        return (
+            cast(EvalCase, case),
+            cast(Sequence[EvidenceItem], evidence),
+            cast(Sequence[TraceStep], trace_raw),
+            cast(Sequence[str], warnings_raw),
+        )
+    raise TypeError(
+        f"Unsupported record shape for compute_receipt_field_accuracy: {type(item).__name__}."
+    )
+
+
+def _unpack_receipt_eval_item(
+    item: TaxonomyCaseRecord | tuple[Any, ...],
+) -> tuple[EvalCase, Sequence[EvidenceItem], Sequence[TraceStep], Sequence[str]]:
+    if isinstance(item, TaxonomyCaseRecord):
+        return item.case, item.evidence, item.trace, item.tool_warnings
+    if isinstance(item, tuple):
+        return _unpack_receipt_tuple(item)
+    raise TypeError(
+        f"Unsupported record shape for compute_receipt_field_accuracy: {type(item).__name__}."
+    )
+
+
+def _index_receipt_evidence(
+    evidence_store: Sequence[EvidenceItem],
+) -> dict[str, dict[str, EvidenceItem]]:
+    ev_by_receipt: dict[str, dict[str, EvidenceItem]] = defaultdict(dict)
+    for ev in evidence_store:
+        if not (ev.evidence_id.startswith("EV_REC_") or ev.agent == "receipt"):
+            continue
+        parsed = _parse_receipt_ev_id(ev)
+        if parsed is not None:
+            rid, field_key = parsed
+            ev_by_receipt[rid][field_key] = ev
+    return ev_by_receipt
+
+
+def _load_fixture_cached(
+    resolved_dir: Path,
+    receipt_id: str,
+    fixture_cache: dict[str, dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    rid_key = receipt_id.lower()
+    if rid_key not in fixture_cache:
+        fixture_path = resolved_dir / f"{receipt_id}.json"
+        fixture_cache[rid_key] = (
+            json.loads(fixture_path.read_text(encoding="utf-8")) if fixture_path.is_file() else None
+        )
+    return fixture_cache[rid_key]
+
+
+def _score_receipt_fixture(
+    payload: Mapping[str, Any],
+    extracted_fields: Mapping[str, EvidenceItem],
+    *,
+    has_review_signal_source: bool,
+    observed_review: bool,
+    all_warning_signals: Sequence[str],
+    totals: dict[str, int],
+    matched: dict[str, int],
+) -> None:
+    field_values, expected_mismatches, expected_issues, expected_review = (
+        _extract_fixture_ground_truth(payload)
+    )
+    for field_name in _ALL_RECEIPT_FIELDS:
+        gt_val = field_values.get(field_name)
+        ev_item = extracted_fields.get(field_name)
+        if gt_val is None and field_name not in _CORE_RECEIPT_FIELDS and ev_item is None:
+            continue
+        totals[field_name] += 1
+        if ev_item is not None and _receipt_field_value_matches(field_name, gt_val, ev_item.value):
+            matched[field_name] += 1
+
+    if has_review_signal_source:
+        totals["review_status"] += 1
+        if observed_review == expected_review:
+            matched["review_status"] += 1
+
+    for mkey in _dedupe_preserve_order([*expected_mismatches, *expected_issues]):
+        metric_key = f"mismatch:{mkey}"
+        totals[metric_key] += 1
+        if _warning_mentions_key(mkey, all_warning_signals):
+            matched[metric_key] += 1
+
+
+def _accumulate_receipt_case(
+    item: TaxonomyCaseRecord | tuple[Any, ...],
+    resolved_dir: Path,
+    fixture_cache: dict[str, dict[str, Any] | None],
+    totals: dict[str, int],
+    matched: dict[str, int],
+) -> None:
+    case, evidence_store, trace, tool_warnings = _unpack_receipt_eval_item(item)
+    assert_allowed_taxonomy_case(case)
+    if not case.attached_receipt_ids:
+        return
+
+    ev_by_receipt = _index_receipt_evidence(evidence_store)
+    receipt_steps = [
+        s
+        for s in trace
+        if s.agent == "receipt" or s.tool in {"receipt_get", "receipt_extract_image"}
+    ]
+    all_warning_signals = [*tool_warnings, *(s.status for s in receipt_steps)]
+    observed_review = any(_is_review_status(s.status) for s in receipt_steps) or bool(tool_warnings)
+    has_review_signal_source = bool(receipt_steps) or bool(tool_warnings)
+
+    for receipt_id in case.attached_receipt_ids:
+        payload = _load_fixture_cached(resolved_dir, receipt_id, fixture_cache)
+        if payload is None:
+            continue
+        _score_receipt_fixture(
+            payload,
+            ev_by_receipt.get(receipt_id.lower(), {}),
+            has_review_signal_source=has_review_signal_source,
+            observed_review=observed_review,
+            all_warning_signals=all_warning_signals,
+            totals=totals,
+            matched=matched,
+        )
+
+
+def compute_receipt_field_accuracy(
+    cases_and_results: Sequence[TaxonomyCaseRecord | tuple[Any, ...]],
+    receipts_dir: Path,
+) -> dict[str, ReceiptFieldAccuracy]:
+    """Compare receipt fixture ground truth against ``EV_REC_*`` items and tool warnings."""
+    resolved_dir = Path(receipts_dir)
+    totals: dict[str, int] = defaultdict(int)
+    matched: dict[str, int] = defaultdict(int)
+    fixture_cache: dict[str, dict[str, Any] | None] = {}
+
+    for item in cases_and_results:
+        _accumulate_receipt_case(item, resolved_dir, fixture_cache, totals, matched)
+
+    ordered_keys = [k for k in _ALL_RECEIPT_FIELDS if k in totals]
+    if "review_status" in totals:
+        ordered_keys.append("review_status")
+    ordered_keys.extend(sorted(k for k in totals if k not in set(ordered_keys)))
+
+    return {
+        key: ReceiptFieldAccuracy(
+            field_name=key,
+            total=totals[key],
+            matched=matched[key],
+            accuracy=(matched[key] / totals[key]) if totals[key] > 0 else 0.0,
+        )
+        for key in ordered_keys
+    }
