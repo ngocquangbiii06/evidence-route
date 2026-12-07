@@ -36,6 +36,9 @@ from eval._report_parts.models import (
     write_utf8_lf as _write_utf8_lf,
 )
 from eval._report_parts.verdicts import (
+    cluster_hypothesis_verdict as _cluster_hypothesis_verdict,
+)
+from eval._report_parts.verdicts import (
     fmt_ci_pct as _fmt_ci_pct,
 )
 from eval._report_parts.verdicts import (
@@ -58,6 +61,9 @@ from eval._report_parts.verdicts import (
 )
 from eval._report_parts.verdicts import (
     primary_verdict as _primary_verdict,
+)
+from eval._report_parts.verdicts import (
+    v2_primary_verdict as _v2_primary_verdict,
 )
 from eval.datasets.schema import EvalCase
 from eval.metrics import (
@@ -86,190 +92,6 @@ _BLIND_TRACE_OR_EVAL_ID_RE = re.compile(
 _BLIND_VARIANT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
 )
-
-
-def _cluster_hypothesis_verdict(
-    comp: ClusterHypothesisComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
-) -> dict[str, Any]:
-    """Produce a strictly honest statistical verdict for a v2 confirmatory cluster hypothesis."""
-    diff = comp.diff_pct_points
-    raw_p = comp.permutation.p_value
-    adj_p = comp.holm_adjusted_p
-    raw_p_str = _fmt_p(raw_p)
-    adj_p_str = _fmt_p(adj_p)
-    ci_str = _fmt_ci_pp(comp.ci_95_low_pct, comp.ci_95_high_pct)
-    method_label = "exact" if comp.permutation.exact else f"MC ({comp.permutation.n_permutations})"
-
-    if not comp.is_confirmatory:
-        status = "incomplete_confirmatory_family"
-        a_beats_b = False
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"Not confirmatory (incomplete registered family; "
-            f"Holm m={comp.holm_family_size} adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
-            f"R={comp.n_runs}, {comp.n_clusters} clusters), diff was {_fmt_diff_pp(diff)} "
-            f"(95% CI {ci_str}, paired cluster permutation {method_label} p = {raw_p_str}, "
-            f"registered Holm m={comp.holm_family_size} adj. p = {adj_p_str}), but this run "
-            f"omits another pre-registered comparator so the result is exploratory only."
-        )
-    elif diff > 0.0 and comp.holm_reject_null:
-        status = "a_statistically_superior"
-        a_beats_b = True
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"{comp.system_a} outperformed {comp.system_b} (statistically significant, "
-            f"Holm m={comp.holm_family_size} adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On pre-registered confirmatory hypothesis {comp.hypothesis_id} "
-            f"({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, R={comp.n_runs} runs, "
-            f"{comp.n_clusters} scenario clusters), {comp.system_a} outperformed {comp.system_b} "
-            f"by {_fmt_diff_pp(diff)} (95% cluster-bootstrap CI {ci_str}, paired cluster "
-            f"permutation {method_label} p = {raw_p_str}, Holm m={comp.holm_family_size} "
-            f"adj. p = {adj_p_str} <= {alpha:.2f})."
-        )
-    elif diff > 0.0:
-        status = "not_statistically_significant"
-        a_beats_b = False
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"No statistically significant difference ({comp.system_a} did not statistically beat "
-            f"{comp.system_b}; Holm m={comp.holm_family_size} adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
-            f"R={comp.n_runs}, {comp.n_clusters} clusters), {comp.system_a} was numerically higher "
-            f"by {_fmt_diff_pp(diff)} (95% CI {ci_str}), but did not reach significance after "
-            f"Holm m={comp.holm_family_size} adjustment (raw perm p = {raw_p_str}, "
-            f"adj. p = {adj_p_str} > {alpha:.2f})."
-        )
-    elif diff == 0.0:
-        status = "tie"
-        a_beats_b = False
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"Tie (0.00 pp, Holm m={comp.holm_family_size} adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
-            f"R={comp.n_runs}, {comp.n_clusters} clusters), both systems tied at "
-            f"{_fmt_pct(comp.rate_a_pct)} cluster mean task success (95% CI {ci_str}, "
-            f"raw perm p = {raw_p_str}, Holm adj. p = {adj_p_str})."
-        )
-    elif comp.holm_reject_null:
-        status = "b_statistically_superior"
-        a_beats_b = False
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"{comp.system_a} underperformed {comp.system_b} (Holm m={comp.holm_family_size} "
-            f"adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
-            f"R={comp.n_runs}, {comp.n_clusters} clusters), {comp.system_a} underperformed "
-            f"{comp.system_b} by {_fmt_diff_pp(diff)} (95% CI {ci_str}, raw perm p = {raw_p_str}, "
-            f"Holm adj. p = {adj_p_str} <= {alpha:.2f})."
-        )
-    else:
-        status = "a_numerically_lower_not_significant"
-        a_beats_b = False
-        headline = (
-            f"{comp.hypothesis_id} (`{comp.system_a} vs {comp.system_b}`): "
-            f"{comp.system_a} did not beat {comp.system_b} (numerically lower by "
-            f"{_fmt_diff_pp(diff)}, not significant, Holm adj. p = {adj_p_str})"
-        )
-        statement = (
-            f"On {comp.hypothesis_id} ({comp.system_a} vs {comp.system_b}, n={comp.n_cases} cases, "
-            f"R={comp.n_runs}, {comp.n_clusters} clusters), {comp.system_a} was numerically lower "
-            f"by {_fmt_diff_pp(diff)} (95% CI {ci_str}, raw perm p = {raw_p_str}, "
-            f"Holm adj. p = {adj_p_str} > {alpha:.2f})."
-        )
-
-    return {
-        "hypothesis_id": comp.hypothesis_id,
-        "comparison_id": comp.comparison_id,
-        "system_a": comp.system_a,
-        "system_b": comp.system_b,
-        "alpha": alpha,
-        "is_confirmatory": comp.is_confirmatory,
-        "holm_family_size": comp.holm_family_size,
-        "status": status,
-        "a_beats_b_statistically": a_beats_b,
-        "diff_pct_points": diff,
-        "raw_p_value": raw_p,
-        "holm_adjusted_p": adj_p,
-        "headline": headline,
-        "statement": statement,
-    }
-
-
-def _v2_primary_verdict(
-    metrics: BenchmarkMetrics,
-    *,
-    alpha: float = PRIMARY_ALPHA,
-) -> dict[str, Any]:
-    """Derive v2 primary_verdict from registered primary cluster hypothesis H1 (M_v2 vs M_v1)."""
-    h1_comp = next((c for c in metrics.confirmatory_comparisons if c.hypothesis_id == "H1"), None)
-    if h1_comp is not None:
-        h1_verdict = _cluster_hypothesis_verdict(h1_comp, alpha=alpha)
-        a_beats_b = bool(
-            h1_comp.is_confirmatory and h1_comp.diff_pct_points > 0.0 and h1_comp.holm_reject_null
-        )
-        if not h1_comp.is_confirmatory:
-            status = "incomplete_confirmatory_family"
-        elif a_beats_b:
-            status = "m_statistically_superior"
-        elif h1_comp.diff_pct_points > 0.0:
-            status = "not_statistically_significant"
-        elif h1_comp.diff_pct_points == 0.0:
-            status = "tie"
-        elif h1_comp.holm_reject_null:
-            status = "b_statistically_superior"
-        else:
-            status = "m_numerically_lower_not_significant"
-        return {
-            "hypothesis_id": "H1",
-            "comparison_id": h1_comp.comparison_id,
-            "system_a": h1_comp.system_a,
-            "system_b": h1_comp.system_b,
-            "alpha": alpha,
-            "is_confirmatory": h1_comp.is_confirmatory,
-            "holm_family_size": h1_comp.holm_family_size,
-            "status": status,
-            "a_beats_b_statistically": a_beats_b,
-            "m_beats_v1_statistically": a_beats_b,
-            "diff_pct_points": h1_comp.diff_pct_points,
-            "raw_p_value": h1_comp.permutation.p_value,
-            "holm_adjusted_p": h1_comp.holm_adjusted_p,
-            "headline": h1_verdict["headline"],
-            "statement": h1_verdict["statement"],
-        }
-
-    return {
-        "hypothesis_id": "H1",
-        "comparison_id": "H1:M_v2_vs_M_v1",
-        "system_a": "M_v2",
-        "system_b": "M_v1",
-        "alpha": alpha,
-        "is_confirmatory": False,
-        "holm_family_size": len(_CONFIRMATORY_SPECS),
-        "status": "h1_not_evaluated",
-        "a_beats_b_statistically": False,
-        "m_beats_v1_statistically": False,
-        "diff_pct_points": 0.0,
-        "raw_p_value": 1.0,
-        "holm_adjusted_p": 1.0,
-        "headline": "Primary confirmatory hypothesis H1 (`M_v2 vs M_v1`) was not evaluated.",
-        "statement": (
-            "Primary confirmatory hypothesis H1 (M_v2 vs M_v1) was not evaluated in this "
-            "variant subset."
-        ),
-    }
 
 
 def _secondary_row(label: str, comp: PairedComparison) -> str:
