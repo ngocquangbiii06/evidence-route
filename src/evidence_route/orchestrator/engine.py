@@ -114,72 +114,49 @@ class OrchestratorEngine:
         self._verifier = verifier
 
     async def _run_router(
-        self,
-        query: str,
-        attached_receipt_ids: Sequence[str],
+        self, query: str, attached_receipt_ids: Sequence[str]
     ) -> tuple[list[SpecialistAgentName], LLMUsage | None, list[str]]:
         if self._router is None:
-            if self.variant == "M":
-                route_res = await LLMRouter(llm_client=self.llm_client).route(
-                    query,
-                    attached_receipt_ids=attached_receipt_ids,
-                )
-                raw_texts: list[str] = []
-                if route_res.raw_output_text:
-                    raw_texts.append(route_res.raw_output_text)
-                    if route_res.reason and not route_res.reason.startswith("parse_fallback:"):
-                        raw_texts.append(route_res.reason)
-                return list(route_res.agents), route_res.usage, raw_texts
-            return route_by_keywords(query, attached_receipt_ids=attached_receipt_ids), None, []
+            if self.variant != "M":
+                return route_by_keywords(query, attached_receipt_ids=attached_receipt_ids), None, []
+            res = await LLMRouter(llm_client=self.llm_client).route(
+                query, attached_receipt_ids=attached_receipt_ids
+            )
+            texts = [res.raw_output_text] if res.raw_output_text else []
+            if res.raw_output_text and res.reason and not res.reason.startswith("parse_fallback:"):
+                texts.append(res.reason)
+            return list(res.agents), res.usage, texts
 
         raw_out = self._router(query, attached_receipt_ids)
         out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, RouterResult):
-            raw_texts = []
-            if out.raw_output_text:
-                raw_texts.append(out.raw_output_text)
+            texts = [out.raw_output_text] if out.raw_output_text else []
             if out.reason and not out.reason.startswith(
                 ("offline_deterministic:", "replay_fallback:", "parse_fallback:")
             ):
-                raw_texts.append(out.reason)
-            return list(out.agents), out.usage, raw_texts
+                texts.append(out.reason)
+            return list(out.agents), out.usage, texts
         return list(out), None, []
 
     async def _run_decomposer(
-        self,
-        query: str,
-        agents: Sequence[SpecialistAgentName],
-        attached_receipt_ids: Sequence[str],
+        self, query: str, agents: Sequence[SpecialistAgentName], attached_receipt_ids: Sequence[str]
     ) -> tuple[ExecutionPlan, ExtractedPremises, LLMUsage | None, list[str]]:
         if self._decomposer is None:
             decomp = await Decomposer(llm_client=self.llm_client).decompose(
-                query,
-                agents,
-                attached_receipt_ids=attached_receipt_ids,
+                query, agents, attached_receipt_ids=attached_receipt_ids
             )
-            raw_texts: list[str] = []
-            if decomp.raw_output_text:
-                raw_texts.append(decomp.raw_output_text)
-                if decomp.plan.intent:
-                    raw_texts.append(decomp.plan.intent)
-            return decomp.plan, decomp.premises, decomp.usage, raw_texts
+            texts = [decomp.raw_output_text] if decomp.raw_output_text else []
+            if decomp.raw_output_text and decomp.plan.intent:
+                texts.append(decomp.plan.intent)
+            return decomp.plan, decomp.premises, decomp.usage, texts
 
         raw_out = self._decomposer(query, agents, attached_receipt_ids)
         out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, DecompositionResult):
-            raw_texts = []
-            if out.raw_output_text:
-                raw_texts.append(out.raw_output_text)
-            if out.plan.intent:
-                raw_texts.append(out.plan.intent)
-            return out.plan, out.premises, out.usage, raw_texts
-        raw_texts = [out.intent] if isinstance(out, ExecutionPlan) and out.intent else []
-        return (
-            out,
-            extract_premises(query, attached_receipt_ids=attached_receipt_ids),
-            None,
-            raw_texts,
-        )
+            texts = [t for t in (out.raw_output_text, out.plan.intent) if t]
+            return out.plan, out.premises, out.usage, texts
+        texts = [out.intent] if isinstance(out, ExecutionPlan) and out.intent else []
+        return out, extract_premises(query, attached_receipt_ids=attached_receipt_ids), None, texts
 
     async def _call_subtask(
         self,
@@ -215,10 +192,9 @@ class OrchestratorEngine:
         collector = session.collector
         allowed_tasks: list[SubTask] = []
         blocked_results: dict[str, tuple[ToolResult, int, int, str]] = {}
-
         for task in wave:
-            dispatch_start = collector.current_ms()
-            allowed, block_reason, guard_verdict = check_tool_dispatch(
+            start = collector.current_ms()
+            allowed, reason, guard_verdict = check_tool_dispatch(
                 guard_verdict,
                 tool=task.tool,
                 args=task.args,
@@ -226,12 +202,12 @@ class OrchestratorEngine:
                 tainted_snippets=tainted_snippets,
             )
             if not allowed:
-                blocked_res, blocked_status = build_blocked_tool_result(block_reason)
+                b_res, b_stat = build_blocked_tool_result(reason)
                 blocked_results[task.subtask_id] = (
-                    blocked_res,
-                    dispatch_start,
-                    collector.current_ms() - dispatch_start,
-                    blocked_status,
+                    b_res,
+                    start,
+                    collector.current_ms() - start,
+                    b_stat,
                 )
             else:
                 allowed_tasks.append(task)
@@ -246,10 +222,10 @@ class OrchestratorEngine:
 
         for task in wave:
             if task.subtask_id in blocked_results:
-                res, started, latency, trace_status = blocked_results[task.subtask_id]
+                res, started, latency, status = blocked_results[task.subtask_id]
             else:
                 res, started, latency = wave_results[task.subtask_id]
-                trace_status = format_tool_trace_status(res)
+                status = format_tool_trace_status(res)
                 if task.agent == "receipt":
                     guard_verdict = scan_receipt_result_for_taint(
                         res,
@@ -265,7 +241,7 @@ class OrchestratorEngine:
                 tool=task.tool,
                 started_ms=started,
                 latency_ms=latency,
-                status=trace_status,
+                status=status,
                 evidence_ids=[ev.evidence_id for ev in res.evidence],
             )
         return guard_verdict
@@ -287,11 +263,9 @@ class OrchestratorEngine:
     ]:
         subtask_results: dict[str, ToolResult] = {}
         tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-        waves = _topological_waves(plan) if plan.subtasks else []
         budget_exceeded = False
         tool_steps_used = 0
-
-        for wave in waves:
+        for wave in _topological_waves(plan) if plan.subtasks else []:
             used = session.collector.step_count if self._explicit_max_steps else tool_steps_used
             if used + len(wave) > self.max_steps:
                 budget_exceeded = True
@@ -308,12 +282,10 @@ class OrchestratorEngine:
                 tool_invocations=tool_invocations,
             )
             tool_steps_used += len(wave)
-
         return subtask_results, tool_invocations, guard_verdict, budget_exceeded
 
     def _finalize_unrouted_run(
         self,
-        *,
         session: RunSession,
         query: str,
         attached_receipt_ids: Sequence[str],
@@ -419,12 +391,7 @@ class OrchestratorEngine:
         )
         if not routed_agents:
             return self._finalize_unrouted_run(
-                session=session,
-                query=query,
-                attached_receipt_ids=attached_receipt_ids,
-                guard_verdict=guard_verdict,
-                raw_assistant_texts=raw_assistant_texts,
-                states=states,
+                session, query, attached_receipt_ids, guard_verdict, raw_assistant_texts, states
             )
 
         states.append("decompose")

@@ -86,15 +86,13 @@ class _QueryCues:
 
 def _requests_ewallet_limit_verdict(cleaned: str, premises: ExtractedPremises) -> bool:
     """Distinguish e-wallet compliance verdict requests from pure informational lookups."""
-    if any(
-        val is not None
-        for val in (
-            premises.payment_method_override,
-            premises.is_merchant_exempt,
-            premises.is_essential_service,
-            premises.monthly_prior_spend_vnd,
-        )
-    ):
+    vals = (
+        premises.payment_method_override,
+        premises.is_merchant_exempt,
+        premises.is_essential_service,
+        premises.monthly_prior_spend_vnd,
+    )
+    if any(v is not None for v in vals):
         return True
     folded = fold_ascii(cleaned)
     if _EWALLET_VERDICT_CUE_RE.search(cleaned) or _EWALLET_VERDICT_CUE_FOLDED_RE.search(folded):
@@ -125,22 +123,20 @@ def _detect_query_cues(cleaned: str, folded: str, premises: ExtractedPremises) -
 
 def _topological_waves(plan: ExecutionPlan) -> list[list[SubTask]]:
     by_id = {task.subtask_id: task for task in plan.subtasks}
-    remaining = set(by_id.keys())
+    remaining = set(by_id)
     completed: set[str] = set()
     waves: list[list[SubTask]] = []
-
     while remaining:
-        ready_ids = [
-            sid
-            for sid in [t.subtask_id for t in plan.subtasks if t.subtask_id in remaining]
-            if all(dep in completed for dep in by_id[sid].depends_on)
+        ready = [
+            t.subtask_id
+            for t in plan.subtasks
+            if t.subtask_id in remaining and all(d in completed for d in t.depends_on)
         ]
-        if not ready_ids:
+        if not ready:
             raise ValueError("ExecutionPlan contains unresolved or cyclic dependencies.")
-        waves.append([by_id[sid] for sid in ready_ids])
-        for sid in ready_ids:
-            remaining.remove(sid)
-            completed.add(sid)
+        waves.append([by_id[sid] for sid in ready])
+        remaining.difference_update(ready)
+        completed.update(ready)
     return waves
 
 
@@ -148,47 +144,37 @@ def _scope_tool_result_to_run(res: ToolResult, run_id: str) -> ToolResult:
     """Filter a ToolResult's evidence to the active run_id without restamping foreign items."""
     if not res.evidence:
         return res
-    scoped_evidence = [ev for ev in res.evidence if ev.run_id == run_id]
-    if len(scoped_evidence) == len(res.evidence):
+    scoped = [ev for ev in res.evidence if ev.run_id == run_id]
+    if len(scoped) == len(res.evidence):
         return res
-    next_status: ToolStatus = (
-        "insufficient" if (not scoped_evidence and res.status == "ok") else res.status
-    )
-    return res.model_copy(update={"status": next_status, "evidence": scoped_evidence})
+    status: ToolStatus = "insufficient" if (not scoped and res.status == "ok") else res.status
+    return res.model_copy(update={"status": status, "evidence": scoped})
 
 
 def _append_unique_passages(
-    res: ToolResult,
-    merged_passages: list[Any],
-    seen_passages: set[tuple[str, str]],
+    res: ToolResult, merged_passages: list[Any], seen_passages: set[tuple[str, str]]
 ) -> None:
     passages = res.data.get("passages") if isinstance(res.data, dict) else None
     if not isinstance(passages, list):
         return
-    for passage in passages:
-        if isinstance(passage, dict):
-            key = (str(passage.get("ref", "")), str(passage.get("quote", "")))
+    for p in passages:
+        if isinstance(p, dict):
+            key = (str(p.get("ref", "")), str(p.get("quote", "")))
             if key not in seen_passages:
                 seen_passages.add(key)
-                merged_passages.append(passage)
+                merged_passages.append(p)
 
 
-def _merge_legal_results(
-    legal_results: Sequence[ToolResult],
-    *,
-    run_id: str,
-) -> ToolResult | None:
+def _merge_legal_results(legal_results: Sequence[ToolResult], *, run_id: str) -> ToolResult | None:
     """Merge multiple run-scoped legal_lookup ToolResults into one deduplicated ToolResult."""
     if not legal_results:
         return None
-
     scoped_results = [_scope_tool_result_to_run(res, run_id) for res in legal_results]
     merged_evidence: list[EvidenceItem] = []
     seen_eids: set[str] = set()
     merged_passages: list[Any] = []
     seen_passages: set[tuple[str, str]] = set()
     merged_warnings: list[str] = []
-
     has_ok = False
     for res in scoped_results:
         for warn in res.warnings:
@@ -202,7 +188,6 @@ def _merge_legal_results(
                 seen_eids.add(ev.evidence_id)
                 merged_evidence.append(ev)
         _append_unique_passages(res, merged_passages, seen_passages)
-
     if has_ok and merged_evidence:
         return ToolResult(
             status="ok",
@@ -214,23 +199,17 @@ def _merge_legal_results(
 
 
 def _extract_bi_scope_meta(
-    tool: str,
-    args: Mapping[str, Any],
-    res: ToolResult,
+    tool: str, args: Mapping[str, Any], res: ToolResult
 ) -> tuple[str, str | None, str | None, dict[str, Any]]:
-    resolved_tool = tool or (res.evidence[0].tool if res.evidence else "")
+    resolved = tool or (res.evidence[0].tool if res.evidence else "")
     data = res.data if isinstance(res.data, dict) else {}
-    raw_scope = data.get("scope")
-    scope: dict[str, Any] = raw_scope if isinstance(raw_scope, dict) else {}
-    raw_period = scope.get("period")
-    period: dict[str, Any] = raw_period if isinstance(raw_period, dict) else {}
-
+    scope: dict[str, Any] = data["scope"] if isinstance(data.get("scope"), dict) else {}
+    period: dict[str, Any] = scope["period"] if isinstance(scope.get("period"), dict) else {}
     start = period.get("start") or scope.get("start") or args.get("start")
     end = period.get("end") or scope.get("end") or args.get("end")
-    raw_filters = scope.get("filters")
-    filters = raw_filters if isinstance(raw_filters, dict) else args.get("filters")
+    filters = scope["filters"] if isinstance(scope.get("filters"), dict) else args.get("filters")
     return (
-        resolved_tool,
+        resolved,
         start if isinstance(start, str) else None,
         end if isinstance(end, str) else None,
         dict(filters) if isinstance(filters, Mapping) else {},
@@ -244,14 +223,11 @@ def _full_year_of_period(start: str | None, end: str | None) -> int | None:
     if not match:
         return None
     year = int(match.group(1))
-    if end.strip() == f"{year + 1:04d}-01-01":
-        return year
-    return None
+    return year if end.strip() == f"{year + 1:04d}-01-01" else None
 
 
 def _enrich_bi_coverage(
-    target: ToolResult,
-    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    target: ToolResult, bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]]
 ) -> ToolResult:
     if isinstance(target.data, dict) and isinstance(target.data.get("coverage"), dict):
         return target

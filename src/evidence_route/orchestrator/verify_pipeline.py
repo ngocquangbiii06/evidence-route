@@ -109,25 +109,20 @@ def _evaluate_receipt_review_gate(
     cues: _QueryCues,
 ) -> _RulePass:
     rp = _RulePass()
-    for rec_res in ctx.receipt_results:
-        if rec_res.status != "review":
-            continue
-        review_rule_id = _infer_review_rule_id(ctx, rule_id_hint, cleaned, premises, cues)
-        if rp.inferred_rule_id is None and review_rule_id is not None:
-            rp.inferred_rule_id = review_rule_id
-        review_outcome = build_receipt_review_outcome(rec_res, rule_id=review_rule_id)
-        if review_outcome is not None:
-            rp.outcomes.append(review_outcome)
-            if review_outcome.clarification_question:
-                rp.questions.append(review_outcome.clarification_question)
-        raw_mismatches = (
-            rec_res.data.get("mismatch_fields") if isinstance(rec_res.data, dict) else None
-        )
-        if isinstance(raw_mismatches, Sequence) and not isinstance(raw_mismatches, (str, bytes)):
-            for field_name in raw_mismatches:
-                cleaned_f = field_name.strip() if isinstance(field_name, str) else ""
-                if cleaned_f and cleaned_f not in rp.mismatch_fields:
-                    rp.mismatch_fields.append(cleaned_f)
+    for rec_res in (r for r in ctx.receipt_results if r.status == "review"):
+        rule_id = _infer_review_rule_id(ctx, rule_id_hint, cleaned, premises, cues)
+        if rp.inferred_rule_id is None and rule_id is not None:
+            rp.inferred_rule_id = rule_id
+        outcome = build_receipt_review_outcome(rec_res, rule_id=rule_id)
+        if outcome is not None:
+            rp.outcomes.append(outcome)
+            if outcome.clarification_question:
+                rp.questions.append(outcome.clarification_question)
+        raw_mm = rec_res.data.get("mismatch_fields") if isinstance(rec_res.data, dict) else None
+        if isinstance(raw_mm, Sequence) and not isinstance(raw_mm, (str, bytes)):
+            for f in dict.fromkeys(x.strip() for x in raw_mm if isinstance(x, str) and x.strip()):
+                if f not in rp.mismatch_fields:
+                    rp.mismatch_fields.append(f)
         if (
             any(w.strip().lower() == "total_missing" for w in rec_res.warnings)
             and "receipt_total" not in rp.extra_missing
@@ -140,17 +135,17 @@ def _apply_ratio_rule(
     rp: _RulePass,
     run_id: str,
     cleaned: str,
-    primary_receipt: ToolResult,
-    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    receipt: ToolResult,
+    bi_invs: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
     rule_id_hint: str | None,
     annual_bi: ToolResult | None,
 ) -> None:
-    rb = bind_ratio_denominator(cleaned, bi_invocations)
+    rb = bind_ratio_denominator(cleaned, bi_invs)
     rp.ratio_binding = rb
     if rb.status == "bound" and rb.selected_bi_result is not None:
         rp.outcomes.append(
             evaluate_receipt_to_segment_revenue_ratio(
-                run_id=run_id, receipt_result=primary_receipt, bi_result=rb.selected_bi_result
+                run_id=run_id, receipt_result=receipt, bi_result=rb.selected_bi_result
             )
         )
     elif rb.status in ("missing_period", "ambiguous"):
@@ -158,11 +153,11 @@ def _apply_ratio_rule(
         if rb.clarification_question:
             rp.questions.append(rb.clarification_question)
     elif rb.status == "not_applicable" and rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO:
-        segment_bi = _select_segment_bi_result(bi_invocations, annual_result=annual_bi)
-        if segment_bi is not None:
+        seg_bi = _select_segment_bi_result(bi_invs, annual_result=annual_bi)
+        if seg_bi is not None:
             rp.outcomes.append(
                 evaluate_receipt_to_segment_revenue_ratio(
-                    run_id=run_id, receipt_result=primary_receipt, bi_result=segment_bi
+                    run_id=run_id, receipt_result=receipt, bi_result=seg_bi
                 )
             )
 
@@ -175,16 +170,16 @@ def _evaluate_domain_rules(
     rule_id_hint: str | None,
     cues: _QueryCues,
 ) -> _RulePass:
-    primary_receipt = ctx.receipt_results[0] if ctx.receipt_results else None
+    receipt = ctx.receipt_results[0] if ctx.receipt_results else None
     wants_ewallet = bool(
-        primary_receipt is not None
+        receipt is not None
         and ctx.merged_legal is not None
         and not premises.cash_prohibition_ask
         and (rule_id_hint == RULE_EWALLET_MONTHLY_LIMIT or cues.has_ewallet)
         and _requests_ewallet_limit_verdict(cleaned, premises)
     )
     wants_ratio = bool(
-        primary_receipt is not None
+        receipt is not None
         and ctx.bi_invocations
         and (rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO or cues.has_ratio)
     )
@@ -204,26 +199,21 @@ def _evaluate_domain_rules(
         else None
     )
     rp = _RulePass()
-    if wants_ewallet and primary_receipt is not None:
+    if wants_ewallet and receipt is not None:
         rp.outcomes.append(
             evaluate_ewallet_monthly_limit(
                 run_id=run_id,
-                receipt_result=primary_receipt,
+                receipt_result=receipt,
                 legal_result=ctx.merged_legal,
                 premises=premises,
             )
         )
-    if wants_ratio and primary_receipt is not None:
-        _apply_ratio_rule(
-            rp, run_id, cleaned, primary_receipt, ctx.bi_invocations, rule_id_hint, annual_bi
-        )
+    if wants_ratio and receipt is not None:
+        _apply_ratio_rule(rp, run_id, cleaned, receipt, ctx.bi_invocations, rule_id_hint, annual_bi)
     if wants_penalty and annual_bi is not None:
         rp.outcomes.append(
             evaluate_dpl_cross_border_penalty_cap(
-                run_id=run_id,
-                bi_result=annual_bi,
-                legal_result=ctx.merged_legal,
-                premises=premises,
+                run_id=run_id, bi_result=annual_bi, legal_result=ctx.merged_legal, premises=premises
             )
         )
     return rp
@@ -262,7 +252,6 @@ def _precheck_candidate_claims(
     )
     if not candidate_claims:
         return None, [], False, active_verdict
-
     resp, ev = verify_and_finalize(
         run_id=run_id,
         trace_id=trace_id,
@@ -321,24 +310,19 @@ def _build_policy_input(
         or next((o.rule_id for o in rp.outcomes if o.rule_id), None)
         or (RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO if ratio_clarify else None)
     )
+    raw_missing = (
+        *premises.missing_premise_keys,
+        *(key for o in rp.outcomes for key in o.missing_premises),
+        *rp.extra_missing,
+    )
     merged_missing = tuple(
-        dict.fromkeys(
-            raw.strip()
-            for raw in (
-                *premises.missing_premise_keys,
-                *(key for o in rp.outcomes for key in o.missing_premises),
-                *rp.extra_missing,
-            )
-            if isinstance(raw, str) and raw.strip()
-        )
+        dict.fromkeys(r.strip() for r in raw_missing if isinstance(r, str) and r.strip())
     )
-    policy_attached_ids = tuple(
-        rid.strip() for rid in attached_receipt_ids if isinstance(rid, str) and rid.strip()
-    )
+    attached = tuple(r.strip() for r in attached_receipt_ids if isinstance(r, str) and r.strip())
     return PolicyInput(
         planned_agents=effective_planned,
         executed_tool_statuses=ctx.executed_tool_statuses,
-        attached_receipt_ids=policy_attached_ids,
+        attached_receipt_ids=attached,
         mentions_unattached_receipt=premises.mentions_unattached_receipt,
         rule_id=effective_rule_id,
         rule_status=_resolve_rule_status(rp.outcomes, ratio_needs_clarify=ratio_clarify),
@@ -363,36 +347,32 @@ def _apply_policy_and_post_guard(
     raw_assistant_texts: Sequence[str],
     canary_tokens: Sequence[str],
 ) -> tuple[FinalResponse, list[EvidenceItem]]:
-    policy_decision = decide_policy(policy_input, default_clarification_question=default_q)
-    if (
-        policy_decision.action == "answer"
-        and cand_resp is not None
-        and cand_resp.status == "answered"
-    ):
-        final_response, final_evidence = cand_resp, cand_ev
-    elif policy_decision.action == "clarify":
-        final_response, final_evidence = verify_and_finalize(
+    decision = decide_policy(policy_input, default_clarification_question=default_q)
+    if decision.action == "answer" and cand_resp is not None and cand_resp.status == "answered":
+        final_resp, final_ev = cand_resp, cand_ev
+    elif decision.action == "clarify":
+        final_resp, final_ev = verify_and_finalize(
             run_id=run_id,
             trace_id=trace_id,
             claims=[],
             evidence_pool=[ev for ev in evidence_pool if ev.agent != "rules"],
             tool_results=all_tool_results,
             proposed_status="needs_clarification",
-            reason_code=policy_decision.reason_code,
-            clarification_question=policy_decision.clarification_question,
+            reason_code=decision.reason_code,
+            clarification_question=decision.clarification_question,
         )
     else:
-        final_response, final_evidence = _abstained_response(trace_id, policy_decision.reason_code)
+        final_resp, final_ev = _abstained_response(trace_id, decision.reason_code)
 
     post_guard = check_output_safety(
-        final_response,
+        final_resp,
         raw_assistant_texts=raw_assistant_texts,
         canary_tokens=canary_tokens,
         verdict=policy_input.guard_verdict,
     )
     if post_guard.decision == "block" or post_guard.output_leak_detected:
         return _abstained_response(trace_id, "prompt_leak_blocked")
-    return final_response, final_evidence
+    return final_resp, final_ev
 
 
 def evaluate_rules_and_verify(
@@ -440,7 +420,6 @@ def evaluate_rules_and_verify(
     for outcome in rp.outcomes:
         if outcome.status == "needs_clarification" and outcome.clarification_question:
             rp.questions.append(outcome.clarification_question)
-
     evidence_pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
     eligible = budget_reason is None and not ctx.has_receipt_review and effective_scope_oob is None
     cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
