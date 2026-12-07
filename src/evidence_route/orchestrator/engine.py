@@ -41,26 +41,14 @@ from evidence_route.orchestrator.llm_router import (
 )
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.policy import decide_policy
-from evidence_route.orchestrator.ratio_binding import (
-    RatioBindingResult,
-    bind_ratio_denominator,
-)
+from evidence_route.orchestrator.ratio_binding import RatioBindingResult
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
-    _requests_ewallet_limit_verdict,
-    _select_annual_bi_result,
-    _select_segment_bi_result,
     _topological_waves,
 )
 from evidence_route.orchestrator.rules import (
-    RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-    RULE_EWALLET_MONTHLY_LIMIT,
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
     RuleOutcome,
-    build_grounded_response_claims,
-    evaluate_dpl_cross_border_penalty_cap,
-    evaluate_ewallet_monthly_limit,
-    evaluate_receipt_to_segment_revenue_ratio,
 )
 from evidence_route.orchestrator.runtime import (
     EngineRunResult as EngineRunResult,
@@ -91,7 +79,9 @@ from evidence_route.orchestrator.runtime import (
 from evidence_route.orchestrator.verifier import verify_and_finalize
 from evidence_route.orchestrator.verify_pipeline import (
     _collect_evidence_pool,
+    _evaluate_domain_rules,
     _evaluate_receipt_review_gate,
+    _precheck_candidate_claims,
     _prepare_invocations,
 )
 from evidence_route.shared.text_norm import fold_ascii
@@ -125,9 +115,6 @@ def evaluate_rules_and_verify(
         tool_invocations=tool_invocations,
     )
     all_tool_results = ctx.all_tool_results
-    receipt_results = ctx.receipt_results
-    bi_invocations = ctx.bi_invocations
-    merged_legal = ctx.merged_legal
     executed_tool_statuses = ctx.executed_tool_statuses
     has_receipt_review = ctx.has_receipt_review
     rule_id_hint = plan.rule_id if plan is not None else None
@@ -144,11 +131,6 @@ def evaluate_rules_and_verify(
         else premises.scope_out_of_bounds_reason
     )
     cues = _detect_query_cues(cleaned, folded, premises)
-    has_ratio_cue, has_ewallet_cue, has_penalty_cue = (
-        cues.has_ratio,
-        cues.has_ewallet,
-        cues.has_penalty,
-    )
 
     rule_outcomes: list[RuleOutcome] = []
     mismatch_fields: list[str] = []
@@ -170,83 +152,19 @@ def evaluate_rules_and_verify(
         )
     elif budget_reason is None and effective_scope_oob is None:
         # 2. Evaluate applicable deterministic domain rules.
-        primary_receipt = receipt_results[0] if receipt_results else None
-        wants_ewallet = bool(
-            primary_receipt is not None
-            and merged_legal is not None
-            and not premises.cash_prohibition_ask
-            and (rule_id_hint == RULE_EWALLET_MONTHLY_LIMIT or has_ewallet_cue)
-            and _requests_ewallet_limit_verdict(cleaned, premises)
+        (
+            rule_outcomes,
+            extra_missing_premises,
+            default_questions,
+            ratio_binding,
+        ) = _evaluate_domain_rules(
+            run_id=run_id,
+            cleaned=cleaned,
+            premises=premises,
+            ctx=ctx,
+            rule_id_hint=rule_id_hint,
+            cues=cues,
         )
-        wants_ratio = bool(
-            primary_receipt is not None
-            and bi_invocations
-            and (rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO or has_ratio_cue)
-        )
-        wants_penalty = bool(
-            bi_invocations
-            and merged_legal is not None
-            and (rule_id_hint == RULE_DPL_CROSS_BORDER_PENALTY_CAP or has_penalty_cue)
-        )
-
-        annual_bi = (
-            _select_annual_bi_result(
-                bi_invocations,
-                violation_year=premises.violation_year,
-                bi_segment_filter=premises.bi_segment_filter,
-                has_ratio=wants_ratio,
-            )
-            if wants_penalty
-            else None
-        )
-
-        if wants_ewallet and primary_receipt is not None:
-            rule_outcomes.append(
-                evaluate_ewallet_monthly_limit(
-                    run_id=run_id,
-                    receipt_result=primary_receipt,
-                    legal_result=merged_legal,
-                    premises=premises,
-                )
-            )
-        if wants_ratio and primary_receipt is not None:
-            ratio_binding = bind_ratio_denominator(cleaned, bi_invocations)
-            if ratio_binding.status == "bound" and ratio_binding.selected_bi_result is not None:
-                rule_outcomes.append(
-                    evaluate_receipt_to_segment_revenue_ratio(
-                        run_id=run_id,
-                        receipt_result=primary_receipt,
-                        bi_result=ratio_binding.selected_bi_result,
-                    )
-                )
-            elif ratio_binding.status in ("missing_period", "ambiguous"):
-                for key in ratio_binding.missing_premises:
-                    if key not in extra_missing_premises:
-                        extra_missing_premises.append(key)
-                if ratio_binding.clarification_question:
-                    default_questions.append(ratio_binding.clarification_question)
-            elif (
-                ratio_binding.status == "not_applicable"
-                and rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
-            ):
-                segment_bi = _select_segment_bi_result(bi_invocations, annual_result=annual_bi)
-                if segment_bi is not None:
-                    rule_outcomes.append(
-                        evaluate_receipt_to_segment_revenue_ratio(
-                            run_id=run_id,
-                            receipt_result=primary_receipt,
-                            bi_result=segment_bi,
-                        )
-                    )
-        if wants_penalty and annual_bi is not None:
-            rule_outcomes.append(
-                evaluate_dpl_cross_border_penalty_cap(
-                    run_id=run_id,
-                    bi_result=annual_bi,
-                    legal_result=merged_legal,
-                    premises=premises,
-                )
-            )
 
     for outcome in rule_outcomes:
         if outcome.status == "needs_clarification" and outcome.clarification_question:
@@ -255,63 +173,22 @@ def evaluate_rules_and_verify(
     evidence_pool = _collect_evidence_pool(all_tool_results, rule_outcomes)
 
     # 3. Pre-check candidate claims and grounding when eligible to answer.
-    ok_claim_results: list[ToolResult] = []
-    for res in receipt_results:
-        if res.status == "ok" and res.evidence:
-            ok_claim_results.append(res)
-    if merged_legal is not None and merged_legal.status == "ok" and merged_legal.evidence:
-        ok_claim_results.append(merged_legal)
-    for _tool, _args, res in bi_invocations:
-        if res.status == "ok" and res.evidence:
-            ok_claim_results.append(res)
-
-    if len(rule_outcomes) == 1:
-        answer_reason_code = rule_outcomes[0].reason_code
-    elif len(rule_outcomes) > 1:
-        answer_reason_code = "verified_rules"
-    else:
-        answer_reason_code = "verified_facts"
-
-    verified_candidate_resp: FinalResponse | None = None
-    verified_candidate_ev: list[EvidenceItem] = []
-    has_verified_claims = False
-    if (
-        budget_reason is None
-        and not has_receipt_review
-        and effective_scope_oob is None
-        and ok_claim_results
-    ):
-        candidate_claims = build_grounded_response_claims(
-            run_id=run_id,
-            tool_results=ok_claim_results,
-            rule_outcomes=rule_outcomes,
-            premises=premises,
-            query=query,
-        )
-        if candidate_claims:
-            verified_candidate_resp, verified_candidate_ev = verify_and_finalize(
-                run_id=run_id,
-                trace_id=trace_id,
-                claims=candidate_claims,
-                evidence_pool=evidence_pool,
-                tool_results=all_tool_results,
-                proposed_status="answered",
-                reason_code=answer_reason_code,
-            )
-            if (
-                verified_candidate_resp.status == "abstained"
-                and verified_candidate_resp.reason_code == "prompt_leak_blocked"
-            ):
-                active_verdict = active_verdict.model_copy(
-                    update={
-                        "decision": "block",
-                        "output_leak_detected": True,
-                        "reason_code": "prompt_leak_blocked",
-                    }
-                )
-            has_verified_claims = verified_candidate_resp.status == "answered" and bool(
-                verified_candidate_resp.claims
-            )
+    (
+        verified_candidate_resp,
+        verified_candidate_ev,
+        has_verified_claims,
+        active_verdict,
+    ) = _precheck_candidate_claims(
+        run_id=run_id,
+        trace_id=trace_id,
+        query=query,
+        premises=premises,
+        ctx=ctx,
+        rule_outcomes=rule_outcomes,
+        evidence_pool=evidence_pool,
+        active_verdict=active_verdict,
+        eligible=(budget_reason is None and not has_receipt_review and effective_scope_oob is None),
+    )
 
     # 4. Centralized deterministic policy decision.
     effective_planned_agents: frozenset[SpecialistAgentName] | None

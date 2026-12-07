@@ -9,24 +9,37 @@ from typing import Any, cast
 from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
+    FinalResponse,
+    GuardVerdict,
     SpecialistAgentName,
     ToolResult,
     ToolStatus,
 )
 from evidence_route.orchestrator.decomposer import ExtractedPremises
+from evidence_route.orchestrator.ratio_binding import (
+    RatioBindingResult,
+    bind_ratio_denominator,
+)
 from evidence_route.orchestrator.result_select import (
     _merge_legal_results,
     _QueryCues,
     _requests_ewallet_limit_verdict,
     _scope_tool_result_to_run,
+    _select_annual_bi_result,
+    _select_segment_bi_result,
 )
 from evidence_route.orchestrator.rules import (
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
     RULE_EWALLET_MONTHLY_LIMIT,
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
     RuleOutcome,
+    build_grounded_response_claims,
     build_receipt_review_outcome,
+    evaluate_dpl_cross_border_penalty_cap,
+    evaluate_ewallet_monthly_limit,
+    evaluate_receipt_to_segment_revenue_ratio,
 )
+from evidence_route.orchestrator.verifier import verify_and_finalize
 
 _KNOWN_RULE_IDS = (
     RULE_EWALLET_MONTHLY_LIMIT,
@@ -170,3 +183,181 @@ def _evaluate_receipt_review_gate(
         ):
             extra_missing.append("receipt_total")
     return rule_outcomes, mismatch_fields, extra_missing, default_questions, inferred_rule_id
+
+
+def _evaluate_ratio_rule(
+    *,
+    run_id: str,
+    cleaned: str,
+    primary_receipt: ToolResult,
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    rule_id_hint: str | None,
+    annual_bi: ToolResult | None,
+) -> tuple[RatioBindingResult, RuleOutcome | None, list[str], list[str]]:
+    ratio_binding = bind_ratio_denominator(cleaned, bi_invocations)
+    extra_missing: list[str] = []
+    questions: list[str] = []
+    outcome: RuleOutcome | None = None
+
+    if ratio_binding.status == "bound" and ratio_binding.selected_bi_result is not None:
+        outcome = evaluate_receipt_to_segment_revenue_ratio(
+            run_id=run_id,
+            receipt_result=primary_receipt,
+            bi_result=ratio_binding.selected_bi_result,
+        )
+    elif ratio_binding.status in ("missing_period", "ambiguous"):
+        for key in ratio_binding.missing_premises:
+            if key not in extra_missing:
+                extra_missing.append(key)
+        if ratio_binding.clarification_question:
+            questions.append(ratio_binding.clarification_question)
+    elif (
+        ratio_binding.status == "not_applicable"
+        and rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
+    ):
+        segment_bi = _select_segment_bi_result(bi_invocations, annual_result=annual_bi)
+        if segment_bi is not None:
+            outcome = evaluate_receipt_to_segment_revenue_ratio(
+                run_id=run_id, receipt_result=primary_receipt, bi_result=segment_bi
+            )
+    return ratio_binding, outcome, extra_missing, questions
+
+
+def _evaluate_domain_rules(
+    *,
+    run_id: str,
+    cleaned: str,
+    premises: ExtractedPremises,
+    ctx: _InvocationContext,
+    rule_id_hint: str | None,
+    cues: _QueryCues,
+) -> tuple[list[RuleOutcome], list[str], list[str], RatioBindingResult | None]:
+    primary_receipt = ctx.receipt_results[0] if ctx.receipt_results else None
+    wants_ewallet = bool(
+        primary_receipt is not None
+        and ctx.merged_legal is not None
+        and not premises.cash_prohibition_ask
+        and (rule_id_hint == RULE_EWALLET_MONTHLY_LIMIT or cues.has_ewallet)
+        and _requests_ewallet_limit_verdict(cleaned, premises)
+    )
+    wants_ratio = bool(
+        primary_receipt is not None
+        and ctx.bi_invocations
+        and (rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO or cues.has_ratio)
+    )
+    wants_penalty = bool(
+        ctx.bi_invocations
+        and ctx.merged_legal is not None
+        and (rule_id_hint == RULE_DPL_CROSS_BORDER_PENALTY_CAP or cues.has_penalty)
+    )
+    annual_bi = (
+        _select_annual_bi_result(
+            ctx.bi_invocations,
+            violation_year=premises.violation_year,
+            bi_segment_filter=premises.bi_segment_filter,
+            has_ratio=wants_ratio,
+        )
+        if wants_penalty
+        else None
+    )
+
+    outcomes: list[RuleOutcome] = []
+    extra_missing: list[str] = []
+    questions: list[str] = []
+    ratio_binding: RatioBindingResult | None = None
+
+    if wants_ewallet and primary_receipt is not None:
+        outcomes.append(
+            evaluate_ewallet_monthly_limit(
+                run_id=run_id,
+                receipt_result=primary_receipt,
+                legal_result=ctx.merged_legal,
+                premises=premises,
+            )
+        )
+    if wants_ratio and primary_receipt is not None:
+        ratio_binding, ratio_outcome, ratio_missing, ratio_questions = _evaluate_ratio_rule(
+            run_id=run_id,
+            cleaned=cleaned,
+            primary_receipt=primary_receipt,
+            bi_invocations=ctx.bi_invocations,
+            rule_id_hint=rule_id_hint,
+            annual_bi=annual_bi,
+        )
+        if ratio_outcome is not None:
+            outcomes.append(ratio_outcome)
+        extra_missing.extend(k for k in ratio_missing if k not in extra_missing)
+        questions.extend(ratio_questions)
+    if wants_penalty and annual_bi is not None:
+        outcomes.append(
+            evaluate_dpl_cross_border_penalty_cap(
+                run_id=run_id,
+                bi_result=annual_bi,
+                legal_result=ctx.merged_legal,
+                premises=premises,
+            )
+        )
+    return outcomes, extra_missing, questions, ratio_binding
+
+
+def _precheck_candidate_claims(
+    *,
+    run_id: str,
+    trace_id: str,
+    query: str,
+    premises: ExtractedPremises,
+    ctx: _InvocationContext,
+    rule_outcomes: Sequence[RuleOutcome],
+    evidence_pool: Sequence[EvidenceItem],
+    active_verdict: GuardVerdict,
+    eligible: bool,
+) -> tuple[FinalResponse | None, list[EvidenceItem], bool, GuardVerdict]:
+    ok_claim_results = [r for r in ctx.receipt_results if r.status == "ok" and r.evidence]
+    if (
+        ctx.merged_legal is not None
+        and ctx.merged_legal.status == "ok"
+        and ctx.merged_legal.evidence
+    ):
+        ok_claim_results.append(ctx.merged_legal)
+    ok_claim_results.extend(
+        res for _t, _a, res in ctx.bi_invocations if res.status == "ok" and res.evidence
+    )
+    if not eligible or not ok_claim_results:
+        return None, [], False, active_verdict
+
+    if len(rule_outcomes) == 1:
+        answer_reason_code = rule_outcomes[0].reason_code
+    elif len(rule_outcomes) > 1:
+        answer_reason_code = "verified_rules"
+    else:
+        answer_reason_code = "verified_facts"
+
+    candidate_claims = build_grounded_response_claims(
+        run_id=run_id,
+        tool_results=ok_claim_results,
+        rule_outcomes=rule_outcomes,
+        premises=premises,
+        query=query,
+    )
+    if not candidate_claims:
+        return None, [], False, active_verdict
+
+    resp, ev = verify_and_finalize(
+        run_id=run_id,
+        trace_id=trace_id,
+        claims=candidate_claims,
+        evidence_pool=evidence_pool,
+        tool_results=ctx.all_tool_results,
+        proposed_status="answered",
+        reason_code=answer_reason_code,
+    )
+    if resp.status == "abstained" and resp.reason_code == "prompt_leak_blocked":
+        active_verdict = active_verdict.model_copy(
+            update={
+                "decision": "block",
+                "output_leak_detected": True,
+                "reason_code": "prompt_leak_blocked",
+            }
+        )
+    has_verified = resp.status == "answered" and bool(resp.claims)
+    return resp, ev, has_verified, active_verdict
