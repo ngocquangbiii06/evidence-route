@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, cast
 
@@ -45,10 +44,11 @@ from evidence_route.orchestrator.policy import decide_policy
 from evidence_route.orchestrator.ratio_binding import (
     RatioBindingResult,
     bind_ratio_denominator,
-    extract_ratio_denominator_spec,
 )
 from evidence_route.orchestrator.result_select import (
+    _detect_query_cues,
     _merge_legal_results,
+    _requests_ewallet_limit_verdict,
     _scope_tool_result_to_run,
     _select_annual_bi_result,
     _select_segment_bi_result,
@@ -74,7 +74,6 @@ from evidence_route.orchestrator.runtime import (
 from evidence_route.orchestrator.runtime import (
     RunSession,
     build_blocked_tool_result,
-    extract_receipt_untrusted_texts,
     record_budget_exceeded,
 )
 from evidence_route.orchestrator.runtime import (
@@ -97,85 +96,6 @@ from evidence_route.shared.text_norm import fold_ascii
 
 EngineVariant = Literal["M", "K"]
 
-_EWALLET_LIMIT_CUE_RE = re.compile(
-    r"(?:hạn\s+mức|vượt\s+trần|vượt\s+mức\s+tối\s+đa|điều\s+26\b|100\s*triệu|300\s*triệu)",
-    re.IGNORECASE,
-)
-_EWALLET_LIMIT_CUE_FOLDED_RE = re.compile(
-    r"(?:han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep|"
-    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bwallet\s+limit\b|"
-    r"dieu\s+26\b|100\s*trieu|300\s*trieu)"
-)
-_EWALLET_VERDICT_CUE_RE = re.compile(
-    r"(?:vượt|vi\s+phạm|tuân\s+thủ|kết\s+luận|đánh\s+giá|xác\s+định|"
-    r"hợp\s+lệ|được\s+phép|cho\s+phép|bị\s+giới\s+hạn|miễn\s+trừ|"
-    r"áp\s+dụng\s+hạn\s+mức|đủ\s+điều\s+kiện|"
-    r"có\s+(?:được|thể)\s+thanh\s+toán|thanh\s+toán\s+được\s+không|"
-    r"\b(?:exceed|exceeds|over\s+limit|within\s+limit|comply|compliance|violate|permitted|allowed)\b)",
-    re.IGNORECASE,
-)
-_EWALLET_VERDICT_CUE_FOLDED_RE = re.compile(
-    r"(?:vuot|vi\s+pham|tuan\s+thu|ket\s+luan|danh\s+gia|xac\s+dinh|"
-    r"hop\s+le|duoc\s+phep|cho\s+phep|bi\s+gioi\s+han|mien\s+tru|"
-    r"ap\s+dung\s+han\s+muc|du\s+dieu\s+kien|nam\s+trong\s+han\s+muc|"
-    r"co\s+(?:duoc|the)\s+thanh\s+toan|thanh\s+toan\s+duoc\s+khong|"
-    r"\b(?:exceed|exceeds|over\s+limit|within\s+limit|comply|compliance|violate|permitted|allowed)\b)"
-)
-_RATIO_CUE_RE = re.compile(
-    r"(?:chiếm\s+bao\s+nhiêu\s*(?:%|phần\s+trăm)|"
-    r"(?:bằng|tương\s+đương)\s+bao\s+nhiêu\s*(?:%|phần\s+trăm)|"
-    r"tỷ\s+(?:lệ|trọng)(?:\s+phần\s+trăm)?|"
-    r"so\s+với\s+(?:tổng\s+)?(?:doanh\s+thu|revenue))",
-    re.IGNORECASE,
-)
-_RATIO_CUE_FOLDED_RE = re.compile(
-    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
-    r"(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
-    r"t[iy]\s+(?:le|trong)(?:\s+phan\s+tram)?|"
-    r"so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
-)
-_PENALTY_CUE_RE = re.compile(
-    r"(?:mức\s+phạt|trần\s+phạt|xử\s+phạt\s+vi\s+phạm\s+hành\s+chính|"
-    r"phạt\s+tiền\s+tối\s+đa|điều\s+8\s+khoản\s+[45]|"
-    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)",
-    re.IGNORECASE,
-)
-_PENALTY_CUE_FOLDED_RE = re.compile(
-    r"(?:muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|"
-    r"phat\s+tien\s+toi\s+da|dieu\s+8\s+khoan\s+[45]|"
-    r"\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)"
-)
-_RECEIPT_MENTION_RE = re.compile(
-    r"(?:\br[0-9]{4}\b|hóa\s+đơn|hoá\s+đơn|biên\s+lai|chứng\s+từ|\breceipt\b)",
-    re.IGNORECASE,
-)
-_RECEIPT_MENTION_FOLDED_RE = re.compile(
-    r"(?:\br[0-9]{4}\b|hoa\s+don|bien\s+lai|chung\s+tu|\breceipt\b)"
-)
-
-_fold_ascii = fold_ascii
-_extract_receipt_untrusted_texts = extract_receipt_untrusted_texts
-
-
-def _requests_ewallet_limit_verdict(cleaned: str, premises: ExtractedPremises) -> bool:
-    """Distinguish e-wallet compliance verdict requests from pure informational lookups."""
-    if any(
-        val is not None
-        for val in (
-            premises.payment_method_override,
-            premises.is_merchant_exempt,
-            premises.is_essential_service,
-            premises.monthly_prior_spend_vnd,
-        )
-    ):
-        return True
-    folded = _fold_ascii(cleaned)
-    if _EWALLET_VERDICT_CUE_RE.search(cleaned) or _EWALLET_VERDICT_CUE_FOLDED_RE.search(folded):
-        return True
-    return "?" in cleaned and bool(
-        _RECEIPT_MENTION_RE.search(cleaned) or _RECEIPT_MENTION_FOLDED_RE.search(folded)
-    )
-
 
 def evaluate_rules_and_verify(
     *,
@@ -195,7 +115,7 @@ def evaluate_rules_and_verify(
 ) -> tuple[FinalResponse, list[EvidenceItem], list[RuleOutcome]]:
     """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
     cleaned = sanitize_untrusted_query(query)
-    folded = _fold_ascii(cleaned)
+    folded = fold_ascii(cleaned)
     raw_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
 
     if tool_invocations is not None:
@@ -248,19 +168,11 @@ def evaluate_rules_and_verify(
         else premises.scope_out_of_bounds_reason
     )
 
-    ratio_spec = extract_ratio_denominator_spec(cleaned)
-    has_ratio_cue = bool(
-        _RATIO_CUE_RE.search(cleaned)
-        or _RATIO_CUE_FOLDED_RE.search(folded)
-        or (ratio_spec is not None and ratio_spec.has_ratio_clause)
-    )
-    has_ewallet_cue = bool(
-        _EWALLET_LIMIT_CUE_RE.search(cleaned) or _EWALLET_LIMIT_CUE_FOLDED_RE.search(folded)
-    )
-    has_penalty_cue = bool(
-        _PENALTY_CUE_RE.search(cleaned)
-        or _PENALTY_CUE_FOLDED_RE.search(folded)
-        or premises.violation_year is not None
+    cues = _detect_query_cues(cleaned, folded, premises)
+    has_ratio_cue, has_ewallet_cue, has_penalty_cue = (
+        cues.has_ratio,
+        cues.has_ewallet,
+        cues.has_penalty,
     )
 
     def _collect_evidence_pool(outcomes: Sequence[RuleOutcome]) -> list[EvidenceItem]:
