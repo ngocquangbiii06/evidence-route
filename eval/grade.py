@@ -8,12 +8,8 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 
 from eval._grade_parts.legal_clauses import (
-    _DIEU_NUM_RE,
-    _KHOAN_NUM_RE,
-    _extract_sub_doc_alias,
     _format_legal_ev_text,
-    _mask_internal_legal_xrefs,
-    _split_legal_subclauses,
+    _matching_legal_subclauses_text,
 )
 from eval._grade_parts.legal_refs import (
     _POINT_MENTION_RE,
@@ -516,88 +512,6 @@ def _split_bi_clauses(text: str) -> list[tuple[str, set[str], set[tuple[int, int
 
             results.append((sub, clause_groups, clause_months))
     return results
-
-
-def _matching_legal_subclauses_text(
-    claim_text: str,
-    seg_ref: str,
-    clause_only_ref: str,
-) -> str | None:
-    raw_subs = _split_legal_subclauses(claim_text)
-    if len(raw_subs) <= 1:
-        return None
-
-    doc_match = re.match(r"^(v76|l91)\b", seg_ref)
-    seg_doc = doc_match.group(1) if doc_match else None
-    has_point_req = bool(_parse_article_points(seg_ref))
-
-    sub_has_ref: list[bool] = []
-    sub_match_flags: list[bool] = []
-    active_doc: str | None = None
-    active_art: str | None = None
-    active_clause: str | None = None
-
-    for sub in raw_subs:
-        masked_dbar, masked_folded, had_xref = _mask_internal_legal_xrefs(sub)
-        sub_doc = _extract_sub_doc_alias(masked_dbar, masked_folded)
-        if sub_doc is not None:
-            active_doc = sub_doc
-
-        arts = _DIEU_NUM_RE.findall(masked_folded)
-        clause_groups = _KHOAN_NUM_RE.findall(masked_folded)
-        clauses = [num for grp in clause_groups for num in re.findall(r"\d+", grp)]
-        has_point = bool(_POINT_MENTION_RE.search(masked_dbar))
-        has_ref = bool(arts or clauses or has_point)
-        sub_has_ref.append(has_ref)
-
-        base_text = masked_dbar if had_xref else sub
-        if arts:
-            active_art = arts[-1]
-            active_clause = clauses[-1] if len(clauses) == 1 else None
-            expanded_sub = base_text
-        elif clauses and active_art is not None:
-            active_clause = clauses[-1] if len(clauses) == 1 else None
-            expanded_sub = f"điều {active_art} {base_text}"
-        elif has_point and active_art is not None:
-            if active_clause is not None:
-                expanded_sub = f"điều {active_art} khoản {active_clause} {base_text}"
-            else:
-                expanded_sub = f"điều {active_art} {base_text}"
-        else:
-            expanded_sub = base_text
-
-        cands = [expanded_sub]
-        effective_doc = sub_doc or active_doc or seg_doc
-        if effective_doc is not None and sub_doc is None:
-            cands.append(f"{effective_doc} {expanded_sub}")
-
-        if has_point_req and has_point:
-            is_match = bool(_match_article_ref(seg_ref, cands))
-        else:
-            is_match = bool(
-                _match_article_ref(seg_ref, cands)
-                or (clause_only_ref and _match_article_ref(clause_only_ref, cands))
-            )
-        sub_match_flags.append(is_match)
-
-    if not any(sub_match_flags):
-        return None
-    if not any(
-        has_ref and not matched
-        for has_ref, matched in zip(sub_has_ref, sub_match_flags, strict=True)
-    ):
-        return None
-
-    matched_subs: list[str] = []
-    active_match: bool | None = None
-    for sub, has_ref, is_match in zip(raw_subs, sub_has_ref, sub_match_flags, strict=True):
-        if has_ref or is_match:
-            active_match = is_match
-            if is_match:
-                matched_subs.append(sub)
-        elif active_match is True:
-            matched_subs.append(sub)
-    return "\n".join(matched_subs) if matched_subs else None
 
 
 def _extract_receipt_slots(text: str) -> set[str]:

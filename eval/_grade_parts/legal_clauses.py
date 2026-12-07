@@ -5,7 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from eval._grade_parts.legal_refs import _POINT_MENTION_RE
+from eval._grade_parts.legal_refs import (
+    _POINT_MENTION_RE,
+    _match_article_ref,
+    _parse_article_points,
+)
 from eval._grade_parts.models import (
     _DOC_ALIASES,
     _fold_keep_d_bar,
@@ -202,3 +206,125 @@ def _split_legal_subclauses(text: str) -> list[str]:
         if tail:
             parts.extend(_split_legal_clause_conjunctions(tail))
     return parts
+
+
+def _expand_subclause_with_context(
+    base_text: str,
+    arts: list[str],
+    clauses: list[str],
+    has_point: bool,
+    active_art: str | None,
+    active_clause: str | None,
+) -> tuple[str, str | None, str | None]:
+    if arts:
+        return base_text, arts[-1], (clauses[-1] if len(clauses) == 1 else None)
+    if clauses and active_art is not None:
+        return (
+            f"điều {active_art} {base_text}",
+            active_art,
+            (clauses[-1] if len(clauses) == 1 else None),
+        )
+    if has_point and active_art is not None:
+        prefix = (
+            f"điều {active_art} khoản {active_clause}"
+            if active_clause is not None
+            else f"điều {active_art}"
+        )
+        return f"{prefix} {base_text}", active_art, active_clause
+    return base_text, active_art, active_clause
+
+
+def _subclause_matches_ref(
+    expanded_sub: str,
+    effective_doc: str | None,
+    sub_doc: str | None,
+    seg_ref: str,
+    clause_only_ref: str,
+    *,
+    has_point_req: bool,
+    has_point: bool,
+) -> bool:
+    cands = [expanded_sub]
+    if effective_doc is not None and sub_doc is None:
+        cands.append(f"{effective_doc} {expanded_sub}")
+    if has_point_req and has_point:
+        return bool(_match_article_ref(seg_ref, cands))
+    return bool(
+        _match_article_ref(seg_ref, cands)
+        or (clause_only_ref and _match_article_ref(clause_only_ref, cands))
+    )
+
+
+def _collect_matching_legal_subs(
+    raw_subs: Sequence[str],
+    sub_has_ref: Sequence[bool],
+    sub_match_flags: Sequence[bool],
+) -> str | None:
+    if not any(sub_match_flags):
+        return None
+    if not any(
+        has_ref and not matched
+        for has_ref, matched in zip(sub_has_ref, sub_match_flags, strict=True)
+    ):
+        return None
+    matched_subs: list[str] = []
+    active_match: bool | None = None
+    for sub, has_ref, is_match in zip(raw_subs, sub_has_ref, sub_match_flags, strict=True):
+        if has_ref or is_match:
+            active_match = is_match
+            if is_match:
+                matched_subs.append(sub)
+        elif active_match is True:
+            matched_subs.append(sub)
+    return "\n".join(matched_subs) if matched_subs else None
+
+
+def _matching_legal_subclauses_text(
+    claim_text: str,
+    seg_ref: str,
+    clause_only_ref: str,
+) -> str | None:
+    raw_subs = _split_legal_subclauses(claim_text)
+    if len(raw_subs) <= 1:
+        return None
+
+    doc_match = re.match(r"^(v76|l91)\b", seg_ref)
+    seg_doc = doc_match.group(1) if doc_match else None
+    has_point_req = bool(_parse_article_points(seg_ref))
+
+    sub_has_ref: list[bool] = []
+    sub_match_flags: list[bool] = []
+    active_doc: str | None = None
+    active_art: str | None = None
+    active_clause: str | None = None
+
+    for sub in raw_subs:
+        masked_dbar, masked_folded, had_xref = _mask_internal_legal_xrefs(sub)
+        sub_doc = _extract_sub_doc_alias(masked_dbar, masked_folded)
+        if sub_doc is not None:
+            active_doc = sub_doc
+
+        arts = _DIEU_NUM_RE.findall(masked_folded)
+        clauses = [
+            num for grp in _KHOAN_NUM_RE.findall(masked_folded) for num in re.findall(r"\d+", grp)
+        ]
+        has_point = bool(_POINT_MENTION_RE.search(masked_dbar))
+        sub_has_ref.append(bool(arts or clauses or has_point))
+
+        base_text = masked_dbar if had_xref else sub
+        expanded_sub, active_art, active_clause = _expand_subclause_with_context(
+            base_text, arts, clauses, has_point, active_art, active_clause
+        )
+        sub_match_flags.append(
+            _subclause_matches_ref(
+                expanded_sub,
+                sub_doc or active_doc or seg_doc,
+                sub_doc,
+                seg_ref,
+                clause_only_ref,
+                has_point_req=has_point_req,
+                has_point=has_point,
+            )
+        )
+
+    return _collect_matching_legal_subs(raw_subs, sub_has_ref, sub_match_flags)
