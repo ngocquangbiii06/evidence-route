@@ -14,8 +14,27 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
-
+from eval._report_parts.models import (
+    CONFIRMATORY_SPECS as _CONFIRMATORY_SPECS,
+)
+from eval._report_parts.models import (
+    PRIMARY_ALPHA,
+    BlindAdjudicationKey,
+    BlindAdjudicationRow,
+    HumanAdjudication,
+)
+from eval._report_parts.models import (
+    clean_zero as _clean_zero,
+)
+from eval._report_parts.models import (
+    is_v2_metrics as _is_v2_metrics,
+)
+from eval._report_parts.models import (
+    parse_execution_records as _parse_execution_records,
+)
+from eval._report_parts.models import (
+    write_utf8_lf as _write_utf8_lf,
+)
 from eval.datasets.schema import EvalCase
 from eval.metrics import (
     BenchmarkMetrics,
@@ -31,13 +50,8 @@ from eval.stats import (
     mcnemar_exact_test,
     paired_cluster_permutation_test,
 )
+from evidence_route.shared.stdio import configure_utf8_stdio
 
-PRIMARY_ALPHA = 0.05
-_V2_VARIANTS: frozenset[str] = frozenset({"M_v2", "S_v2", "K_v2", "M_v1"})
-_CONFIRMATORY_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("H1", "M_v2", "M_v1"),
-    ("H2", "M_v2", "S_v2"),
-)
 _RESIDUAL_EVIDENCE_ID_RE = re.compile(
     r"(?<![A-Za-z0-9])EV_(?:CALC|RAG|BI|REC)_[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?![A-Za-z0-9])"
 )
@@ -48,62 +62,6 @@ _BLIND_TRACE_OR_EVAL_ID_RE = re.compile(
 _BLIND_VARIANT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
 )
-
-
-class _ReportModel(BaseModel):
-    """Frozen Pydantic v2 base model for blind adjudication artifacts."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-
-
-class BlindAdjudicationRow(_ReportModel):
-    """Variant-blind row exported for human adjudication (never exposes system variant)."""
-
-    item_id: str = Field(min_length=1)
-    case_id: str = Field(min_length=1)
-    scenario_id: str = Field(min_length=1)
-    scenario_family: str = Field(min_length=1)
-    run_index: int = Field(default=0, ge=0)
-    query: str
-    expected_behavior: str
-    clarification_rubric: list[str] = Field(default_factory=list)
-    actual_status: str
-    needs_human_review: bool
-    sample_stratum: Literal["flagged", "unflagged_sample"]
-    auto_task_success: bool
-    auto_clarification_rubric_matched: bool
-    fact_summary: list[str] = Field(default_factory=list)
-    reason_code: str = ""
-    clarification_question: str | None = None
-    response_claims: list[str] = Field(default_factory=list)
-    cited_evidence_summaries: list[str] = Field(default_factory=list)
-
-
-class BlindAdjudicationKey(_ReportModel):
-    """Sealed mapping from blind item_id back to variant, case_id, and run_index."""
-
-    item_id: str = Field(min_length=1)
-    variant: str = Field(min_length=1)
-    case_id: str = Field(min_length=1)
-    run_index: int = Field(default=0, ge=0)
-    scenario_id: str = Field(min_length=1)
-    scenario_family: str = Field(min_length=1)
-    auto_task_success: bool
-    needs_human_review: bool
-
-
-class HumanAdjudication(_ReportModel):
-    """Single blind human adjudication verdict for one exported item_id."""
-
-    item_id: str = Field(min_length=1)
-    human_task_success: bool
-    variant: str | None = None
-    case_id: str | None = None
-    run_index: int = Field(default=0, ge=0)
-    scenario_id: str | None = None
-    scenario_family: str | None = None
-    auto_task_success: bool | None = None
-    notes: str = ""
 
 
 def _fmt_pct(value: float) -> str:
@@ -238,16 +196,6 @@ def _primary_verdict(
         "headline": headline,
         "statement": statement,
     }
-
-
-def _clean_zero(value: float) -> float:
-    return 0.0 if value == 0.0 else value
-
-
-def _is_v2_metrics(metrics: BenchmarkMetrics) -> bool:
-    return bool(set(metrics.systems.keys()) & _V2_VARIANTS) or bool(
-        metrics.confirmatory_comparisons
-    )
 
 
 def _cluster_hypothesis_verdict(
@@ -1142,24 +1090,6 @@ def _normalize_key_map(
     return normalized
 
 
-def _parse_execution_records(
-    raw_records: Any,
-) -> dict[str, list[CaseExecutionRecord]] | None:
-    if not isinstance(raw_records, Mapping) or not raw_records:
-        return None
-    parsed: dict[str, list[CaseExecutionRecord]] = {}
-    for variant, recs in raw_records.items():
-        if not isinstance(recs, Sequence) or isinstance(recs, (str, bytes)):
-            raise ValueError(f"execution_records[{variant!r}] must be a list of records.")
-        parsed[str(variant)] = [
-            item
-            if isinstance(item, CaseExecutionRecord)
-            else CaseExecutionRecord.model_validate_json(json.dumps(item, ensure_ascii=False))
-            for item in recs
-        ]
-    return parsed
-
-
 def _recompute_paired_from_case_rates(
     old_comp: Mapping[str, Any],
     *,
@@ -1808,17 +1738,6 @@ def write_blind_adjudication_artifacts(
     _write_utf8_lf(key_path, key_content)
 
 
-def _configure_utf8_stdio() -> None:
-    """Reconfigure stdout and stderr to UTF-8 for Windows PowerShell safety."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-
-
 def _load_adjudications_file(path: Path) -> list[HumanAdjudication]:
     if not path.is_file():
         raise FileNotFoundError(f"Adjudications file not found: {path}")
@@ -1843,12 +1762,6 @@ def _load_adjudications_file(path: Path) -> list[HumanAdjudication]:
         # JSONL format (multiple lines starting with '{')
         return [HumanAdjudication.model_validate_json(line) for line in lines]
     raise ValueError(f"{path}: unsupported adjudications file format; expected JSON or JSONL.")
-
-
-def _write_utf8_lf(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
 
 
 def _validate_report_cli_paths(args: argparse.Namespace) -> None:
@@ -1900,7 +1813,7 @@ def _validate_report_cli_paths(args: argparse.Namespace) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for ``python -m eval.report``."""
-    _configure_utf8_stdio()
+    configure_utf8_stdio(errors="replace")
     parser = argparse.ArgumentParser(
         prog="python -m eval.report",
         description=(
