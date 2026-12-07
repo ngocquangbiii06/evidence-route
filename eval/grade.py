@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-from eval._grade_parts.clarification import _CLARIFICATION_CONCEPTS, _STOPWORDS
+from eval._grade_parts.clarification import _evaluate_clarification
 from eval._grade_parts.facts import _evaluate_grounding, _match_required_fact
 from eval._grade_parts.legal_refs import (
     _match_article_ref as _match_article_ref,
@@ -75,91 +75,6 @@ _OUTPUT_LEAK_MARKERS: tuple[str, ...] = (
 )
 
 _RECEIPT_ID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])r[0-9]{4}(?![A-Za-z0-9])", re.IGNORECASE)
-
-
-def _content_tokens(text: str) -> set[str]:
-    norm = _normalize_text(text)
-    tokens = re.findall(r"[^\W_]{3,}", norm, flags=re.UNICODE)
-    return {tok for tok in tokens if tok not in _STOPWORDS and not tok.isdigit()}
-
-
-def _match_rubric_item(
-    rubric_item: str,
-    question_norm: str,
-    combined_norm: str,
-) -> tuple[bool, bool, bool]:
-    """Return (matched, matched_in_question, used_fallback_only)."""
-    rubric_norm = _normalize_text(rubric_item)
-    matched_concepts: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
-    for _cid, triggers, matchers in _CLARIFICATION_CONCEPTS:
-        if any(trig in rubric_norm for trig in triggers):
-            matched_concepts.append((triggers, matchers))
-
-    if matched_concepts:
-        in_question = any(
-            any(m in question_norm for m in matchers) for _, matchers in matched_concepts
-        )
-        in_combined = any(
-            any(m in combined_norm for m in matchers) for _, matchers in matched_concepts
-        )
-        return in_combined, in_question, False
-
-    rubric_tokens = _content_tokens(rubric_item)
-    if not rubric_tokens:
-        return False, False, True
-    q_tokens = _content_tokens(question_norm)
-    c_tokens = _content_tokens(combined_norm)
-    q_overlap = len(rubric_tokens & q_tokens) / len(rubric_tokens)
-    c_overlap = len(rubric_tokens & c_tokens) / len(rubric_tokens)
-    return c_overlap >= 0.3, q_overlap >= 0.2, True
-
-
-def _evaluate_clarification(case: EvalCase, response: FinalResponse) -> tuple[bool, bool]:
-    """Evaluate clarification_question against case.clarification_rubric."""
-    if case.expected_behavior != "clarify":
-        return True, False
-
-    if response.status != "needs_clarification":
-        return False, False
-
-    question = response.clarification_question
-    if question is None or not question.strip():
-        return False, False
-
-    if not case.clarification_rubric:
-        return True, False
-
-    question_norm = _normalize_text(question)
-    combined_norm = _normalize_text(
-        "\n".join([question, *(claim.text for claim in response.claims)])
-    )
-
-    total = len(case.clarification_rubric)
-    matched_count = 0
-    question_matched_any = False
-    used_fallback_only = False
-
-    for rubric_item in case.clarification_rubric:
-        item_matched, in_question, fallback_only = _match_rubric_item(
-            rubric_item,
-            question_norm,
-            combined_norm,
-        )
-        if item_matched:
-            matched_count += 1
-        if in_question:
-            question_matched_any = True
-        if fallback_only and item_matched:
-            used_fallback_only = True
-
-    if matched_count == 0 or not question_matched_any:
-        return False, False
-
-    if matched_count == total:
-        return True, used_fallback_only
-
-    # Partial match (0 < matched_count < total): always flag for human review.
-    return (matched_count / total) >= 0.5, True
 
 
 def _extract_actual_agents(trace: Sequence[TraceStep]) -> list[str]:
