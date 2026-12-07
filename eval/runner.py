@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
-import hmac
 import json
 import os
-import re
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, cast
 
 import anyio
@@ -39,6 +36,7 @@ from eval._runner_parts.config import (
     _validate_runner_paths,
     parse_variants,
 )
+from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
 from eval.common.telemetry import (
     CaseIsolatedReplayStore as _CaseIsolatedReplayStore,
 )
@@ -104,10 +102,6 @@ from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 from evidence_route.shared.stdio import configure_utf8_stdio
 
-_SHA256_CHUNK_SIZE = 65_536
-_BARE_SHA256_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})\Z")
-_SHA256SUM_LINE_RE = re.compile(r"^(?P<digest>[0-9a-fA-F]{64})[ \t]+(?:\*)?(?P<filename>.+?)\Z")
-
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
     env = environ if environ is not None else os.environ
@@ -124,165 +118,6 @@ def is_locked_test_path(dataset_path: Path) -> bool:
         if "private" in parts_lower or candidate.name.lower() in _LOCKED_TEST_FILENAMES:
             return True
     return False
-
-
-def compute_file_sha256(path: Path) -> str:
-    """Compute a chunked streaming SHA-256 lowercase hex digest for a file."""
-    target = Path(path)
-    if not target.is_file():
-        raise FileNotFoundError(f"File not found for SHA-256 verification: {target}")
-
-    digest = hashlib.sha256()
-    with target.open("rb") as handle:
-        while chunk := handle.read(_SHA256_CHUNK_SIZE):
-            digest.update(chunk)
-    return digest.hexdigest().lower()
-
-
-def _extract_manifest_basename(raw_filename: str) -> str:
-    normalized = raw_filename.strip().replace("\\", "/")
-    if not normalized or normalized.endswith("/"):
-        return ""
-    basename = PurePosixPath(normalized).name
-    if basename in {"", ".", ".."}:
-        return ""
-    return basename
-
-
-def _resolve_sibling_manifest_target(
-    raw_filename: str,
-    *,
-    dataset_dir: Path,
-    manifest_dir: Path,
-) -> Path | None:
-    normalized = raw_filename.strip().replace("\\", "/")
-    rel = PurePosixPath(normalized)
-    if rel.is_absolute() or ".." in rel.parts:
-        return None
-
-    resolved_dataset_dir = dataset_dir.resolve()
-    resolved_manifest_dir = manifest_dir.resolve()
-    resolved_manifest_parent = resolved_manifest_dir.parent
-    resolved_repo_root = _REPO_ROOT.resolve()
-    candidate_pairs: list[tuple[Path, Path]] = [
-        (resolved_dataset_dir, resolved_dataset_dir / Path(*rel.parts)),
-        (resolved_manifest_dir, resolved_manifest_dir / Path(*rel.parts)),
-        (resolved_manifest_parent, resolved_manifest_parent / Path(*rel.parts)),
-        (resolved_repo_root, resolved_repo_root / Path(*rel.parts)),
-    ]
-
-    seen: set[Path] = set()
-    for base_dir, candidate in candidate_pairs:
-        resolved = candidate.resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if not resolved.is_relative_to(base_dir):
-            continue
-        if resolved.is_file():
-            return resolved
-    return None
-
-
-def verify_manifest_sha256(dataset_path: Path, manifest_path: Path) -> str:
-    """Verify ``dataset_path`` and any matching sibling package files against a SHA-256 manifest.
-
-    Supports standard ``sha256sum`` format (``<64-hex>  <filename>`` or
-    ``<64-hex> *<filename>``) as well as a single-line bare ``<64-hex>`` digest.
-    Raises ``FileNotFoundError`` if either file is missing, or ``ValueError`` if
-    syntax is invalid, the expected filename does not match, or any digest mismatches.
-    """
-    target = Path(dataset_path)
-    manifest = Path(manifest_path)
-
-    if not manifest.is_file():
-        raise FileNotFoundError(f"Manifest file not found: {manifest}")
-    if not target.is_file():
-        raise FileNotFoundError(f"Dataset file not found: {target}")
-
-    raw_text = manifest.read_text(encoding="utf-8-sig")
-    non_empty_lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    if not non_empty_lines:
-        raise ValueError(f"Manifest file {manifest} is empty.")
-
-    expected_digest: str | None = None
-    parsed_entries: list[tuple[str, str, str]] = []
-
-    if len(non_empty_lines) == 1:
-        bare_match = _BARE_SHA256_RE.fullmatch(non_empty_lines[0])
-        if bare_match is not None:
-            expected_digest = bare_match.group("digest").lower()
-
-    if expected_digest is None:
-        matched_indices: list[int] = []
-        seen_normalized_paths: set[str] = set()
-        for line_no, line in enumerate(non_empty_lines, start=1):
-            entry_match = _SHA256SUM_LINE_RE.fullmatch(line)
-            if entry_match is None:
-                raise ValueError(
-                    f"Invalid SHA-256 manifest syntax in {manifest}:{line_no}: "
-                    "expected '<64-hex>  <filename>' or a single bare '<64-hex>' digest."
-                )
-            raw_filename = entry_match.group("filename").strip()
-            normalized_path = raw_filename.replace("\\", "/")
-            rel_posix = PurePosixPath(normalized_path)
-            if rel_posix.is_absolute() or ".." in rel_posix.parts:
-                raise ValueError(f"Unsafe path in SHA-256 manifest {manifest}:{line_no}.")
-            basename = _extract_manifest_basename(raw_filename)
-            if not basename:
-                raise ValueError(f"Invalid filename in SHA-256 manifest {manifest}:{line_no}.")
-            if normalized_path in seen_normalized_paths:
-                raise ValueError(f"Manifest {manifest} contains duplicate entry {raw_filename!r}.")
-            seen_normalized_paths.add(normalized_path)
-            digest_hex = entry_match.group("digest").lower()
-            idx = len(parsed_entries)
-            parsed_entries.append((digest_hex, raw_filename, basename))
-            if basename == target.name:
-                matched_indices.append(idx)
-
-        if not matched_indices:
-            raise ValueError(
-                f"Manifest {manifest} does not contain a matching entry for {target.name!r}."
-            )
-        if len(matched_indices) > 1:
-            raise ValueError(
-                f"Manifest {manifest} contains duplicate entries matching {target.name!r}."
-            )
-        matched_idx = matched_indices[0]
-        expected_digest = parsed_entries[matched_idx][0]
-    else:
-        matched_idx = -1
-
-    actual_digest = compute_file_sha256(target)
-    if not hmac.compare_digest(actual_digest, expected_digest):
-        raise ValueError(
-            f"SHA-256 mismatch for {target.name!r}: "
-            f"expected {expected_digest}, got {actual_digest}."
-        )
-
-    resolved_target = target.resolve()
-    for idx, (entry_digest, raw_filename, _basename) in enumerate(parsed_entries):
-        if idx == matched_idx:
-            continue
-        sibling_path = _resolve_sibling_manifest_target(
-            raw_filename,
-            dataset_dir=target.parent,
-            manifest_dir=manifest.parent,
-        )
-        if sibling_path is None:
-            raise FileNotFoundError(
-                f"Sealed manifest member {raw_filename!r} listed in {manifest} was not found."
-            )
-        if sibling_path == resolved_target:
-            continue
-        sibling_actual = compute_file_sha256(sibling_path)
-        if not hmac.compare_digest(sibling_actual, entry_digest):
-            raise ValueError(
-                f"SHA-256 mismatch for {raw_filename!r}: "
-                f"expected {entry_digest}, got {sibling_actual}."
-            )
-
-    return actual_digest
 
 
 def build_locked_llm_client(
