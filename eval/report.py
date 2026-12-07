@@ -6,23 +6,14 @@ import argparse
 import copy
 import json
 import math
-import random
 import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from eval._report_parts.adjudication_export import (
-    format_cited_evidence_summaries as _format_cited_evidence_summaries,
-)
-from eval._report_parts.adjudication_export import (
-    scrub_blind_text as _scrub_blind_text,
-)
-from eval._report_parts.adjudication_export import (
-    select_blind_evidence_and_ids as _select_blind_evidence_and_ids,
-)
-from eval._report_parts.adjudication_export import (
+    export_blind_adjudication_sheet,
     write_blind_adjudication_artifacts,
 )
 from eval._report_parts.models import (
@@ -71,129 +62,6 @@ from eval.stats import (
     paired_cluster_permutation_test,
 )
 from evidence_route.shared.stdio import configure_utf8_stdio
-
-
-def export_blind_adjudication_sheet(
-    cases: Sequence[EvalCase],
-    records_by_variant: Mapping[str, Sequence[CaseExecutionRecord]],
-    *,
-    min_unflagged_sample: int = 20,
-    seed: int = 20261205,
-) -> tuple[list[BlindAdjudicationRow], dict[str, BlindAdjudicationKey]]:
-    """Export variant-blind randomized adjudication rows plus a separate decoding key map.
-
-    Includes ALL records flagged with ``needs_human_review=True`` across all variants and
-    runs, plus a deterministic random sample of ``min(min_unflagged_sample, n_unflagged)``
-    unflagged records. Variant identifiers are never exposed in ``BlindAdjudicationRow``.
-    """
-    if (
-        isinstance(min_unflagged_sample, bool)
-        or not isinstance(min_unflagged_sample, int)
-        or min_unflagged_sample < 0
-    ):
-        raise ValueError(
-            f"min_unflagged_sample must be a non-negative integer, got {min_unflagged_sample!r}."
-        )
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise ValueError(f"seed must be an integer, got {seed!r}.")
-
-    cases_by_id = {c.case_id: c for c in cases}
-    flagged: list[tuple[str, CaseExecutionRecord]] = []
-    unflagged: list[tuple[str, CaseExecutionRecord]] = []
-
-    for variant in sorted(records_by_variant.keys()):
-        for rec in records_by_variant[variant]:
-            if cases_by_id and rec.case.case_id not in cases_by_id:
-                raise ValueError(
-                    f"Record case_id {rec.case.case_id!r} for variant {variant!r} not in cases."
-                )
-            if rec.grade.needs_human_review:
-                flagged.append((variant, rec))
-            else:
-                unflagged.append((variant, rec))
-
-    flagged.sort(key=lambda pair: (pair[1].case.case_id, pair[1].run_index, pair[0]))
-    unflagged.sort(key=lambda pair: (pair[1].case.case_id, pair[1].run_index, pair[0]))
-
-    rng = random.Random(seed)
-    sample_count = min(min_unflagged_sample, len(unflagged))
-    sampled_unflagged = rng.sample(unflagged, sample_count) if sample_count > 0 else []
-
-    selected: list[tuple[str, CaseExecutionRecord, Literal["flagged", "unflagged_sample"]]] = []
-    for variant, rec in flagged:
-        selected.append((variant, rec, "flagged"))
-    for variant, rec in sampled_unflagged:
-        selected.append((variant, rec, "unflagged_sample"))
-    rng.shuffle(selected)
-
-    rows: list[BlindAdjudicationRow] = []
-    key_map: dict[str, BlindAdjudicationKey] = {}
-    for idx, (variant, rec, stratum) in enumerate(selected, start=1):
-        item_id = f"adj_{idx:04d}"
-        case = cases_by_id.get(rec.case.case_id, rec.case)
-        fact_summary = [
-            f"{fc.fact_id}: {'matched' if fc.matched else 'missed'}" for fc in rec.grade.fact_checks
-        ]
-        selected_evs, ev_aliases, exact_ids = _select_blind_evidence_and_ids(rec)
-
-        reason_code = ""
-        clarification_question: str | None = None
-        response_claims: list[str] = []
-        if rec.response is not None:
-            reason_code = _scrub_blind_text(
-                rec.response.reason_code,
-                ev_aliases=ev_aliases,
-                exact_ids=exact_ids,
-            )
-            if rec.response.clarification_question is not None:
-                clarification_question = _scrub_blind_text(
-                    rec.response.clarification_question,
-                    ev_aliases=ev_aliases,
-                    exact_ids=exact_ids,
-                )
-            response_claims = [
-                _scrub_blind_text(claim.text, ev_aliases=ev_aliases, exact_ids=exact_ids)
-                for claim in rec.response.claims
-            ]
-
-        cited_evidence_summaries = _format_cited_evidence_summaries(
-            selected_evs, ev_aliases, exact_ids
-        )
-
-        rows.append(
-            BlindAdjudicationRow(
-                item_id=item_id,
-                case_id=case.case_id,
-                scenario_id=case.scenario_id,
-                scenario_family=case.scenario_family,
-                run_index=rec.run_index,
-                query=case.query,
-                expected_behavior=case.expected_behavior,
-                clarification_rubric=list(case.clarification_rubric),
-                actual_status=rec.grade.actual_status,
-                needs_human_review=rec.grade.needs_human_review,
-                sample_stratum=stratum,
-                auto_task_success=rec.grade.task_success,
-                auto_clarification_rubric_matched=rec.grade.clarification_rubric_matched,
-                fact_summary=fact_summary,
-                reason_code=reason_code,
-                clarification_question=clarification_question,
-                response_claims=response_claims,
-                cited_evidence_summaries=cited_evidence_summaries,
-            )
-        )
-        key_map[item_id] = BlindAdjudicationKey(
-            item_id=item_id,
-            variant=variant,
-            case_id=case.case_id,
-            run_index=rec.run_index,
-            scenario_id=case.scenario_id,
-            scenario_family=case.scenario_family,
-            auto_task_success=rec.grade.task_success,
-            needs_human_review=rec.grade.needs_human_review,
-        )
-
-    return rows, key_map
 
 
 def _normalize_key_map(
