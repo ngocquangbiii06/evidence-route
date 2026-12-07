@@ -17,7 +17,9 @@ Baseline keys: file:<path>, func:<path>:<qualname>, dup:<digest>, ruff:<path>:<q
 plus the v3 anti-patching keys of tools/v3_gates.py (leak, regex/matcher ratchet, grader).
 It is a ratchet: an old violation may stay but must not grow; any new key fails (new files and
 new symbols get zero debt). `--base-ref` reads the baseline from <ref> (or from the commit that
-first added it) and rejects a working-tree baseline that adds keys or raises values.
+first added it) and rejects a working-tree baseline that adds keys or raises values. One
+exception: a new `leak:<path>:<hash>` key whose hash entered leak_index.json after the v3 anchor
+commit and that <path> already produced at <ref> (code older than the dataset that matches it).
 `ruff --ignore-noqa` findings outside `ruff_rules` always fail and never enter the baseline.
 Escape hatches for a human: ALLOW_LARGE_COMMIT=1 (staged only), SKIP_QUALITY_GATES=1 (hook only).
 """
@@ -273,17 +275,54 @@ def anchor_baseline(root: Path, cfg: dict, ref: str) -> dict[str, int]:
     return anchor
 
 
+def v3_anchor_commit(root: Path, cfg: dict, ref: str) -> str | None:
+    """Commit whose baseline first holds v3 keys: `ref` itself, else the first one after it."""
+    name = cfg["baseline"]
+    log = run_git(root, "log", "--reverse", "--format=%H", f"{ref}..HEAD", "--", name)
+    for sha in [ref, *log.stdout.split()]:
+        blob = run_git(root, "show", f"{sha}:{name}")
+        if blob.returncode == 0 and v3_gates.v3_subset(json.loads(blob.stdout)):
+            return sha
+    return None
+
+
 def v3_anchor(root: Path, cfg: dict, ref: str) -> dict[str, int]:
     """v3 keys for a `ref` older than the v3 gates: the first commit after it that has them,
     else (not committed yet) the working-tree baseline."""
-    name = cfg["baseline"]
-    log = run_git(root, "log", "--reverse", "--format=%H", f"{ref}..HEAD", "--", name)
-    for sha in log.stdout.split():
-        blob = run_git(root, "show", f"{sha}:{name}")
-        found = v3_gates.v3_subset(json.loads(blob.stdout)) if blob.returncode == 0 else {}
-        if found:
-            return found
-    return v3_gates.v3_subset(load_baseline(root, cfg))
+    sha = v3_anchor_commit(root, cfg, ref)
+    if sha is None:
+        return v3_gates.v3_subset(load_baseline(root, cfg))
+    blob = run_git(root, "show", f"{sha}:{cfg['baseline']}")
+    return v3_gates.v3_subset(json.loads(blob.stdout))
+
+
+def leak_index_at(root: Path, sha: str) -> frozenset[str]:
+    blob = run_git(root, "show", f"{sha}:{v3_gates.LEAK_INDEX}")
+    return frozenset(json.loads(blob.stdout)["hashes"]) if blob.returncode == 0 else frozenset()
+
+
+def legacy_leaks(root: Path, cfg: dict, ref: str, anchor: dict[str, int]) -> dict[str, int]:
+    """New `leak:` keys of the working-tree baseline that pass both conditions: the hash is
+    absent from leak_index.json at the v3 anchor commit, and `<path>` at `ref` already hits it.
+    The allowance is the hit-line count at `ref`, so the old code may not grow."""
+    sha = v3_anchor_commit(root, cfg, ref)
+    keys = [k for k in load_baseline(root, cfg) if k.startswith("leak:") and k not in anchor]
+    if sha is None or not keys:
+        return {}
+    added = (v3_gates.load_leak_index(root) or frozenset()) - leak_index_at(root, sha)
+    allowed: dict[str, int] = {}
+    for key in keys:
+        path, digest = key.removeprefix("leak:").rsplit(":", 1)
+        blob = run_git(root, "show", f"{ref}:{path}") if digest in added else None
+        if blob is None or blob.returncode != 0:
+            continue
+        try:
+            hits = v3_gates.file_leak_hits(path, blob.stdout, frozenset({digest}))
+        except SyntaxError:
+            continue
+        if digest in hits:
+            allowed[key] = hits[digest]
+    return allowed
 
 
 def staged_paths(root: Path) -> set[str]:
@@ -313,6 +352,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     root = repo_root()
     cfg = load_config(root)
     anchor = anchor_baseline(root, cfg, args.base_ref) if args.base_ref else None
+    if anchor is not None:
+        anchor.update(legacy_leaks(root, cfg, args.base_ref, anchor))
     report, nfiles = collect(root, cfg)
     if args.write_baseline and not report.strict:
         text = json.dumps(report.violations, indent=1, sort_keys=True) + "\n"

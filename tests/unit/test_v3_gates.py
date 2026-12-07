@@ -248,3 +248,53 @@ def test_quality_gates_reports_hash_only_and_anchors_v3_keys(tmp_path: Path) -> 
     put(tmp_path, "quality_baseline.json", json.dumps(data))
     tampered = gate(tmp_path, "check", "--base-ref", pre_v3)
     assert tampered.returncode == 1 and "baseline-tamper: regex_calls:a" in tampered.stdout
+
+
+# 5. Rebuilt leak index vs code older than --base-ref ----------------------------------------
+
+OLD_CODE = 'import re\n\nX = "hạn mức chuyển khoản liên ngân hàng"\nre.search("a|b", X)\n'
+UNRELATED = "Tổng số tiền đã chi cho văn phòng phẩm trong quý vừa qua là bao nhiêu?"
+
+
+def v21_base(root: Path) -> str:
+    """A committed base whose leak index lacks QUERY although m.py already spells it."""
+    git(root, "init", "-q", "-b", "main")
+    put(root, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")
+    put(root, "src/evidence_route/a/m.py", OLD_CODE)
+    put(root, "eval/datasets/dev.jsonl", json.dumps({"query": UNRELATED}, ensure_ascii=False))
+    put(root, v3.LEGAL_CHUNKS, json.dumps({"passages": []}))
+    put(root, v3.LEAK_INDEX, builder.render(builder.build_index(root)))
+    assert gate(root, "check", "--write-baseline").returncode == 0
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "v2.1 base")
+    return git(root, "rev-parse", "HEAD")
+
+
+def rebuild_with_query(root: Path) -> None:
+    put(root, "eval/datasets/dev_v3_tune.jsonl", json.dumps({"query": QUERY}, ensure_ascii=False))
+    put(root, v3.LEAK_INDEX, builder.render(builder.build_index(root)))
+    assert gate(root, "check", "--write-baseline").returncode == 0
+
+
+def test_rebuilt_index_may_ratchet_a_hit_that_base_ref_code_already_had(tmp_path: Path) -> None:
+    base = v21_base(tmp_path)
+    rebuild_with_query(tmp_path)
+    data = json.loads((tmp_path / "quality_baseline.json").read_text(encoding="utf-8"))
+    assert any(k.startswith("leak:src/evidence_route/a/m.py:") for k in data)
+    ok = gate(tmp_path, "check", "--base-ref", base)
+    assert ok.returncode == 0, ok.stdout
+
+
+def test_rebuilt_index_cannot_launder_a_phrase_added_after_base_ref(tmp_path: Path) -> None:
+    base = v21_base(tmp_path)
+    put(tmp_path, "src/evidence_route/a/m.py", 'X = "ok"\n')
+    git(tmp_path, "commit", "-q", "-am", "drop the phrase before the rebuild")
+    base = git(tmp_path, "rev-parse", "HEAD") if base else base
+    put(tmp_path, "src/evidence_route/a/m.py", OLD_CODE)
+    put(tmp_path, "src/evidence_route/b/new.py", 'Y = "hạn mức chuyển khoản liên ngân hàng"\n')
+    rebuild_with_query(tmp_path)
+    tampered = gate(tmp_path, "check", "--base-ref", base)
+    assert tampered.returncode == 1
+    for path in ("src/evidence_route/a/m.py", "src/evidence_route/b/new.py"):
+        assert f"baseline-tamper: leak:{path}:" in tampered.stdout
+    assert not any(word in tampered.stdout.lower() for word in SECRET_WORDS)

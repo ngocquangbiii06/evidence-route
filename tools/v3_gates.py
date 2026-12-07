@@ -304,6 +304,23 @@ def scan_text_file(scanner: LeakScanner, text: str) -> None:
         scanner.scan(words, lines)
 
 
+def scan_strings(scanner: LeakScanner, strings: list[tuple[int, str]]) -> None:
+    for row, text in strings:
+        for words in token_variants(text):
+            scanner.scan(words, [row] * len(words))
+
+
+def file_leak_hits(path: str, text: str, index: frozenset[str]) -> dict[str, int]:
+    """Leak hash -> hit-line count of one file's text, as `check_leaks` reports it."""
+    scanner = LeakScanner(index)
+    if path.endswith(".py"):
+        tree = ast.parse(text)
+        scan_strings(scanner, module_strings(all_nodes(tree), module_env(tree)))
+    else:
+        scan_text_file(scanner, text)
+    return {digest: len(lines) for digest, lines in scanner.hits.items()}
+
+
 def check_leaks(root: Path, src_strings: Strings, add: AddFn) -> None:
     index = load_leak_index(root)
     if index is None:
@@ -312,9 +329,7 @@ def check_leaks(root: Path, src_strings: Strings, add: AddFn) -> None:
         return
     scanner = LeakScanner(index)
     for path, strings in src_strings.items():
-        for row, text in strings:
-            for words in token_variants(text):
-                scanner.scan(words, [row] * len(words))
+        scan_strings(scanner, strings)
         scanner.flush(path, add)
     for path in config_files(root):
         scan_text_file(scanner, (root / path).read_text(encoding="utf-8", errors="replace"))
