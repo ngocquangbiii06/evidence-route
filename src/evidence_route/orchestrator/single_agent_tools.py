@@ -172,31 +172,27 @@ _REVENUE_YEAR_FOLDED_RE = re.compile(
 
 
 def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
-    valid: list[str] = []
-    for rid in attached_receipt_ids:
-        if isinstance(rid, str):
-            stripped = rid.strip()
-            if RECEIPT_ID_RE.fullmatch(stripped) and stripped not in valid:
-                valid.append(stripped)
-    return valid
+    return list(
+        dict.fromkeys(
+            rid.strip()
+            for rid in attached_receipt_ids
+            if isinstance(rid, str) and RECEIPT_ID_RE.fullmatch(rid.strip())
+        )
+    )
 
 
 def _clamp_legal_query(text: str) -> str:
-    without_rids = INLINE_RECEIPT_ID_RE.sub(" ", text)
-    compact = " ".join(without_rids.split()).strip()
+    compact = " ".join(INLINE_RECEIPT_ID_RE.sub(" ", text).split()).strip()
     if len(compact) <= MAX_QUERY_LENGTH:
         return compact
     clipped = compact[:MAX_QUERY_LENGTH]
     last_space = clipped.rfind(" ")
-    if last_space >= MAX_QUERY_LENGTH // 2:
-        clipped = clipped[:last_space]
-    return clipped.strip()
+    return (clipped[:last_space] if last_space >= MAX_QUERY_LENGTH // 2 else clipped).strip()
 
 
 def _has_legal_signal(cleaned: str) -> bool:
-    folded = fold_ascii(cleaned)
     legal_cleaned = _CHANNEL_EWALLET_LABEL_RE.sub(" ", cleaned)
-    legal_folded = CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
+    legal_folded = CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", fold_ascii(cleaned))
     return bool(
         LEGAL_KEYWORDS_RE.search(legal_cleaned)
         or EXTRA_LEGAL_SIGNAL_RE.search(legal_cleaned)
@@ -226,41 +222,36 @@ def _build_period_comparison_args(
     if dimension is not None:
         args["dimension"] = dimension
     args.update(
-        {
-            "previous_start": prev_start,
-            "previous_end": prev_end,
-            "current_start": curr_start,
-            "current_end": curr_end,
-        }
+        previous_start=prev_start,
+        previous_end=prev_end,
+        current_start=curr_start,
+        current_end=curr_end,
     )
     if segment_filter:
-        if dimension is not None:
-            filtered = {k: list(v) for k, v in segment_filter.items() if k != dimension}
-            if filtered:
-                args["filters"] = filtered
-        else:
-            args["filters"] = dict(segment_filter)
+        filt = (
+            {k: list(v) for k, v in segment_filter.items() if k != dimension}
+            if dimension is not None
+            else dict(segment_filter)
+        )
+        if filt:
+            args["filters"] = filt
     return args
 
 
 def _resolve_flat_agg_period(
-    folded: str,
-    periods: Sequence[PeriodSpan],
-    premises: ExtractedPremises,
+    folded: str, periods: Sequence[PeriodSpan], premises: ExtractedPremises
 ) -> tuple[str, str]:
     preferred = [p for p in periods if p.granularity in ("range", "month", "quarter")]
     if preferred:
         return preferred[0].start, preferred[0].end
-    rev_year_match = _REVENUE_YEAR_FOLDED_RE.search(folded)
-    if rev_year_match is not None:
-        year = int(rev_year_match.group(1))
+    rev_match = _REVENUE_YEAR_FOLDED_RE.search(folded)
+    if rev_match is not None:
+        year = int(rev_match.group(1))
         return f"{year:04d}-01-01", f"{year + 1:04d}-01-01"
     if premises.violation_year is not None:
-        prior_year = premises.violation_year - 1
-        return f"{prior_year:04d}-01-01", f"{prior_year + 1:04d}-01-01"
-    if periods:
-        return periods[0].start, periods[0].end
-    return "2025-01-01", "2026-01-01"
+        prior = premises.violation_year - 1
+        return f"{prior:04d}-01-01", f"{prior + 1:04d}-01-01"
+    return (periods[0].start, periods[0].end) if periods else ("2025-01-01", "2026-01-01")
 
 
 def _build_flat_comparison_call(
@@ -276,16 +267,13 @@ def _build_flat_comparison_call(
         comp = _select_comparison_periods(cleaned, periods)
         if comp is not None:
             return "breakdown_change", _build_period_comparison_args(
-                comp,
-                dimension=breakdown_dim,
-                segment_filter=premises.bi_segment_filter,
+                comp, dimension=breakdown_dim, segment_filter=premises.bi_segment_filter
             )
     if not has_ratio and _COMPARE_CUE_FOLDED_RE.search(folded):
         comp = _select_comparison_periods(cleaned, periods)
         if comp is not None:
             return "compare_periods", _build_period_comparison_args(
-                comp,
-                segment_filter=premises.bi_segment_filter,
+                comp, segment_filter=premises.bi_segment_filter
             )
     return None
 
@@ -304,10 +292,7 @@ _RATIO_CUE_FOLDED_RE = re.compile(
 
 
 def _build_flat_bi_call(
-    cleaned: str,
-    premises: ExtractedPremises,
-    *,
-    has_receipt: bool,
+    cleaned: str, premises: ExtractedPremises, *, has_receipt: bool
 ) -> tuple[str, dict[str, Any]]:
     """Build at most ONE flat BI tool call without multi-subtask decomposition."""
     if (
@@ -333,7 +318,6 @@ def _build_flat_bi_call(
     comp_call = _build_flat_comparison_call(cleaned, folded, periods, premises, has_ratio=has_ratio)
     if comp_call is not None:
         return comp_call
-
     if (
         has_ratio
         and ratio_spec is not None
@@ -357,7 +341,6 @@ def _build_flat_bi_call(
     )
     if _DESCRIBE_CUE_FOLDED_RE.search(folded) and not has_metric_query:
         return "describe_dataset", {}
-
     start, end = _resolve_flat_agg_period(folded, periods, premises)
     agg_args: dict[str, Any] = {"metric_id": "Revenue", "start": start, "end": end}
     if premises.bi_segment_filter:
@@ -366,33 +349,23 @@ def _build_flat_bi_call(
 
 
 def _build_flat_offline_calls(
-    cleaned: str,
-    premises: ExtractedPremises,
-    valid_attached: Sequence[str],
+    cleaned: str, premises: ExtractedPremises, valid_attached: Sequence[str]
 ) -> list[tuple[SpecialistAgentName, str, dict[str, Any]]]:
     """Build flat single-agent tool calls without specialist routing or query rewriting."""
-    if premises.mentions_unattached_receipt:
+    if premises.mentions_unattached_receipt or (
+        not valid_attached and detect_oos_reason(cleaned, has_attached_receipts=False) is not None
+    ):
         return []
-    if not valid_attached and detect_oos_reason(cleaned, has_attached_receipts=False) is not None:
-        return []
-
-    calls: list[tuple[SpecialistAgentName, str, dict[str, Any]]] = []
-    for rid in valid_attached:
-        calls.append(("receipt", "receipt_get", {"receipt_id": rid}))
-
+    calls: list[tuple[SpecialistAgentName, str, dict[str, Any]]] = [
+        ("receipt", "receipt_get", {"receipt_id": rid}) for rid in valid_attached
+    ]
     if _has_legal_signal(cleaned):
         raw_legal_q = _clamp_legal_query(cleaned)
         if len(raw_legal_q) >= MIN_QUERY_LENGTH:
             calls.append(("legal", "legal_lookup", {"query": raw_legal_q, "top_k": 3}))
-
     if _has_bi_signal(cleaned):
-        bi_tool, bi_args = _build_flat_bi_call(
-            cleaned,
-            premises,
-            has_receipt=bool(valid_attached),
-        )
+        bi_tool, bi_args = _build_flat_bi_call(cleaned, premises, has_receipt=bool(valid_attached))
         calls.append(("bi", bi_tool, bi_args))
-
     return calls
 
 

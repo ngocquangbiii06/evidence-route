@@ -92,43 +92,37 @@ def load_agent_allowlists(
 
 def _extract_call_tool_result(call_result: types.CallToolResult) -> tuple[bool, Any]:
     """Extract error status and decoded payload from an MCP CallToolResult."""
-    text_parts: list[str] = []
-    for block in call_result.content:
-        text = getattr(block, "text", None)
-        if isinstance(text, str):
-            text_parts.append(text)
-    combined_text = "\n".join(text_parts).strip()
-
+    combined_text = "\n".join(
+        t for b in call_result.content if isinstance(t := getattr(b, "text", None), str)
+    ).strip()
     if call_result.is_error:
         return True, combined_text or "MCP tool execution failed."
-
     if combined_text:
         try:
             return False, json.loads(combined_text)
         except json.JSONDecodeError:
-            if call_result.structured_content is not None:
-                return False, call_result.structured_content
-            return False, combined_text
-
-    if call_result.structured_content is not None:
-        return False, call_result.structured_content
-
-    return False, {}
+            sc = call_result.structured_content
+            return False, sc if sc is not None else combined_text
+    return (
+        False,
+        call_result.structured_content if call_result.structured_content is not None else {},
+    )
 
 
 def _inject_missing_run_ids(payload: dict[str, Any], run_id: str) -> dict[str, Any]:
     evidence = payload.get("evidence")
     if not isinstance(evidence, list):
         return payload
-    patched: list[Any] = []
-    for item in evidence:
-        if isinstance(item, dict) and (
+    patched = [
+        {**item, "run_id": run_id}
+        if isinstance(item, dict)
+        and (
             "run_id" not in item
             or (isinstance(item.get("run_id"), str) and not item["run_id"].strip())
-        ):
-            patched.append({**item, "run_id": run_id})
-        else:
-            patched.append(item)
+        )
+        else item
+        for item in evidence
+    ]
     return {**payload, "evidence": patched}
 
 
@@ -192,35 +186,25 @@ class MCPToolPool:
         default_timeout_ms: int | None = None,
     ) -> None:
         if allowlists is None:
-            loaded_roles, loaded_agents, loaded_timeout = load_agent_allowlists(
-                config_path=config_path,
-                enable_live_receipt_extract=enable_live_receipt_extract,
+            roles, agents, loaded_timeout = load_agent_allowlists(
+                config_path=config_path, enable_live_receipt_extract=enable_live_receipt_extract
             )
-            self.allowlists = loaded_roles
-            self.agent_tools = (
-                _copy_tool_map(agent_tools) if agent_tools is not None else loaded_agents
-            )
+            self.allowlists = roles
+            self.agent_tools = _copy_tool_map(agent_tools) if agent_tools is not None else agents
             self.default_timeout_ms = (
                 default_timeout_ms if default_timeout_ms is not None else loaded_timeout
             )
         else:
             self.allowlists = _copy_tool_map(allowlists)
+            derived = {r: set(t) for r, t in self.allowlists.items() if r != "single_agent"}
             if agent_tools is not None:
                 self.agent_tools = _copy_tool_map(agent_tools)
+            elif derived:
+                self.agent_tools = derived
             else:
-                derived_agents = {
-                    role: set(tools)
-                    for role, tools in self.allowlists.items()
-                    if role != "single_agent"
-                }
-                self.agent_tools = (
-                    derived_agents
-                    if derived_agents
-                    else load_agent_allowlists(
-                        config_path=config_path,
-                        enable_live_receipt_extract=enable_live_receipt_extract,
-                    )[1]
-                )
+                self.agent_tools = load_agent_allowlists(
+                    config_path=config_path, enable_live_receipt_extract=enable_live_receipt_extract
+                )[1]
             self.default_timeout_ms = (
                 default_timeout_ms if default_timeout_ms is not None else DEFAULT_TOOL_TIMEOUT_MS
             )
@@ -241,13 +225,13 @@ class MCPToolPool:
 
     def is_authorized(self, *, role: str, agent: str, tool: str) -> bool:
         """Check whether role is allowed to invoke tool and tool belongs to agent."""
-        allowed_for_role = self.allowlists.get(role)
-        if allowed_for_role is None or tool not in allowed_for_role:
-            return False
-        allowed_for_agent = self.agent_tools.get(agent)
-        if allowed_for_agent is None or tool not in allowed_for_agent:
-            return False
-        return True
+        role_tools, agent_tools = self.allowlists.get(role), self.agent_tools.get(agent)
+        return (
+            role_tools is not None
+            and tool in role_tools
+            and agent_tools is not None
+            and tool in agent_tools
+        )
 
     async def _invoke_custom_handler(
         self,
@@ -267,10 +251,7 @@ class MCPToolPool:
         return raw
 
     async def _invoke_mcp_target(
-        self,
-        target: Any,
-        tool: str,
-        args: dict[str, Any],
+        self, target: Any, tool: str, args: dict[str, Any]
     ) -> types.CallToolResult:
         if isinstance(target, (MCPServer, Server, StdioServerParameters, str)):
             async with Client(target) as client:
@@ -279,27 +260,17 @@ class MCPToolPool:
             getattr(target, "call_tool", None)
         ):
             result = target.call_tool(tool, args)
-            if inspect.isawaitable(result):
-                return await result
-            return result
+            return await result if inspect.isawaitable(result) else result
         async with Client(target) as client:
             return await client.call_tool(tool, args)
 
     def _normalize_dict_result(
-        self,
-        *,
-        agent: str,
-        tool: str,
-        args: dict[str, Any],
-        raw: dict[str, Any],
-        run_id: str,
+        self, agent: str, tool: str, args: dict[str, Any], raw: dict[str, Any], run_id: str
     ) -> ToolResult:
         normalizer = self.normalizers.get(agent)
         if normalizer is not None:
             return _bind_placeholder_run_ids(normalizer(tool, raw, args, run_id), run_id)
-        if raw.get("status") in _VALID_TOOL_STATUSES and set(raw.keys()).issubset(
-            _TOOL_RESULT_FIELDS
-        ):
+        if raw.get("status") in _VALID_TOOL_STATUSES and set(raw).issubset(_TOOL_RESULT_FIELDS):
             patched = _inject_missing_run_ids(raw, run_id)
             try:
                 parsed = ToolResult.model_validate_json(
@@ -311,13 +282,7 @@ class MCPToolPool:
         return ToolResult(status="ok", evidence=[], data=raw, warnings=[])
 
     def _normalize_result(
-        self,
-        *,
-        agent: str,
-        tool: str,
-        args: dict[str, Any],
-        raw: Any,
-        run_id: str,
+        self, *, agent: str, tool: str, args: dict[str, Any], raw: Any, run_id: str
     ) -> ToolResult:
         if isinstance(raw, ToolResult):
             return _bind_placeholder_run_ids(raw, run_id)
@@ -325,14 +290,11 @@ class MCPToolPool:
         if decode_err is not None:
             return decode_err
         if isinstance(decoded, dict):
-            return self._normalize_dict_result(
-                agent=agent, tool=tool, args=args, raw=decoded, run_id=run_id
-            )
+            return self._normalize_dict_result(agent, tool, args, decoded, run_id)
         return _tool_error("INVALID_TOOL_RESULT", {"raw_type": type(decoded).__name__})
 
     def _validate_call_policy(
         self,
-        *,
         role: str,
         agent: str,
         tool: str,
@@ -353,30 +315,24 @@ class MCPToolPool:
         return None
 
     async def _invoke_backend(
-        self,
-        *,
-        agent: str,
-        tool: str,
-        args: dict[str, Any],
-        run_id: str,
-        timeout_ms: int | None,
+        self, agent: str, tool: str, args: dict[str, Any], run_id: str, timeout_ms: int | None
     ) -> tuple[Any, ToolResult | None]:
-        invoker = self.invokers.get(agent)
-        server = self.servers.get(agent)
+        invoker, server = self.invokers.get(agent), self.servers.get(agent)
         if invoker is None and server is None:
             return None, _tool_error("TOOL_BACKEND_NOT_CONFIGURED", {"agent": agent, "tool": tool})
-        effective_timeout_ms = timeout_ms if timeout_ms is not None else self.default_timeout_ms
-        if effective_timeout_ms <= 0:
+        eff_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
+        if eff_timeout <= 0:
             raise ValueError("timeout_ms must be positive.")
         call_args = dict(args)
         try:
-            with anyio.fail_after(effective_timeout_ms / 1000.0):
-                if invoker is not None:
-                    raw = await self._invoke_custom_handler(invoker, tool, call_args, run_id=run_id)
-                else:
-                    raw = await self._invoke_mcp_target(server, tool, call_args)
+            with anyio.fail_after(eff_timeout / 1000.0):
+                raw = (
+                    await self._invoke_custom_handler(invoker, tool, call_args, run_id=run_id)
+                    if invoker is not None
+                    else await self._invoke_mcp_target(server, tool, call_args)
+                )
         except TimeoutError:
-            return None, _tool_error("TOOL_TIMEOUT", {"timeout_ms": effective_timeout_ms})
+            return None, _tool_error("TOOL_TIMEOUT", {"timeout_ms": eff_timeout})
         except Exception as exc:
             return None, _tool_error("TOOL_INVOCATION_ERROR", {"error": str(exc)})
         return raw, None
@@ -395,9 +351,7 @@ class MCPToolPool:
         """Enforce role allowlists and receipt attachment locks, then replay or invoke tool."""
         if not run_id.strip():
             raise ValueError("run_id must be a non-empty string.")
-        policy_err = self._validate_call_policy(
-            role=role, agent=agent, tool=tool, args=args, attached_receipt_ids=attached_receipt_ids
-        )
+        policy_err = self._validate_call_policy(role, agent, tool, args, attached_receipt_ids)
         if policy_err is not None:
             return policy_err
 
@@ -411,12 +365,9 @@ class MCPToolPool:
         if self.replay_only:
             return _tool_error("REPLAY_CACHE_MISS", {"replay_key": replay_key})
 
-        raw, invoke_err = await self._invoke_backend(
-            agent=agent, tool=tool, args=args, run_id=run_id, timeout_ms=timeout_ms
-        )
+        raw, invoke_err = await self._invoke_backend(agent, tool, args, run_id, timeout_ms)
         if invoke_err is not None:
             return invoke_err
-
         result = self._normalize_result(agent=agent, tool=tool, args=args, raw=raw, run_id=run_id)
         if (
             self.replay_store is not None
