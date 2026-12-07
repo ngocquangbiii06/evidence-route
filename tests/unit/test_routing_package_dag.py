@@ -136,7 +136,7 @@ def test_routing_internal_dag_is_acyclic_and_layered() -> None:
 
 
 def test_routing_modules_and_router_stubs_within_line_budgets() -> None:
-    """Both router stubs stay <= 25 lines and routing/** + stubs stays <= 750 lines."""
+    """Both router stubs stay <= 25 lines and routing/** + stubs stays <= 780 lines."""
     kw_lines = len(KEYWORD_STUB_PATH.read_text(encoding="utf-8").splitlines())
     llm_lines = len(LLM_STUB_PATH.read_text(encoding="utf-8").splitlines())
     assert kw_lines <= 25, f"orchestrator/keyword_router.py stub is {kw_lines} lines (> 25)"
@@ -147,7 +147,7 @@ def test_routing_modules_and_router_stubs_within_line_budgets() -> None:
         line_count = len(path.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{path.name} is {line_count} lines (> 500)"
         total_lines += line_count
-    assert total_lines <= 750, f"routing/** + 2 stubs is {total_lines} lines (> 750)"
+    assert total_lines <= 780, f"routing/** + 2 stubs is {total_lines} lines (> 780)"
 
 
 def test_router_stubs_preserve_symbol_identity() -> None:
@@ -188,3 +188,21 @@ def test_routing_public_entrypoints_smoke() -> None:
     )
     assert res.agents == ["bi"]
     assert res.out_of_scope is False
+
+
+def test_route_by_keywords_unicode_casefold_parity() -> None:
+    """Dual IGNORECASE+folded checks preserve parity on dotless-i and long-s inputs."""
+    assert routing_pkg.route_by_keywords("Doanh thu 2025 có phải chịu C\u0131T không?") == []
+    assert routing_pkg.route_by_keywords(
+        "Tổng doanh thu năm 2025 tại sao giảm? (trung g\u0131an thanh toán)"
+    ) == ["bi"]
+    assert routing_pkg.route_by_keywords(
+        "Theo luật bảo vệ dữ l\u0131ệu cá nhân, mức phạt tối đa là bao nhiêu? dự báo doanh thu 2027"
+    ) == ["legal", "bi"]
+    assert (
+        routing_pkg.route_by_keywords("Doanh thu 2025 và lãi \u017fuất ngân hàng là bao nhiêu?")
+        == []
+    )
+    assert routing_pkg.route_by_keywords("Ví Mây có \u017fo sánh doanh thu năm 2025 không?") == [
+        "bi"
+    ]

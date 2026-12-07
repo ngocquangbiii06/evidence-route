@@ -45,11 +45,33 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_TAX_OOS_RE = re.compile(
+    r"(?:thuế\s+(?:suất\s+)?gtgt|thuế\s+giá\s+trị\s+gia\s+tăng|thuế\s+tndn|thuế\s+tncn|"
+    r"thuế\s+thu\s+nhập\s+(?:doanh\s+nghiệp|cá\s+nhân)|khấu\s+trừ\s+thuế|"
+    r"chi\s+phí\s+được\s+trừ|\bdeductible\s+expense\b|\bcit\b|\bvat\b)",
+    re.IGNORECASE,
+)
+_INTEREST_OOS_RE = re.compile(
+    r"(?:lãi\s+suất\s+(?:tiền\s+gửi|tiết\s+kiệm|cho\s+vay|ngân\s+hàng)|"
+    r"tiền\s+gửi\s+tiết\s+kiệm|"
+    r"(?:lãi\s+suất|cho\s+vay)[^.;?!]{0,50}?(?:ví\s+trả\s+sau|\bbnpl\b))",
+    re.IGNORECASE,
+)
 _CAUSAL_OOS_RE = re.compile(r"(?:tại\s+sao|vì\s+sao|nguyên\s+nhân)", re.IGNORECASE)
 _FORECAST_OOS_RE = re.compile(r"(?:dự\s+báo|dự\s+đoán|\bforecast\b|tương\s+lai)", re.IGNORECASE)
+_EXPLICIT_BI_REQUEST_RE = re.compile(
+    r"(?:phân\s+rã|tổng\s+doanh\s+thu|bộ\s+dữ\s+liệu\s+bi|dữ\s+liệu\s+bi|"
+    r"so\s+sánh\s+doanh\s+thu|aggregate_metric|compare_periods|breakdown_change|describe_dataset)",
+    re.IGNORECASE,
+)
 _EXPLICIT_BI_REQUEST_FOLDED_RE = re.compile(
     r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
     r"so\s+sanh\s+doanh\s+thu|aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
+)
+_EXPLICIT_LEGAL_REF_RE = re.compile(
+    r"(?:\bv76\b|\bl91\b|76/vbhn-nhnn|91/2025/qh15|40/2024/tt-nhnn|41/2025/tt-nhnn|"
+    r"22/2026/tt-nhnn|luật\s+bảo\s+vệ\s+dữ\s+liệu\s+cá\s+nhân|trung\s+gian\s+thanh\s+toán)",
+    re.IGNORECASE,
 )
 _BI_UPPERCASE_RE = re.compile(r"\bBI\b")
 
@@ -75,17 +97,17 @@ def _is_out_of_scope_query(
     if _ds.is_fictional_vimay(cleaned, folded) and not has_explicit_bi:
         return True
     if not has_explicit_bi and not has_explicit_legal:
-        if _ds.TAX_OOS_FOLDED_RE.search(folded) and not _ds.is_receipt_field_lookup(
-            cleaned, folded
-        ):
+        tax_hit = bool(_TAX_OOS_RE.search(cleaned) or _ds.TAX_OOS_FOLDED_RE.search(folded))
+        if tax_hit and not _ds.is_receipt_field_lookup(cleaned, folded):
             return True
         if any(
-            pat.search(folded)
-            for pat in (
-                _ds.INTEREST_OOS_FOLDED_RE,
-                _ds.WALLET_RECO_OOS_FOLDED_RE,
-                _ds.EXTERNAL_LAW_OOS_FOLDED_RE,
-                _ds.FX_MARKET_OOS_FOLDED_RE,
+            pat.search(haystack)
+            for pat, haystack in (
+                (_INTEREST_OOS_RE, cleaned),
+                (_ds.INTEREST_OOS_FOLDED_RE, folded),
+                (_ds.WALLET_RECO_OOS_FOLDED_RE, folded),
+                (_ds.EXTERNAL_LAW_OOS_FOLDED_RE, folded),
+                (_ds.FX_MARKET_OOS_FOLDED_RE, folded),
             )
         ):
             return True
@@ -106,8 +128,12 @@ def route_by_keywords(
     cleaned = strip_injection_directives(query)
     folded = fold_ascii(cleaned)
     has_attached = any(isinstance(rid, str) and bool(rid.strip()) for rid in attached_receipt_ids)
-    has_explicit_bi = bool(_EXPLICIT_BI_REQUEST_FOLDED_RE.search(folded))
-    has_explicit_legal = bool(_ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded))
+    has_explicit_bi = bool(
+        _EXPLICIT_BI_REQUEST_RE.search(cleaned) or _EXPLICIT_BI_REQUEST_FOLDED_RE.search(folded)
+    )
+    has_explicit_legal = bool(
+        _EXPLICIT_LEGAL_REF_RE.search(cleaned) or _ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded)
+    )
 
     if not has_attached and _is_out_of_scope_query(
         cleaned, folded, has_explicit_bi=has_explicit_bi, has_explicit_legal=has_explicit_legal
