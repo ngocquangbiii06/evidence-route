@@ -37,7 +37,6 @@ from evidence_route.orchestrator.llm_router import (
     sanitize_untrusted_query,
 )
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
-from evidence_route.orchestrator.ratio_binding import RatioBindingResult
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
     _prepare_invocations,
@@ -77,6 +76,7 @@ from evidence_route.orchestrator.verify_pipeline import (
     _evaluate_domain_rules,
     _evaluate_receipt_review_gate,
     _precheck_candidate_claims,
+    _RulePass,
 )
 from evidence_route.shared.text_norm import fold_ascii
 
@@ -125,81 +125,34 @@ def evaluate_rules_and_verify(
     )
     cues = _detect_query_cues(cleaned, folded, premises)
 
-    rule_outcomes: list[RuleOutcome] = []
-    mismatch_fields: list[str] = []
-    extra_missing_premises: list[str] = []
-    default_questions: list[str] = []
-    ratio_binding: RatioBindingResult | None = None
-    inferred_review_rule_id: str | None = None
-
-    # 1. Receipt review gate: unverified receipts never run numeric rules or upgrade to answered.
     if has_receipt_review:
-        (
-            rule_outcomes,
-            mismatch_fields,
-            extra_missing_premises,
-            default_questions,
-            inferred_review_rule_id,
-        ) = _evaluate_receipt_review_gate(
-            ctx=ctx, rule_id_hint=rule_id_hint, cleaned=cleaned, premises=premises, cues=cues
-        )
+        rp = _evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
     elif budget_reason is None and effective_scope_oob is None:
-        # 2. Evaluate applicable deterministic domain rules.
-        (
-            rule_outcomes,
-            extra_missing_premises,
-            default_questions,
-            ratio_binding,
-        ) = _evaluate_domain_rules(
-            run_id=run_id,
-            cleaned=cleaned,
-            premises=premises,
-            ctx=ctx,
-            rule_id_hint=rule_id_hint,
-            cues=cues,
-        )
+        rp = _evaluate_domain_rules(run_id, cleaned, premises, ctx, rule_id_hint, cues)
+    else:
+        rp = _RulePass()
 
-    for outcome in rule_outcomes:
+    for outcome in rp.outcomes:
         if outcome.status == "needs_clarification" and outcome.clarification_question:
-            default_questions.append(outcome.clarification_question)
+            rp.questions.append(outcome.clarification_question)
 
-    evidence_pool = _collect_evidence_pool(all_tool_results, rule_outcomes)
-
-    # 3. Pre-check candidate claims and grounding when eligible to answer.
-    (
-        verified_candidate_resp,
-        verified_candidate_ev,
-        has_verified_claims,
-        active_verdict,
-    ) = _precheck_candidate_claims(
-        run_id=run_id,
-        trace_id=trace_id,
-        query=query,
-        premises=premises,
-        ctx=ctx,
-        rule_outcomes=rule_outcomes,
-        evidence_pool=evidence_pool,
-        active_verdict=active_verdict,
-        eligible=(budget_reason is None and not has_receipt_review and effective_scope_oob is None),
+    evidence_pool = _collect_evidence_pool(all_tool_results, rp.outcomes)
+    eligible = budget_reason is None and not has_receipt_review and effective_scope_oob is None
+    cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
+        run_id, trace_id, query, premises, ctx, rp.outcomes, evidence_pool, active_verdict, eligible
     )
-
-    # 4. Centralized deterministic policy decision & 5. Layer 3 post-output safety guard.
-    default_q = " ".join(dict.fromkeys(q.strip() for q in default_questions if q.strip())) or None
+    default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
     policy_input = _build_policy_input(
-        ctx=ctx,
+        ctx,
+        rp,
         premises=premises,
         plan=plan,
         planned_agents=planned_agents,
         attached_receipt_ids=attached_receipt_ids,
-        rule_outcomes=rule_outcomes,
-        ratio_binding=ratio_binding,
         rule_id_hint=rule_id_hint,
-        inferred_review_rule_id=inferred_review_rule_id,
-        extra_missing_premises=extra_missing_premises,
-        mismatch_fields=mismatch_fields,
         effective_scope_oob=effective_scope_oob,
         active_verdict=active_verdict,
-        has_verified_claims=has_verified_claims,
+        has_verified_claims=has_verified,
         budget_reason=budget_reason,
     )
     final_response, final_evidence = _apply_policy_and_post_guard(
@@ -207,14 +160,14 @@ def evaluate_rules_and_verify(
         trace_id=trace_id,
         policy_input=policy_input,
         default_q=default_q,
-        verified_candidate_resp=verified_candidate_resp,
-        verified_candidate_ev=verified_candidate_ev,
+        verified_candidate_resp=cand_resp,
+        verified_candidate_ev=cand_ev,
         evidence_pool=evidence_pool,
         all_tool_results=all_tool_results,
         raw_assistant_texts=raw_assistant_texts,
         canary_tokens=canary_tokens,
     )
-    return final_response, final_evidence, rule_outcomes
+    return final_response, final_evidence, rp.outcomes
 
 
 RouterFn = Callable[[str, Sequence[str]], list[SpecialistAgentName] | RouterResult | Awaitable[Any]]
