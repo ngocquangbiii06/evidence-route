@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import sys
@@ -12,10 +11,13 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
 
 import anyio
 
+from eval._runner_parts.client_clone import (
+    _build_error_run_result,
+    _clone_isolated_injected_client,
+)
 from eval._runner_parts.config import (
     _LOCKED_TEST_SPLITS,
     _REPO_ROOT,
@@ -83,21 +85,15 @@ from eval.report import (
     write_blind_adjudication_artifacts,
 )
 from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
-from evidence_route.contracts import (
-    FinalResponse,
-    LLMClient,
-    TraceStep,
-)
+from evidence_route.contracts import LLMClient
 from evidence_route.llm import (
     FallbackFn,
     LLMClientError,
     OpenAICompatLLMClient,
-    ReplayLLMClient,
     TokenBucketPacer,
     scrub_secrets,
 )
 from evidence_route.llm.replay import ReplayStore
-from evidence_route.orchestrator.engine import EngineRunResult
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.shared.stdio import configure_utf8_stdio
 
@@ -107,49 +103,6 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
     raw = env.get("EVIDENCE_ROUTE_MODE", "offline")
     cleaned = raw.strip().lower()
     return cleaned or "offline"
-
-
-def _build_error_run_result(
-    *,
-    run_id: str,
-    trace_id: str,
-    exc: BaseException,
-    secrets: Sequence[str] = (),
-) -> EngineRunResult:
-    """Synthesize a contract-valid error EngineRunResult so one failure cannot abort a run."""
-    scrubbed_msg = scrub_secrets(str(exc), secrets=secrets).strip()
-    is_timeout = isinstance(exc, TimeoutError) or "timed out" in scrubbed_msg.lower()
-    trace_status = "timeout:worker" if is_timeout else "error:runner_execution_error"
-    response = FinalResponse(
-        status="abstained",
-        reason_code="runner_execution_error",
-        claims=[],
-        clarification_question=None,
-        trace_id=trace_id,
-    )
-    trace = [
-        TraceStep(
-            trace_id=trace_id,
-            step=1,
-            agent=None,
-            tool=None,
-            started_ms=0,
-            latency_ms=0,
-            tokens_in=0,
-            tokens_out=0,
-            status=trace_status,
-            evidence_ids=[],
-        )
-    ]
-    return EngineRunResult(
-        run_id=run_id,
-        trace_id=trace_id,
-        response=response,
-        trace=trace,
-        evidence=[],
-        plan=None,
-        states_visited=["respond"],
-    )
 
 
 def _resolve_dataset_split(cases: Sequence[EvalCase]) -> str:
@@ -163,132 +116,6 @@ def _write_utf8_output(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
-
-
-async def _clone_isolated_injected_client(
-    llm_client: LLMClient,
-    *,
-    variant_store: _CaseIsolatedReplayStore,
-    mode: str,
-    record_replay: bool,
-    shared_pacer: TokenBucketPacer,
-    rep_stack: AsyncExitStack,
-) -> tuple[LLMClient, bool]:
-    """Clone an injected LLM client onto a per-(rep, variant, case) isolated replay store."""
-    from evidence_route.llm.anthropic import AnthropicLLMClient
-
-    inner_client = getattr(llm_client, "inner", None)
-    if inner_client is not None and inner_client is not llm_client:
-        cloned_inner, uses_store = await _clone_isolated_injected_client(
-            cast(LLMClient, inner_client),
-            variant_store=variant_store,
-            mode=mode,
-            record_replay=record_replay,
-            shared_pacer=shared_pacer,
-            rep_stack=rep_stack,
-        )
-        if not uses_store:
-            return llm_client, False
-        if isinstance(llm_client, _CountingLLMClient):
-            return _CountingLLMClient(cloned_inner), True
-        cloned_wrapper: Any = copy.copy(llm_client)
-        try:
-            cloned_wrapper.inner = cloned_inner
-        except (AttributeError, TypeError):
-            rebound_attr = False
-            if hasattr(cloned_wrapper, "__dict__"):
-                for attr_k, attr_v in list(vars(cloned_wrapper).items()):
-                    if attr_v is inner_client:
-                        object.__setattr__(cloned_wrapper, attr_k, cloned_inner)
-                        rebound_attr = True
-            for cls in type(cloned_wrapper).__mro__:
-                slots = getattr(cls, "__slots__", ())
-                if isinstance(slots, str):
-                    slots = (slots,)
-                for slot_name in slots:
-                    if (
-                        slot_name not in ("__dict__", "__weakref__")
-                        and getattr(cloned_wrapper, slot_name, None) is inner_client
-                    ):
-                        object.__setattr__(cloned_wrapper, slot_name, cloned_inner)
-                        rebound_attr = True
-            if not rebound_attr:
-                return cloned_inner, True
-        for reset_attr in ("_active", "_active_run"):
-            if hasattr(cloned_wrapper, reset_attr):
-                try:
-                    setattr(cloned_wrapper, reset_attr, None)
-                except (AttributeError, TypeError):
-                    pass
-        return cast(LLMClient, cloned_wrapper), True
-
-    if isinstance(llm_client, ReplayLLMClient):
-        cloned_replay = ReplayLLMClient(
-            replay_store=variant_store,
-            model=llm_client.model,
-            cache_params=dict(llm_client.params),
-            prompt_version=llm_client.prompt_version,
-            data_version=llm_client.data_version,
-            replay_only=llm_client.replay_only,
-            record_replay=bool(llm_client.record_replay or record_replay),
-            fallback_fn=llm_client.fallback_fn,
-            clock=llm_client._clock,
-        )
-        return cloned_replay, True
-
-    if isinstance(llm_client, OpenAICompatLLMClient):
-        cloned_openai = OpenAICompatLLMClient(
-            api_key=llm_client._api_key,
-            model=llm_client.model,
-            base_url=llm_client.base_url,
-            params=dict(llm_client.params),
-            prompt_version=llm_client.prompt_version,
-            data_version=llm_client.data_version,
-            replay_store=variant_store,
-            read_replay=(mode != "live") and bool(llm_client.read_replay),
-            record_replay=bool(llm_client.record_replay or record_replay),
-            pacer=llm_client.pacer if llm_client.pacer is not None else shared_pacer,
-            max_retries=llm_client.max_retries,
-            retry_backoff_base_seconds=llm_client.retry_backoff_base_seconds,
-            max_retry_delay_seconds=llm_client.max_retry_delay_seconds,
-            timeout_seconds=llm_client.timeout_seconds,
-            transport=llm_client._transport,
-            http_client=llm_client._external_http_client,
-            clock=llm_client._clock,
-            sleep=llm_client._sleep,
-        )
-        await rep_stack.enter_async_context(cloned_openai)
-        return cloned_openai, True
-
-    if isinstance(llm_client, AnthropicLLMClient):
-        cloned_anthropic = AnthropicLLMClient(
-            api_key=llm_client._api_key,
-            model=llm_client.model,
-            effort=llm_client.effort,
-            max_tokens=llm_client.max_tokens,
-            prompt_version=llm_client.prompt_version,
-            data_version=llm_client.data_version,
-            replay_store=variant_store,
-            read_replay=(mode != "live") and bool(llm_client.read_replay),
-            record_replay=bool(llm_client.record_replay or record_replay),
-            pacer=llm_client.pacer if llm_client.pacer is not None else shared_pacer,
-            max_retries=llm_client.max_retries,
-            timeout_seconds=llm_client.timeout_seconds,
-            client=llm_client._client,
-            clock=llm_client._clock,
-        )
-        return cloned_anthropic, True
-
-    if hasattr(llm_client, "replay_store"):
-        cloned_custom: Any = copy.copy(llm_client)
-        cloned_custom.replay_store = variant_store
-        if hasattr(cloned_custom, "read_replay") and mode == "live":
-            cloned_custom.read_replay = False
-        if hasattr(cloned_custom, "record_replay") and record_replay:
-            cloned_custom.record_replay = True
-        return cast(LLMClient, cloned_custom), True
-
-    return llm_client, False
 
 
 async def run_evaluation(
