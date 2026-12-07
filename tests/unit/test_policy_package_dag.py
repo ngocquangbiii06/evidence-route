@@ -8,7 +8,6 @@ from pathlib import Path
 
 from evidence_route import policy as policy_pkg
 from evidence_route.contracts import GuardVerdict, PolicyDecision, PolicyInput
-from evidence_route.orchestrator import policy as legacy_policy
 from evidence_route.policy import clarify as policy_clarify
 from evidence_route.policy import decide as policy_decide
 from scripts._golden_common import BoundarySpies
@@ -131,26 +130,23 @@ def test_policy_internal_dag_is_acyclic_and_layered() -> None:
         _dfs(module)
 
 
-def test_policy_modules_and_stub_within_line_budgets() -> None:
-    """Policy stub stays <= 25 lines and policy/** + stub stays <= 590 lines."""
-    stub_lines = len(POLICY_STUB_PATH.read_text(encoding="utf-8").splitlines())
-    assert stub_lines <= 25, f"orchestrator/policy.py stub is {stub_lines} lines (> 25)"
+def test_policy_modules_within_line_budgets_and_stub_deleted() -> None:
+    """Policy stub is deleted and policy/** stays <= 590 lines."""
+    assert not POLICY_STUB_PATH.exists(), "orchestrator/policy.py stub must be deleted"
 
-    total_lines = stub_lines
+    total_lines = 0
     for path in sorted(POLICY_DIR.rglob("*.py")):
         line_count = len(path.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{path.name} is {line_count} lines (> 500)"
         total_lines += line_count
-    assert total_lines <= 590, f"policy/** + policy stub is {total_lines} lines (> 590)"
+    assert total_lines <= 590, f"policy/** is {total_lines} lines (> 590)"
 
 
-def test_policy_stub_preserves_symbol_identity_and_boundary_spies() -> None:
+def test_policy_facade_preserves_symbol_identity_and_boundary_spies() -> None:
     """``decide_policy`` and clarification symbols keep exact object identity for BoundarySpies."""
-    assert legacy_policy.decide_policy is policy_pkg.decide_policy
     assert policy_pkg.decide_policy is policy_decide.decide_policy
 
     for name in ("DEFAULT_CLARIFICATION_FALLBACK", "build_clarification_question"):
-        assert getattr(legacy_policy, name) is getattr(policy_pkg, name)
         assert getattr(policy_pkg, name) is getattr(policy_clarify, name)
 
     sample_input = PolicyInput(
@@ -159,14 +155,11 @@ def test_policy_stub_preserves_symbol_identity_and_boundary_spies() -> None:
         has_verified_claims=True,
     )
     with BoundarySpies() as spies:
-        assert legacy_policy.decide_policy(sample_input) == PolicyDecision(
-            action="answer", reason_code="verified"
-        )
         assert policy_pkg.decide_policy(sample_input) == PolicyDecision(
             action="answer", reason_code="verified"
         )
-        assert len(spies.policy) == 2
-        assert all(entry["point"] == "decide_policy" for entry in spies.policy)
+        assert len(spies.policy) == 1
+        assert spies.policy[0]["point"] == "decide_policy"
 
 
 def test_policy_public_entrypoints_smoke() -> None:

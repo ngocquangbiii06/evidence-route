@@ -19,11 +19,12 @@ from evidence_route.orchestrator import (
     verifier,
     verify_pipeline,
 )
-from evidence_route.orchestrator.decomposer import extract_premises
+from evidence_route.planning import extract_premises
 from scripts._golden_common import BoundarySpies
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ORCH_DIR = REPO_ROOT / "src" / "evidence_route" / "orchestrator"
+PKG_ROOT = REPO_ROOT / "src" / "evidence_route"
+ORCH_DIR = PKG_ROOT / "orchestrator"
 
 ALLOWED_CORE_EDGES: dict[str, set[str]] = {
     "mcp_pool": set(),
@@ -36,14 +37,66 @@ ALLOWED_CORE_EDGES: dict[str, set[str]] = {
     "single_agent": {"mcp_pool", "runtime", "single_agent_tools", "verify_pipeline"},
     "__init__": {"engine", "mcp_pool", "runtime", "single_agent", "verifier", "verify_pipeline"},
 }
-TEMP_STUBS: frozenset[str] = frozenset(
-    "decomposer guard keyword_router llm_router policy rules".split()
+DELETED_ORCHESTRATOR_STUBS: frozenset[str] = frozenset(
+    "anthropic_llm bi_normalize decomposer guard keyword_router legal_extract legal_query "
+    "llm llm_router policy ratio_binding replay rules".split()
 )
+PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
+    "contracts": frozenset(),
+    "shared": frozenset({"contracts"}),
+    "legal": frozenset({"contracts", "shared"}),
+    "bi": frozenset({"contracts", "shared"}),
+    "receipt": frozenset({"contracts", "shared"}),
+    "llm": frozenset({"contracts", "shared"}),
+    "rules": frozenset({"contracts", "shared", "legal", "bi", "receipt", "llm"}),
+    "policy": frozenset({"contracts", "shared", "legal", "bi", "receipt", "llm"}),
+    "security": frozenset({"contracts", "shared", "legal", "bi", "receipt", "llm"}),
+    "routing": frozenset({"contracts", "shared", "legal", "bi", "receipt", "llm", "security"}),
+    "planning": frozenset(
+        {"contracts", "shared", "legal", "bi", "receipt", "llm", "security", "routing"}
+    ),
+    "mcp_servers": frozenset({"contracts", "shared", "legal", "bi", "receipt", "llm"}),
+    "orchestrator": frozenset(
+        {
+            "contracts",
+            "shared",
+            "legal",
+            "bi",
+            "receipt",
+            "llm",
+            "rules",
+            "policy",
+            "security",
+            "routing",
+            "planning",
+            "mcp_servers",
+        }
+    ),
+    "api": frozenset(
+        {
+            "contracts",
+            "shared",
+            "legal",
+            "bi",
+            "receipt",
+            "llm",
+            "rules",
+            "policy",
+            "security",
+            "routing",
+            "planning",
+            "mcp_servers",
+            "orchestrator",
+        }
+    ),
+}
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
 CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_230, 500, 80
 
 
-def _iter_imported_modules(path: Path) -> list[str]:
+def _iter_imported_modules(
+    path: Path, *, base_pkg: str = "evidence_route.orchestrator"
+) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     imports: list[str] = []
     for node in ast.walk(tree):
@@ -51,7 +104,8 @@ def _iter_imported_modules(path: Path) -> list[str]:
             imports.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             if node.level > 0:
-                base = "evidence_route.orchestrator"
+                parts = base_pkg.split(".")
+                base = ".".join(parts[: max(1, len(parts) - (node.level - 1))])
                 imports.extend(
                     [f"{base}.{node.module}"]
                     if node.module
@@ -74,10 +128,15 @@ def _internal_core_edges(path: Path) -> set[str]:
 
 
 def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports() -> None:
-    """Core orchestrator modules obey the layered acyclic DAG with zero upward api/eval imports."""
+    """Core orchestrator modules obey the layered acyclic DAG with all 14 legacy stubs deleted."""
     py_files = sorted(ORCH_DIR.glob("*.py"))
     actual = {p.stem for p in py_files}
-    assert actual == set(ALLOWED_CORE_EDGES) | TEMP_STUBS
+    assert actual == set(ALLOWED_CORE_EDGES)
+    for stub_name in sorted(DELETED_ORCHESTRATOR_STUBS):
+        assert not (ORCH_DIR / f"{stub_name}.py").exists(), (
+            f"Deleted orchestrator stub still exists: {stub_name}.py"
+        )
+    assert not (PKG_ROOT / "mcp_servers" / "receipt_fields.py").exists()
 
     graph: dict[str, set[str]] = {}
     for mod_name in sorted(ALLOWED_CORE_EDGES):
@@ -131,9 +190,45 @@ def test_orchestrator_core_line_and_function_budgets() -> None:
         f"Non-stub orchestrator core total is {total_core_lines} lines (> {CORE_LINE_CAP})"
     )
 
-    for stub_name in sorted(TEMP_STUBS):
-        stub_lines = len((ORCH_DIR / f"{stub_name}.py").read_text(encoding="utf-8").splitlines())
-        assert stub_lines <= 25, f"Temporary stub {stub_name}.py grew to {stub_lines} lines (> 25)"
+
+def test_full_evidence_route_package_dag_is_strictly_one_way() -> None:
+    """Full ``src/evidence_route/`` package graph is a strict one-way DAG with zero cycles."""
+    pkg_dirs = {p.name for p in PKG_ROOT.iterdir() if p.is_dir() and not p.name.startswith("__")}
+    expected_pkgs = set(PACKAGE_DAG_ALLOWED_DEPS)
+    assert pkg_dirs == expected_pkgs, f"Unexpected packages: {sorted(pkg_dirs ^ expected_pkgs)}"
+    graph: dict[str, set[str]] = {pkg: set() for pkg in pkg_dirs}
+    for path in sorted(PKG_ROOT.rglob("*.py")):
+        rel = path.relative_to(PKG_ROOT)
+        if len(rel.parts) < 2 or rel.parts[0] not in pkg_dirs:
+            continue
+        src_pkg = rel.parts[0]
+        for imported in _iter_imported_modules(path, base_pkg=f"evidence_route.{src_pkg}"):
+            assert imported != "eval" and not imported.startswith("eval."), (
+                f"{rel.as_posix()} imports eval module: {imported!r}"
+            )
+            if imported.startswith("evidence_route."):
+                dst_pkg = imported.split(".")[1]
+                if dst_pkg != src_pkg and dst_pkg in pkg_dirs:
+                    assert dst_pkg in PACKAGE_DAG_ALLOWED_DEPS[src_pkg], (
+                        f"Disallowed package edge {src_pkg} -> {dst_pkg} in {rel.as_posix()}"
+                    )
+                    graph[src_pkg].add(dst_pkg)
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _dfs(node: str) -> None:
+        assert node not in visiting, f"Cycle detected in src/evidence_route package DAG at {node!r}"
+        if node in visited:
+            return
+        visiting.add(node)
+        for nxt in graph[node]:
+            _dfs(nxt)
+        visiting.remove(node)
+        visited.add(node)
+
+    for pkg in sorted(graph):
+        _dfs(pkg)
 
 
 def test_orchestrator_reexports_and_package_facade_identity() -> None:

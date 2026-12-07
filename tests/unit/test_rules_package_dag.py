@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from evidence_route import rules as rules_pkg
-from evidence_route.orchestrator import rules as legacy_rules
 from evidence_route.rules.common import _format_vnd
 from evidence_route.rules.receipt_helpers import (
     _infer_essential_service_from_receipt as direct_infer_essential,
@@ -144,8 +143,8 @@ def test_rules_internal_dag_is_acyclic_and_siblings_isolated() -> None:
         _dfs(node)
 
 
-def test_rules_size_budgets_and_stub_identity() -> None:
-    """Rules files stay <= 500L, stub <= 25L, total <= 2030L, with identical stub exports."""
+def test_rules_size_budgets_and_deleted_stub() -> None:
+    """Rules files stay <= 500L, total <= 2030L, stub is deleted, exports live on ``rules``."""
     py_files = sorted(RULES_DIR.glob("*.py"))
     total_lines = 0
     for path in py_files:
@@ -153,19 +152,14 @@ def test_rules_size_budgets_and_stub_identity() -> None:
         assert count <= 500, f"rules/{path.name} exceeded 500-line cap ({count})"
         total_lines += count
 
-    stub_lines = len(STUB_PATH.read_text(encoding="utf-8").splitlines())
-    assert stub_lines <= 25, f"orchestrator/rules.py stub exceeded 25 lines ({stub_lines})"
-    total_lines += stub_lines
+    assert not STUB_PATH.exists(), "orchestrator/rules.py stub must be deleted"
     assert total_lines <= 2030, f"rules domain total line budget exceeded ({total_lines} > 2030)"
 
     expected_public = set(rules_pkg.__all__)
     assert len(expected_public) == 16
     for sym in expected_public:
-        assert getattr(legacy_rules, sym) is getattr(rules_pkg, sym), (
-            f"orchestrator.rules.{sym} identity mismatch with evidence_route.rules.{sym}"
-        )
-
-    assert legacy_rules._infer_essential_service_from_receipt is direct_infer_essential
+        assert hasattr(rules_pkg, sym), f"Missing evidence_route.rules.{sym}"
+    assert callable(direct_infer_essential)
 
 
 @pytest.mark.parametrize(

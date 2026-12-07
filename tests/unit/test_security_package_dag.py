@@ -8,7 +8,6 @@ from pathlib import Path
 
 from evidence_route import security as security_pkg
 from evidence_route.contracts import GuardVerdict
-from evidence_route.orchestrator import guard as legacy_guard
 from evidence_route.shared import tool_registry as shared_tool_registry
 from evidence_route.shared import untrusted_text as shared_untrusted_text
 
@@ -139,26 +138,22 @@ def test_security_internal_dag_is_acyclic_and_layered() -> None:
         _dfs(module)
 
 
-def test_security_modules_and_guard_stub_within_line_budgets() -> None:
-    """Guard stub stays <= 25 lines and security package + stub stays <= 650 lines."""
-    stub_lines = len(GUARD_STUB_PATH.read_text(encoding="utf-8").splitlines())
-    assert stub_lines <= 25, f"orchestrator/guard.py stub is {stub_lines} lines (> 25)"
+def test_security_modules_within_line_budgets_and_guard_stub_deleted() -> None:
+    """Guard stub is deleted and security package stays <= 650 lines."""
+    assert not GUARD_STUB_PATH.exists(), "orchestrator/guard.py stub must be deleted"
 
-    total_lines = stub_lines
+    total_lines = 0
     for path in sorted(SECURITY_DIR.rglob("*.py")):
         line_count = len(path.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{path.name} is {line_count} lines (> 500)"
         total_lines += line_count
-    assert total_lines <= 650, f"security/** + guard stub is {total_lines} lines (> 650)"
+    assert total_lines <= 650, f"security/** is {total_lines} lines (> 650)"
 
 
-def test_guard_stub_preserves_symbol_identity_for_boundary_spies() -> None:
-    """Legacy ``orchestrator.guard`` stub re-exports identical objects from ``security``."""
+def test_security_package_preserves_shared_symbol_identity() -> None:
+    """``evidence_route.security`` re-exports identical shared untrusted_text/tool_registry refs."""
     for name in security_pkg.__all__:
-        assert hasattr(legacy_guard, name), f"Missing {name!r} on orchestrator.guard"
-        assert getattr(legacy_guard, name) is getattr(security_pkg, name), (
-            f"Identity mismatch for {name!r} between orchestrator.guard and security"
-        )
+        assert hasattr(security_pkg, name), f"Missing {name!r} on evidence_route.security"
 
     for shared_name in (
         "inspect_untrusted_text",

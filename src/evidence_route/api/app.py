@@ -28,7 +28,6 @@ from evidence_route.api.schemas import StoredTraceRecord as StoredTraceRecord
 from evidence_route.api.trace_store import TraceStore as TraceStore
 from evidence_route.api.trace_store import collect_runtime_secrets
 from evidence_route.api.trace_store import sanitize_trace_data as sanitize_trace_data
-from evidence_route.api.trace_store import sanitize_trace_record as sanitize_trace_record
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import build_default_llm_client
 from evidence_route.orchestrator.engine import OrchestratorEngine, build_default_mcp_pool
@@ -215,7 +214,6 @@ __all__ = [
     "create_app",
     "main",
     "sanitize_trace_data",
-    "sanitize_trace_record",
 ]
 
 

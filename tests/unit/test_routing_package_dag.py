@@ -8,8 +8,6 @@ import sys
 from pathlib import Path
 
 from evidence_route import routing as routing_pkg
-from evidence_route.orchestrator import keyword_router as legacy_keyword_router
-from evidence_route.orchestrator import llm_router as legacy_llm_router
 from evidence_route.routing import keyword as routing_keyword
 from evidence_route.routing import llm as routing_llm
 
@@ -135,31 +133,25 @@ def test_routing_internal_dag_is_acyclic_and_layered() -> None:
         _dfs(module)
 
 
-def test_routing_modules_and_router_stubs_within_line_budgets() -> None:
-    """Both router stubs stay <= 25 lines and routing/** + stubs stays <= 780 lines."""
-    kw_lines = len(KEYWORD_STUB_PATH.read_text(encoding="utf-8").splitlines())
-    llm_lines = len(LLM_STUB_PATH.read_text(encoding="utf-8").splitlines())
-    assert kw_lines <= 25, f"orchestrator/keyword_router.py stub is {kw_lines} lines (> 25)"
-    assert llm_lines <= 25, f"orchestrator/llm_router.py stub is {llm_lines} lines (> 25)"
+def test_routing_modules_within_line_budgets_and_stubs_deleted() -> None:
+    """Both legacy router stubs are deleted and routing/** stays <= 780 lines."""
+    assert not KEYWORD_STUB_PATH.exists(), "orchestrator/keyword_router.py stub must be deleted"
+    assert not LLM_STUB_PATH.exists(), "orchestrator/llm_router.py stub must be deleted"
 
-    total_lines = kw_lines + llm_lines
+    total_lines = 0
     for path in sorted(ROUTING_DIR.rglob("*.py")):
         line_count = len(path.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{path.name} is {line_count} lines (> 500)"
         total_lines += line_count
-    assert total_lines <= 780, f"routing/** + 2 stubs is {total_lines} lines (> 780)"
+    assert total_lines <= 780, f"routing/** is {total_lines} lines (> 780)"
 
 
-def test_router_stubs_preserve_symbol_identity() -> None:
-    """Legacy ``orchestrator.{keyword,llm}_router`` stubs re-export identical objects."""
+def test_routing_facade_preserves_submodule_symbol_identity() -> None:
+    """``evidence_route.routing`` re-exports identical objects from keyword and llm submodules."""
     for name in routing_keyword.__all__:
-        assert hasattr(legacy_keyword_router, name), f"Missing {name!r} on keyword_router stub"
-        assert getattr(legacy_keyword_router, name) is getattr(routing_keyword, name)
         assert getattr(routing_pkg, name) is getattr(routing_keyword, name)
 
     for name in routing_llm.__all__:
-        assert hasattr(legacy_llm_router, name), f"Missing {name!r} on llm_router stub"
-        assert getattr(legacy_llm_router, name) is getattr(routing_llm, name)
         assert getattr(routing_pkg, name) is getattr(routing_llm, name)
 
 

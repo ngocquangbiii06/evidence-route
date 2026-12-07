@@ -21,9 +21,7 @@ from evidence_route.contracts import (
 )
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
-from evidence_route.orchestrator.result_select import (
-    _topological_waves as _topological_waves,
-)
+from evidence_route.orchestrator.result_select import _topological_waves
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
     EngineState,
