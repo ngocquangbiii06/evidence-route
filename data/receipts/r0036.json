@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0036",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Nếp Mộc\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-02-14  Giờ: 09:15\nKệ trưng bày\nSL: 2  Đơn giá: 13.000.000đ  Thành tiền: 26.000.000đ\nTạm tính: 26.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 26.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Nếp Mộc",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-02-14",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Kệ trưng bày",
+        "quantity": 2,
+        "unit_price": 13000000,
+        "amount": 26000000
+      }
+    ],
+    "subtotal": 26000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 26000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

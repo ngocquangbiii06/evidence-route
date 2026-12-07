@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0038",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Lụa Sông\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-20  Giờ: 09:15\nVải may đồng phục\nSL: 2  Đơn giá: 24.000.000đ  Thành tiền: 48.000.000đ\nTạm tính: 48.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 48.000.000đ\nHình thức thanh toán: Chuyển khoản\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Lụa Sông",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-01-20",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Vải may đồng phục",
+        "quantity": 2,
+        "unit_price": 24000000,
+        "amount": 48000000
+      }
+    ],
+    "subtotal": 48000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 48000000,
+    "currency": "VND",
+    "payment_method": "bank_transfer"
+  }
+}
