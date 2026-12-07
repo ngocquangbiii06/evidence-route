@@ -247,20 +247,19 @@ def render_paraphrase_consistency_table(metrics: BenchmarkMetrics) -> list[str]:
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for variant in metrics.systems:
-        pc = pc_map.get(variant)
-        if pc is None:
+        if (pc := pc_map.get(variant)) is None:
             continue
         p_all = fmt_pct(pc.all_pass_rate * 100.0) if pc.all_pass_rate is not None else "n/a"
         p_flip = fmt_pct(pc.flip_rate * 100.0) if pc.flip_rate is not None else "n/a"
         p_fail = fmt_pct(pc.all_fail_rate * 100.0) if pc.all_fail_rate is not None else "n/a"
-        rep_flip = (
+        rep = (
             fmt_pct(pc.same_query_replicate_flip_rate * 100.0)
             if pc.same_query_replicate_flip_rate is not None
             else "n/a (R < 2)"
         )
         lines.append(
             f"| `{variant}` | {pc.group_count} | {pc.replicate_group_count} | "
-            f"{p_all} | {p_flip} | {p_fail} | {rep_flip} |"
+            f"{p_all} | {p_flip} | {p_fail} | {rep} |"
         )
     return lines
 
@@ -268,9 +267,9 @@ def render_paraphrase_consistency_table(metrics: BenchmarkMetrics) -> list[str]:
 def render_efficiency_table(metrics: BenchmarkMetrics) -> tuple[list[str], int]:
     lines: list[str] = [
         "",
-        "_Grounding interpretation note: `Grounded Claim Rate` is reported directly "
-        "alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot "
-        "artificially inflate grounding precision._",
+        "_Grounding interpretation note: `Grounded Claim Rate` is reported directly alongside "
+        "`Answer Rate` and `Answerable Cov.` so that over-abstaining cannot artificially inflate "
+        "grounding precision._",
         "",
         "## Efficiency & Latency",
         "",
@@ -278,17 +277,15 @@ def render_efficiency_table(metrics: BenchmarkMetrics) -> tuple[list[str], int]:
         "Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    total_cache_hits = 0
-    for variant, s in metrics.systems.items():
-        total_cache_hits += s.cache_hits_total
+    total_hits = sum(s.cache_hits_total for s in metrics.systems.values())
+    for v, s in metrics.systems.items():
         lines.append(
-            f"| `{variant}` | {s.llm_calls_total:,} | {s.tokens_in_total:,} | "
-            f"{s.tokens_out_total:,} | {fmt_usd(s.estimated_cost_usd_total)} | "
-            f"{fmt_ms(s.step_latency_p50_ms)} / {fmt_ms(s.step_latency_p95_ms)} | "
-            f"{fmt_ms(s.e2e_latency_p50_ms)} / {fmt_ms(s.e2e_latency_p95_ms)} | "
-            f"{s.cache_hits_total:,} |"
+            f"| `{v}` | {s.llm_calls_total:,} | {s.tokens_in_total:,} | {s.tokens_out_total:,} | "
+            f"{fmt_usd(s.estimated_cost_usd_total)} | {fmt_ms(s.step_latency_p50_ms)} / "
+            f"{fmt_ms(s.step_latency_p95_ms)} | {fmt_ms(s.e2e_latency_p50_ms)} / "
+            f"{fmt_ms(s.e2e_latency_p95_ms)} | {s.cache_hits_total:,} |"
         )
-    return lines, total_cache_hits
+    return lines, total_hits
 
 
 def render_adjudication_section(
@@ -303,29 +300,24 @@ def render_adjudication_section(
         "| Variant | Auto Task Success | Adjudicated Task Success | Delta (Adj - Auto) |",
         "| --- | ---: | ---: | ---: |",
     ]
-    for variant, auto_sum in metrics.systems.items():
-        adj_sum = adjudicated_metrics.systems.get(variant)
-        if adj_sum is None:
+    for v, auto_s in metrics.systems.items():
+        if (adj_s := adjudicated_metrics.systems.get(v)) is None:
             continue
-        denom = auto_sum.n_cases * auto_sum.n_runs
-        delta_pp = adj_sum.task_success_rate_pct - auto_sum.task_success_rate_pct
-        lines.append(
-            f"| `{variant}` | "
-            f"{fmt_pct(auto_sum.task_success_rate_pct)} ({auto_sum.task_success_count}/{denom}) | "
-            f"{fmt_pct(adj_sum.task_success_rate_pct)} ({adj_sum.task_success_count}/{denom}) | "
-            f"{fmt_diff_pp(delta_pp)} |"
-        )
+        denom = auto_s.n_cases * auto_s.n_runs
+        delta = adj_s.task_success_rate_pct - auto_s.task_success_rate_pct
+        a_str = f"{fmt_pct(auto_s.task_success_rate_pct)} ({auto_s.task_success_count}/{denom})"
+        b_str = f"{fmt_pct(adj_s.task_success_rate_pct)} ({adj_s.task_success_count}/{denom})"
+        lines.append(f"| `{v}` | {a_str} | {b_str} | {fmt_diff_pp(delta)} |")
     if adjudication_summary:
-        total_adj = adjudication_summary.get("total_adjudicated", 0)
-        overrides = adjudication_summary.get("overrides_count", 0)
-        agree_pct = float(adjudication_summary.get("agreement_rate_pct", 0.0))
+        tot = adjudication_summary.get("total_adjudicated", 0)
+        ov = adjudication_summary.get("overrides_count", 0)
+        agr = float(adjudication_summary.get("agreement_rate_pct", 0.0))
         lines.extend(
             [
                 "",
-                f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
-                f"{overrides} override(s), auto-adjudicator agreement "
-                f"{fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
-                f"alongside adjudicated scores._",
+                f"_Blind adjudication summary: {tot} item(s) adjudicated, {ov} override(s), "
+                f"auto-adjudicator agreement {fmt_pct(agr)}. Original automatic scores are "
+                f"preserved unchanged alongside adjudicated scores._",
             ]
         )
     return lines

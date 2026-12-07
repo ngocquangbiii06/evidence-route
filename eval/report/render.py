@@ -137,14 +137,13 @@ def render_markdown_report(
     is_v3 = is_v3_metrics(metrics)
     is_v2 = is_v2_metrics(metrics) or is_v3
     verdict = primary_verdict(metrics.primary_m_vs_s)
-    lines = _render_run_metadata(metrics, is_v2=is_v2, manifest_sha256=manifest_sha256)
-    lines.extend(
-        render_v2_comparisons(metrics) if is_v2 else render_v1_comparisons(metrics, verdict)
-    )
-    lines.extend(render_quality_safety_table(metrics))
-    if is_v2:
-        lines.extend(render_v2_safety_table(metrics))
-    lines.extend(render_paraphrase_consistency_table(metrics))
+    lines = [
+        *_render_run_metadata(metrics, is_v2=is_v2, manifest_sha256=manifest_sha256),
+        *(render_v2_comparisons(metrics) if is_v2 else render_v1_comparisons(metrics, verdict)),
+        *render_quality_safety_table(metrics),
+        *(render_v2_safety_table(metrics) if is_v2 else ()),
+        *render_paraphrase_consistency_table(metrics),
+    ]
     eff_lines, total_cache_hits = render_efficiency_table(metrics)
     lines.extend(eff_lines)
     if adjudicated_metrics is not None:
@@ -169,20 +168,20 @@ def render_json_report(
     """Render a deterministic JSON report containing verdict metadata and full metrics."""
     is_v3 = is_v3_metrics(metrics)
     is_v2 = is_v2_metrics(metrics) or is_v3
-    metrics_dump = metrics.model_dump(mode="json")
+    dump = metrics.model_dump(mode="json")
     payload: dict[str, Any] = {
         "schema_version": "3.0" if is_v3 else ("2.0" if is_v2 else "1.0"),
         "manifest_sha256": manifest_sha256,
         "primary_verdict": (
             v2_primary_verdict(metrics) if is_v2 else primary_verdict(metrics.primary_m_vs_s)
         ),
-        "metrics": metrics_dump,
+        "metrics": dump,
     }
     if is_v2:
         payload["confirmatory_verdicts"] = [
-            cluster_hypothesis_verdict(comp) for comp in metrics.confirmatory_comparisons
+            cluster_hypothesis_verdict(c) for c in metrics.confirmatory_comparisons
         ]
-        payload["auto_metrics"] = copy.deepcopy(metrics_dump)
+        payload["auto_metrics"] = copy.deepcopy(dump)
     if records_by_variant is not None:
         payload["execution_records"] = {
             str(v): [r.model_dump(mode="json") for r in recs]

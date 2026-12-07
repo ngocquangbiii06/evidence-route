@@ -326,58 +326,47 @@ def _recompute_metrics_from_summary_dict(
     seed: int,
 ) -> BenchmarkMetrics:
     adj_dict = copy.deepcopy(dict(auto_metrics_dict))
-    case_to_cluster = dict(auto_metrics_model.case_to_cluster)
-    case_to_family = dict(auto_metrics_model.case_to_family)
-    for entry in effective_key_map.values():
-        case_to_cluster.setdefault(entry.case_id, entry.scenario_id)
-        case_to_family.setdefault(entry.case_id, entry.scenario_family)
-    for _v, _r_idx, cid, sid, fam, _auto_ts, _human_ts in resolved:
+    c2cl = dict(auto_metrics_model.case_to_cluster)
+    c2fm = dict(auto_metrics_model.case_to_family)
+    for e in effective_key_map.values():
+        c2cl.setdefault(e.case_id, e.scenario_id)
+        c2fm.setdefault(e.case_id, e.scenario_family)
+    for _, _, cid, sid, fam, _, _ in resolved:
         if sid:
-            case_to_cluster.setdefault(cid, sid)
+            c2cl.setdefault(cid, sid)
         if fam:
-            case_to_family.setdefault(cid, fam)
-
+            c2fm.setdefault(cid, fam)
     if overrides_count == 0:
         return validate_benchmark_metrics(adj_dict)
-
-    all_case_ids, has_full_families = _prepare_case_mappings(
-        adj_dict, case_to_cluster, case_to_family
+    all_cids, has_fams = _prepare_case_mappings(adj_dict, c2cl, c2fm)
+    ordered = sorted(all_cids)
+    exec_out = reconstruct_exec_outcomes(
+        auto_metrics_model, all_cids, ordered, _build_known_auto_exec(effective_key_map, resolved)
     )
-    ordered_all_cids = sorted(all_case_ids)
-    known_auto_exec = _build_known_auto_exec(effective_key_map, resolved)
-    exec_outcomes = reconstruct_exec_outcomes(
-        auto_metrics_model, all_case_ids, ordered_all_cids, known_auto_exec
-    )
-    for variant, r_idx, cid, _sid, _fam, _auto_ts, human_ts in resolved:
-        if (r_idx, cid) not in exec_outcomes[variant]:
-            raise ValueError(
-                f"Adjudication target (variant={variant!r}, run_index={r_idx}, "
-                f"case_id={cid!r}) is outside the evaluated run grid."
-            )
-        exec_outcomes[variant][(r_idx, cid)] = human_ts
-
-    adj_dict["case_to_cluster"] = {cid: case_to_cluster[cid] for cid in ordered_all_cids}
-    if has_full_families:
-        adj_dict["case_to_family"] = {cid: case_to_family[cid] for cid in ordered_all_cids}
-
+    for variant, r_idx, cid, _, _, _, human_ts in resolved:
+        if (r_idx, cid) not in exec_out[variant]:
+            raise ValueError(f"Adjudication target {(variant, r_idx, cid)!r} outside run grid.")
+        exec_out[variant][(r_idx, cid)] = human_ts
+    adj_dict["case_to_cluster"] = {c: c2cl[c] for c in ordered}
+    if has_fams:
+        adj_dict["case_to_family"] = {c: c2fm[c] for c in ordered}
     ctx = RecomputeContext(
-        ordered_cids=tuple(ordered_all_cids),
-        case_to_cluster=case_to_cluster,
-        case_to_family=case_to_family,
-        has_full_families=has_full_families,
+        ordered_cids=tuple(ordered),
+        case_to_cluster=c2cl,
+        case_to_family=c2fm,
+        has_full_families=has_fams,
         bootstrap_resamples=bootstrap_resamples,
         seed=seed,
     )
-    modified_variants = {v for v, _, _, _, _, auto_ts, human_ts in resolved if human_ts != auto_ts}
-    for variant in modified_variants:
-        recompute_variant_system_stats(adj_dict["systems"][variant], exec_outcomes[variant], ctx)
+    for v in {v for v, _, _, _, _, auto_ts, human_ts in resolved if human_ts != auto_ts}:
+        recompute_variant_system_stats(adj_dict["systems"][v], exec_out[v], ctx)
     if is_v3_metrics(auto_metrics_model):
         _recompute_v3_confirmatory(adj_dict, ctx)
     else:
         recompute_confirmatory_comparisons(
             adj_dict, bootstrap_resamples=bootstrap_resamples, seed=seed
         )
-    recompute_paired_and_holm(adj_dict, exec_outcomes, ctx)
+    recompute_paired_and_holm(adj_dict, exec_out, ctx)
     return validate_benchmark_metrics(adj_dict)
 
 
@@ -390,63 +379,48 @@ def apply_human_adjudications(
     bootstrap_resamples: int = 1_000,
     seed: int = 20261205,
 ) -> dict[str, Any]:
-    """Apply blind human adjudications without overwriting automatic benchmark scores.
-
-    Preserves ``"auto_metrics"`` (and ``"metrics"``) verbatim, and attaches
-    ``"adjudicated_metrics"``, ``"adjudicated_primary_verdict"``, and
-    ``"adjudication_summary"`` alongside them.
-    """
+    """Apply blind human adjudications without overwriting automatic benchmark scores."""
     if "metrics" not in report_payload and "auto_metrics" not in report_payload:
         raise ValueError("report_payload must contain 'metrics' or 'auto_metrics'.")
-
     updated: dict[str, Any] = copy.deepcopy(dict(report_payload))
-    raw_auto = updated.get("auto_metrics")
-    if "auto_metrics" not in updated:
-        raw_auto = copy.deepcopy(updated["metrics"])
-    auto_metrics_model = validate_benchmark_metrics(
-        raw_auto, schema_version=updated.get("schema_version")
+    raw_auto = (
+        updated["auto_metrics"] if "auto_metrics" in updated else copy.deepcopy(updated["metrics"])
     )
-    auto_metrics_dict = auto_metrics_model.model_dump(mode="json")
-    updated["auto_metrics"] = copy.deepcopy(auto_metrics_dict)
-    updated.setdefault("metrics", copy.deepcopy(auto_metrics_dict))
-
-    effective_key_map = normalize_key_map(
+    auto_model = validate_benchmark_metrics(raw_auto, schema_version=updated.get("schema_version"))
+    auto_dict = auto_model.model_dump(mode="json")
+    updated["auto_metrics"] = copy.deepcopy(auto_dict)
+    updated.setdefault("metrics", copy.deepcopy(auto_dict))
+    eff_km = normalize_key_map(
         key_map if key_map is not None else updated.get("adjudication_key_map")
     )
-    resolved = resolve_adjudications(adjudications, effective_key_map, auto_metrics_model)
-    adjudication_summary = summarize_adjudications(resolved)
-    effective_records = records_by_variant
-    if effective_records is None and isinstance(updated.get("execution_records"), Mapping):
-        effective_records = parse_execution_records(updated.get("execution_records"))
-
-    if effective_records is not None:
-        adjudicated_model = recompute_metrics_from_records(
-            effective_records,
-            resolved,
-            auto_metrics_model,
-            bootstrap_resamples=bootstrap_resamples,
-            seed=seed,
+    resolved = resolve_adjudications(adjudications, eff_km, auto_model)
+    summary = summarize_adjudications(resolved)
+    eff_recs = records_by_variant
+    if eff_recs is None and isinstance(updated.get("execution_records"), Mapping):
+        eff_recs = parse_execution_records(updated.get("execution_records"))
+    if eff_recs is not None:
+        adj_model = recompute_metrics_from_records(
+            eff_recs, resolved, auto_model, bootstrap_resamples=bootstrap_resamples, seed=seed
         )
     else:
-        adjudicated_model = _recompute_metrics_from_summary_dict(
-            auto_metrics_model,
-            auto_metrics_dict,
-            effective_key_map,
+        adj_model = _recompute_metrics_from_summary_dict(
+            auto_model,
+            auto_dict,
+            eff_km,
             resolved,
-            overrides_count=int(adjudication_summary["overrides_count"]),
+            overrides_count=int(summary["overrides_count"]),
             bootstrap_resamples=bootstrap_resamples,
             seed=seed,
         )
-
-    updated["adjudicated_metrics"] = adjudicated_model.model_dump(mode="json")
-    updated["adjudication_summary"] = adjudication_summary
+    updated["adjudicated_metrics"] = adj_model.model_dump(mode="json")
+    updated["adjudication_summary"] = summary
     updated["adjudicated_primary_verdict"] = (
-        v2_primary_verdict(adjudicated_model)
-        if (is_v2_metrics(adjudicated_model) or is_v3_metrics(adjudicated_model))
-        else primary_verdict(adjudicated_model.primary_m_vs_s)
+        v2_primary_verdict(adj_model)
+        if (is_v2_metrics(adj_model) or is_v3_metrics(adj_model))
+        else primary_verdict(adj_model.primary_m_vs_s)
     )
-    if adjudicated_model.confirmatory_comparisons:
+    if adj_model.confirmatory_comparisons:
         updated["adjudicated_confirmatory_verdicts"] = [
-            cluster_hypothesis_verdict(comp) for comp in adjudicated_model.confirmatory_comparisons
+            cluster_hypothesis_verdict(c) for c in adj_model.confirmatory_comparisons
         ]
     return updated

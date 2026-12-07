@@ -205,21 +205,18 @@ def export_blind_adjudication_sheet(
         or not isinstance(min_unflagged_sample, int)
         or min_unflagged_sample < 0
     ):
-        raise ValueError(
-            f"min_unflagged_sample must be a non-negative integer, got {min_unflagged_sample!r}."
-        )
+        raise ValueError(f"min_unflagged_sample must be >= 0 int, got {min_unflagged_sample!r}.")
     if unflagged_sample_ratio is not None and (
         isinstance(unflagged_sample_ratio, bool)
         or not isinstance(unflagged_sample_ratio, (int, float))
         or not (0.0 <= float(unflagged_sample_ratio) <= 1.0)
     ):
         raise ValueError(
-            f"unflagged_sample_ratio must be in [0.0, 1.0], got {unflagged_sample_ratio!r}."
+            f"unflagged_sample_ratio must be in [0, 1], got {unflagged_sample_ratio!r}."
         )
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f"seed must be an integer, got {seed!r}.")
-
-    is_v3 = bool(set(records_by_variant.keys()) & _V3_ONLY_VARIANTS) or any(
+    is_v3 = bool(set(records_by_variant) & _V3_ONLY_VARIANTS) or any(
         c.split in _V3_SPLITS for c in cases
     )
     eff_ratio = (
@@ -235,16 +232,15 @@ def export_blind_adjudication_sheet(
         unflagged_sample_ratio=eff_ratio,
         seed=seed,
     )
-
     rows: list[BlindAdjudicationRow] = []
     key_map: dict[str, BlindAdjudicationKey] = {}
     for idx, (variant, rec, stratum) in enumerate(selected, start=1):
         item_id = f"adj_{idx:04d}"
-        case = cases_by_id.get(rec.case.case_id, rec.case)
-        row, key = _build_blind_row_and_key(item_id, variant, rec, stratum, case)
+        row, key = _build_blind_row_and_key(
+            item_id, variant, rec, stratum, cases_by_id.get(rec.case.case_id, rec.case)
+        )
         rows.append(row)
         key_map[item_id] = key
-
     return rows, key_map
 
 
@@ -258,15 +254,14 @@ def write_blind_adjudication_artifacts(
     rows: Sequence[BlindAdjudicationRow],
     key_map: Mapping[str, BlindAdjudicationKey],
 ) -> None:
-    """Write blind adjudication rows (JSONL or JSON) and sealed key map as UTF-8 LF."""
     if sheet_path.resolve() == key_path.resolve():
         raise ValueError("Blind adjudication sheet and key map must be written to distinct paths.")
-    if sheet_path.suffix.lower() == ".jsonl":
-        sheet_content = "\n".join(row.model_dump_json() for row in rows) + "\n" if rows else ""
-    else:
-        sheet_content = _dump_pretty_json([row.model_dump(mode="json") for row in rows])
-    key_content = _dump_pretty_json(
-        {item_id: entry.model_dump(mode="json") for item_id, entry in key_map.items()}
+    sheet_content = (
+        ("\n".join(r.model_dump_json() for r in rows) + "\n" if rows else "")
+        if sheet_path.suffix.lower() == ".jsonl"
+        else _dump_pretty_json([r.model_dump(mode="json") for r in rows])
     )
     write_utf8_lf(sheet_path, sheet_content)
-    write_utf8_lf(key_path, key_content)
+    write_utf8_lf(
+        key_path, _dump_pretty_json({k: v.model_dump(mode="json") for k, v in key_map.items()})
+    )

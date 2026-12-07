@@ -21,7 +21,6 @@ def is_v3_metrics(metrics: BenchmarkMetrics) -> bool:
 
 
 def validate_benchmark_metrics(raw: Any, *, schema_version: Any = None) -> BenchmarkMetrics:
-    """Validate metrics JSON into V3BenchmarkMetrics when v3 schema/fields are present."""
     if isinstance(raw, BenchmarkMetrics):
         return raw
     is_v3 = str(schema_version) == "3.0" or (
@@ -31,41 +30,39 @@ def validate_benchmark_metrics(raw: Any, *, schema_version: Any = None) -> Bench
             or "exploratory_comparisons" in raw
             or (
                 isinstance(raw.get("systems"), Mapping)
-                and bool(set(raw["systems"].keys()) & _V3_ONLY_VARIANTS)
+                and bool(set(raw["systems"]) & _V3_ONLY_VARIANTS)
             )
         )
     )
     return (V3BenchmarkMetrics if is_v3 else BenchmarkMetrics).model_validate(raw)
 
 
-def fmt_pct(value: float) -> str:
-    return f"{value:.2f}%"
+def fmt_pct(v: float) -> str:
+    return f"{v:.2f}%"
 
 
-def fmt_diff_pp(value: float) -> str:
-    return "0.00 pp" if value == 0.0 else f"{value:+.2f} pp"
+def fmt_diff_pp(v: float) -> str:
+    return "0.00 pp" if v == 0.0 else f"{v:+.2f} pp"
 
 
-def fmt_ci_pp(low: float, high: float) -> str:
-    return f"[{low:+.2f}, {high:+.2f}] pp"
+def fmt_ci_pp(lo: float, hi: float) -> str:
+    return f"[{lo:+.2f}, {hi:+.2f}] pp"
 
 
-def fmt_ci_pct(low: float, high: float) -> str:
-    return f"[{low:.2f}%, {high:.2f}%]"
+def fmt_ci_pct(lo: float, hi: float) -> str:
+    return f"[{lo:.2f}%, {hi:.2f}%]"
 
 
-def fmt_p(p_value: float) -> str:
-    if p_value == 0.0:
-        return "0.0000"
-    return f"{p_value:.2e}" if p_value < 0.0001 else f"{p_value:.4f}"
+def fmt_p(p: float) -> str:
+    return "0.0000" if p == 0.0 else (f"{p:.2e}" if p < 0.0001 else f"{p:.4f}")
 
 
 def fmt_usd(amount: float) -> str:
     return f"${amount:.4f}"
 
 
-def fmt_ms(value: float) -> str:
-    return f"{value:.1f}"
+def fmt_ms(v: float) -> str:
+    return f"{v:.1f}"
 
 
 def _primary_positive_narrative(
