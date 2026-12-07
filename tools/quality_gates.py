@@ -17,9 +17,8 @@ Baseline keys: file:<path>, func:<path>:<qualname>, dup:<digest>, ruff:<path>:<q
 plus the v3 anti-patching keys of tools/v3_gates.py (leak, regex/matcher ratchet, grader).
 It is a ratchet: an old violation may stay but must not grow; any new key fails (new files and
 new symbols get zero debt). `--base-ref` reads the baseline from <ref> (or from the commit that
-first added it) and rejects a working-tree baseline that adds keys or raises values. One
-exception: a new `leak:<path>:<hash>` key whose hash entered leak_index.json after the v3 anchor
-commit and that <path> already produced at <ref> (code older than the dataset that matches it).
+first added it) and rejects a working-tree baseline that adds keys or raises values, except
+v3 keys today's gates also report on <ref> itself (see `legacy_allowance`).
 `ruff --ignore-noqa` findings outside `ruff_rules` always fail and never enter the baseline.
 Escape hatches for a human: ALLOW_LARGE_COMMIT=1 (staged only), SKIP_QUALITY_GATES=1 (hook only).
 """
@@ -28,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import fnmatch
 import gc
 import hashlib
@@ -36,6 +36,8 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -55,32 +57,13 @@ DEFAULTS = {
     "dup_window": 8,
     "max_commit_lines": 500,
     "baseline": "quality_baseline.json",
-    "exclude": [
-        "**/node_modules/**",
-        "**/.venv/**",
-        "**/dist/**",
-        "**/build/**",
-        "**/.next/**",
-        "**/migrations/**",
-        "**/*.min.js",
-        "**/vendor/**",
-        "**/generated/**",
-    ],
+    "exclude": "**/node_modules/** **/.venv/** **/dist/** **/build/** **/.next/** "
+    "**/migrations/** **/*.min.js **/vendor/** **/generated/**".split(),
     "dup_exclude": ["tests/**", "**/tests/**", "**/test_*.py", "**/*.test.*", "**/*.spec.*"],
     "ruff_rules": ["C901", "PLR0911", "PLR0912", "PLR0915"],
     "ruff_exclude": ["tests/**", "**/tests/**", "**/test_*.py"],
-    "commit_exclude": [
-        "*.lock",
-        "**/*.lock",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "**/*.csv",
-        "**/*.jsonl",
-        "**/*.svg",
-        "**/*.snap",
-        "quality_baseline.json",
-    ],
+    "commit_exclude": "*.lock **/*.lock package-lock.json pnpm-lock.yaml yarn.lock **/*.csv "
+    "**/*.jsonl **/*.svg **/*.snap quality_baseline.json".split(),
 }
 
 
@@ -228,8 +211,7 @@ def check_ruff(root: Path, cfg: dict, paths: list[str], report: Report) -> None:
 
 
 def collect(root: Path, cfg: dict) -> tuple[Report, int]:
-    """All gates. The cyclic GC is paused: the ASTs kept for v3_gates would otherwise be
-    rescanned on every generation-2 pass (~0.5 s); nothing here creates reference cycles."""
+    """All gates; GC paused so the ASTs kept for v3_gates are not rescanned (~0.5 s)."""
     report, was_enabled = Report(), gc.isenabled()
     gc.disable()
     try:
@@ -237,6 +219,9 @@ def collect(root: Path, cfg: dict) -> tuple[Report, int]:
         texts = {p: check_file_and_functions(root, p, cfg, report) for p in paths}
         check_duplicates(texts, cfg, report)
         v3_gates.check(root, report.trees, report.add)
+        if v3_gates.leak_index_stale(root):
+            stale = f"leak-index-stale: {v3_gates.LEAK_INDEX} differs from build_leak_index.py"
+            report.strict.append((v3_gates.LEAK_INDEX, stale))
         check_ruff(root, cfg, paths, report)
     finally:
         if was_enabled:
@@ -270,8 +255,10 @@ def anchor_baseline(root: Path, cfg: dict, ref: str) -> dict[str, int]:
             raise GateError(f"{name} exists neither in {ref!r} nor in any commit of {ref}..HEAD")
         blob = run_git(root, "show", f"{added.stdout.split()[0]}:{name}")
     anchor = json.loads(blob.stdout)
-    if not v3_gates.v3_subset(anchor):
-        anchor.update(v3_anchor(root, cfg, ref))
+    if not v3_gates.v3_subset(anchor):  # `ref` predates the v3 gates: first commit that has them
+        sha = v3_anchor_commit(root, cfg, ref)  # (none yet: the working-tree baseline)
+        v3 = json.loads(run_git(root, "show", f"{sha}:{name}").stdout) if sha else None
+        anchor.update(v3_gates.v3_subset(v3 if v3 is not None else load_baseline(root, cfg)))
     return anchor
 
 
@@ -286,43 +273,49 @@ def v3_anchor_commit(root: Path, cfg: dict, ref: str) -> str | None:
     return None
 
 
-def v3_anchor(root: Path, cfg: dict, ref: str) -> dict[str, int]:
-    """v3 keys for a `ref` older than the v3 gates: the first commit after it that has them,
-    else (not committed yet) the working-tree baseline."""
-    sha = v3_anchor_commit(root, cfg, ref)
-    if sha is None:
-        return v3_gates.v3_subset(load_baseline(root, cfg))
-    blob = run_git(root, "show", f"{sha}:{cfg['baseline']}")
-    return v3_gates.v3_subset(json.loads(blob.stdout))
-
-
-def leak_index_at(root: Path, sha: str) -> frozenset[str]:
-    blob = run_git(root, "show", f"{sha}:{v3_gates.LEAK_INDEX}")
-    return frozenset(json.loads(blob.stdout)["hashes"]) if blob.returncode == 0 else frozenset()
-
-
-def legacy_leaks(root: Path, cfg: dict, ref: str, anchor: dict[str, int]) -> dict[str, int]:
-    """New `leak:` keys of the working-tree baseline that pass both conditions: the hash is
-    absent from leak_index.json at the v3 anchor commit, and `<path>` at `ref` already hits it.
-    The allowance is the hit-line count at `ref`, so the old code may not grow."""
-    sha = v3_anchor_commit(root, cfg, ref)
-    keys = [k for k in load_baseline(root, cfg) if k.startswith("leak:") and k not in anchor]
-    if sha is None or not keys:
+def ref_v3_values(root: Path, ref: str) -> dict[str, int]:
+    """v3 keys today's gates report on `ref`'s src/, eval/ and configs/ (current leak index)."""
+    top = set(run_git(root, "ls-tree", "--name-only", ref).stdout.split())
+    spec = [d for d in ("src", "eval", "configs") if d in top]
+    if not spec:
         return {}
-    added = (v3_gates.load_leak_index(root) or frozenset()) - leak_index_at(root, sha)
-    allowed: dict[str, int] = {}
-    for key in keys:
-        path, digest = key.removeprefix("leak:").rsplit(":", 1)
-        blob = run_git(root, "show", f"{ref}:{path}") if digest in added else None
-        if blob is None or blob.returncode != 0:
-            continue
-        try:
-            hits = v3_gates.file_leak_hits(path, blob.stdout, frozenset({digest}))
-        except SyntaxError:
-            continue
-        if digest in hits:
-            allowed[key] = hits[digest]
-    return allowed
+    spec += [":(exclude)eval/private", ":(exclude)tmp"]
+    with tempfile.TemporaryDirectory() as tmp:
+        snap, tar = Path(tmp), Path(tmp) / "ref.tar"
+        out = run_git(root, "archive", f"--output={tar}", ref, "--", *spec)
+        if out.returncode != 0:
+            raise GateError(f"cannot read {ref!r}: {out.stderr.strip()}")
+        with tarfile.open(tar) as tf:
+            tf.extractall(snap, filter="data")
+        for rel in (v3_gates.LEAK_INDEX, v3_gates.LEGAL_CHUNKS):
+            if (root / rel).is_file():
+                (snap / rel).parent.mkdir(parents=True, exist_ok=True)
+                (snap / rel).write_bytes((root / rel).read_bytes())
+        trees = {}
+        for rel in (p.relative_to(snap).as_posix() for p in snap.rglob("*.py")):
+            with contextlib.suppress(SyntaxError):
+                trees[rel] = ast.parse((snap / rel).read_text(encoding="utf-8", errors="replace"))
+        report = Report()
+        v3_gates.check(snap, trees, report.add)
+    return report.violations
+
+
+def legacy_allowance(root: Path, cfg: dict, ref: str, anchor: dict[str, int]) -> dict[str, int]:
+    """v3 keys raised over `anchor` up to today's value on `ref`; new `leak:` hashes post-`sha`."""
+    current = v3_gates.v3_subset(load_baseline(root, cfg))
+    wanted = {k: v for k, v in current.items() if v > anchor.get(k, 0)}
+    sha = v3_anchor_commit(root, cfg, ref)
+    if not wanted or sha is None:
+        return {}
+    blob = run_git(root, "show", f"{sha}:{v3_gates.LEAK_INDEX}")
+    old_index = set(json.loads(blob.stdout)["hashes"]) if blob.returncode == 0 else set()
+    at_ref = ref_v3_values(root, ref)
+    return {
+        key: max(anchor.get(key, 0), min(value, at_ref[key]))
+        for key, value in wanted.items()
+        if key in at_ref
+        and not (key.startswith("leak:") and key not in anchor and key[-16:] in old_index)
+    }
 
 
 def staged_paths(root: Path) -> set[str]:
@@ -353,7 +346,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     cfg = load_config(root)
     anchor = anchor_baseline(root, cfg, args.base_ref) if args.base_ref else None
     if anchor is not None:
-        anchor.update(legacy_leaks(root, cfg, args.base_ref, anchor))
+        anchor.update(legacy_allowance(root, cfg, args.base_ref, anchor))
     report, nfiles = collect(root, cfg)
     if args.write_baseline and not report.strict:
         text = json.dumps(report.violations, indent=1, sort_keys=True) + "\n"

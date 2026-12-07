@@ -298,3 +298,82 @@ def test_rebuilt_index_cannot_launder_a_phrase_added_after_base_ref(tmp_path: Pa
     for path in ("src/evidence_route/a/m.py", "src/evidence_route/b/new.py"):
         assert f"baseline-tamper: leak:{path}:" in tampered.stdout
     assert not any(word in tampered.stdout.lower() for word in SECRET_WORDS)
+
+
+# 6. Bypass counter-examples (W0 review round 1) ---------------------------------------------
+
+
+def test_function_scope_constant_names_are_resolved(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(
+        tmp_path,
+        {
+            "src/evidence_route/a/scoped.py": (
+                'def f():\n    left = "hạn mức chuyển "\n    right = "khoản liên ngân hàng"\n'
+                "    return left + right\n"
+            ),
+            "src/evidence_route/a/fjoin.py": (
+                'def g():\n    a = "chuyển khoản liên"\n    return f"{a} ngân hàng tối đa"\n'
+            ),
+        },
+    )
+    assert leak_keys(found, "src/evidence_route/a/scoped.py")
+    assert leak_keys(found, "src/evidence_route/a/fjoin.py")
+
+
+def test_re_aliases_count_like_plain_re_calls() -> None:
+    plain = metrics('import re\nre.search("a|b", x)\n')
+    assert plain["regex_calls"] == 1 and plain["regex_branches"] == 1
+    for code in (
+        'import re as rx\nrx.search("a|b", x)\n',
+        'from re import search\nsearch("a|b", x)\n',
+        'from re import compile as c\nc("a|b")\n',
+    ):
+        assert metrics(code) == plain, code
+
+
+def test_matcher_literals_behind_loop_variables_are_counted() -> None:
+    direct = 'def f(t):\n    return "cụm hai từ" in t or "chuyển khoản" in t\n'
+    assert metrics(direct)["vi_matcher_literals"] == 2
+    for code in (
+        'KEYS = ("cụm hai từ", "chuyển khoản")\ndef f(t):\n    return any(k in t for k in KEYS)\n',
+        'def f(t):\n    return any(t.find(k) >= 0 for k in ("cụm hai từ", "chuyển khoản"))\n',
+        'def f(t):\n    keys = {"cụm hai từ": 1, "chuyển khoản": 2}\n    for k in keys:\n'
+        "        if t.startswith(k):\n            return True\n",
+    ):
+        assert metrics(code)["vi_matcher_literals"] == 2, code
+
+
+def test_csv_config_files_are_scanned(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(tmp_path, {"configs/bi_demo/notes.csv": f"id,text\n1,{QUERY}\n"})
+    assert leak_keys(found, "configs/bi_demo/notes.csv")
+
+
+def test_grader_imports_are_followed_through_eval_modules(tmp_path: Path) -> None:
+    found = run_gates(
+        tmp_path,
+        {
+            "eval/grade/a.py": "from eval.common import helper\n",
+            "eval/common/__init__.py": "",
+            "eval/common/helper.py": "from .deep import x\n",
+            "eval/common/deep.py": "import evidence_route.orchestrator.engine\n",
+            "eval/grade/b.py": "from evidence_route.contracts import PolicyInput\n",
+        },
+    )
+    assert "grader_import:eval/grade/a.py:evidence_route.orchestrator.engine" in found
+    assert not any(key.startswith("grader_import:eval/grade/b.py") for key in found)
+    assert not any(key.startswith("grader_import:eval/common/") for key in found)
+
+
+def test_quality_gates_fails_when_the_leak_index_drops_a_hash(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    put(tmp_path, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")
+    put(tmp_path, "src/evidence_route/a/m.py", 'X = "ok"\n')
+    index = seed_index(tmp_path)
+    assert gate(tmp_path, "check", "--write-baseline").returncode == 0
+    assert gate(tmp_path, "check").returncode == 0
+    put(tmp_path, v3.LEAK_INDEX, builder.render({**index, "hashes": index["hashes"][1:]}))
+    failed = gate(tmp_path, "check")
+    assert failed.returncode == 1 and "FAIL leak-index-stale" in failed.stdout
+    assert gate(tmp_path, "check", "--write-baseline").returncode == 1
