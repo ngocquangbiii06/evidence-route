@@ -113,22 +113,28 @@ def _is_top_level_break(text: str, idx: int, *, include_comma: bool) -> bool:
     return False
 
 
+def _step_delim_stack(ch: str, delims: list[str]) -> bool:
+    if ch in "([":
+        delims.append(ch)
+        return True
+    if ch == ")":
+        if delims:
+            delims.pop()
+        return True
+    if ch == "]":
+        if delims and delims[-1] == "[":
+            delims.pop()
+        return True
+    return False
+
+
 def _split_top_level(text: str, *, include_comma: bool) -> list[str]:
     parts: list[str] = []
     buf: list[str] = []
     # Stack handles standard pairs "(...)", "[...]" as well as half-open intervals "[start, end)".
     delims: list[str] = []
     for idx, ch in enumerate(text):
-        if ch in "([":
-            delims.append(ch)
-            buf.append(ch)
-        elif ch == ")":
-            if delims:
-                delims.pop()
-            buf.append(ch)
-        elif ch == "]":
-            if delims and delims[-1] == "[":
-                delims.pop()
+        if _step_delim_stack(ch, delims):
             buf.append(ch)
         elif not delims and _is_top_level_break(text, idx, include_comma=include_comma):
             chunk = "".join(buf).strip()

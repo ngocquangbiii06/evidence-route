@@ -14,6 +14,7 @@ from eval._grade_parts.models import (
     _DOC_ALIASES,
     _fold_keep_d_bar,
     _normalize_text,
+    _step_delim_stack,
     _strip_diacritics,
 )
 from eval._grade_parts.values import (
@@ -101,21 +102,6 @@ def _has_unmasked_legal_ref(text: str) -> bool:
         or _KHOAN_NUM_RE.search(masked_folded)
         or _POINT_MENTION_RE.search(masked_dbar)
     )
-
-
-def _step_delim_stack(ch: str, delims: list[str]) -> bool:
-    if ch in "([":
-        delims.append(ch)
-        return True
-    if ch == ")":
-        if delims:
-            delims.pop()
-        return True
-    if ch == "]":
-        if delims and delims[-1] == "[":
-            delims.pop()
-        return True
-    return False
 
 
 def _match_conjunction_sep(chunk: str, idx: int) -> tuple[str, int] | None:

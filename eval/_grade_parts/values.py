@@ -93,27 +93,13 @@ _BOOL_TRUE_PATTERNS = _ci(
 )
 
 _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "known_zero": (
-        "known_zero",
-        "đã xác nhận bằng 0",
-        "xác nhận bằng 0",
-        "bằng 0",
-        "không phát sinh",
-        "không có doanh thu",
-        "0 vnd",
-        "0 vnđ",
-        "0 đồng",
-        "0đ",
+    "known_zero": tuple(
+        "known_zero|đã xác nhận bằng 0|xác nhận bằng 0|bằng 0|không phát sinh|"
+        "không có doanh thu|0 vnd|0 vnđ|0 đồng|0đ".split("|")
     ),
-    "gte_total_ewallet_balance": (
-        "gte_total_ewallet_balance",
-        "không thấp hơn",
-        "lớn hơn hoặc bằng",
-        "tối thiểu bằng",
-        "ít nhất bằng",
-        "không nhỏ hơn",
-        ">=",
-        "≥",
+    "gte_total_ewallet_balance": tuple(
+        "gte_total_ewallet_balance|không thấp hơn|lớn hơn hoặc bằng|tối thiểu bằng|"
+        "ít nhất bằng|không nhỏ hơn|>=|≥".split("|")
     ),
     "bank_transfer": ("bank_transfer", "bank transfer", "chuyển khoản"),
     "cash": ("cash", "tiền mặt"),

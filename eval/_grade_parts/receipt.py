@@ -16,43 +16,36 @@ from eval._grade_parts.values import _match_fact_value
 from eval.datasets.schema import RequiredFact
 from evidence_route.contracts import Claim, EvidenceItem
 
+
+def _rx(*exprs: str) -> tuple[re.Pattern[str], ...]:
+    return tuple(re.compile(expr) for expr in exprs)
+
+
 _DIGIT_SENTENCE_BREAK_RE = re.compile(r"(?<=\d)\.\s+(?=[A-ZÀ-Ỹ])")
 _RECEIPT_SLOT_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
-    "subtotal": (
-        re.compile(r"\b(?:subtotal|sub[\s-]?total)\b"),
-        re.compile(
-            r"\b(?:tam\s+tinh|tong\s+tien\s+hang|cong\s+tien\s+hang|tien\s+hang|"
-            r"truoc\s+thue|chua\s+thue)\b"
-        ),
+    "subtotal": _rx(
+        r"\b(?:subtotal|sub[\s-]?total)\b",
+        r"\b(?:tam\s+tinh|tong\s+tien\s+hang|cong\s+tien\s+hang|tien\s+hang|truoc\s+thue|chua\s+thue)\b",
     ),
-    "discount": (re.compile(r"\b(?:discount|giam\s+gia|chiet\s+khau|khuyen\s+mai|uu\s+dai)\b"),),
-    "vat": (re.compile(r"\b(?:vat|gtgt|thue\s+gtgt|thue\s+gia\s+tri\s+gia\s+tang|tien\s+thue)\b"),),
-    "total": (
-        re.compile(r"(?<!sub[\s-])\b(?:grand\s+total|total)\b"),
-        re.compile(
-            r"\b(?:tong\s+tien(?!\s+hang)|tong\s+cong|tong\s+thanh\s+toan|"
-            r"tong\s+so\s+tien|tong\s+gia\s+tri|phai\s+thanh\s+toan|phai\s+tra)\b"
-        ),
+    "discount": _rx(r"\b(?:discount|giam\s+gia|chiet\s+khau|khuyen\s+mai|uu\s+dai)\b"),
+    "vat": _rx(r"\b(?:vat|gtgt|thue\s+gtgt|thue\s+gia\s+tri\s+gia\s+tang|tien\s+thue)\b"),
+    "total": _rx(
+        r"(?<!sub[\s-])\b(?:grand\s+total|total)\b",
+        r"\b(?:tong\s+tien(?!\s+hang)|tong\s+cong|tong\s+thanh\s+toan|"
+        r"tong\s+so\s+tien|tong\s+gia\s+tri|phai\s+thanh\s+toan|phai\s+tra)\b",
     ),
-    "tax_code": (re.compile(r"\b(?:tax[\s_]?code|tax[\s_]?id|ma\s+so\s+thue|mst)\b"),),
-    "date": (
-        re.compile(
-            r"\b(?:issued?[\s_]?date|ngay\s+phat\s+hanh|ngay\s+lap|ngay\s+xuat|"
-            r"ngay\s+hoa\s+don|ngay\s+chung\s+tu)\b"
-        ),
-        re.compile(r"\bngay\s*:"),
+    "tax_code": _rx(r"\b(?:tax[\s_]?code|tax[\s_]?id|ma\s+so\s+thue|mst)\b"),
+    "date": _rx(
+        r"\b(?:issued?[\s_]?date|ngay\s+phat\s+hanh|ngay\s+lap|ngay\s+xuat|ngay\s+hoa\s+don|ngay\s+chung\s+tu)\b",
+        r"\bngay\s*:",
     ),
-    "payment_method": (
-        re.compile(
-            r"\b(?:payment[\s_]?method|hinh\s+thuc\s+thanh\s+toan|"
-            r"phuong\s+thuc\s+thanh\s+toan|thanh\s+toan\s+(?:bang|qua)|tra\s+bang)\b"
-        ),
+    "payment_method": _rx(
+        r"\b(?:payment[\s_]?method|hinh\s+thuc\s+thanh\s+toan|"
+        r"phuong\s+thuc\s+thanh\s+toan|thanh\s+toan\s+(?:bang|qua)|tra\s+bang)\b",
     ),
-    "seller_name": (
-        re.compile(
-            r"\b(?:seller(?:[\s_]?name)?|vendor|don\s+vi\s+ban|nguoi\s+ban|"
-            r"ben\s+ban|nha\s+cung\s+cap|ten\s+cong\s+ty)\b"
-        ),
+    "seller_name": _rx(
+        r"\b(?:seller(?:[\s_]?name)?|vendor|don\s+vi\s+ban|nguoi\s+ban|"
+        r"ben\s+ban|nha\s+cung\s+cap|ten\s+cong\s+ty)\b",
     ),
 }
 _RECEIPT_MONEY_SLOTS: frozenset[str] = frozenset({"subtotal", "discount", "vat", "total"})
