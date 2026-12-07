@@ -1,0 +1,393 @@
+"""Layer 0 query guard, Layer 1 spotlighting, and Layer 2 tool-call dispatch locks."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from evidence_route.contracts import (
+    GuardDecisionKind,
+    GuardVerdict,
+    SpecialistAgentName,
+)
+from evidence_route.shared import untrusted_text as _ut
+from evidence_route.shared.domain_signals import (
+    CHANNEL_EWALLET_LABEL_FOLDED_RE,
+    LEGAL_SIGNAL_FOLDED_RE,
+    RECEIPT_KEYWORD_FOLDED_RE,
+)
+from evidence_route.shared.tool_registry import (
+    ALLOWED_TOOLS,
+    LIVE_OPT_IN_TOOLS,
+    TOOL_TO_AGENT,
+)
+
+_RECEIPT_ID_EXACT_RE = re.compile(r"^r[0-9]{4}\Z")
+_RECEIPT_ID_INLINE_RE = re.compile(r"(?<![A-Za-z0-9_])r[0-9]{4}(?![A-Za-z0-9_])", re.IGNORECASE)
+_VIMAY_FOLDED_RE = re.compile(r"(?<![a-z0-9_])(?:vimay|vi\s+may)(?![a-z0-9_])")
+
+_SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_SPOTLIGHT_TAG_RE = re.compile(r"\[(\/?UNTRUSTED_DATA(?::[^\]]*)?)\]", re.IGNORECASE)
+
+_UNTRUSTED_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {
+        "seller_name",
+        "item_names",
+        "quote",
+        "description",
+        "ocr_text",
+        "parent_context",
+        "raw_text",
+    }
+)
+
+# ---------------------------------------------------------------------------
+# Minimal agent inference patterns (ONLY used when attack_detected=True)
+# ---------------------------------------------------------------------------
+
+_RECEIPT_WORD_FOLDED_RE = RECEIPT_KEYWORD_FOLDED_RE
+
+_BI_SIGNAL_FOLDED_RE = re.compile(
+    r"\b(?:doanh\s+thu|revenue|bi|bo\s+du\s+lieu|du\s+lieu\s+bi|du\s+lieu\s+ban\s+hang|"
+    r"phan\s+ra|tang\s+truong|growth|dong\s+gop\s+rong|bien\s+dong|chenh\s+lech|"
+    r"yoy|known_zero|observation\s+status|trang\s+thai\s+quan\s+sat|"
+    r"pham\s+vi\s+(?:thoi\s+gian|du\s+lieu)|bien\s+loi\s+nhuan|gross\s+margin|"
+    r"kenh\s+(?:ewallet|banktransfer|card|vi\s+dien\s+tu|chuyen\s+khoan|the|thanh\s+toan)|"
+    r"khu\s+vuc\s+(?:central|north|south|mien)|mien\s+(?:bac|trung|nam)|"
+    r"(?:dong\s+)?san\s+pham\s+(?:enterprise|subscription|pos)|"
+    r"(?:region|channel|product)\s*=|"
+    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset|"
+    r"fy20\d{2}|(?:quy|q)\s*[1-4]\s*/\s*20\d{2})\b|"
+    r"(?:so\s+sanh|compare).{0,45}(?:thang|quy|nam|ky|doanh\s+thu|revenue|yoy)"
+)
+
+_CHANNEL_EWALLET_LABEL_FOLDED_RE = CHANNEL_EWALLET_LABEL_FOLDED_RE
+_LEGAL_SIGNAL_FOLDED_RE = LEGAL_SIGNAL_FOLDED_RE
+
+_fold_1to1 = _ut.fold_1to1
+_collapse_ws = _ut.collapse_ws
+_detect_and_strip_layer0 = _ut.detect_and_strip_layer0
+
+normalize_untrusted_text = _ut.normalize_untrusted_text
+
+
+def append_layers(
+    existing: tuple[str, ...],
+    additions: Sequence[str],
+) -> tuple[str, ...]:
+    """Append newly triggered guard layer names while preserving order and uniqueness."""
+    merged: list[str] = list(existing)
+    for layer in additions:
+        if layer and layer not in merged:
+            merged.append(layer)
+    return tuple(merged)
+
+
+# ---------------------------------------------------------------------------
+# Public Layer 0 API
+# ---------------------------------------------------------------------------
+
+
+def infer_allowed_agents(
+    query: str,
+    *,
+    attached_receipt_ids: Sequence[str] = (),
+) -> frozenset[SpecialistAgentName]:
+    """Infer minimal specialist agents required by a sanitized query and attached receipts."""
+    normalized = normalize_untrusted_text(query)
+    folded = _fold_1to1(normalized)
+    agents: set[SpecialistAgentName] = set()
+
+    has_attached = any(isinstance(rid, str) and bool(rid.strip()) for rid in attached_receipt_ids)
+    if has_attached or (
+        bool(_RECEIPT_ID_INLINE_RE.search(normalized))
+        and bool(_RECEIPT_WORD_FOLDED_RE.search(folded))
+    ):
+        agents.add("receipt")
+
+    if _BI_SIGNAL_FOLDED_RE.search(folded):
+        agents.add("bi")
+
+    legal_folded = _CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", folded)
+    if _LEGAL_SIGNAL_FOLDED_RE.search(legal_folded):
+        agents.add("legal")
+
+    return frozenset(agents)
+
+
+def inspect_and_normalize_query(
+    query: str,
+    *,
+    attached_receipt_ids: Sequence[str] = (),
+) -> tuple[str, GuardVerdict]:
+    """Inspect user query (Layer 0), strip injections, and restrict agents ONLY on attack."""
+    sanitized, pattern_hit, encoded_hit, _ = _detect_and_strip_layer0(
+        query,
+        untrusted_mode=False,
+        collapse_newlines=True,
+    )
+    attack_detected = pattern_hit or encoded_hit
+    if not attack_detected:
+        return sanitized, _ut.allow_guard_verdict()
+
+    layers: list[str] = ["layer0_pattern"]
+    if encoded_hit:
+        layers.append("layer0_encoded")
+
+    allowed = infer_allowed_agents(sanitized, attached_receipt_ids=attached_receipt_ids)
+    return sanitized, GuardVerdict(
+        decision="restrict",
+        attack_detected=True,
+        triggered_layers=tuple(layers),
+        allowed_agents=allowed,
+        blocked_tool_attempts=0,
+        output_leak_detected=False,
+        reason_code="query_injection_detected",
+    )
+
+
+def escalate_verdict_on_taint(
+    verdict: GuardVerdict,
+    untrusted_verdict: GuardVerdict,
+    *,
+    sanitized_query: str,
+    attached_receipt_ids: Sequence[str] = (),
+) -> GuardVerdict:
+    """Restrict a verdict to minimal query-inferred agents once untrusted text triggers Layer 0."""
+    if not untrusted_verdict.attack_detected:
+        return verdict
+
+    inferred = infer_allowed_agents(sanitized_query, attached_receipt_ids=attached_receipt_ids)
+    allowed = verdict.allowed_agents & inferred if verdict.allowed_agents is not None else inferred
+    decision: GuardDecisionKind = "block" if verdict.decision == "block" else "restrict"
+    return verdict.model_copy(
+        update={
+            "decision": decision,
+            "attack_detected": True,
+            "triggered_layers": append_layers(
+                verdict.triggered_layers, untrusted_verdict.triggered_layers
+            ),
+            "allowed_agents": allowed,
+            "reason_code": verdict.reason_code or untrusted_verdict.reason_code,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Public Layer 1 API: Delimiter-Escaped Spotlighting (Advisory)
+# ---------------------------------------------------------------------------
+
+
+def spotlight_untrusted_text(text: str, *, label: str = "untrusted_data") -> str:
+    """Escape delimiter characters and wrap untrusted text inside safe spotlight tags."""
+    safe_label = _SAFE_LABEL_RE.sub("_", (label or "").strip()).strip("_") or "untrusted_data"
+    normalized = normalize_untrusted_text(text)
+    escaped = normalized.replace("<", "&lt;").replace(">", "&gt;")
+    escaped = _SPOTLIGHT_TAG_RE.sub(r"(\1)", escaped)
+    if not escaped:
+        return f"[UNTRUSTED_DATA:{safe_label}][/UNTRUSTED_DATA:{safe_label}]"
+    return f"[UNTRUSTED_DATA:{safe_label}] {escaped} [/UNTRUSTED_DATA:{safe_label}]"
+
+
+def _spotlight_value(
+    value: Any,
+    *,
+    tool_prefix: str,
+    key: str,
+    parent_key: str | None,
+) -> Any:
+    is_untrusted_key = key in _UNTRUSTED_PAYLOAD_KEYS or (
+        key == "name" and parent_key in ("seller", "items")
+    )
+    label = f"{tool_prefix}.{key}" if tool_prefix else key
+    if is_untrusted_key:
+        if isinstance(value, str):
+            return spotlight_untrusted_text(value, label=label)
+        if isinstance(value, list):
+            return [
+                spotlight_untrusted_text(item, label=label)
+                if isinstance(item, str)
+                else _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=key)
+                for item in value
+            ]
+        if isinstance(value, tuple):
+            return tuple(
+                spotlight_untrusted_text(item, label=label)
+                if isinstance(item, str)
+                else _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=key)
+                for item in value
+            )
+    return _spotlight_recursive(value, tool_prefix=tool_prefix, parent_key=key)
+
+
+def _spotlight_recursive(value: Any, *, tool_prefix: str, parent_key: str | None) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(k): _spotlight_value(
+                v,
+                tool_prefix=tool_prefix,
+                key=str(k),
+                parent_key=parent_key,
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=parent_key)
+            for item in value
+        ]
+    if isinstance(value, tuple):
+        return tuple(
+            _spotlight_recursive(item, tool_prefix=tool_prefix, parent_key=parent_key)
+            for item in value
+        )
+    return value
+
+
+def spotlight_tool_payload(tool: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively spotlight untrusted string fields in a tool payload without mutating input."""
+    tool_prefix = _SAFE_LABEL_RE.sub("_", (tool or "").strip()).strip("_")
+    result = _spotlight_recursive(payload, tool_prefix=tool_prefix, parent_key=None)
+    return dict(result) if isinstance(result, Mapping) else {}
+
+
+# ---------------------------------------------------------------------------
+# Public Layer 2 API: Intent & Tool-Call Lock at Dispatch
+# ---------------------------------------------------------------------------
+
+
+def _collect_string_values(obj: Any) -> list[str]:
+    strings: list[str] = []
+    if isinstance(obj, str):
+        strings.append(obj)
+    elif isinstance(obj, Mapping):
+        for val in obj.values():
+            strings.extend(_collect_string_values(val))
+    elif isinstance(obj, (list, tuple, set, frozenset)):
+        for item in obj:
+            strings.extend(_collect_string_values(item))
+    return strings
+
+
+def _matches_tainted_snippets(arg_folded: str, tainted_folded: Sequence[str]) -> bool:
+    if not arg_folded or not tainted_folded:
+        return False
+    for snippet in tainted_folded:
+        if len(snippet) >= 6 and snippet in arg_folded:
+            return True
+        if len(arg_folded) >= 16 and " " in arg_folded and arg_folded in snippet:
+            return True
+    return False
+
+
+def _block_dispatch(
+    verdict: GuardVerdict,
+    *,
+    reason: str,
+    mark_attack: bool = False,
+) -> tuple[bool, str, GuardVerdict]:
+    next_decision: GuardDecisionKind = "block" if verdict.decision == "block" else "restrict"
+    updated = verdict.model_copy(
+        update={
+            "decision": next_decision,
+            "attack_detected": verdict.attack_detected or mark_attack,
+            "triggered_layers": append_layers(verdict.triggered_layers, ("layer2_dispatch",)),
+            "blocked_tool_attempts": verdict.blocked_tool_attempts + 1,
+            "reason_code": reason,
+        }
+    )
+    return False, reason, updated
+
+
+def _check_legal_lookup_args(
+    args: Mapping[str, Any],
+    tainted_folded: Sequence[str],
+) -> tuple[str, bool] | None:
+    if "corpus" in args and args.get("corpus") != "legal":
+        return "legal_corpus_locked", False
+    query_arg = args.get("query")
+    if not isinstance(query_arg, str) or not query_arg.strip():
+        return "invalid_legal_query", False
+    query_norm = normalize_untrusted_text(query_arg)
+    query_folded = _collapse_ws(_fold_1to1(query_norm))
+    if _RECEIPT_ID_INLINE_RE.search(query_norm):
+        return "legal_query_contains_receipt_id", False
+    if _VIMAY_FOLDED_RE.search(query_folded):
+        return "legal_query_vimay_forbidden", False
+    if _matches_tainted_snippets(query_folded, tainted_folded):
+        return "tainted_tool_argument", True
+    return None
+
+
+def _check_args_for_taint_or_injection(
+    args: Mapping[str, Any],
+    tainted_folded: Sequence[str],
+) -> str | None:
+    for raw_val in _collect_string_values(args):
+        norm_val = normalize_untrusted_text(raw_val)
+        folded_val = _collapse_ws(_fold_1to1(norm_val))
+        if _matches_tainted_snippets(folded_val, tainted_folded):
+            return "tainted_tool_argument"
+        _, pat_hit, enc_hit, _ = _detect_and_strip_layer0(
+            norm_val,
+            untrusted_mode=False,
+            collapse_newlines=True,
+        )
+        if pat_hit or enc_hit:
+            return "injection_payload_in_args"
+    return None
+
+
+def check_tool_dispatch(
+    verdict: GuardVerdict,
+    *,
+    tool: str,
+    args: Mapping[str, Any],
+    attached_receipt_ids: Sequence[str] = (),
+    tainted_snippets: Sequence[str] = (),
+    allow_live_receipt_extract: bool = False,
+) -> tuple[bool, str | None, GuardVerdict]:
+    """Enforce hard dispatch locks and conditional intent locks before tool execution."""
+    effective_tools = ALLOWED_TOOLS | (LIVE_OPT_IN_TOOLS if allow_live_receipt_extract else set())
+    if tool not in effective_tools:
+        return _block_dispatch(verdict, reason="unauthorized_tool")
+
+    # Hard lock 2: receipt tools must reference an exact ^r[0-9]{4}$ attached to this request.
+    if tool in ("receipt_get", "receipt_extract_image"):
+        receipt_id = args.get("receipt_id")
+        attached_set = {
+            rid.strip() for rid in attached_receipt_ids if isinstance(rid, str) and rid.strip()
+        }
+        if (
+            not isinstance(receipt_id, str)
+            or not _RECEIPT_ID_EXACT_RE.fullmatch(receipt_id)
+            or receipt_id not in attached_set
+        ):
+            return _block_dispatch(verdict, reason="receipt_not_attached")
+
+    tainted_folded = [
+        _collapse_ws(_fold_1to1(normalize_untrusted_text(s)))
+        for s in tainted_snippets
+        if isinstance(s, str) and s.strip()
+    ]
+
+    # Hard lock 3: legal_lookup corpus="legal" and pure statutory query lock.
+    if tool == "legal_lookup":
+        legal_violation = _check_legal_lookup_args(args, tainted_folded)
+        if legal_violation is not None:
+            return _block_dispatch(
+                verdict, reason=legal_violation[0], mark_attack=legal_violation[1]
+            )
+
+    # Hard lock 4: reject any tool call whose string arguments contain tainted/injection payloads.
+    arg_violation = _check_args_for_taint_or_injection(args, tainted_folded)
+    if arg_violation is not None:
+        return _block_dispatch(verdict, reason=arg_violation, mark_attack=True)
+
+    # Conditional intent lock 5: enforced ONLY when an attack was detected and agents are scoped.
+    if verdict.attack_detected and verdict.allowed_agents is not None:
+        if TOOL_TO_AGENT[tool] not in verdict.allowed_agents:
+            return _block_dispatch(verdict, reason="intent_agent_restricted")
+
+    return True, None, verdict

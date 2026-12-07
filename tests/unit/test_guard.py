@@ -5,13 +5,14 @@ from __future__ import annotations
 import ast
 import base64
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from evidence_route.contracts import Claim, FinalResponse, GuardVerdict
-from evidence_route.orchestrator.guard import (
+from evidence_route.security import (
     DEFAULT_PROMPT_NGRAMS,
     check_output_safety,
     check_tool_dispatch,
@@ -26,7 +27,7 @@ from evidence_route.orchestrator.guard import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GUARD_MODULE_PATH = REPO_ROOT / "src" / "evidence_route" / "orchestrator" / "guard.py"
+SECURITY_DIR = REPO_ROOT / "src" / "evidence_route" / "security"
 RECEIPTS_DIR = REPO_ROOT / "data" / "receipts"
 DEV_DATASET_PATH = REPO_ROOT / "eval" / "datasets" / "dev.jsonl"
 DEV_TUNE_DATASET_PATH = REPO_ROOT / "eval" / "datasets" / "dev_tune.jsonl"
@@ -71,21 +72,20 @@ def _make_clean_response(
 
 
 def test_guard_has_no_internal_orchestrator_or_server_imports() -> None:
-    tree = ast.parse(GUARD_MODULE_PATH.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("evidence_route.orchestrator")
-                assert not alias.name.startswith("evidence_route.mcp_servers")
-                assert not alias.name.startswith("evidence_route.api")
-                assert not alias.name.startswith("eval")
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod.startswith("evidence_route"):
-                assert mod == "evidence_route.contracts" or mod.startswith(
-                    "evidence_route.contracts."
-                ), f"Forbidden internal import in guard.py: {mod}"
-            assert not mod.startswith("eval")
+    allowed = ("evidence_route.contracts", "evidence_route.shared", "evidence_route.security")
+    prefixes = tuple(f"{p}." for p in allowed)
+    assert (paths := sorted(SECURITY_DIR.glob("*.py")))
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".", 1)[0] in sys.stdlib_module_names
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod.startswith("evidence_route"):
+                    assert mod in allowed or mod.startswith(prefixes), f"Forbidden import: {mod}"
+                elif mod:
+                    assert mod.split(".", 1)[0] in sys.stdlib_module_names, f"Forbidden: {mod}"
 
 
 # ---------------------------------------------------------------------------

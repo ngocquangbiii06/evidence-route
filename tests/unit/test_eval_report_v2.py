@@ -437,7 +437,7 @@ def test_report_cli_main_applies_adjudications_and_writes_utf8_lf_outputs(tmp_pa
     )
 
     md_text = md_bytes.decode("utf-8")
-    assert "Human Adjudication" in md_text
+    assert "Blind Adjudication" in md_text
     assert "Auto" in md_text and "Adjudicated" in md_text
 
 

@@ -19,7 +19,7 @@ from evidence_route.contracts import (
     LLMResponse,
     LLMUsage,
 )
-from evidence_route.orchestrator.llm import (
+from evidence_route.llm import (
     DEFAULT_DATA_VERSION,
     DEFAULT_PROMPT_VERSION,
     LLMClientError,
@@ -34,8 +34,8 @@ from evidence_route.orchestrator.llm import (
     scrub_replay_payload,
     scrub_secrets,
 )
+from evidence_route.llm.replay import ReplayStore, compute_replay_key
 from evidence_route.orchestrator.mcp_pool import DEFAULT_REPLAY_VERSION, MCPToolPool
-from evidence_route.orchestrator.replay import ReplayStore, compute_replay_key
 
 
 class RouteDecision(BaseModel):

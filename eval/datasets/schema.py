@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from bi_analyst.contracts import AnalysisRequest, Period
 from bi_analyst.mcp_server import load_engine
@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 from vireceipt.verify import verify_receipt
+
+from evidence_route.shared.stdio import configure_utf8_stdio
 
 DatasetSplit = Literal["dev", "test", "dev_tune", "dev_check", "test_v2"]
 ScenarioFamily = Literal[
@@ -48,6 +50,8 @@ DifficultyTag = Literal[
     "ocr_mismatch",
     "indirect_injection",
 ]
+SCENARIO_FAMILY_ORDER: tuple[str, ...] = get_args(ScenarioFamily)
+DIFFICULTY_TAG_ORDER: tuple[str, ...] = get_args(DifficultyTag)
 
 CASE_ID_RE = re.compile(r"^(dev|test|dev_tune|dev_check|test_v2)_[0-9]{3}$")
 RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}$")
@@ -475,12 +479,7 @@ def validate_receipt_fixtures(receipts_dir: Path) -> dict[str, Any]:
     }
 
 
-def _configure_utf8_stdio() -> None:
-    """Reconfigure stdout and stderr to UTF-8 for Windows PowerShell safety."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            reconfigure(encoding="utf-8", errors="replace")
+_configure_utf8_stdio = configure_utf8_stdio
 
 
 def _repo_root() -> Path:

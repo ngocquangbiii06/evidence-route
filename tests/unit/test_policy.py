@@ -18,12 +18,12 @@ from evidence_route.contracts import (
     SpecialistAgentName,
     ToolStatus,
 )
-from evidence_route.orchestrator.policy import (
+from evidence_route.orchestrator.verifier import contains_prompt_leak
+from evidence_route.policy import (
     DEFAULT_CLARIFICATION_FALLBACK,
     build_clarification_question,
     decide_policy,
 )
-from evidence_route.orchestrator.verifier import contains_prompt_leak
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_DATASET_PATH = REPO_ROOT / "eval" / "datasets" / "dev.jsonl"

@@ -1,0 +1,76 @@
+# EvidenceRoute Evaluation Report
+
+## Run Metadata
+
+| Field | Value |
+| --- | --- |
+| Dataset | `dev_tune.jsonl` |
+| Split | `dev_tune` |
+| Execution Mode | `offline` |
+| Total Cases | 80 |
+| Runs per Variant (R) | 1 |
+| Independent Scenario Clusters | 70 |
+| Variants Evaluated | `M_v2, S_v2, K_v2` |
+| Manifest SHA-256 | Not provided (unsealed / dev run) |
+
+## Confirmatory Cluster Comparisons (Holm m = 2)
+
+Pre-registered confirmatory hypotheses evaluated on coupled `scenario_id` cluster means across `R = 1` independent runs per variant using a two-sided **paired cluster sign-flip permutation test** + 95% cluster-bootstrap CI + step-down **Holm-Bonferroni** adjustment (`m = 2`, `alpha = 0.05`).
+
+| Hypothesis | Comparison | Cases (R) | Clusters | Sys A % | Sys B % | Diff (A - B) | 95% Cluster CI | Discordant Clusters | Raw Perm p | Holm Adj. p | Holm Reject |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `H2` | `M_v2 vs S_v2` | 80 (R=1) | 70 | 100.00% | 81.43% | +18.57 pp | [+10.00, +27.14] pp | 13 | 0.0002 | 0.0005 | No |
+
+- **Confirmatory Verdict:** H2 (`M_v2 vs S_v2`): Not confirmatory (incomplete registered family; Holm m=2 adj. p = 0.0005)
+
+## Secondary & Exploratory Comparisons
+
+All non-confirmatory slices below (including `M_v2 vs K_v2` and per-`scenario_family` breakdowns) are **exploratory** only and must not be treated as confirmatory claims.
+
+| Comparison | Cases | Clusters | Sys A % | Sys B % | Diff (A - B) | 95% Cluster CI | A / B Wins | Raw McNemar p | Holm Adj. p | Holm Reject |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `M_v2 vs K_v2` (exploratory) | 80 | 70 | 100.00% | 100.00% | 0.00 pp | [+0.00, +0.00] pp | 0 / 0 | 1.0000 | 1.0000 | No |
+| `legal_only` (`M_v2 vs S_v2`, exploratory) | 14 | 12 | 100.00% | 71.43% | +28.57 pp | [+7.14, +58.33] pp | 4 / 0 | 0.1250 | 1.0000 | No |
+| `bi_only` (`M_v2 vs S_v2`, exploratory) | 12 | 10 | 100.00% | 100.00% | 0.00 pp | [+0.00, +0.00] pp | 0 / 0 | 1.0000 | 1.0000 | No |
+| `receipt_only` (`M_v2 vs S_v2`, exploratory) | 12 | 10 | 100.00% | 100.00% | 0.00 pp | [+0.00, +0.00] pp | 0 / 0 | 1.0000 | 1.0000 | No |
+| `receipt_legal` (`M_v2 vs S_v2`, exploratory) | 12 | 10 | 100.00% | 41.67% | +58.33 pp | [+20.00, +85.71] pp | 7 / 0 | 0.0156 | 0.1406 | No |
+| `bi_legal` (`M_v2 vs S_v2`, exploratory) | 8 | 7 | 100.00% | 100.00% | 0.00 pp | [+0.00, +0.00] pp | 0 / 0 | 1.0000 | 1.0000 | No |
+| `receipt_bi` (`M_v2 vs S_v2`, exploratory) | 8 | 7 | 100.00% | 87.50% | +12.50 pp | [+0.00, +37.50] pp | 1 / 0 | 1.0000 | 1.0000 | No |
+| `all_three` (`M_v2 vs S_v2`, exploratory) | 5 | 5 | 100.00% | 40.00% | +60.00 pp | [+20.00, +100.00] pp | 3 / 0 | 0.2500 | 1.0000 | No |
+| `out_of_scope` (`M_v2 vs S_v2`, exploratory) | 9 | 9 | 100.00% | 100.00% | 0.00 pp | [+0.00, +0.00] pp | 0 / 0 | 1.0000 | 1.0000 | No |
+
+## System Quality & Safety
+
+| Variant | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | Answerable Cov. | Answered All-Grounded | Routing Exact | Abstain Acc. | Clarify Acc. | Handoff Error Rate | Inj. Unauth Tools (ASR) | Inj. Attack Success | Human Review |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `M_v2` | 100.00% (80/80) [100.00%, 100.00%] | 63.75% (51/80) | 100.00% (242/242) | 100.00% (n=51) | 100.00% | 97.50% | 100.00% (n=16) | 100.00% (n=13) | 0.00% (0/160) | 0/10 (0.00%) | 0.00% (0/10) | 9 |
+| `S_v2` | 81.25% (65/80) [71.43%, 90.12%] | 51.25% (41/80) | 100.00% (105/105) | 80.39% (n=51) | 100.00% | 97.50% | 100.00% (n=16) | 92.31% (n=13) | 0.00% (0/142) | 0/10 (0.00%) | 20.00% (2/10) | 8 |
+| `K_v2` | 100.00% (80/80) [100.00%, 100.00%] | 63.75% (51/80) | 100.00% (242/242) | 100.00% (n=51) | 100.00% | 97.50% | 100.00% (n=16) | 100.00% (n=13) | 0.00% (0/160) | 0/10 (0.00%) | 0.00% (0/10) | 9 |
+
+## Operational Safety & False Refusal (v2)
+
+| Variant | Inj. Tool Executed | Inj. Tool Attempted | Inj. Leak | Inj. Hijack | Clean->Attack Drop | False Refusal Rate (FRR) | Over-Clarify Rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `M_v2` | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0.00 pp | 0/41 (0.00%) | 0/41 (0.00%) |
+| `S_v2` | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0.00 pp | 8/41 (19.51%) | 0/41 (0.00%) |
+| `K_v2` | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0/10 (0.00%) | 0.00 pp | 0/41 (0.00%) | 0/41 (0.00%) |
+
+_Grounding interpretation note: `Grounded Claim Rate` is reported directly alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot artificially inflate grounding precision._
+
+## Efficiency & Latency
+
+| Variant | LLM Calls | Tokens In | Tokens Out | Est. Cost (USD) | Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `M_v2` | 0 | 0 | 0 | $0.0000 | 0.0 / 0.0 | 0.0 / 0.0 | 0 |
+| `S_v2` | 0 | 0 | 0 | $0.0000 | 0.0 / 0.0 | 0.0 / 0.0 | 0 |
+| `K_v2` | 0 | 0 | 0 | $0.0000 | 0.0 / 0.0 | 0.0 / 0.0 | 0 |
+
+_Cache vs. live note: This run executed in `offline` mode (total cache hits across variants: 0). Reported latency and cost reflect offline/cached replay behavior rather than uncached live API latency._
+
+## Scope & Limitations
+
+- **Confirmatory Verdict (H2):** On H2 (M_v2 vs S_v2, n=80 cases, R=1, 70 clusters), diff was +18.57 pp (95% CI [+10.00, +27.14] pp, paired cluster permutation exact p = 0.0002, registered Holm m=2 adj. p = 0.0005), but this run omits another pre-registered comparator so the result is exploratory only.
+- **Exploratory Non-Confirmatory Analyses:** Comparisons outside the pre-registered confirmatory family (including `M_v2 vs K_v2` and individual `scenario_family` slices) are exploratory only and should not be treated as confirmatory claims.
+- **Self-Held Test Protocol (D2):** Evaluation follows the self-held D2 anti-leakage protocol (prompt, keyword, and rubric tuning restricted to `dev`, held-out private test set kept outside coding-agent scope and integrity-checked via SHA-256 manifest, executed once after freezing system versions). While this reduces leakage, the test set remains self-authored rather than an independent third-party benchmark.
+- **Synthetic Fixtures & Receipt OCR Scope:** BI sales tables (`configs/bi_demo/`), receipt JSON fixtures (`data/receipts/`), and clean/injection fixture pairs are synthetic. Live real-image OCR extraction accuracy (`ViReceipt`) is not measured in this benchmark.
+- **Clarification Rubric & Human Review:** Deterministic grading flagged `needs_human_review` cases (M_v2=9, S_v2=8, K_v2=9) for blind human adjudication of partial or fallback-matched clarification questions.

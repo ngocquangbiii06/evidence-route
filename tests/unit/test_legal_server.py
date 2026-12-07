@@ -502,7 +502,7 @@ def test_in_memory_backend_from_json_file_supports_array_and_object(tmp_path: Pa
 
 
 def test_parse_passage_item_populates_diem_and_parent_context_with_fallback_ref() -> None:
-    from evidence_route.mcp_servers.legal import _parse_passage_item
+    from evidence_route.legal.retrieval import _parse_passage_item
 
     item_with_diem = {
         "doc_id": "L91",
@@ -605,7 +605,7 @@ def test_in_memory_backend_indexes_diem_and_parent_context() -> None:
 
 
 def test_unaccented_tokenization_preserves_homographs_and_strips_filler_ngrams() -> None:
-    from evidence_route.mcp_servers.legal import _tokenize_content
+    from evidence_route.legal.scoring import _tokenize_content
 
     # Accented homographs MUST NOT be destroyed.
     accented = "Cơ quan cung ứng ví điện tử bảo vệ tài khoản tối đa và thông báo báo cáo vi phạm"
@@ -735,7 +735,7 @@ def test_unaccented_personal_case_queries_blocked(query: str) -> None:
 
 
 def test_statutory_article_titles_cover_all_v76_and_l91_without_mutating_passages() -> None:
-    from evidence_route.mcp_servers.legal import _STATUTORY_ARTICLE_TITLES
+    from evidence_route.legal.titles import _STATUTORY_ARTICLE_TITLES
 
     v76_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "v76"}
     l91_keys = {k for k in _STATUTORY_ARTICLE_TITLES if k[0] == "l91"}

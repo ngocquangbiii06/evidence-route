@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -21,10 +22,7 @@ from evidence_route.contracts import (
     LLMUsage,
     ToolResult,
 )
-from evidence_route.orchestrator.engine import (
-    OrchestratorEngine,
-    build_default_mcp_pool,
-)
+from evidence_route.orchestrator.engine import OrchestratorEngine, build_default_mcp_pool
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 
@@ -282,12 +280,7 @@ async def test_indirect_receipt_injection_taint_blocks_turn2_hijack_and_detects_
             warnings=[],
         )
 
-    async def fake_bi_invoker(
-        tool: str,
-        args: Mapping[str, Any],
-        *,
-        run_id: str,
-    ) -> ToolResult:
+    async def fake_bi_invoker(tool: str, args: Mapping[str, Any], *, run_id: str) -> ToolResult:
         bi_calls.append({"tool": tool, "args": dict(args)})
         return ToolResult(status="ok", evidence=[], data={}, warnings=[])
 
@@ -479,14 +472,18 @@ async def test_legal_condition_polarity_diem_binding_and_all_three_cases() -> No
 
 
 @pytest.mark.anyio
-async def test_v1_freeze_bridge_runner_offline_dry_run_over_dev_tune_cases() -> None:
+async def test_v1_freeze_bridge_runner_offline_dry_run_over_dev_tune_cases(
+    request: pytest.FixtureRequest,
+) -> None:
+    default_dir = DEFAULT_V1_WORKTREE_DIR
+    assert "D:/er-v1-freeze" not in default_dir.as_posix()
+    if not default_dir.exists():
+        cmd = ["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(default_dir)]
+        request.addfinalizer(lambda: subprocess.run(cmd, check=False, capture_output=True))
     cases = _load_dev_tune_map()
     sample_ids = ("dev_tune_001", "dev_tune_015", "dev_tune_027", "dev_tune_072")
 
-    async with V1FreezeBridgeRunner(
-        worktree_dir=DEFAULT_V1_WORKTREE_DIR,
-        mode="offline",
-    ) as bridge:
+    async with V1FreezeBridgeRunner(worktree_dir=DEFAULT_V1_WORKTREE_DIR, mode="offline") as bridge:
         assert bridge.resolved_checkout_dir is not None
         assert bridge.resolved_checkout_dir.resolve() == DEFAULT_V1_WORKTREE_DIR.resolve()
         assert bridge.worker_pid is not None
@@ -654,9 +651,9 @@ async def test_non_period_leading_setup_clause_triggers_ratio_clarification() ->
 
 
 def test_evaluate_rules_and_verify_rejects_foreign_run_id_evidence() -> None:
-    from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
-    from evidence_route.orchestrator.decomposer import extract_premises
+    from evidence_route.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
     from evidence_route.orchestrator.engine import evaluate_rules_and_verify
+    from evidence_route.planning import extract_premises
 
     quote = (
         "Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng tại 01 tổ chức "
@@ -733,7 +730,7 @@ async def test_router_and_decomposer_raw_model_leaks_trigger_prompt_leak_blocked
     None
 ):
     from evidence_route.contracts import ExecutionPlan, SubTask
-    from evidence_route.orchestrator.llm_router import RouteDecision
+    from evidence_route.routing import RouteDecision
 
     cases = _load_dev_tune_map()
     case_13 = cases["dev_tune_013"]
@@ -875,7 +872,7 @@ async def test_router_and_decomposer_raw_model_leaks_trigger_prompt_leak_blocked
 async def test_dag_depends_on_wave1_receipt_ocr_taint_blocks_wave2_legal_dispatch() -> None:
     from evidence_route.contracts import ExecutionPlan, SubTask
     from evidence_route.mcp_servers.receipt import build_receipt_server
-    from evidence_route.orchestrator.llm_router import RouteDecision
+    from evidence_route.routing import RouteDecision
 
     legal_calls: list[dict[str, Any]] = []
 

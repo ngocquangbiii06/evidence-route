@@ -9,11 +9,9 @@ from pathlib import Path
 import pytest
 
 from evidence_route.contracts import EvidenceItem, ExtractedLegalSpan
-from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
-from evidence_route.orchestrator.legal_extract import (
-    evaluate_legal_condition_polarity,
-    extract_legal_spans,
-)
+from evidence_route.legal.extract import extract_legal_spans
+from evidence_route.legal.polarity import evaluate_legal_condition_polarity
+from evidence_route.legal.validation import LEGAL_SOURCE_VERSION, make_legal_evidence_id
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGAL_CHUNKS_PATH = REPO_ROOT / "data" / "replay" / "legal_chunks.json"
