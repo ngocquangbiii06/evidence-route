@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
-from eval._grade_parts.models import _fold_keep_d_bar, _strip_diacritics
+from eval._grade_parts.models import (
+    _DOC_ALIASES,
+    _fold_keep_d_bar,
+    _normalize_text,
+    _strip_diacritics,
+)
 
 _POINT_MENTION_RE = re.compile(r"(?:điểm|điem|diem)\s+[a-zđ](?!\w)", re.IGNORECASE)
 _VN_POINT_ORDER: tuple[str, ...] = (
@@ -239,3 +245,106 @@ def _match_clause_in_text(
         )
 
     return _match_plain_clause(article_num, clause_num, exp_norm, exp_folded)
+
+
+def _split_article_ref_segments(article_ref: str) -> list[str]:
+    """Split semicolon-delimited article_ref into standalone segments carrying doc prefix."""
+    ref_norm = _normalize_text(article_ref)
+    doc_match = re.match(r"^(v76|l91)\b", ref_norm)
+    default_doc = doc_match.group(1) if doc_match else None
+    raw_segments = [seg.strip() for seg in ref_norm.split(";") if seg.strip()]
+    resolved: list[str] = []
+    for seg in raw_segments:
+        if default_doc is not None and re.match(r"^(v76|l91)\b", seg) is None:
+            resolved.append(f"{default_doc} {seg}")
+        else:
+            resolved.append(seg)
+    return resolved
+
+
+def _strip_diem_from_ref(seg_ref: str) -> str:
+    """Return the article/clause prefix of a segment without its 'điểm ...' suffix."""
+    stripped = re.sub(
+        r",?\s*(?:điểm|điem|diem)\s+[a-zđ](?!\w)(?:\s*(?:[-–,&]|và|va)\s*[a-zđ](?!\w))*",
+        "",
+        seg_ref,
+    )
+    return _normalize_text(stripped)
+
+
+def _parse_clause_numbers(clause_spec: str) -> list[str]:
+    range_match = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", clause_spec)
+    if range_match:
+        return [str(c) for c in range(int(range_match.group(1)), int(range_match.group(2)) + 1)]
+    return re.findall(r"\d+", clause_spec)
+
+
+def _any_entry_matches_clause(
+    article_num: str,
+    clause_num: str | None,
+    entries: Sequence[tuple[str, str, str]],
+    *,
+    point: str | None = None,
+) -> bool:
+    if point is not None:
+        return any(
+            _match_clause_in_text(
+                article_num, clause_num, norm, folded, point=point, item_dbar=dbar
+            )
+            for norm, folded, dbar in entries
+        )
+    return any(
+        _match_clause_in_text(article_num, clause_num, norm, folded) for norm, folded, _ in entries
+    )
+
+
+def _match_article_segment(
+    seg: str,
+    default_doc: str | None,
+    entries: Sequence[tuple[str, str, str]],
+) -> bool:
+    seg_doc_match = re.match(r"^(v76|l91)\b", seg)
+    seg_doc = seg_doc_match.group(1) if seg_doc_match else default_doc
+    if seg_doc is not None:
+        aliases = _DOC_ALIASES[seg_doc]
+        if not any(
+            alias in norm or alias in folded for norm, folded, _ in entries for alias in aliases
+        ):
+            return False
+
+    art_match = re.search(r"(?:điều|dieu)\s+(\d+)", seg)
+    if art_match is None:
+        return any(re.search(rf"{re.escape(seg)}(?!\w)", norm) for norm, _, _ in entries)
+    article_num = art_match.group(1)
+
+    clause_match = re.search(r"(?:khoản|khoan)\s+(\d+(?:\s*[-–,]\s*\d+)*)", seg)
+    points = _parse_article_points(seg)
+    clauses: list[str | None] = (
+        list(_parse_clause_numbers(clause_match.group(1))) if clause_match is not None else [None]
+    )
+    target_points: list[str | None] = list(points) if points else [None]
+    return all(
+        _any_entry_matches_clause(article_num, cl, entries, point=pt)
+        for cl in clauses
+        for pt in target_points
+    )
+
+
+def _match_article_ref(article_ref: str, texts: Sequence[str]) -> bool:
+    entries = [
+        (norm, _strip_diacritics(norm), _fold_keep_d_bar(norm))
+        for raw in texts
+        if raw.strip()
+        for norm in [_normalize_text(raw)]
+    ]
+    ref_norm = _normalize_text(article_ref)
+
+    if any(re.search(rf"{re.escape(ref_norm)}(?!\w)", norm) for norm, _, _ in entries):
+        return True
+
+    doc_match = re.match(r"^(v76|l91)\b", ref_norm)
+    default_doc = doc_match.group(1) if doc_match else None
+    segments = [seg.strip() for seg in ref_norm.split(";") if seg.strip()]
+    if not segments:
+        return False
+    return all(_match_article_segment(seg, default_doc, entries) for seg in segments)

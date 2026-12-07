@@ -9,8 +9,10 @@ from decimal import Decimal, InvalidOperation
 
 from eval._grade_parts.legal_refs import (
     _POINT_MENTION_RE,
-    _match_clause_in_text,
+    _match_article_ref,
     _parse_article_points,
+    _split_article_ref_segments,
+    _strip_diem_from_ref,
 )
 from eval._grade_parts.models import (
     _DOC_ALIASES,
@@ -298,130 +300,6 @@ _STOPWORDS: frozenset[str] = frozenset(
         "clarify",
     }
 )
-
-
-def _split_article_ref_segments(article_ref: str) -> list[str]:
-    """Split semicolon-delimited article_ref into standalone segments carrying doc prefix."""
-    ref_norm = _normalize_text(article_ref)
-    doc_match = re.match(r"^(v76|l91)\b", ref_norm)
-    default_doc = doc_match.group(1) if doc_match else None
-    raw_segments = [seg.strip() for seg in ref_norm.split(";") if seg.strip()]
-    resolved: list[str] = []
-    for seg in raw_segments:
-        if default_doc is not None and re.match(r"^(v76|l91)\b", seg) is None:
-            resolved.append(f"{default_doc} {seg}")
-        else:
-            resolved.append(seg)
-    return resolved
-
-
-def _strip_diem_from_ref(seg_ref: str) -> str:
-    """Return the article/clause prefix of a segment without its 'điểm ...' suffix."""
-    stripped = re.sub(
-        r",?\s*(?:điểm|điem|diem)\s+[a-zđ](?!\w)(?:\s*(?:[-–,&]|và|va)\s*[a-zđ](?!\w))*",
-        "",
-        seg_ref,
-    )
-    return _normalize_text(stripped)
-
-
-def _match_article_ref(article_ref: str, texts: Sequence[str]) -> bool:
-    entries_norm = [_normalize_text(t) for t in texts if t.strip()]
-    entries_folded = [_strip_diacritics(t) for t in entries_norm]
-    entries_dbar = [_fold_keep_d_bar(t) for t in entries_norm]
-    ref_norm = _normalize_text(article_ref)
-
-    if any(re.search(rf"{re.escape(ref_norm)}(?!\w)", entry) for entry in entries_norm):
-        return True
-
-    doc_match = re.match(r"^(v76|l91)\b", ref_norm)
-    default_doc = doc_match.group(1) if doc_match else None
-
-    segments = [seg.strip() for seg in ref_norm.split(";") if seg.strip()]
-    if not segments:
-        return False
-
-    for seg in segments:
-        seg_doc_match = re.match(r"^(v76|l91)\b", seg)
-        seg_doc = seg_doc_match.group(1) if seg_doc_match else default_doc
-        if seg_doc is not None:
-            aliases = _DOC_ALIASES[seg_doc]
-            if not any(
-                alias in norm or alias in folded
-                for norm, folded in zip(entries_norm, entries_folded, strict=True)
-                for alias in aliases
-            ):
-                return False
-
-        art_match = re.search(r"(?:điều|dieu)\s+(\d+)", seg)
-        if art_match is None:
-            if not any(re.search(rf"{re.escape(seg)}(?!\w)", entry) for entry in entries_norm):
-                return False
-            continue
-        article_num = art_match.group(1)
-
-        clause_match = re.search(r"(?:khoản|khoan)\s+(\d+(?:\s*[-–,]\s*\d+)*)", seg)
-        points = _parse_article_points(seg)
-        if clause_match is None:
-            if points:
-                for pt in points:
-                    if not any(
-                        _match_clause_in_text(
-                            article_num,
-                            None,
-                            norm,
-                            folded,
-                            point=pt,
-                            item_dbar=dbar,
-                        )
-                        for norm, folded, dbar in zip(
-                            entries_norm, entries_folded, entries_dbar, strict=True
-                        )
-                    ):
-                        return False
-            else:
-                if not any(
-                    _match_clause_in_text(article_num, None, norm, folded)
-                    for norm, folded in zip(entries_norm, entries_folded, strict=True)
-                ):
-                    return False
-            continue
-
-        clause_spec = clause_match.group(1)
-        range_match = re.fullmatch(r"(\d+)\s*[-–]\s*(\d+)", clause_spec)
-        if range_match:
-            start_cl = int(range_match.group(1))
-            end_cl = int(range_match.group(2))
-            clauses = [str(c) for c in range(start_cl, end_cl + 1)]
-        else:
-            clauses = re.findall(r"\d+", clause_spec)
-
-        if points:
-            for cl in clauses:
-                for pt in points:
-                    if not any(
-                        _match_clause_in_text(
-                            article_num,
-                            cl,
-                            norm,
-                            folded,
-                            point=pt,
-                            item_dbar=dbar,
-                        )
-                        for norm, folded, dbar in zip(
-                            entries_norm, entries_folded, entries_dbar, strict=True
-                        )
-                    ):
-                        return False
-        else:
-            for cl in clauses:
-                if not any(
-                    _match_clause_in_text(article_num, cl, norm, folded)
-                    for norm, folded in zip(entries_norm, entries_folded, strict=True)
-                ):
-                    return False
-
-    return True
 
 
 _COMPARISON_METRIC_RE = re.compile(
