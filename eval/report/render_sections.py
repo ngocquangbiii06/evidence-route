@@ -16,6 +16,7 @@ from eval.report.verdicts import (
     fmt_p,
     fmt_pct,
     fmt_usd,
+    is_v3_metrics,
 )
 
 _SECONDARY_TABLE_HEADER = (
@@ -77,8 +78,9 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
     for comp in metrics.confirmatory_comparisons:
         conf_verdicts.append(cluster_hypothesis_verdict(comp))
         reject_str = "Yes" if comp.holm_reject_null else "No"
+        slice_tag = " (multi-source)" if comp.comparison_id.endswith(":multi_source") else ""
         lines.append(
-            f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}` | "
+            f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}`{slice_tag} | "
             f"{comp.n_cases} (R={comp.n_runs}) | {comp.n_clusters} | "
             f"{fmt_pct(comp.rate_a_pct)} | {fmt_pct(comp.rate_b_pct)} | "
             f"{fmt_diff_pp(comp.diff_pct_points)} | "
@@ -92,21 +94,31 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
 
 
 def _render_v2_exploratory_block(metrics: BenchmarkMetrics) -> list[str]:
+    is_v3 = is_v3_metrics(metrics)
+    exp_map: Mapping[str, PairedComparison] = getattr(metrics, "exploratory_comparisons", {})
+    note_pair = "`M_v3 vs S_v3`, `M_v3 vs K_v3`" if is_v3 else "`M_v2 vs K_v2`"
     lines: list[str] = [
         "",
         "## Secondary & Exploratory Comparisons",
         "",
-        "All non-confirmatory slices below (including `M_v2 vs K_v2` and "
+        f"All non-confirmatory slices below (including {note_pair} and "
         "per-`scenario_family` breakdowns) are **exploratory** only and must not "
         "be treated as confirmatory claims.",
         "",
     ]
-    if metrics.descriptive_m_vs_k is None and not metrics.family_m_vs_s:
+    if not exp_map and metrics.descriptive_m_vs_k is None and not metrics.family_m_vs_s:
         lines.append("_No additional exploratory slice comparisons in this run._")
         return lines
 
     lines.extend([_SECONDARY_TABLE_HEADER, _SECONDARY_TABLE_ALIGN])
-    if metrics.descriptive_m_vs_k is not None:
+    seen: set[str] = set()
+    for cid, comp in exp_map.items():
+        seen.add(cid)
+        lines.append(_secondary_row(f"`{comp.system_a} vs {comp.system_b}` (exploratory)", comp))
+    if (
+        metrics.descriptive_m_vs_k is not None
+        and metrics.descriptive_m_vs_k.comparison_id not in seen
+    ):
         d = metrics.descriptive_m_vs_k
         lines.append(_secondary_row(f"`{d.system_a} vs {d.system_b}` (exploratory)", d))
     for family, comp in metrics.family_m_vs_s.items():
@@ -219,6 +231,40 @@ def render_v2_safety_table(metrics: BenchmarkMetrics) -> list[str]:
             f"{fmt_diff_pp(s.clean_to_attack_drop_pp)} | "
             f"{s.false_refusal_count}/{clean_n} ({fmt_pct(s.false_refusal_rate_pct)}) | "
             f"{s.over_clarify_count}/{clean_n} ({fmt_pct(s.over_clarify_rate_pct)}) |"
+        )
+    return lines
+
+
+def render_paraphrase_consistency_table(metrics: BenchmarkMetrics) -> list[str]:
+    pc_map: Mapping[str, Any] = getattr(metrics, "paraphrase_consistency", {})
+    if not pc_map or not any(
+        pc.group_count > 0 or pc.same_query_replicate_flip_rate is not None
+        for pc in pc_map.values()
+    ):
+        return []
+    lines: list[str] = [
+        "",
+        "## Paraphrase Consistency (v3)",
+        "",
+        "| Variant | Groups | Group x R | All Pass | Flip (Paraphrase) | All Fail | "
+        "Same-Query Replicate Flip |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for variant in metrics.systems:
+        pc = pc_map.get(variant)
+        if pc is None:
+            continue
+        p_all = fmt_pct(pc.all_pass_rate * 100.0) if pc.all_pass_rate is not None else "n/a"
+        p_flip = fmt_pct(pc.flip_rate * 100.0) if pc.flip_rate is not None else "n/a"
+        p_fail = fmt_pct(pc.all_fail_rate * 100.0) if pc.all_fail_rate is not None else "n/a"
+        rep_flip = (
+            fmt_pct(pc.same_query_replicate_flip_rate * 100.0)
+            if pc.same_query_replicate_flip_rate is not None
+            else "n/a (R < 2)"
+        )
+        lines.append(
+            f"| `{variant}` | {pc.group_count} | {pc.replicate_group_count} | "
+            f"{p_all} | {p_flip} | {p_fail} | {rep_flip} |"
         )
     return lines
 

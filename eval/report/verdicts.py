@@ -7,6 +7,12 @@ from typing import Any
 from eval.metrics import BenchmarkMetrics, ClusterHypothesisComparison, PairedComparison
 from eval.report.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA
 
+_V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
+
+
+def is_v3_metrics(metrics: BenchmarkMetrics) -> bool:
+    return bool(set(metrics.systems.keys()) & _V3_ONLY_VARIANTS)
+
 
 def fmt_pct(value: float) -> str:
     return f"{value:.2f}%"
@@ -277,7 +283,10 @@ def v2_primary_verdict(
     *,
     alpha: float = PRIMARY_ALPHA,
 ) -> dict[str, Any]:
-    """Derive v2 primary_verdict from registered primary cluster hypothesis H1 (M_v2 vs M_v1)."""
+    """Derive v2/v3 primary_verdict from registered primary cluster hypothesis H1."""
+    is_v3 = is_v3_metrics(metrics)
+    sys_a, sys_b = ("M_v3", "M_v2") if is_v3 else ("M_v2", "M_v1")
+    beats_key = "m_beats_v2_statistically" if is_v3 else "m_beats_v1_statistically"
     h1_comp = next((c for c in metrics.confirmatory_comparisons if c.hypothesis_id == "H1"), None)
     if h1_comp is not None:
         h1_verdict = cluster_hypothesis_verdict(h1_comp, alpha=alpha)
@@ -289,25 +298,25 @@ def v2_primary_verdict(
             "hypothesis_id": "H1",
             "status": _v2_primary_status(h1_comp, a_beats_b),
             "a_beats_b_statistically": a_beats_b,
-            "m_beats_v1_statistically": a_beats_b,
+            beats_key: a_beats_b,
         }
     return {
         "hypothesis_id": "H1",
-        "comparison_id": "H1:M_v2_vs_M_v1",
-        "system_a": "M_v2",
-        "system_b": "M_v1",
+        "comparison_id": f"H1:{sys_a}_vs_{sys_b}",
+        "system_a": sys_a,
+        "system_b": sys_b,
         "alpha": alpha,
         "is_confirmatory": False,
         "holm_family_size": len(CONFIRMATORY_SPECS),
         "status": "h1_not_evaluated",
         "a_beats_b_statistically": False,
-        "m_beats_v1_statistically": False,
+        beats_key: False,
         "diff_pct_points": 0.0,
         "raw_p_value": 1.0,
         "holm_adjusted_p": 1.0,
-        "headline": "Primary confirmatory hypothesis H1 (`M_v2 vs M_v1`) was not evaluated.",
+        "headline": f"Primary confirmatory hypothesis H1 (`{sys_a} vs {sys_b}`) was not evaluated.",
         "statement": (
-            "Primary confirmatory hypothesis H1 (M_v2 vs M_v1) was not evaluated in this "
+            f"Primary confirmatory hypothesis H1 ({sys_a} vs {sys_b}) was not evaluated in this "
             "variant subset."
         ),
     }

@@ -12,6 +12,7 @@ from eval.report.models import is_v2_metrics
 from eval.report.render_sections import (
     render_adjudication_section,
     render_efficiency_table,
+    render_paraphrase_consistency_table,
     render_quality_safety_table,
     render_v1_comparisons,
     render_v2_comparisons,
@@ -19,6 +20,7 @@ from eval.report.render_sections import (
 )
 from eval.report.verdicts import (
     cluster_hypothesis_verdict,
+    is_v3_metrics,
     primary_verdict,
     v2_primary_verdict,
 )
@@ -77,19 +79,25 @@ def _format_cache_note(mode: str, total_cache_hits: int) -> str:
 
 
 def _render_scope_and_limitations(
-    metrics: BenchmarkMetrics, *, is_v2: bool, verdict: Mapping[str, Any], cache_note: str
+    metrics: BenchmarkMetrics,
+    *,
+    is_v2: bool,
+    is_v3: bool = False,
+    verdict: Mapping[str, Any],
+    cache_note: str,
 ) -> list[str]:
     review_summary = ", ".join(
         f"{variant}={s.human_review_flag_count}" for variant, s in metrics.systems.items()
     )
     lines: list[str] = ["", cache_note, "", "## Scope & Limitations", ""]
-    if is_v2:
+    if is_v2 or is_v3:
         for comp in metrics.confirmatory_comparisons:
             cv = cluster_hypothesis_verdict(comp)
             lines.append(f"- **Confirmatory Verdict ({comp.hypothesis_id}):** {cv['statement']}")
+        exp_label = "`M_v3 vs S_v3`, `M_v3 vs K_v3`" if is_v3 else "`M_v2 vs K_v2`"
         lines.append(
             "- **Exploratory Non-Confirmatory Analyses:** Comparisons outside the pre-registered "
-            "confirmatory family (including `M_v2 vs K_v2` and individual `scenario_family` "
+            f"confirmatory family (including {exp_label} and individual `scenario_family` "
             "slices) are exploratory only and should not be treated as confirmatory claims."
         )
     else:
@@ -128,7 +136,8 @@ def render_markdown_report(
     adjudication_summary: Mapping[str, Any] | None = None,
 ) -> str:
     """Render a full Markdown benchmark report with honest statistical interpretation."""
-    is_v2 = is_v2_metrics(metrics)
+    is_v3 = is_v3_metrics(metrics)
+    is_v2 = is_v2_metrics(metrics) or is_v3
     verdict = primary_verdict(metrics.primary_m_vs_s)
     lines = _render_run_metadata(metrics, is_v2=is_v2, manifest_sha256=manifest_sha256)
     lines.extend(
@@ -137,6 +146,7 @@ def render_markdown_report(
     lines.extend(render_quality_safety_table(metrics))
     if is_v2:
         lines.extend(render_v2_safety_table(metrics))
+    lines.extend(render_paraphrase_consistency_table(metrics))
     eff_lines, total_cache_hits = render_efficiency_table(metrics)
     lines.extend(eff_lines)
     if adjudicated_metrics is not None:
@@ -145,7 +155,9 @@ def render_markdown_report(
         )
     cache_note = _format_cache_note(metrics.mode, total_cache_hits)
     lines.extend(
-        _render_scope_and_limitations(metrics, is_v2=is_v2, verdict=verdict, cache_note=cache_note)
+        _render_scope_and_limitations(
+            metrics, is_v2=is_v2, is_v3=is_v3, verdict=verdict, cache_note=cache_note
+        )
     )
     return "\n".join(lines)
 
@@ -157,10 +169,11 @@ def render_json_report(
     records_by_variant: Mapping[str, Sequence[CaseExecutionRecord]] | None = None,
 ) -> str:
     """Render a deterministic JSON report containing verdict metadata and full metrics."""
-    is_v2 = is_v2_metrics(metrics)
+    is_v3 = is_v3_metrics(metrics)
+    is_v2 = is_v2_metrics(metrics) or is_v3
     metrics_dump = metrics.model_dump(mode="json")
     payload: dict[str, Any] = {
-        "schema_version": "2.0" if is_v2 else "1.0",
+        "schema_version": "3.0" if is_v3 else ("2.0" if is_v2 else "1.0"),
         "manifest_sha256": manifest_sha256,
         "primary_verdict": (
             v2_primary_verdict(metrics) if is_v2 else primary_verdict(metrics.primary_m_vs_s)
