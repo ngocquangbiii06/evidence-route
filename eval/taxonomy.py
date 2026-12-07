@@ -31,6 +31,7 @@ from eval._taxonomy_parts.models import (
     is_sealed_taxonomy_path,
 )
 from eval._taxonomy_parts.receipt_acc import compute_receipt_field_accuracy
+from eval._taxonomy_parts.render import render_taxonomy_json, render_taxonomy_markdown
 from eval._taxonomy_parts.summary import build_taxonomy_summary
 from eval.datasets.schema import load_eval_cases
 from eval.grade import CaseGrade
@@ -38,146 +39,8 @@ from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 # ---------------------------------------------------------------------------
-# 4. Markdown/JSON Rendering & CLI
+# 4. Record Loader & CLI
 # ---------------------------------------------------------------------------
-
-
-def _fmt_pct_from_frac(value: float) -> str:
-    return f"{value * 100.0:.2f}%"
-
-
-def render_taxonomy_json(summary: TaxonomySummary) -> str:
-    """Render deterministic UTF-8 JSON for a ``TaxonomySummary``."""
-    payload: dict[str, Any] = {
-        "schema_version": "1.0",
-        **summary.model_dump(mode="json"),
-    }
-    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-
-
-def render_taxonomy_markdown(summary: TaxonomySummary) -> str:
-    """Render a structured GitHub-Flavored Markdown report for a ``TaxonomySummary``."""
-    recall_str = (
-        f"{_fmt_pct_from_frac(summary.mean_legal_recall_at_k)} (n={summary.legal_recall_cases})"
-        if summary.mean_legal_recall_at_k is not None
-        else "n/a (0 cases with expected_articles)"
-    )
-
-    lines: list[str] = [
-        "# EvidenceRoute Error Taxonomy Report",
-        "",
-        "## Overview",
-        "",
-        "| Field | Value |",
-        "| --- | --- |",
-        f"| Split | `{summary.split}` |",
-        f"| Total Cases | {summary.total_cases} |",
-        f"| Passed (`none`) | {summary.passed_cases} |",
-        f"| Failed | {summary.failed_cases} |",
-        f"| Task Success Rate | {_fmt_pct_from_frac(summary.task_success_rate)} |",
-        f"| Mean Legal Recall@{summary.recall_k} | {recall_str} |",
-        "",
-        "## 7-Layer Error Breakdown",
-        "",
-        "| Layer | Count | Rate (% of All) | Failure Share (% of Failed) |",
-        "| --- | ---: | ---: | ---: |",
-    ]
-
-    for layer in ERROR_LAYER_ORDER:
-        stat = summary.by_layer[layer]
-        share_cell = "—" if layer == "none" else _fmt_pct_from_frac(stat.failure_share)
-        lines.append(
-            f"| `{layer}` | {stat.count} | {_fmt_pct_from_frac(stat.rate)} | {share_cell} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            "## Breakdown by Scenario Family",
-            "",
-            (
-                "| Scenario Family | Cases | Pass | Success Rate | "
-                "route | decompose | retrieve | extract | policy | render | grader |"
-            ),
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for fam, s in summary.by_family.items():
-        layer_cells = " | ".join(str(s.layer_counts[layer]) for layer in FAILURE_LAYER_ORDER)
-        lines.append(
-            f"| `{fam}` | {s.n_cases} | {s.task_success_count} | "
-            f"{_fmt_pct_from_frac(s.task_success_rate)} | {layer_cells} |"
-        )
-
-    lines.extend(["", "## Breakdown by Difficulty Tag", ""])
-    if summary.by_difficulty_tag:
-        lines.extend(
-            [
-                (
-                    "| Difficulty Tag | Cases | Pass | Success Rate | "
-                    "route | decompose | retrieve | extract | policy | render | grader |"
-                ),
-                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-            ]
-        )
-        for tag, s in summary.by_difficulty_tag.items():
-            layer_cells = " | ".join(str(s.layer_counts[layer]) for layer in FAILURE_LAYER_ORDER)
-            lines.append(
-                f"| `{tag}` | {s.n_cases} | {s.task_success_count} | "
-                f"{_fmt_pct_from_frac(s.task_success_rate)} | {layer_cells} |"
-            )
-    else:
-        lines.append("_No difficulty tags present in this dataset slice._")
-
-    lines.extend(
-        [
-            "",
-            "## Domain Sub-Metrics (Independent of Task Success)",
-            "",
-            f"- **Legal Recall@{summary.recall_k}:** {recall_str}",
-        ]
-    )
-
-    if summary.receipt_field_accuracy:
-        lines.extend(
-            [
-                "",
-                "### Receipt Per-Field & Mismatch Accuracy",
-                "",
-                "| Field / Check | Matched | Total | Accuracy |",
-                "| --- | ---: | ---: | ---: |",
-            ]
-        )
-        for key, item in summary.receipt_field_accuracy.items():
-            lines.append(
-                f"| `{key}` | {item.matched} | {item.total} | {_fmt_pct_from_frac(item.accuracy)} |"
-            )
-
-    lines.extend(["", "## Failed Case Diagnoses", ""])
-    failed_diags = [d for d in summary.diagnoses if d.layer != "none"]
-    if failed_diags:
-        lines.extend(
-            [
-                "| Case ID | Family | Difficulty Tags | Layer | Sub-Reason | Evidence Refs |",
-                "| --- | --- | --- | --- | --- | --- |",
-            ]
-        )
-        for diag in failed_diags:
-            tags_str = (
-                ", ".join(f"`{t}`" for t in diag.difficulty_tags) if diag.difficulty_tags else "—"
-            )
-            refs_str = (
-                ", ".join(f"`{r}`" for r in diag.evidence_refs[:6]) if diag.evidence_refs else "—"
-            )
-            lines.append(
-                f"| `{diag.case_id}` | `{diag.scenario_family}` | {tags_str} | "
-                f"`{diag.layer}` | `{diag.sub_reason}` | {refs_str} |"
-            )
-    else:
-        lines.append("_All evaluated cases passed (`layer = none`)._")
-
-    lines.append("")
-    return "\n".join(lines)
 
 
 def _extract_result_entries(
