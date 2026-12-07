@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import ast
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+
+import pytest
 
 from evidence_route import rules as rules_pkg
 from evidence_route.orchestrator import rules as legacy_rules
+from evidence_route.rules.common import _format_vnd
 from evidence_route.rules.receipt_helpers import (
     _infer_essential_service_from_receipt as direct_infer_essential,
 )
@@ -162,3 +166,15 @@ def test_rules_size_budgets_and_stub_identity() -> None:
         )
 
     assert legacy_rules._infer_essential_service_from_receipt is direct_infer_essential
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")],
+)
+def test_format_vnd_raises_invalid_operation_for_non_finite_decimal(bad_value: Decimal) -> None:
+    """Non-finite Decimals raise ``decimal.InvalidOperation`` (not ``ValueError``)."""
+    with pytest.raises(InvalidOperation):
+        _format_vnd(bad_value)
+    assert _format_vnd(Decimal("1250000.50")) == "1.250.000,5 VND"
+    assert _format_vnd(Decimal("-5000")) == "-5.000 VND"

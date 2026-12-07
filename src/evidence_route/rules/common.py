@@ -194,9 +194,12 @@ def _format_ratio_decimal(ratio: Decimal) -> Decimal:
 
 def _format_vnd(amount: Decimal) -> str:
     cleaned = _clean_decimal(amount)
+    if not cleaned.is_finite():
+        raise InvalidOperation(f"Non-finite VND amount: {amount!r}")
+    negative = cleaned < 0
     int_part, _, frac_part = format(abs(cleaned), "f").partition(".")
     grouped = f"{int(int_part):,}".replace(",", ".")
-    sign = "-" if cleaned < 0 else ""
+    sign = "-" if negative else ""
     return f"{sign}{grouped},{frac_part} VND" if frac_part else f"{sign}{grouped} VND"
 
 
