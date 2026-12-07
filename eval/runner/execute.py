@@ -19,11 +19,6 @@ from eval.report import (
     render_markdown_report,
     write_blind_adjudication_artifacts,
 )
-from eval.runner.case_exec import (
-    _resolve_dataset_split,
-    _run_single_replicate_v1,
-    _write_utf8_output,
-)
 from eval.runner.config import (
     _LOCKED_TEST_SPLITS,
     DEFAULT_V2_VARIANTS,
@@ -41,7 +36,13 @@ from eval.runner.isolation import (
     is_locked_test_path,
 )
 from eval.runner.manifest import verify_manifest_sha256
-from eval.runner.replicates import _ReplicateRunState, _run_isolated_replicates
+from eval.runner.replicates import (
+    _ReplicateRunState,
+    _resolve_dataset_split,
+    _run_isolated_replicates,
+    _run_single_replicate_v1,
+    _write_utf8_output,
+)
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import FallbackFn, TokenBucketPacer
 from evidence_route.llm.replay import ReplayStore
@@ -142,23 +143,7 @@ async def _dispatch_evaluation_runs(
     partial_json_path: Path | None,
 ) -> str:
     if state.config.n_runs <= 1 and not _is_v2_variants(state.variants):
-        return await _run_single_replicate_v1(
-            state.config,
-            state.cases,
-            state.variants,
-            effective_pool=state.effective_pool,
-            effective_model=state.effective_model,
-            is_locked_test_run=state.is_locked_test_run,
-            llm_client=state.llm_client,
-            replay_store=replay_store,
-            pacer=pacer,
-            fallback_fn=state.fallback_fn,
-            runner_factory=state.runner_factory,
-            environ=state.environ,
-            active_secrets=state.active_secrets,
-            records_by_variant=state.records_by_variant,
-            execution_order=state.execution_order,
-        )
+        return await _run_single_replicate_v1(state, replay_store=replay_store, pacer=pacer)
     return await _run_isolated_replicates(
         state,
         replay_store=replay_store,
