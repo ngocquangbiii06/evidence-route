@@ -6,28 +6,26 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from evidence_route.bi import extract_ratio_denominator_spec
 from evidence_route.contracts import SpecialistAgentName
-from evidence_route.mcp_servers.legal import MAX_QUERY_LENGTH, MIN_QUERY_LENGTH
-from evidence_route.orchestrator.decomposer import (
-    ExtractedPremises,
+from evidence_route.legal import MAX_QUERY_LENGTH, MIN_QUERY_LENGTH
+from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE
+from evidence_route.planning import ExtractedPremises
+from evidence_route.planning.periods import (
     _detect_breakdown_dimension,
     _extract_periods,
     _select_comparison_periods,
 )
-from evidence_route.orchestrator.keyword_router import (
+from evidence_route.routing import (
     BI_KEYWORDS_FOLDED_RE,
     BI_KEYWORDS_RE,
     BI_PERIOD_COMPARE_RE,
-    LEGAL_KEYWORDS_RE,
-)
-from evidence_route.orchestrator.llm_router import (
     EXTRA_BI_SIGNAL_FOLDED_RE,
     EXTRA_BI_SIGNAL_RE,
     EXTRA_LEGAL_SIGNAL_RE,
+    LEGAL_KEYWORDS_RE,
     detect_oos_reason,
 )
-from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE
-from evidence_route.orchestrator.ratio_binding import extract_ratio_denominator_spec
 from evidence_route.shared.domain_signals import (
     CHANNEL_EWALLET_LABEL_FOLDED_RE,
     LEGAL_SIGNAL_FOLDED_RE,

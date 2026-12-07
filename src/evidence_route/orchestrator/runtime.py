@@ -12,6 +12,10 @@ from typing import Literal, TypeGuard
 
 import yaml
 
+from evidence_route.bi import (
+    build_bi_demo_server,
+    normalize_bi_result,
+)
 from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
@@ -22,25 +26,18 @@ from evidence_route.contracts import (
     TraceStep,
 )
 from evidence_route.contracts.models import ContractModel
-from evidence_route.mcp_servers.legal import (
-    HttpLegalBackend,
-    InMemoryLegalBackend,
-    build_legal_server,
-)
+from evidence_route.legal import HttpLegalBackend, InMemoryLegalBackend
+from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
+from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
-from evidence_route.orchestrator.bi_normalize import (
-    build_bi_demo_server,
-    normalize_bi_result,
-)
-from evidence_route.orchestrator.guard import (
+from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
+from evidence_route.rules import RuleOutcome
+from evidence_route.security import (
     check_output_safety,
     escalate_verdict_on_taint,
     extract_tainted_snippets,
     inspect_untrusted_text,
 )
-from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
-from evidence_route.orchestrator.replay import DEFAULT_REPLAY_DIR, ReplayStore
-from evidence_route.orchestrator.rules import RuleOutcome
 
 EngineState = Literal["route", "decompose", "delegate", "verify", "respond"]
 

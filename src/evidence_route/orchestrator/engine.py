@@ -19,24 +19,11 @@ from evidence_route.contracts import (
     SubTask,
     ToolResult,
 )
-from evidence_route.orchestrator.decomposer import (
-    Decomposer,
-    DecompositionResult,
-    ExtractedPremises,
-    extract_premises,
-)
-from evidence_route.orchestrator.guard import (
-    check_tool_dispatch,
-    inspect_and_normalize_query,
-)
-from evidence_route.orchestrator.keyword_router import route_by_keywords
-from evidence_route.orchestrator.llm import ReplayLLMClient
-from evidence_route.orchestrator.llm_router import LLMRouter, RouterResult
+from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.result_select import (
     _topological_waves as _topological_waves,
 )
-from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
     EngineState,
@@ -50,6 +37,18 @@ from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint,
 )
 from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
+from evidence_route.planning import (
+    Decomposer,
+    DecompositionResult,
+    ExtractedPremises,
+    extract_premises,
+)
+from evidence_route.routing import LLMRouter, RouterResult, route_by_keywords
+from evidence_route.rules import RuleOutcome
+from evidence_route.security import (
+    check_tool_dispatch,
+    inspect_and_normalize_query,
+)
 
 EngineVariant = Literal["M", "K"]
 

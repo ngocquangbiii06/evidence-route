@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from evidence_route.bi import extract_ratio_denominator_spec
 from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
@@ -15,8 +16,7 @@ from evidence_route.contracts import (
     ToolResult,
     ToolStatus,
 )
-from evidence_route.orchestrator.decomposer import ExtractedPremises
-from evidence_route.orchestrator.ratio_binding import extract_ratio_denominator_spec
+from evidence_route.planning import ExtractedPremises
 from evidence_route.shared.text_norm import fold_ascii
 
 _FULL_YEAR_START_RE = re.compile(r"^(\d{4})-01-01\Z")

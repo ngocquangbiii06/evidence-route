@@ -6,6 +6,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from evidence_route.bi import (
+    RatioBindingResult,
+    bind_ratio_denominator,
+)
 from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
@@ -16,14 +20,6 @@ from evidence_route.contracts import (
     ToolResult,
     ToolStatus,
 )
-from evidence_route.orchestrator.decomposer import ExtractedPremises
-from evidence_route.orchestrator.guard import check_output_safety
-from evidence_route.orchestrator.llm_router import sanitize_untrusted_query
-from evidence_route.orchestrator.policy import decide_policy
-from evidence_route.orchestrator.ratio_binding import (
-    RatioBindingResult,
-    bind_ratio_denominator,
-)
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
     _InvocationContext,
@@ -33,7 +29,11 @@ from evidence_route.orchestrator.result_select import (
     _select_annual_bi_result,
     _select_segment_bi_result,
 )
-from evidence_route.orchestrator.rules import (
+from evidence_route.orchestrator.verifier import _abstained_response, verify_and_finalize
+from evidence_route.planning import ExtractedPremises
+from evidence_route.policy import decide_policy
+from evidence_route.routing import sanitize_untrusted_query
+from evidence_route.rules import (
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
     RULE_EWALLET_MONTHLY_LIMIT,
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
@@ -44,7 +44,7 @@ from evidence_route.orchestrator.rules import (
     evaluate_ewallet_monthly_limit,
     evaluate_receipt_to_segment_revenue_ratio,
 )
-from evidence_route.orchestrator.verifier import _abstained_response, verify_and_finalize
+from evidence_route.security import check_output_safety
 from evidence_route.shared.text_norm import fold_ascii
 
 _KNOWN_RULE_IDS = (

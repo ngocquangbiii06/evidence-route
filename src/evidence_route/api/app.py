@@ -30,8 +30,8 @@ from evidence_route.api.trace_store import collect_runtime_secrets
 from evidence_route.api.trace_store import sanitize_trace_data as sanitize_trace_data
 from evidence_route.api.trace_store import sanitize_trace_record as sanitize_trace_record
 from evidence_route.contracts import LLMClient
+from evidence_route.llm import build_default_llm_client
 from evidence_route.orchestrator.engine import OrchestratorEngine, build_default_mcp_pool
-from evidence_route.orchestrator.llm import build_default_llm_client
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 

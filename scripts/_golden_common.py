@@ -37,11 +37,10 @@ _CANDIDATE_MODULES: tuple[str, ...] = (
     "evidence_route.policy",
     "evidence_route.security",
     "evidence_route.shared.untrusted_text",
-    "evidence_route.orchestrator.policy",
-    "evidence_route.orchestrator.guard",
     "evidence_route.orchestrator.engine",
     "evidence_route.orchestrator.single_agent",
     "evidence_route.orchestrator.verifier",
+    "evidence_route.orchestrator.verify_pipeline",
 )
 _GUARD_NAMES = frozenset(
     {
@@ -296,7 +295,7 @@ class BoundarySpies:
 
 def make_counting_llm() -> Any:
     """Return a default offline replay client that counts attempted and successful calls."""
-    from evidence_route.orchestrator.llm import ReplayLLMClient
+    from evidence_route.llm import ReplayLLMClient
 
     class CountingReplayLLM(ReplayLLMClient):
         def __init__(self) -> None:

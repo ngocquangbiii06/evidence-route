@@ -69,7 +69,7 @@ class LookupRecordingStore:
     """Read-only case-isolated replay store that records every ``get_llm`` lookup in order."""
 
     def __init__(self, base_dir: Path) -> None:
-        from evidence_route.orchestrator.replay import ReplayStore
+        from evidence_route.llm.replay import ReplayStore
 
         self._inner = ReplayStore(base_dir=base_dir)
         self.lookups: list[Lookup] = []
@@ -113,8 +113,8 @@ class Collected:
 
 
 def build_llm(store: Any) -> Any:
-    from evidence_route.orchestrator.anthropic_llm import anthropic_cache_params
-    from evidence_route.orchestrator.llm import ReplayLLMClient
+    from evidence_route.llm import ReplayLLMClient
+    from evidence_route.llm.anthropic import anthropic_cache_params
 
     return ReplayLLMClient(
         replay_store=store,

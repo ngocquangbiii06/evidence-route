@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from evidence_route.api.schemas import StoredTraceRecord
-from evidence_route.orchestrator.llm import scrub_secrets
+from evidence_route.llm import scrub_secrets
 
 _OCR_NOTE_RE = re.compile(r"(?i)ghi\s+chú\s+ocr\b[^\n]*")
 _FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset(

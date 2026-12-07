@@ -13,7 +13,7 @@ from evidence_route.contracts import (
     ResponseStatus,
     ToolResult,
 )
-from evidence_route.orchestrator.guard import check_output_safety
+from evidence_route.security import check_output_safety
 
 SPECIALIST_AGENTS: frozenset[str] = frozenset({"legal", "bi", "receipt"})
 TAINTED_TOOL_STATUSES: frozenset[str] = frozenset({"review", "error", "insufficient"})

@@ -13,14 +13,7 @@ from evidence_route.contracts import (
     LLMMessage,
     ToolResult,
 )
-from evidence_route.orchestrator.decomposer import ExtractedPremises, extract_premises
-from evidence_route.orchestrator.guard import (
-    check_tool_dispatch,
-    inspect_and_normalize_query,
-    spotlight_tool_payload,
-)
-from evidence_route.orchestrator.llm import ReplayLLMClient
-from evidence_route.orchestrator.llm_router import sanitize_untrusted_query
+from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
@@ -44,6 +37,13 @@ from evidence_route.orchestrator.single_agent_tools import (
     _valid_attached_receipt_ids,
 )
 from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
+from evidence_route.planning import ExtractedPremises, extract_premises
+from evidence_route.routing import sanitize_untrusted_query
+from evidence_route.security import (
+    check_tool_dispatch,
+    inspect_and_normalize_query,
+    spotlight_tool_payload,
+)
 from evidence_route.shared.json_utils import is_replay_miss_error
 from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 

@@ -61,13 +61,7 @@ from evidence_route.contracts import (
     LLMClient,
     TraceStep,
 )
-from evidence_route.mcp_servers.receipt import build_receipt_server
-from evidence_route.orchestrator.engine import (
-    EngineRunResult,
-    OrchestratorEngine,
-    build_default_mcp_pool,
-)
-from evidence_route.orchestrator.llm import (
+from evidence_route.llm import (
     DEFAULT_DATA_VERSION,
     DEFAULT_PROMPT_VERSION,
     LOCKED_TEMPERATURE,
@@ -81,8 +75,14 @@ from evidence_route.orchestrator.llm import (
     resolve_llm_provider,
     scrub_secrets,
 )
+from evidence_route.llm.replay import ReplayStore
+from evidence_route.mcp_servers.receipt import build_receipt_server
+from evidence_route.orchestrator.engine import (
+    EngineRunResult,
+    OrchestratorEngine,
+    build_default_mcp_pool,
+)
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
-from evidence_route.orchestrator.replay import ReplayStore
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 from evidence_route.shared.stdio import configure_utf8_stdio
 
@@ -750,7 +750,7 @@ async def _clone_isolated_injected_client(
     rep_stack: AsyncExitStack,
 ) -> tuple[LLMClient, bool]:
     """Clone an injected LLM client onto a per-(rep, variant, case) isolated replay store."""
-    from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
+    from evidence_route.llm.anthropic import AnthropicLLMClient
 
     inner_client = getattr(llm_client, "inner", None)
     if inner_client is not None and inner_client is not llm_client:
