@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from eval._taxonomy_parts.classify import classify_case_error
 from eval._taxonomy_parts.legal import (
     compute_legal_recall_at_k,
     normalize_article_ref,
 )
+from eval._taxonomy_parts.loader import load_taxonomy_records
 from eval._taxonomy_parts.models import (
     ALLOWED_TAXONOMY_SPLITS,
     DEFAULT_RECEIPTS_DIR,
@@ -33,149 +32,7 @@ from eval._taxonomy_parts.models import (
 from eval._taxonomy_parts.receipt_acc import compute_receipt_field_accuracy
 from eval._taxonomy_parts.render import render_taxonomy_json, render_taxonomy_markdown
 from eval._taxonomy_parts.summary import build_taxonomy_summary
-from eval.datasets.schema import load_eval_cases
-from eval.grade import CaseGrade
-from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
-
-# ---------------------------------------------------------------------------
-# 4. Record Loader & CLI
-# ---------------------------------------------------------------------------
-
-
-def _extract_result_entries(
-    results_path: Path,
-    *,
-    variant: str | None = None,
-) -> list[dict[str, Any]]:
-    raw_bytes = results_path.read_bytes()
-    if raw_bytes.startswith(b"\xef\xbb\xbf"):
-        raise ValueError(f"{results_path}: UTF-8 BOM is forbidden; save as UTF-8 without BOM.")
-    text = raw_bytes.decode("utf-8").strip()
-    if not text:
-        return []
-
-    if results_path.suffix.lower() == ".jsonl":
-        entries: list[dict[str, Any]] = []
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if not line.strip():
-                continue
-            parsed = json.loads(line)
-            if not isinstance(parsed, dict):
-                raise ValueError(f"{results_path}:{line_no}: expected JSON object per line.")
-            entries.append(parsed)
-    else:
-        parsed = json.loads(text)
-        if isinstance(parsed, list):
-            entries = [e for e in parsed if isinstance(e, dict)]
-        elif isinstance(parsed, dict):
-            if isinstance(parsed.get("records_by_variant"), dict):
-                by_var: dict[str, Any] = parsed["records_by_variant"]
-                if variant is not None:
-                    if variant not in by_var:
-                        raise ValueError(
-                            f"Variant {variant!r} not found in {results_path}; "
-                            f"available: {sorted(by_var.keys())}."
-                        )
-                    selected = by_var[variant]
-                elif "M" in by_var:
-                    selected = by_var["M"]
-                else:
-                    first_key = next(iter(by_var))
-                    selected = by_var[first_key]
-                if not isinstance(selected, list):
-                    raise ValueError(f"{results_path}: records_by_variant entry must be a list.")
-                entries = [e for e in selected if isinstance(e, dict)]
-            elif isinstance(parsed.get("records"), list):
-                entries = [e for e in parsed["records"] if isinstance(e, dict)]
-            elif isinstance(parsed.get("results"), list):
-                entries = [e for e in parsed["results"] if isinstance(e, dict)]
-            elif isinstance(parsed.get("results"), dict):
-                entries = [
-                    {"case_id": cid, **val}
-                    for cid, val in parsed["results"].items()
-                    if isinstance(val, dict)
-                ]
-            else:
-                entries = [
-                    {"case_id": cid, **val} for cid, val in parsed.items() if isinstance(val, dict)
-                ]
-        else:
-            raise ValueError(f"{results_path}: unsupported top-level JSON structure.")
-
-    if variant is not None:
-        filtered = [e for e in entries if e.get("variant") is None or e.get("variant") == variant]
-        if any(e.get("variant") is not None for e in entries):
-            entries = [e for e in entries if e.get("variant") == variant]
-        else:
-            entries = filtered
-
-    return entries
-
-
-def load_taxonomy_records(
-    dataset_path: Path,
-    results_path: Path,
-    *,
-    variant: str | None = None,
-) -> list[TaxonomyCaseRecord]:
-    """Load dev dataset cases and paired execution results while enforcing sealed-split guards."""
-    assert_allowed_taxonomy_path(dataset_path)
-    assert_allowed_taxonomy_path(results_path)
-
-    cases = load_eval_cases(dataset_path)
-    if not cases:
-        raise ValueError(f"Dataset {dataset_path} contains no cases.")
-    for case in cases:
-        assert_allowed_taxonomy_case(case)
-
-    entries = _extract_result_entries(results_path, variant=variant)
-    entries_by_id: dict[str, dict[str, Any]] = {}
-    for entry in entries:
-        raw_cid = entry.get("case_id")
-        if raw_cid is None and isinstance(entry.get("case"), dict):
-            raw_cid = entry["case"].get("case_id")
-        if not isinstance(raw_cid, str) or not raw_cid.strip():
-            raise ValueError(f"{results_path}: result entry is missing 'case_id'.")
-        entries_by_id[raw_cid] = entry
-
-    records: list[TaxonomyCaseRecord] = []
-    for case in cases:
-        entry = entries_by_id.get(case.case_id)
-        if entry is None:
-            raise KeyError(
-                f"Missing execution result for case_id={case.case_id!r} in {results_path}."
-            )
-        raw_response = entry.get("response")
-        if raw_response is None:
-            raise ValueError(f"{case.case_id}: result entry is missing 'response'.")
-        response = FinalResponse.model_validate(raw_response)
-
-        raw_trace = entry.get("trace", [])
-        trace = [TraceStep.model_validate(s) for s in raw_trace]
-
-        raw_evidence = entry.get("evidence", entry.get("evidence_store", []))
-        evidence = [EvidenceItem.model_validate(e) for e in raw_evidence]
-
-        raw_grade = entry.get("grade")
-        grade = CaseGrade.model_validate(raw_grade) if raw_grade is not None else None
-
-        raw_warnings = entry.get("tool_warnings", entry.get("warnings", []))
-        tool_warnings = [str(w) for w in raw_warnings] if isinstance(raw_warnings, list) else []
-
-        records.append(
-            TaxonomyCaseRecord(
-                case=case,
-                response=response,
-                trace=trace,
-                evidence=evidence,
-                grade=grade,
-                tool_warnings=tool_warnings,
-            )
-        )
-
-    return records
-
 
 _configure_utf8_stdio = configure_utf8_stdio
 
