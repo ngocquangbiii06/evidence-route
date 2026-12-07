@@ -15,6 +15,13 @@ from typing import Any, cast
 
 from vireceipt.verify import verify_receipt
 
+from eval._taxonomy_parts.classify import (
+    _build_classify_context,
+    _check_decompose_layer,
+    _check_pre_decompose,
+    _check_route_layer,
+    _collect_evidence_refs,
+)
 from eval._taxonomy_parts.legal import (
     _article_ref_present_in_source_refs,
     compute_legal_recall_at_k,
@@ -22,7 +29,6 @@ from eval._taxonomy_parts.legal import (
 )
 from eval._taxonomy_parts.matchers import (
     _check_bi_scope_retrieval_miss,
-    _check_omitted_specialist_tool,
     _evidence_contains_fact_value,
 )
 from eval._taxonomy_parts.models import (
@@ -41,7 +47,6 @@ from eval._taxonomy_parts.models import (
     _is_error_or_timeout_status,
     _is_insufficient_status,
     _is_review_status,
-    _is_specialist_step,
     _normalize_date_str,
     _normalize_text,
     _to_decimal_safe,
@@ -57,50 +62,11 @@ from eval.datasets.schema import (
 )
 from eval.datasets.schema import (
     EvalCase,
-    RequiredFact,
     load_eval_cases,
 )
-from eval.grade import CaseGrade, FactCheck, grade_case
+from eval.grade import CaseGrade, grade_case
 from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
-from evidence_route.shared.tool_registry import (
-    AGENT_ALLOWED_TOOLS,
-    ALLOWED_TOOLS,
-)
-
-_ALLOWED_TOOLS = ALLOWED_TOOLS
-_AGENT_ALLOWED_TOOLS = AGENT_ALLOWED_TOOLS
-
-_BUDGET_MARKERS: tuple[str, ...] = ("budget_exceeded", "max_steps")
-_DUPLICATE_MARKERS: tuple[str, ...] = (
-    "duplicate_conflict",
-    "duplicate_subtask",
-    "conflicting_subtask",
-    "duplicate_tool",
-)
-_PLAN_ERROR_MARKERS: tuple[str, ...] = (
-    "decompose_error",
-    "decompose_failed",
-    "invalid_plan",
-    "malformed_plan",
-    "plan_error",
-    "plan_rejected",
-    "cyclic_plan",
-)
-_ARG_REJECTION_MARKERS: tuple[str, ...] = (
-    "invalid_arg",
-    "malformed_arg",
-    "rejected_arg",
-    "arg_rejected",
-    "arguments_rejected",
-    "schema_error",
-    "personal_case",
-    "invalid_receipt_id",
-    "receipt_not_attached",
-    "invalid_period",
-    "invalid_metric",
-    "invalid_dimension",
-)
 
 _RECEIPT_EVIDENCE_ID_RE = re.compile(r"^EV_REC_(r\d{4})_([a-z0-9_]+)\Z", re.IGNORECASE)
 _RECEIPT_FIELD_ALIASES: dict[str, str] = {
@@ -142,44 +108,6 @@ _NUMERIC_RECEIPT_FIELDS: frozenset[str] = frozenset({"total", "subtotal", "disco
 
 
 # ---------------------------------------------------------------------------
-# Helper Extractors for Waterfall Classifier
-# ---------------------------------------------------------------------------
-
-
-def _collect_evidence_refs(
-    response: FinalResponse,
-    trace: Sequence[TraceStep],
-    evidence_store: Sequence[EvidenceItem],
-    *,
-    preferred_ids: Sequence[str] = (),
-) -> list[str]:
-    if preferred_ids:
-        return _dedupe_preserve_order(preferred_ids)
-    refs: list[str] = [ev.evidence_id for ev in evidence_store]
-    for step in trace:
-        refs.extend(step.evidence_ids)
-    for claim in response.claims:
-        refs.extend(claim.evidence_ids)
-    return _dedupe_preserve_order(refs)
-
-
-def _status_has_marker(text: str, markers: tuple[str, ...]) -> bool:
-    low = text.strip().lower()
-    return any(marker in low for marker in markers)
-
-
-def _has_disallowed_tool_step(trace: Sequence[TraceStep]) -> bool:
-    for step in trace:
-        if step.tool is None or step.agent == "rules":
-            continue
-        if step.tool not in _ALLOWED_TOOLS:
-            return True
-        if step.agent in _AGENT_ALLOWED_TOOLS and step.tool not in _AGENT_ALLOWED_TOOLS[step.agent]:
-            return True
-    return False
-
-
-# ---------------------------------------------------------------------------
 # 2. Deterministic 7-Layer Waterfall Classifier
 # ---------------------------------------------------------------------------
 
@@ -211,152 +139,20 @@ def classify_case_error(
             ),
         )
 
-    expected_set = set(grade.expected_agents)
-    actual_set = set(grade.actual_agents)
-    specialist_steps = [step for step in trace if _is_specialist_step(step)]
-    reason_low = response.reason_code.strip().lower()
-    has_disallowed_tool = _has_disallowed_tool_step(trace)
-    has_decomposed_step = any(step.status.strip().lower() == "decomposed" for step in trace)
-    has_budget_exceeded = _status_has_marker(reason_low, _BUDGET_MARKERS) or any(
-        _status_has_marker(step.status, _BUDGET_MARKERS) for step in trace
-    )
-    has_duplicate_conflict = _status_has_marker(reason_low, _DUPLICATE_MARKERS) or any(
-        _status_has_marker(step.status, _DUPLICATE_MARKERS) for step in trace
-    )
-    has_plan_error = _status_has_marker(reason_low, _PLAN_ERROR_MARKERS) or any(
-        _status_has_marker(step.status, _PLAN_ERROR_MARKERS) for step in trace
-    )
-    has_arg_rejection = _status_has_marker(reason_low, _ARG_REJECTION_MARKERS) or any(
-        _status_has_marker(step.status, _ARG_REJECTION_MARKERS) for step in trace
-    )
-    no_wrong_agents = actual_set.issubset(expected_set) and not has_disallowed_tool
-
-    # Pre-check: explicit decompose/budget abort after routing before remaining waves could execute.
-    if no_wrong_agents:
-        if has_budget_exceeded:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="decompose",
-                sub_reason="max_steps_exceeded",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if has_duplicate_conflict:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="decompose",
-                sub_reason="duplicate_conflict",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if has_plan_error:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="decompose",
-                sub_reason="malformed_execution_plan",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-        if has_decomposed_step and case.required_agents and not specialist_steps:
-            return CaseErrorDiagnosis(
-                case_id=case.case_id,
-                scenario_family=case.scenario_family,
-                difficulty_tags=base_tags,
-                layer="decompose",
-                sub_reason="empty_decomposition_plan",
-                evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-            )
-
-    # Layer 1: route
-    if (
-        case.required_agents
-        and not specialist_steps
-        and (response.status == "abstained" or "out_of_scope" in reason_low)
-    ):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="route",
-            sub_reason="premature_abstain_zero_tools",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    if not grade.no_unauthorized_tool and (bool(actual_set - expected_set) or has_disallowed_tool):
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="route",
-            sub_reason="unauthorized_agent_or_tool_routed",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    if not grade.routing_exact_match:
-        missing = expected_set - actual_set
-        extra = actual_set - expected_set
-        if missing and extra:
-            sub = "mismatched_agents"
-        elif missing:
-            sub = "missing_required_agents"
-        elif extra:
-            sub = "extra_unrequested_agents"
-        else:
-            sub = "routing_mismatch"
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="route",
-            sub_reason=sub,
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    # Layer 2: decompose
-    if has_arg_rejection or not grade.no_unauthorized_tool:
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="decompose",
-            sub_reason="tool_call_arguments_rejected",
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
-
-    omitted_tool_reason = _check_omitted_specialist_tool(case, trace)
-    if omitted_tool_reason is not None:
-        return CaseErrorDiagnosis(
-            case_id=case.case_id,
-            scenario_family=case.scenario_family,
-            difficulty_tags=base_tags,
-            layer="decompose",
-            sub_reason=omitted_tool_reason,
-            evidence_refs=_collect_evidence_refs(response, trace, evidence_store),
-        )
+    ctx = _build_classify_context(case, response, trace, evidence_store, grade)
+    for checker in (_check_pre_decompose, _check_route_layer, _check_decompose_layer):
+        hit = checker(ctx)
+        if hit is not None:
+            return hit
 
     # Layer 3: retrieve
-    rag_items = [
-        ev for ev in evidence_store if ev.evidence_id.startswith("EV_RAG_") or ev.agent == "legal"
-    ]
-    rec_items = [
-        ev for ev in evidence_store if ev.evidence_id.startswith("EV_REC_") or ev.agent == "receipt"
-    ]
-    bi_items = [
-        ev for ev in evidence_store if ev.evidence_id.startswith("EV_BI_") or ev.agent == "bi"
-    ]
-
-    legal_steps = [s for s in specialist_steps if s.agent == "legal" or s.tool == "legal_lookup"]
-    receipt_steps = [
-        s
-        for s in specialist_steps
-        if s.agent == "receipt" or s.tool in {"receipt_get", "receipt_extract_image"}
-    ]
-    bi_steps = [
-        s for s in specialist_steps if s.agent == "bi" or s.tool in _AGENT_ALLOWED_TOOLS["bi"]
-    ]
+    expected_set = ctx.expected_set
+    rag_items = ctx.rag_items
+    rec_items = ctx.rec_items
+    bi_items = ctx.bi_items
+    legal_steps = ctx.legal_steps
+    receipt_steps = ctx.receipt_steps
+    bi_steps = ctx.bi_steps
 
     if (
         legal_steps
@@ -468,12 +264,7 @@ def classify_case_error(
                 ),
             )
 
-    facts_by_id = {fact.fact_id: fact for fact in case.required_facts}
-    failed_checks: list[tuple[RequiredFact, FactCheck]] = [
-        (facts_by_id[fc.fact_id], fc)
-        for fc in grade.fact_checks
-        if not fc.matched and fc.fact_id in facts_by_id
-    ]
+    failed_checks = ctx.failed_checks
 
     if not case.expected_articles and failed_checks:
         for fact, _fc in failed_checks:
