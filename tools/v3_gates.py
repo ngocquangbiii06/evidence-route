@@ -1,22 +1,10 @@
 """v3 anti-patching gates (stdlib only), run by `quality_gates.py check` on its parsed ASTs.
 
-Ratchet keys (recorded in quality_baseline.json like every other gate; new keys or larger
-values fail):
-  leak:<path>:<hash16>             a 6-word n-gram of a builder query (leak_index.json) occurs
-                                   in a src/ string constant or a configs/ file. Only the
-                                   hash id and line are reported, never the text.
-  regex_calls:<pkg>                `re.<fn>(...)` calls in src/evidence_route/<pkg>
-  regex_branches:<pkg>             `|` alternatives (unescaped, outside `[...]`) of static patterns
-  regex_chars:<pkg>                characters of static patterns passed to `re.<fn>`
-  vi_matcher_literals:<pkg>        distinct Vietnamese or multi-word literals per file used in
-                                   `in` / `not in`, .find/.rfind/.index/.startswith/.endswith/.count
-  grader_coupling:<path>:<hash16>  an eval/grade phrase (>= 18 chars or >= 4 words, legal corpus
-                                   phrases excluded) also occurs in a string constant of <path>
-  grader_import:<path>:<module>    eval/grade imports evidence_route.* outside the allowlist
-Static strings include implicit/explicit concatenation, f-string constant parts, `sep.join(...)`
-and module-level constant names; regex syntax (`\\s+`, `\\b`, `(?:`, `[...]`) is blanked before
-tokenising so it cannot split a phrase.
-"""
+Ratchet keys: `leak:<path>:<hash16>` (builder-query 6-gram in src/ strings or configs/, hash + line
+only), `regex_calls|regex_branches|regex_chars|vi_matcher_literals:<pkg>` (`re` aliases and loop
+variables resolved), `grader_coupling:<path>:<hash16>` and `grader_import:<path>:<module>` (also
+through eval.* modules). Static strings resolve concatenation, f-strings, `sep.join` and module- or
+function-level constants; regex syntax is blanked before tokenising."""
 
 from __future__ import annotations
 
@@ -24,55 +12,39 @@ import ast
 import bisect
 import functools
 import hashlib
+import itertools
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 AddFn = Callable[[str, int, str, set[str]], None]
 Env = dict[str, str | tuple[str, ...]]
-Strings = dict[str, list[tuple[int, str]]]
+Lines = list[tuple[int, str]]
+Strings = dict[str, Lines]
 Parsed = dict[str, tuple[list[ast.AST], Env]]
 
 LEAK_INDEX = "eval/datasets/leak_index.json"
 LEGAL_CHUNKS = "data/replay/legal_chunks.json"
-SRC_PREFIX = "src/evidence_route/"
-GRADE_PREFIX = "eval/grade/"
-CONFIG_DIR = "configs"
-CONFIG_EXTS = (".json", ".yaml", ".yml")
-NGRAM_WORDS = 6
-HASH_HEX = 16
-MIN_PHRASE_CHARS = 18
-MIN_PHRASE_WORDS = 4
-RE_FUNCS = frozenset(
-    {"compile", "search", "match", "fullmatch", "sub", "subn", "findall", "finditer", "split"}
-)
+BUILDER_SETS = tuple(f"eval/datasets/{n}.jsonl" for n in ("dev", "dev_tune", "dev_v3_tune"))
+SRC_PREFIX, GRADE_PREFIX, CONFIG_DIR = "src/evidence_route/", "eval/grade/", "configs"
+CONFIG_EXTS = (".json", ".yaml", ".yml", ".csv")
+NGRAM_WORDS, HASH_HEX, MIN_PHRASE_CHARS, MIN_PHRASE_WORDS = 6, 16, 18, 4
+RE_FUNCS = frozenset("compile search match fullmatch sub subn findall finditer split".split())
 STR_MATCHERS = frozenset({"find", "rfind", "index", "startswith", "endswith", "count"})
 COLLECTION_CALLS = frozenset({"frozenset", "set", "tuple", "list", "sorted"})
 # Modules eval/grade may import from the system under test (locked at v3 W0-1).
-GRADER_IMPORT_ALLOWLIST = frozenset(
-    {
-        "evidence_route.contracts",
-        "evidence_route.shared.stdio",
-        "evidence_route.shared.text_norm",
-        "evidence_route.shared.tool_registry",
-    }
-)
-V3_KEY_PREFIXES = (
-    "leak:",
-    "regex_calls:",
-    "regex_branches:",
-    "regex_chars:",
-    "vi_matcher_literals:",
-    "grader_coupling:",
-    "grader_import:",
-)
+_ALLOWED = "contracts shared.stdio shared.text_norm shared.tool_registry".split()
+GRADER_IMPORT_ALLOWLIST = frozenset(f"evidence_route.{m}" for m in _ALLOWED)
+V3_KEY_PREFIXES = tuple(
+    f"{k}:" for k in "leak regex_calls regex_branches regex_chars vi_matcher_literals".split()
+) + ("grader_coupling:", "grader_import:")
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _WORD = re.compile(r"[^\W\d_]+")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/-]+")
-_MARKS = re.compile("[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]")
+_MARKS = re.compile("[̀-ͯ᪰-᫿᷀-᷿⃐-⃿︠-︯]")
 _UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _DOC_OWNERS = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _STRING_NODES = (ast.Constant, ast.JoinedStr, ast.BinOp, ast.Call)
@@ -80,9 +52,6 @@ _MODULE_NAME = re.compile(r"evidence_route(?:\.\w+)+")
 _REGEX_NOISE = re.compile(
     r"\(\?(?:[:=!>]|<[=!]|P?<\w+>)|\\[A-Za-z]|\[\^?(?:\\.|[^\]\\])*\]|\{\d*,?\d*\}|[\\()?*+|^$]"
 )
-
-
-# Text normalisation ---------------------------------------------------------------------------
 
 
 def fold(text: str) -> str:
@@ -103,8 +72,7 @@ def token_variants(text: str) -> tuple[list[str], ...]:
 
 
 def ngrams(words: list[str], size: int = NGRAM_WORDS) -> Iterator[str]:
-    for i in range(len(words) - size + 1):
-        yield " ".join(words[i : i + size])
+    return (" ".join(words[i : i + size]) for i in range(len(words) - size + 1))
 
 
 def gram_hash(gram: str) -> str:
@@ -119,37 +87,47 @@ def split_alternatives(pattern: str) -> list[str]:
         if ch == "\\":
             i += 2
             continue
-        if ch == "[":
-            in_class = True
-        elif ch == "]":
-            in_class = False
+        if ch in "[]":
+            in_class = ch == "["
         elif ch == "|" and not in_class:
             parts.append(pattern[start:i])
             start = i + 1
         i += 1
-    parts.append(pattern[start:])
-    return parts
-
-
-def json_strings(data: object) -> Iterator[str]:
-    if isinstance(data, str):
-        yield data
-    elif isinstance(data, dict):
-        for value in data.values():
-            yield from json_strings(value)
-    elif isinstance(data, list):
-        for value in data:
-            yield from json_strings(value)
+    return [*parts, pattern[start:]]
 
 
 def legal_strings(root: Path) -> list[str]:
+    def walk(data: object) -> Iterator[str]:
+        if isinstance(data, str):
+            yield data
+        elif isinstance(data, dict | list):
+            for value in data.values() if isinstance(data, dict) else data:
+                yield from walk(value)
+
     path = root / LEGAL_CHUNKS
+    return list(walk(json.loads(path.read_text(encoding="utf-8")))) if path.is_file() else []
+
+
+def index_hashes(root: Path) -> tuple[list[str], list[str]]:
+    """(sources, hashes) of builder-query minus legal 6-grams; sealed sets are never read."""
+    sources = [name for name in BUILDER_SETS if (root / name).is_file()]
+    lines = (line for n in sources for line in (root / n).read_text(encoding="utf-8").splitlines())
+    grams = {g for line in lines if line.strip() for g in ngrams(tokens(json.loads(line)["query"]))}
+    grams -= {gram for text in legal_strings(root) for gram in ngrams(tokens(text))}
+    return sources, sorted({gram_hash(gram) for gram in grams})
+
+
+def load_leak_index(root: Path) -> frozenset[str] | None:
+    path = root / LEAK_INDEX
     if not path.is_file():
-        return []
-    return list(json_strings(json.loads(path.read_text(encoding="utf-8"))))
+        return None
+    return frozenset(json.loads(path.read_text(encoding="utf-8"))["hashes"])
 
 
-# Static strings from the AST -----------------------------------------------------------------
+def leak_index_stale(root: Path) -> bool:
+    """A committed index that lacks or adds even one hash versus a fresh build."""
+    index = load_leak_index(root)
+    return index is not None and index != frozenset(index_hashes(root)[1])
 
 
 def static_str(node: ast.AST, env: Env) -> str | None:
@@ -163,25 +141,23 @@ def static_str(node: ast.AST, env: Env) -> str | None:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = static_str(node.left, env), static_str(node.right, env)
         return left + right if left is not None and right is not None else None
-    if isinstance(node, ast.Name):
-        value = env.get(node.id)
-        return value if isinstance(value, str) else None
-    return join_str(node, env) if isinstance(node, ast.Call) else None
+    value = env.get(node.id) if isinstance(node, ast.Name) else join_str(node, env)
+    return value if isinstance(value, str) else None
 
 
-def join_str(node: ast.Call, env: Env) -> str | None:
+def join_str(node: ast.AST, env: Env) -> str | None:
     """`"sep".join(<static strings>)`, e.g. a mega-alternation built from a word list."""
-    func = node.func
-    if not isinstance(func, ast.Attribute) or func.attr != "join" or len(node.args) != 1:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return None
-    sep = static_str(func.value, env)
-    return None if sep is None else sep.join(str_items(node.args[0], env))
+    sep = static_str(node.func.value, env) if node.func.attr == "join" else None
+    return None if sep is None or len(node.args) != 1 else sep.join(str_items(node.args[0], env))
 
 
 def str_items(node: ast.AST, env: Env) -> tuple[str, ...]:
-    """Static strings held by a literal collection, a constant name or a single expression."""
-    if isinstance(node, ast.Tuple | ast.List | ast.Set):
-        found = (static_str(elt, env) for elt in node.elts)
+    """Static strings held by a literal collection (dict: keys), a constant name or one value."""
+    if isinstance(node, ast.Tuple | ast.List | ast.Set | ast.Dict):
+        elts = node.keys if isinstance(node, ast.Dict) else node.elts
+        found = (static_str(elt, env) for elt in elts if elt is not None)
         return tuple(text for text in found if text is not None)
     bound = env.get(node.id) if isinstance(node, ast.Name) else None
     if isinstance(bound, tuple):
@@ -192,202 +168,160 @@ def str_items(node: ast.AST, env: Env) -> tuple[str, ...]:
     return () if single is None else (single,)
 
 
-def module_env(tree: ast.Module) -> Env:
-    """Module-level `NAME = <static string or collection of them>` bindings, in order."""
-    env: Env = {}
-    for stmt in tree.body:
+def bind(stmts: Iterable[ast.AST], env: Env) -> Env:
+    """`NAME = <static string or collection of them>` bindings of `stmts`, on top of `env`."""
+    env = dict(env)
+    for stmt in stmts:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
             target, value = stmt.targets[0], stmt.value
         elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
             target, value = stmt.target, stmt.value
         else:
             continue
-        if not isinstance(target, ast.Name):
-            continue
-        text = static_str(value, env)
-        items = str_items(value, env) if text is None else ()
-        if text is not None:
-            env[target.id] = text
-        elif items:
-            env[target.id] = items
+        text = static_str(value, env) if isinstance(target, ast.Name) else None
+        bound = text if text is not None else str_items(value, env)
+        if isinstance(target, ast.Name) and (text is not None or bound):
+            env[target.id] = bound
     return env
 
 
-def all_nodes(tree: ast.AST) -> list[ast.AST]:
-    """Breadth-first node list like `ast.walk`, minus Load/Store/Del context singletons."""
-    out, i = [tree], 0
-    while i < len(out):
-        node, i = out[i], i + 1
-        for name in node._fields:
-            value = getattr(node, name, None)
-            if isinstance(value, ast.AST) and not isinstance(value, ast.expr_context):
-                out.append(value)
-            elif isinstance(value, list):
-                out.extend(v for v in value if isinstance(v, ast.AST))
+def module_env(tree: ast.Module) -> Env:
+    return bind(tree.body, {})
+
+
+def scoped_envs(nodes: list[ast.AST], env: Env) -> dict[int, Env]:
+    """id(node) -> env of the innermost function that binds static strings locally."""
+
+    def scope_stmts(body: list[ast.stmt]) -> Iterator[ast.AST]:  # nested defs excluded
+        for stmt in (s for s in body if not isinstance(s, _DOC_OWNERS)):
+            yield stmt
+            for name in ("body", "orelse", "finalbody", "handlers"):
+                yield from scope_stmts(getattr(stmt, name, []))
+
+    out: dict[int, Env] = {}
+    for fn in (n for n in nodes if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
+        outer = out.get(id(fn), env)
+        local = bind(scope_stmts(fn.body), outer)
+        if local != outer:
+            out.update(dict.fromkeys(map(id, all_nodes(fn)[1:]), local))
     return out
 
 
-def docstring_ids(nodes: list[ast.AST]) -> set[int]:
-    owners = [n for n in nodes if isinstance(n, _DOC_OWNERS)]
-    return {
-        id(body[0].value)
-        for body in (owner.body for owner in owners)
-        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
-    }
+def all_nodes(tree: ast.AST) -> list[ast.AST]:
+    """Breadth-first `ast.walk` order, minus Load/Store/Del context singletons."""
+    return [node for node in ast.walk(tree) if not isinstance(node, ast.expr_context)]
 
 
-def module_strings(
-    nodes: list[ast.AST], env: Env, skip_docs: bool = False
-) -> list[tuple[int, str]]:
+def module_strings(nodes: list[ast.AST], env: Env, skip_docs: bool = False) -> Lines:
     """(line, text) of every static string expression, whole concatenations included."""
-    skip = docstring_ids(nodes) if skip_docs else set()
-    found: set[tuple[int, str]] = set()
+    bodies = (n.body for n in nodes if skip_docs and isinstance(n, _DOC_OWNERS))
+    skip = {id(b[0].value) for b in bodies if b and isinstance(b[0], ast.Expr)}
+    local, found = scoped_envs(nodes, env), set()
     for node in nodes:
-        if id(node) in skip or not isinstance(node, _STRING_NODES):
-            continue
-        text = static_str(node, env)
-        if text and text.strip():
-            found.add((getattr(node, "lineno", 0), text))
+        if id(node) not in skip and isinstance(node, _STRING_NODES):
+            text = static_str(node, local.get(id(node), env))
+            if text and text.strip():
+                found.add((getattr(node, "lineno", 0), text))
     return sorted(found)
 
 
-# Gate 1: leak --------------------------------------------------------------------------------
-
-
-class LeakScanner:
-    def __init__(self, index: frozenset[str]) -> None:
-        self.index = index
-        self.cache: dict[str, str] = {}
-        self.hits: dict[str, set[int]] = {}
-
-    def scan(self, words: list[str], lines: list[int]) -> None:
-        for i, gram in enumerate(ngrams(words)):
-            digest = self.cache.get(gram)
-            if digest is None:
-                digest = self.cache[gram] = gram_hash(gram)
-            if digest in self.index:
-                self.hits.setdefault(digest, set()).add(lines[i])
-
-    def flush(self, path: str, add: AddFn) -> None:
-        for digest, lines in sorted(self.hits.items()):
-            where = f"{path}:{min(lines)}"
-            detail = f"{where} leak hash {digest} on {len(lines)} line(s) (builder query 6-gram)"
-            add(f"leak:{path}:{digest}", len(lines), detail, {path})
-        self.hits = {}
-
-
-def load_leak_index(root: Path) -> frozenset[str] | None:
-    path = root / LEAK_INDEX
-    if not path.is_file():
-        return None
-    return frozenset(json.loads(path.read_text(encoding="utf-8"))["hashes"])
-
-
-def config_files(root: Path) -> list[str]:
-    base = root / CONFIG_DIR
-    if not base.is_dir():
-        return []
-    found = (p for p in base.rglob("*") if p.is_file() and p.suffix in CONFIG_EXTS)
-    return sorted(p.relative_to(root).as_posix() for p in found)
-
-
-def scan_text_file(scanner: LeakScanner, text: str) -> None:
-    """Token streams across lines (multi-line YAML values), raw and regex-blanked."""
-    streams: list[tuple[list[str], list[int]]] = [([], []), ([], [])]
-    for row, line in enumerate(text.splitlines(), 1):
-        line = _UNICODE_ESCAPE.sub(lambda m: chr(int(m[1], 16)), line)
-        for (words, lines), part in zip(streams, (line, _REGEX_NOISE.sub(" ", line)), strict=True):
-            found = tokens(part)
-            words += found
-            lines += [row] * len(found)
-    for words, lines in streams:
-        scanner.scan(words, lines)
-
-
-def scan_strings(scanner: LeakScanner, strings: list[tuple[int, str]]) -> None:
-    for row, text in strings:
-        for words in token_variants(text):
-            scanner.scan(words, [row] * len(words))
-
-
-def file_leak_hits(path: str, text: str, index: frozenset[str]) -> dict[str, int]:
-    """Leak hash -> hit-line count of one file's text, as `check_leaks` reports it."""
-    scanner = LeakScanner(index)
-    if path.endswith(".py"):
-        tree = ast.parse(text)
-        scan_strings(scanner, module_strings(all_nodes(tree), module_env(tree)))
-    else:
-        scan_text_file(scanner, text)
-    return {digest: len(lines) for digest, lines in scanner.hits.items()}
-
-
 def check_leaks(root: Path, src_strings: Strings, add: AddFn) -> None:
-    index = load_leak_index(root)
+    index, cache = load_leak_index(root), dict[str, str]()
     if index is None:
         if src_strings:
             add(f"leak:{LEAK_INDEX}:missing", 1, f"{LEAK_INDEX} is missing", {LEAK_INDEX})
         return
-    scanner = LeakScanner(index)
+
+    def scan(path: str, streams: Iterable[tuple[list[str], list[int]]]) -> None:
+        hits: dict[str, set[int]] = {}
+        for words, lines in streams:
+            for i, gram in enumerate(ngrams(words)):
+                digest = cache.get(gram) or cache.setdefault(gram, gram_hash(gram))
+                if digest in index:
+                    hits.setdefault(digest, set()).add(lines[i])
+        for digest, rows in sorted(hits.items()):
+            detail = f"{path}:{min(rows)} leak hash {digest} on {len(rows)} line(s)"
+            add(f"leak:{path}:{digest}", len(rows), detail, {path})
+
     for path, strings in src_strings.items():
-        scan_strings(scanner, strings)
-        scanner.flush(path, add)
-    for path in config_files(root):
-        scan_text_file(scanner, (root / path).read_text(encoding="utf-8", errors="replace"))
-        scanner.flush(path, add)
+        scan(path, ((w, [row] * len(w)) for row, text in strings for w in token_variants(text)))
+    base = root / CONFIG_DIR
+    configs = [p for p in base.rglob("*") if p.is_file() and p.suffix in CONFIG_EXTS]
+    for path in sorted(p.relative_to(root).as_posix() for p in configs):
+        # token streams run across lines (multi-line YAML values), raw and regex-blanked
+        streams: list[tuple[list[str], list[int]]] = [([], []), ([], [])]
+        text = (root / path).read_text(encoding="utf-8", errors="replace")
+        for row, line in enumerate(text.splitlines(), 1):
+            line = _UNICODE_ESCAPE.sub(lambda m: chr(int(m[1], 16)), line)
+            for (words, lines), part in zip(
+                streams, (line, _REGEX_NOISE.sub(" ", line)), strict=True
+            ):
+                found = tokens(part)
+                words += found
+                lines += [row] * len(found)
+        scan(path, streams)
 
 
-# Gate 2: regex / matcher ratchet per package -------------------------------------------------
+def re_call_test(nodes: list[ast.AST]) -> Callable[[ast.expr], bool]:
+    """Predicate for `re.<fn>` callees, `import re as rx` / `from re import fn as f` included."""
+    mods, funcs = {"re"}, set[str]()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            mods.update(a.asname or a.name for a in node.names if a.name == "re")
+        elif isinstance(node, ast.ImportFrom) and node.module == "re" and not node.level:
+            funcs.update(a.asname or a.name for a in node.names if a.name in RE_FUNCS)
 
+    def test(func: ast.expr) -> bool:
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            return func.value.id in mods and func.attr in RE_FUNCS
+        return isinstance(func, ast.Name) and func.id in funcs
 
-def package_of(path: str) -> str | None:
-    if not path.startswith(SRC_PREFIX) or not path.endswith(".py"):
-        return None
-    head = path[len(SRC_PREFIX) :].split("/", 1)
-    return head[0] if len(head) == 2 else "_root"
-
-
-def is_matcher_literal(text: str) -> bool:
-    has_marks = fold(text) != unicodedata.normalize("NFC", text).lower()
-    return has_marks or len(_WORD.findall(text)) >= 2
-
-
-def regex_pattern(node: ast.Call) -> ast.expr | None:
-    if node.args:
-        return node.args[0]
-    return next((kw.value for kw in node.keywords if kw.arg == "pattern"), None)
+    return test
 
 
 def regex_metrics(nodes: list[ast.AST], env: Env) -> dict[str, int]:
+    """Per-file counts; `re` aliases and loop / comprehension variables are resolved."""
     out = {"regex_calls": 0, "regex_branches": 0, "regex_chars": 0}
-    matchers: set[str] = set()
+    is_re, loops = re_call_test(nodes), dict[str, list[ast.expr]]()
     for node in nodes:
+        if isinstance(node, ast.comprehension | ast.For) and isinstance(node.target, ast.Name):
+            loops.setdefault(node.target.id, []).append(node.iter)
+    local, matchers = scoped_envs(nodes, env), set[str]()
+
+    def literals(node: ast.AST, scope: Env) -> Iterator[str]:  # with marks or >= 2 words
+        sources = loops.get(node.id, [node]) if isinstance(node, ast.Name) else [node]
+        found = (s for src in sources for s in str_items(src, scope))
+        return (s for s in found if fold(s) != s.lower() or len(_WORD.findall(s)) > 1)
+
+    for node in nodes:
+        scope = local.get(id(node), env)
         if isinstance(node, ast.Compare) and any(
             isinstance(o, ast.In | ast.NotIn) for o in node.ops
         ):
             for operand in (node.left, *node.comparators):
-                matchers.update(s for s in str_items(operand, env) if is_matcher_literal(s))
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                matchers.update(literals(operand, scope))
+        if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if isinstance(func.value, ast.Name) and func.value.id == "re" and func.attr in RE_FUNCS:
+        if is_re(func):
+            kw = (k.value for k in node.keywords if k.arg == "pattern")
+            pattern = node.args[0] if node.args else next(kw, None)
+            text = None if pattern is None else static_str(pattern, scope)
             out["regex_calls"] += 1
-            pattern = regex_pattern(node)
-            text = None if pattern is None else static_str(pattern, env)
             out["regex_branches"] += 0 if text is None else len(split_alternatives(text)) - 1
             out["regex_chars"] += 0 if text is None else len(text)
-        elif func.attr in STR_MATCHERS and node.args:
-            matchers.update(s for s in str_items(node.args[0], env) if is_matcher_literal(s))
-    out["vi_matcher_literals"] = len(matchers)
-    return out
+        elif isinstance(func, ast.Attribute) and func.attr in STR_MATCHERS and node.args:
+            matchers.update(literals(node.args[0], scope))
+    return {**out, "vi_matcher_literals": len(matchers)}
 
 
 def check_regex_ratchet(parsed: Parsed, add: AddFn) -> None:
     totals: dict[tuple[str, str], int] = {}
     files: dict[str, set[str]] = {}
     for path, (nodes, env) in parsed.items():
-        pkg = package_of(path)
-        if pkg is None:
+        if not path.startswith(SRC_PREFIX) or not path.endswith(".py"):
             continue
+        pkg = path[len(SRC_PREFIX) :].split("/")[0] if path.count("/") > 2 else "_root"
         files.setdefault(pkg, set()).add(path)
         for metric, value in regex_metrics(nodes, env).items():
             totals[(metric, pkg)] = totals.get((metric, pkg), 0) + value
@@ -396,30 +330,23 @@ def check_regex_ratchet(parsed: Parsed, add: AddFn) -> None:
         add(f"{metric}:{pkg}", value, detail, files[pkg])
 
 
-# Gate 3: grader independence -----------------------------------------------------------------
-
-
 def phrase_blob(texts: list[str]) -> str:
-    return "\n".join(
-        " " + " ".join(words) + " " for text in texts for words in token_variants(text)
-    )
+    return "\n".join(f" {' '.join(words)} " for text in texts for words in token_variants(text))
 
 
 def grader_phrases(parsed: Parsed, legal: str) -> dict[str, str]:
     """hash16 -> normalised phrase of every long `|`-alternative in eval/grade string constants."""
     phrases: dict[str, str] = {}
     for path, (nodes, env) in parsed.items():
-        if not path.startswith(GRADE_PREFIX):
-            continue
-        for _, text in module_strings(nodes, env, skip_docs=True):
-            for part in split_alternatives(text):
-                if _IDENTIFIER.fullmatch(part.strip()):
-                    continue  # enum values, field names: shared contract vocabulary
-                words = tokens(_REGEX_NOISE.sub(" ", part))
-                phrase = " ".join(words)
-                long_enough = len(phrase) >= MIN_PHRASE_CHARS or len(words) >= MIN_PHRASE_WORDS
-                if long_enough and f" {phrase} " not in legal:
-                    phrases[gram_hash(phrase)] = phrase
+        texts = module_strings(nodes, env, skip_docs=True) if path.startswith(GRADE_PREFIX) else []
+        for part in (part for _, text in texts for part in split_alternatives(text)):
+            if _IDENTIFIER.fullmatch(part.strip()):
+                continue  # enum values, field names: shared contract vocabulary
+            words = tokens(_REGEX_NOISE.sub(" ", part))
+            phrase = " ".join(words)
+            long_enough = len(phrase) >= MIN_PHRASE_CHARS or len(words) >= MIN_PHRASE_WORDS
+            if long_enough and f" {phrase} " not in legal:
+                phrases[gram_hash(phrase)] = phrase
     return phrases
 
 
@@ -436,29 +363,47 @@ def imported_modules(nodes: list[ast.AST]) -> set[str]:
     return modules
 
 
-def check_grader_imports(parsed: Parsed, add: AddFn) -> None:
-    for path, (nodes, _) in parsed.items():
-        if not path.startswith(GRADE_PREFIX):
-            continue
-        for module in sorted(imported_modules(nodes)):
-            ours = module == "evidence_route" or module.startswith("evidence_route.")
-            if ours and module not in GRADER_IMPORT_ALLOWLIST:
-                detail = f"{path}: eval/grade imports {module} (not in GRADER_IMPORT_ALLOWLIST)"
-                add(f"grader_import:{path}:{module}", 1, detail, {path})
+def eval_edges(path: str, name: str, nodes: list[ast.AST], known: set[str]) -> set[str]:
+    """eval.* modules (and their packages) that `path` (module `name`) imports, relative too."""
+    package = name if path.endswith("__init__.py") else name.rpartition(".")[0]
+    targets: list[str] = []
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            targets += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            parts = package.split(".")
+            base = ".".join([*parts[: len(parts) - node.level + 1], node.module or ""])
+            base = base.strip(".") if node.level else node.module or ""
+            targets += [base, *(f"{base}.{alias.name}" for alias in node.names)]
+    found = {".".join(t.split(".")[:i]) for t in targets for i in range(1, t.count(".") + 2)}
+    return found & known - {name}
+
+
+def check_grader_imports(trees: dict[str, list[ast.AST]], add: AddFn) -> None:
+    """Flag evidence_route.* imports outside the allowlist reachable from each eval/grade file."""
+    paths = {p.removesuffix(".py").replace("/", ".").removesuffix(".__init__"): p for p in trees}
+    edges = {p: eval_edges(p, m, trees[p], set(paths)) for m, p in paths.items()}
+    ours = re.compile(r"evidence_route(\..+)?")
+    bad = {p: sorted(m for m in imported_modules(n) if ours.fullmatch(m)) for p, n in trees.items()}
+    for start in sorted(p for p in trees if p.startswith(GRADE_PREFIX)):
+        seen, todo = {start}, [start]
+        while todo:
+            fresh = {paths[mod] for mod in edges[todo.pop()]} - seen
+            seen |= fresh
+            todo += fresh
+        for via in sorted(seen):
+            for module in (m for m in bad[via] if m not in GRADER_IMPORT_ALLOWLIST):
+                detail = f"{start}: eval/grade reaches {module} via {via} (not in the allowlist)"
+                add(f"grader_import:{start}:{module}", 1, detail, {start, via})
 
 
 def check_grader(root: Path, parsed: Parsed, src_strings: Strings, add: AddFn) -> None:
-    check_grader_imports(parsed, add)
     phrases = grader_phrases(parsed, phrase_blob(legal_strings(root)))
     if not phrases or not src_strings:
         return
-    paths, offsets, chunks, size = [], [], [], 0
-    for path, strings in src_strings.items():
-        chunk = phrase_blob([text for _, text in strings]) + "\n"
-        paths.append(path)
-        offsets.append(size)
-        chunks.append(chunk)
-        size += len(chunk)
+    paths = list(src_strings)
+    chunks = [phrase_blob([t for _, t in s]) + "\n" for s in src_strings.values()]
+    offsets = [0, *itertools.accumulate(map(len, chunks))][:-1]
     blob = "".join(chunks)
     for digest, phrase in sorted(phrases.items()):
         needle, seen = f" {phrase} ", set()
@@ -471,23 +416,15 @@ def check_grader(root: Path, parsed: Parsed, src_strings: Strings, add: AddFn) -
             add(f"grader_coupling:{path}:{digest}", 1, detail, {path})
 
 
-# Entry point ---------------------------------------------------------------------------------
-
-
 def check(root: Path, trees: dict[str, ast.Module], add: AddFn) -> None:
     """Run the three v3 gates over the ASTs `quality_gates` already parsed (one walk each)."""
-    parsed: Parsed = {
-        path: (all_nodes(tree), module_env(tree))
-        for path, tree in trees.items()
-        if path.startswith(("src/", GRADE_PREFIX))
-    }
-    src_strings = {
-        path: module_strings(nodes, env)
-        for path, (nodes, env) in parsed.items()
-        if path.startswith("src/")
-    }
+    walked = {p: all_nodes(t) for p, t in trees.items() if p.startswith(("src/", "eval/"))}
+    keep = ("src/", GRADE_PREFIX)
+    parsed: Parsed = {p: (walked[p], module_env(t)) for p, t in trees.items() if p.startswith(keep)}
+    src_strings = {p: module_strings(n, env) for p, (n, env) in parsed.items() if p[:4] == "src/"}
     check_leaks(root, src_strings, add)
     check_regex_ratchet(parsed, add)
+    check_grader_imports({p: n for p, n in walked.items() if p.startswith("eval/")}, add)
     check_grader(root, parsed, src_strings, add)
 
 
