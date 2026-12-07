@@ -182,6 +182,123 @@ def _normalize_bi_filters(raw_filters: Mapping[str, Any] | None) -> dict[str, li
     return {k: normalized[k] for k in sorted(normalized)}
 
 
+def _resolve_preferred_annual_filters(
+    bi_segment_filter: Mapping[str, Sequence[str]] | None,
+    *,
+    has_ratio: bool,
+) -> dict[str, list[str]] | None:
+    if not bi_segment_filter:
+        return None
+    norm_seg = _normalize_bi_filters(bi_segment_filter)
+    if not has_ratio:
+        return norm_seg or None
+    if "Region" in norm_seg:
+        return {"Region": list(norm_seg["Region"])}
+    return None
+
+
+def _pick_annual_entry(
+    entries: Sequence[tuple[int | None, dict[str, list[str]], ToolResult]],
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    *,
+    preferred_filters: dict[str, list[str]] | None,
+    fallback_last: bool = False,
+) -> ToolResult:
+    if preferred_filters is not None:
+        for _year, filters, res in entries:
+            if filters == preferred_filters:
+                return _enrich_bi_coverage(res, bi_invocations)
+    for _year, filters, res in entries:
+        if "Channel" not in filters:
+            return _enrich_bi_coverage(res, bi_invocations)
+    chosen = entries[-1][2] if fallback_last else entries[0][2]
+    return _enrich_bi_coverage(chosen, bi_invocations)
+
+
+def _find_describe_dataset_result(
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+) -> ToolResult | None:
+    for tool, _args, res in bi_invocations:
+        resolved = tool or (res.evidence[0].tool if res.evidence else "")
+        if resolved == "describe_dataset":
+            return _enrich_bi_coverage(res, bi_invocations)
+    return None
+
+
+def _select_annual_bi_result(
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    *,
+    violation_year: int | None,
+    bi_segment_filter: Mapping[str, Sequence[str]] | None = None,
+    has_ratio: bool = False,
+) -> ToolResult | None:
+    if not bi_invocations:
+        return None
+
+    target_year = violation_year - 1 if violation_year is not None else None
+    agg_entries: list[tuple[int | None, dict[str, list[str]], ToolResult]] = []
+    for tool, args, res in bi_invocations:
+        resolved_tool, start, end, filters = _extract_bi_scope_meta(tool, args, res)
+        if resolved_tool == "aggregate_metric":
+            agg_entries.append(
+                (_full_year_of_period(start, end), _normalize_bi_filters(filters), res)
+            )
+
+    preferred_filters = _resolve_preferred_annual_filters(bi_segment_filter, has_ratio=has_ratio)
+    if target_year is not None:
+        target_entries = [entry for entry in agg_entries if entry[0] == target_year]
+        if target_entries:
+            return _pick_annual_entry(
+                target_entries, bi_invocations, preferred_filters=preferred_filters
+            )
+        if target_year < 2025 or target_year >= 2026:
+            described = _find_describe_dataset_result(bi_invocations)
+            if described is not None:
+                return described
+
+    full_year_entries = [entry for entry in agg_entries if entry[0] is not None]
+    if full_year_entries:
+        return _pick_annual_entry(
+            full_year_entries,
+            bi_invocations,
+            preferred_filters=preferred_filters,
+            fallback_last=True,
+        )
+    if agg_entries:
+        return _pick_annual_entry(agg_entries, bi_invocations, preferred_filters=preferred_filters)
+    return _enrich_bi_coverage(bi_invocations[0][2], bi_invocations)
+
+
+def _select_segment_bi_result(
+    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
+    *,
+    annual_result: ToolResult | None = None,
+) -> ToolResult | None:
+    if not bi_invocations:
+        return None
+
+    agg_entries: list[tuple[int | None, dict[str, Any], ToolResult]] = []
+    for tool, args, res in bi_invocations:
+        resolved_tool, start, end, filters = _extract_bi_scope_meta(tool, args, res)
+        if resolved_tool == "aggregate_metric":
+            agg_entries.append((_full_year_of_period(start, end), filters, res))
+    if not agg_entries:
+        return None
+
+    # Prefer sub-annual / filtered segment metrics over full-year company totals.
+    predicates = (
+        lambda y, f, _r: y is None and bool(f),
+        lambda y, _f, _r: y is None,
+        lambda _y, f, r: bool(f) and r is not annual_result,
+        lambda _y, _f, r: r is not annual_result,
+    )
+    for predicate in predicates:
+        for year, filters, res in agg_entries:
+            if predicate(year, filters, res):
+                return res
+    return agg_entries[0][2]
+
+
 __all__ = [
     "_enrich_bi_coverage",
     "_extract_bi_scope_meta",
@@ -189,5 +306,7 @@ __all__ = [
     "_merge_legal_results",
     "_normalize_bi_filters",
     "_scope_tool_result_to_run",
+    "_select_annual_bi_result",
+    "_select_segment_bi_result",
     "_topological_waves",
 ]

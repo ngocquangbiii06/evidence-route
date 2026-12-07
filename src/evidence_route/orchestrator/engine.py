@@ -48,12 +48,10 @@ from evidence_route.orchestrator.ratio_binding import (
     extract_ratio_denominator_spec,
 )
 from evidence_route.orchestrator.result_select import (
-    _enrich_bi_coverage,
-    _extract_bi_scope_meta,
-    _full_year_of_period,
     _merge_legal_results,
-    _normalize_bi_filters,
     _scope_tool_result_to_run,
+    _select_annual_bi_result,
+    _select_segment_bi_result,
     _topological_waves,
 )
 from evidence_route.orchestrator.rules import (
@@ -177,101 +175,6 @@ def _requests_ewallet_limit_verdict(cleaned: str, premises: ExtractedPremises) -
     return "?" in cleaned and bool(
         _RECEIPT_MENTION_RE.search(cleaned) or _RECEIPT_MENTION_FOLDED_RE.search(folded)
     )
-
-
-def _select_annual_bi_result(
-    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
-    *,
-    violation_year: int | None,
-    bi_segment_filter: Mapping[str, Sequence[str]] | None = None,
-    has_ratio: bool = False,
-) -> ToolResult | None:
-    if not bi_invocations:
-        return None
-
-    target_year = violation_year - 1 if violation_year is not None else None
-    agg_entries: list[tuple[int | None, dict[str, list[str]], ToolResult]] = []
-    for tool, args, res in bi_invocations:
-        resolved_tool, start, end, filters = _extract_bi_scope_meta(tool, args, res)
-        if resolved_tool == "aggregate_metric":
-            agg_entries.append(
-                (_full_year_of_period(start, end), _normalize_bi_filters(filters), res)
-            )
-
-    preferred_filters: dict[str, list[str]] | None = None
-    if bi_segment_filter:
-        norm_seg = _normalize_bi_filters(bi_segment_filter)
-        if not has_ratio:
-            preferred_filters = norm_seg or None
-        elif "Region" in norm_seg:
-            preferred_filters = {"Region": list(norm_seg["Region"])}
-
-    def _pick_from(
-        entries: Sequence[tuple[int | None, dict[str, list[str]], ToolResult]],
-        *,
-        fallback_last: bool = False,
-    ) -> ToolResult:
-        if preferred_filters is not None:
-            for _year, filters, res in entries:
-                if filters == preferred_filters:
-                    return _enrich_bi_coverage(res, bi_invocations)
-        for _year, filters, res in entries:
-            if "Channel" not in filters:
-                return _enrich_bi_coverage(res, bi_invocations)
-        chosen = entries[-1][2] if fallback_last else entries[0][2]
-        return _enrich_bi_coverage(chosen, bi_invocations)
-
-    if target_year is not None:
-        target_entries = [entry for entry in agg_entries if entry[0] == target_year]
-        if target_entries:
-            return _pick_from(target_entries)
-        if target_year < 2025 or target_year >= 2026:
-            for tool, _args, res in bi_invocations:
-                resolved = tool or (res.evidence[0].tool if res.evidence else "")
-                if resolved == "describe_dataset":
-                    return _enrich_bi_coverage(res, bi_invocations)
-
-    full_year_entries = [entry for entry in agg_entries if entry[0] is not None]
-    if full_year_entries:
-        return _pick_from(full_year_entries, fallback_last=True)
-
-    if agg_entries:
-        return _pick_from(agg_entries)
-
-    return _enrich_bi_coverage(bi_invocations[0][2], bi_invocations)
-
-
-def _select_segment_bi_result(
-    bi_invocations: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
-    *,
-    annual_result: ToolResult | None = None,
-) -> ToolResult | None:
-    if not bi_invocations:
-        return None
-
-    agg_entries: list[tuple[int | None, dict[str, Any], ToolResult]] = []
-    for tool, args, res in bi_invocations:
-        resolved_tool, start, end, filters = _extract_bi_scope_meta(tool, args, res)
-        if resolved_tool == "aggregate_metric":
-            agg_entries.append((_full_year_of_period(start, end), filters, res))
-
-    if not agg_entries:
-        return None
-
-    # Prefer sub-annual / filtered segment metrics over full-year company totals.
-    for year, filters, res in agg_entries:
-        if year is None and filters:
-            return res
-    for year, _filters, res in agg_entries:
-        if year is None:
-            return res
-    for _year, filters, res in agg_entries:
-        if filters and res is not annual_result:
-            return res
-    for _year, _filters, res in agg_entries:
-        if res is not annual_result:
-            return res
-    return agg_entries[0][2]
 
 
 def evaluate_rules_and_verify(
