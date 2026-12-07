@@ -16,14 +16,14 @@ Follow `docs/plans/2026-12-06-v2.1-plan.md`, `docs/plans/2026-12-05-v2-plan.md`,
 
 ## Directory Ownership
 - `src/evidence_route/contracts/` — frozen §4 Pydantic v2 models (`PolicyInput`, `PolicyDecision`, `GuardVerdict`, `ExtractedLegalSpan`, `LegalPassage`, `ErrorLayer`, etc.) and `LLMClient`
-- `src/evidence_route/mcp_servers/` — stdio MCP servers (`legal`, `receipt`, `receipt_fields`)
-- `src/evidence_route/orchestrator/` — engine, MCP pool, BI normalizer, verifier, deterministic rules, policy, guard, legal query/extract, replay, LLM clients
+- `src/evidence_route/mcp_servers/` — thin stdio MCP server entrypoints (`legal`, `receipt`)
+- `src/evidence_route/{shared,legal,bi,receipt,llm,rules,security,routing,planning,policy}/` — leaf & mid-tier v2.1 domain packages (strict one-way DAG)
+- `src/evidence_route/orchestrator/` — core execution & verification (`engine`, `verify_pipeline`, `result_select`, `single_agent`, `single_agent_tools`, `runtime`, `mcp_pool`, `verifier`)
 - `src/evidence_route/api/` — FastAPI server (`127.0.0.1:8080`) and minimal trace UI
 - `configs/` — `agents.yaml` (`max_steps=8`, allowlists) and `bi_demo/` synthetic VND dataset
 - `data/` — `receipts/` synthetic fixtures (`r0001`+) and `replay/` (`legal_chunks.json` full V76/L91 + hash snapshots)
 - `eval/` — dataset schema, `dev.jsonl` / `dev_tune.jsonl` / `dev_check.jsonl`, grader, stats, taxonomy, runner, v1 bridge (`eval/private/` is off-limits)
 - `tools/quality_gates.py` — mechanical gates; `scripts/{golden_check,replay_check,grade_golden}.py` — G1/G2/G4 equivalence checks
-- v2.1 target packages under `src/evidence_route/`: `shared/`, `legal/`, `bi/`, `receipt/`, `llm/`, `rules/`, `security/`, `routing/`, `planning/`, `policy/`
 - `tests/` — `unit/` and `integration/` pytest suites
 
 ## Domain Guardrails (Non-Negotiable)
