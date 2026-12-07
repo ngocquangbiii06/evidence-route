@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from evidence_route.contracts import (
     EvidenceItem,
     ExecutionPlan,
+    SpecialistAgentName,
     SubTask,
     ToolResult,
     ToolStatus,
@@ -263,27 +264,68 @@ def _enrich_bi_coverage(
     return target
 
 
+@dataclass(frozen=True)
+class _InvocationContext:
+    all_tool_results: list[ToolResult]
+    receipt_results: list[ToolResult]
+    bi_invocations: list[tuple[str, Mapping[str, Any], ToolResult]]
+    merged_legal: ToolResult | None
+    executed_tool_statuses: dict[SpecialistAgentName, tuple[ToolStatus, ...]]
+    has_receipt_review: bool
+
+
+def _prepare_invocations(
+    *,
+    run_id: str,
+    subtask_results: Mapping[str, ToolResult],
+    plan: ExecutionPlan | None,
+    tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]] | None,
+) -> _InvocationContext:
+    raw: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
+    if tool_invocations is not None:
+        raw.extend(tool_invocations)
+    else:
+        task_by_id = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
+        for sid, res in subtask_results.items():
+            task = task_by_id.get(sid)
+            if task is not None:
+                raw.append((task.agent, task.tool, task.args, res))
+            else:
+                agent = res.evidence[0].agent if res.evidence else ""
+                tool = res.evidence[0].tool if res.evidence else ""
+                raw.append((agent, tool, {}, res))
+
+    scoped = [(a, t, args, _scope_tool_result_to_run(r, run_id)) for a, t, args, r in raw]
+    receipt_results = [r for a, _, _, r in scoped if a == "receipt"]
+    legal_results = [r for a, _, _, r in scoped if a == "legal"]
+    bi_invocations = [(t, args, r) for a, t, args, r in scoped if a == "bi"]
+    buckets: dict[SpecialistAgentName, list[ToolStatus]] = {}
+    for agent, _t, _a, res in scoped:
+        if agent in ("legal", "bi", "receipt"):
+            buckets.setdefault(cast(SpecialistAgentName, agent), []).append(res.status)
+    return _InvocationContext(
+        all_tool_results=[r for _, _, _, r in raw],
+        receipt_results=receipt_results,
+        bi_invocations=bi_invocations,
+        merged_legal=_merge_legal_results(legal_results, run_id=run_id),
+        executed_tool_statuses={k: tuple(v) for k, v in buckets.items()},
+        has_receipt_review=any(r.status == "review" for r in receipt_results),
+    )
+
+
 def _normalize_bi_filters(raw_filters: Mapping[str, Any] | None) -> dict[str, list[str]]:
     if not isinstance(raw_filters, Mapping) or not raw_filters:
         return {}
     normalized: dict[str, list[str]] = {}
     for raw_key, raw_val in raw_filters.items():
-        if raw_key is None or raw_val is None:
+        if raw_key is None or raw_val is None or not str(raw_key).strip():
             continue
-        key = str(raw_key).strip()
-        if not key:
-            continue
-        if isinstance(raw_val, str):
-            items: list[Any] = [raw_val]
-        elif isinstance(raw_val, (list, tuple, set, frozenset)):
-            items = list(raw_val)
-        else:
-            items = [raw_val]
-        vals = sorted(
-            {str(item).strip() for item in items if item is not None and str(item).strip()}
+        items: list[Any] = (
+            list(raw_val) if isinstance(raw_val, (list, tuple, set, frozenset)) else [raw_val]
         )
+        vals = sorted({str(x).strip() for x in items if x is not None and str(x).strip()})
         if vals:
-            normalized[key] = vals
+            normalized[str(raw_key).strip()] = vals
     return {k: normalized[k] for k in sorted(normalized)}
 
 
@@ -297,9 +339,7 @@ def _resolve_preferred_annual_filters(
     norm_seg = _normalize_bi_filters(bi_segment_filter)
     if not has_ratio:
         return norm_seg or None
-    if "Region" in norm_seg:
-        return {"Region": list(norm_seg["Region"])}
-    return None
+    return {"Region": list(norm_seg["Region"])} if "Region" in norm_seg else None
 
 
 def _pick_annual_entry(
@@ -310,14 +350,13 @@ def _pick_annual_entry(
     fallback_last: bool = False,
 ) -> ToolResult:
     if preferred_filters is not None:
-        for _year, filters, res in entries:
+        for _y, filters, res in entries:
             if filters == preferred_filters:
                 return _enrich_bi_coverage(res, bi_invocations)
-    for _year, filters, res in entries:
+    for _y, filters, res in entries:
         if "Channel" not in filters:
             return _enrich_bi_coverage(res, bi_invocations)
-    chosen = entries[-1][2] if fallback_last else entries[0][2]
-    return _enrich_bi_coverage(chosen, bi_invocations)
+    return _enrich_bi_coverage((entries[-1] if fallback_last else entries[0])[2], bi_invocations)
 
 
 def _find_describe_dataset_result(
@@ -339,7 +378,6 @@ def _select_annual_bi_result(
 ) -> ToolResult | None:
     if not bi_invocations:
         return None
-
     target_year = violation_year - 1 if violation_year is not None else None
     agg_entries: list[tuple[int | None, dict[str, list[str]], ToolResult]] = []
     for tool, args, res in bi_invocations:
@@ -348,29 +386,22 @@ def _select_annual_bi_result(
             agg_entries.append(
                 (_full_year_of_period(start, end), _normalize_bi_filters(filters), res)
             )
-
-    preferred_filters = _resolve_preferred_annual_filters(bi_segment_filter, has_ratio=has_ratio)
+    pref = _resolve_preferred_annual_filters(bi_segment_filter, has_ratio=has_ratio)
     if target_year is not None:
-        target_entries = [entry for entry in agg_entries if entry[0] == target_year]
+        target_entries = [e for e in agg_entries if e[0] == target_year]
         if target_entries:
-            return _pick_annual_entry(
-                target_entries, bi_invocations, preferred_filters=preferred_filters
-            )
+            return _pick_annual_entry(target_entries, bi_invocations, preferred_filters=pref)
         if target_year < 2025 or target_year >= 2026:
             described = _find_describe_dataset_result(bi_invocations)
             if described is not None:
                 return described
-
-    full_year_entries = [entry for entry in agg_entries if entry[0] is not None]
-    if full_year_entries:
+    full_year = [e for e in agg_entries if e[0] is not None]
+    if full_year:
         return _pick_annual_entry(
-            full_year_entries,
-            bi_invocations,
-            preferred_filters=preferred_filters,
-            fallback_last=True,
+            full_year, bi_invocations, preferred_filters=pref, fallback_last=True
         )
     if agg_entries:
-        return _pick_annual_entry(agg_entries, bi_invocations, preferred_filters=preferred_filters)
+        return _pick_annual_entry(agg_entries, bi_invocations, preferred_filters=pref)
     return _enrich_bi_coverage(bi_invocations[0][2], bi_invocations)
 
 
@@ -381,7 +412,6 @@ def _select_segment_bi_result(
 ) -> ToolResult | None:
     if not bi_invocations:
         return None
-
     agg_entries: list[tuple[int | None, dict[str, Any], ToolResult]] = []
     for tool, args, res in bi_invocations:
         resolved_tool, start, end, filters = _extract_bi_scope_meta(tool, args, res)
@@ -389,8 +419,6 @@ def _select_segment_bi_result(
             agg_entries.append((_full_year_of_period(start, end), filters, res))
     if not agg_entries:
         return None
-
-    # Prefer sub-annual / filtered segment metrics over full-year company totals.
     predicates = (
         lambda y, f, _r: y is None and bool(f),
         lambda y, _f, _r: y is None,
@@ -405,6 +433,7 @@ def _select_segment_bi_result(
 
 
 __all__ = [
+    "_InvocationContext",
     "_QueryCues",
     "_detect_query_cues",
     "_enrich_bi_coverage",
@@ -412,6 +441,7 @@ __all__ = [
     "_full_year_of_period",
     "_merge_legal_results",
     "_normalize_bi_filters",
+    "_prepare_invocations",
     "_requests_ewallet_limit_verdict",
     "_scope_tool_result_to_run",
     "_select_annual_bi_result",

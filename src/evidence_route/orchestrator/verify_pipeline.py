@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from evidence_route.contracts import (
     EvidenceItem,
@@ -24,10 +23,9 @@ from evidence_route.orchestrator.ratio_binding import (
     bind_ratio_denominator,
 )
 from evidence_route.orchestrator.result_select import (
-    _merge_legal_results,
+    _InvocationContext,
     _QueryCues,
     _requests_ewallet_limit_verdict,
-    _scope_tool_result_to_run,
     _select_annual_bi_result,
     _select_segment_bi_result,
 )
@@ -49,59 +47,6 @@ _KNOWN_RULE_IDS = (
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
 )
-
-
-@dataclass(frozen=True)
-class _InvocationContext:
-    all_tool_results: list[ToolResult]
-    receipt_results: list[ToolResult]
-    bi_invocations: list[tuple[str, Mapping[str, Any], ToolResult]]
-    merged_legal: ToolResult | None
-    executed_tool_statuses: dict[SpecialistAgentName, tuple[ToolStatus, ...]]
-    has_receipt_review: bool
-
-
-def _prepare_invocations(
-    *,
-    run_id: str,
-    subtask_results: Mapping[str, ToolResult],
-    plan: ExecutionPlan | None,
-    tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]] | None,
-) -> _InvocationContext:
-    raw_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-    if tool_invocations is not None:
-        raw_invocations.extend(tool_invocations)
-    else:
-        task_by_id = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
-        for sid, res in subtask_results.items():
-            task = task_by_id.get(sid)
-            if task is not None:
-                raw_invocations.append((task.agent, task.tool, task.args, res))
-            else:
-                inferred_agent = res.evidence[0].agent if res.evidence else ""
-                inferred_tool = res.evidence[0].tool if res.evidence else ""
-                raw_invocations.append((inferred_agent, inferred_tool, {}, res))
-
-    scoped = [
-        (agent, tool, args, _scope_tool_result_to_run(res, run_id))
-        for agent, tool, args, res in raw_invocations
-    ]
-    receipt_results = [res for agent, _, _, res in scoped if agent == "receipt"]
-    legal_results = [res for agent, _, _, res in scoped if agent == "legal"]
-    bi_invocations = [(tool, args, res) for agent, tool, args, res in scoped if agent == "bi"]
-    status_buckets: dict[SpecialistAgentName, list[ToolStatus]] = {}
-    for agent, _tool, _args, res in scoped:
-        if agent in ("legal", "bi", "receipt"):
-            status_buckets.setdefault(cast(SpecialistAgentName, agent), []).append(res.status)
-
-    return _InvocationContext(
-        all_tool_results=[res for _, _, _, res in raw_invocations],
-        receipt_results=receipt_results,
-        bi_invocations=bi_invocations,
-        merged_legal=_merge_legal_results(legal_results, run_id=run_id),
-        executed_tool_statuses={k: tuple(v) for k, v in status_buckets.items()},
-        has_receipt_review=any(res.status == "review" for res in receipt_results),
-    )
 
 
 def _collect_evidence_pool(

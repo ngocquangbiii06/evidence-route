@@ -40,6 +40,7 @@ from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.ratio_binding import RatioBindingResult
 from evidence_route.orchestrator.result_select import (
     _detect_query_cues,
+    _prepare_invocations,
     _topological_waves,
 )
 from evidence_route.orchestrator.rules import RuleOutcome
@@ -76,7 +77,6 @@ from evidence_route.orchestrator.verify_pipeline import (
     _evaluate_domain_rules,
     _evaluate_receipt_review_gate,
     _precheck_candidate_claims,
-    _prepare_invocations,
 )
 from evidence_route.shared.text_norm import fold_ascii
 
