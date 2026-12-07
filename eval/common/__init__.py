@@ -1,5 +1,5 @@
-"""Shared host-side helpers for evaluation runner and bridge orchestration."""
+"""Shared host-side helpers for evaluation grading, taxonomy, and runner orchestration."""
 
-from eval.common import telemetry
+from eval.common import bi_time, telemetry
 
-__all__ = ["telemetry"]
+__all__ = ["bi_time", "telemetry"]

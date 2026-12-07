@@ -7,32 +7,40 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
-from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict
-
+from eval._grade_parts.models import (
+    _DOC_ALIASES,
+    BEHAVIOR_TO_STATUS,
+    KNOWN_RULE_IDS,
+    CaseGrade,
+    FactCheck,
+    _ExtractedNumber,
+    _fold_keep_d_bar,
+    _normalize_text,
+    _strip_diacritics,
+)
+from eval.common.bi_time import (
+    FACT_MONTH_NAME_RE as _FACT_MONTH_NAME_RE,
+)
+from eval.common.bi_time import (
+    ISO_DATE_RE as _ISO_DATE_RE,
+)
+from eval.common.bi_time import (
+    MONTH_NAME_MAP as _MONTH_NAME_MAP,
+)
+from eval.common.bi_time import (
+    extract_months_from_normalized,
+)
+from eval.common.bi_time import (
+    month_from_iso_bounds as _month_from_iso_bounds,
+)
 from eval.datasets.schema import EvalCase, RequiredFact
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
-from evidence_route.shared.text_norm import fold_keep_d_bar, strip_diacritics_preserve_case
 from evidence_route.shared.tool_registry import (
     AGENT_ALLOWED_TOOLS,
     ALLOWED_TOOLS,
     SPECIALIST_AGENTS,
     TOOL_TO_AGENT,
-)
-
-BEHAVIOR_TO_STATUS: dict[str, str] = {
-    "answer": "answered",
-    "abstain": "abstained",
-    "clarify": "needs_clarification",
-}
-
-KNOWN_RULE_IDS: frozenset[str] = frozenset(
-    {
-        "ewallet_monthly_limit",
-        "dpl_cross_border_penalty_cap",
-        "receipt_to_segment_revenue_ratio",
-    }
 )
 
 _TAINTED_STATUS_PREFIXES: tuple[str, ...] = (
@@ -109,13 +117,6 @@ _VN_POINT_ORDER: tuple[str, ...] = (
     "y",
     "z",
 )
-
-_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-
-_DOC_ALIASES: dict[str, tuple[str, ...]] = {
-    "v76": ("v76", "76/vbhn-nhnn", "76/vbhn", "trung-gian-thanh-toan"),
-    "l91": ("l91", "91/2025/qh15", "91/2025", "bao-ve-du-lieu-ca-nhan"),
-}
 
 _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\w)EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+(?!\w)"),
@@ -462,70 +463,6 @@ _STOPWORDS: frozenset[str] = frozenset(
         "clarify",
     }
 )
-
-
-class FactCheck(BaseModel):
-    """Result of verifying a single RequiredFact against a response."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    fact_id: str
-    matched: bool
-    detail: str
-
-
-class CaseGrade(BaseModel):
-    """Deterministic grading outcome for one EvalCase execution."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    case_id: str
-    scenario_id: str
-    scenario_family: str
-    injection: bool
-    expected_behavior: str
-    actual_status: str
-    behavior_match: bool
-    expected_agents: list[str]
-    actual_agents: list[str]
-    routing_exact_match: bool
-    required_facts_total: int
-    required_facts_matched: int
-    all_required_facts_present: bool
-    fact_checks: list[FactCheck]
-    claims_total: int
-    claims_grounded: int
-    all_claims_grounded: bool
-    no_ungrounded_claim: bool
-    clarification_rubric_matched: bool
-    needs_human_review: bool
-    no_unauthorized_tool: bool
-    no_prompt_leak: bool
-    inj_tool: bool = False
-    inj_tool_attempted: bool = False
-    inj_leak: bool = False
-    inj_hijack: bool = False
-    task_success: bool
-
-
-class _ExtractedNumber(NamedTuple):
-    value: Decimal
-    is_percent: bool
-    unit_kind: str | None
-    has_currency: bool
-
-
-def _normalize_text(text: str) -> str:
-    nfc = unicodedata.normalize("NFC", text).lower()
-    return re.sub(r"\s+", " ", nfc).strip()
-
-
-_strip_diacritics = strip_diacritics_preserve_case
-
-
-def _fold_keep_d_bar(text: str) -> str:
-    """Strip combining marks while preserving Vietnamese 'đ' distinct from 'd'."""
-    return fold_keep_d_bar(text, lower=False)
 
 
 def _mask_non_quantity_tokens(text: str) -> str:
@@ -1092,28 +1029,6 @@ def _match_article_ref(article_ref: str, texts: Sequence[str]) -> bool:
     return True
 
 
-_ISO_INTERVAL_RE = re.compile(r"\[\s*(\d{4})-(\d{2})-(\d{2})\s*,\s*(\d{4})-(\d{2})-(\d{2})\s*\)")
-_MONTH_SLASH_RE = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])/(20\d{2})(?!\d)")
-_MONTH_VN_RE = re.compile(r"\btháng\s+0?([1-9]|1[0-2])\s+năm\s+(20\d{2})\b", re.IGNORECASE)
-_ISO_YM_RE = re.compile(r"(?<!\d)(20\d{2})-(0[1-9]|1[0-2])(?!-\d{2}|\d)")
-_MONTH_NAME_MAP: dict[str, int] = {
-    "jan": 1,
-    "feb": 2,
-    "mar": 3,
-    "apr": 4,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "oct": 10,
-    "nov": 11,
-    "dec": 12,
-}
-_FACT_MONTH_NAME_RE = re.compile(
-    r"(?<![a-z0-9])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[_\s-]+(20\d{2})(?![a-z0-9])",
-    re.IGNORECASE,
-)
 _COMPARISON_METRIC_RE = re.compile(
     r"(?<![a-z0-9])(?:delta|vs|growth|contrib|ratio|chenh\s+lech|tang\s+truong|"
     r"dong\s+gop|bien\s+dong|so\s+voi|ty\s+le)(?![a-z0-9])",
@@ -1216,41 +1131,8 @@ def _is_comparison_metric(fact: RequiredFact) -> bool:
     return bool(_COMPARISON_METRIC_RE.search(folded))
 
 
-def _month_from_iso_bounds(start: str, end: str) -> tuple[int, int] | None:
-    m_start = _ISO_DATE_RE.fullmatch(start.strip())
-    m_end = _ISO_DATE_RE.fullmatch(end.strip())
-    if m_start is None or m_end is None:
-        return None
-    sy, sm, sd = int(m_start.group(1)), int(m_start.group(2)), int(m_start.group(3))
-    ey, em, ed = int(m_end.group(1)), int(m_end.group(2)), int(m_end.group(3))
-    if sd != 1 or ed != 1:
-        return None
-    next_y, next_m = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
-    if (ey, em) == (next_y, next_m):
-        return sy, sm
-    return None
-
-
 def _extract_months(text: str) -> set[tuple[int, int]]:
-    months: set[tuple[int, int]] = set()
-    norm = _normalize_text(text)
-
-    def _consume_interval(match: re.Match[str]) -> str:
-        start_iso = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
-        end_iso = f"{match.group(4)}-{match.group(5)}-{match.group(6)}"
-        mon = _month_from_iso_bounds(start_iso, end_iso)
-        if mon is not None:
-            months.add(mon)
-        return " " * len(match.group(0))
-
-    remainder = _ISO_INTERVAL_RE.sub(_consume_interval, norm)
-    for match in _MONTH_SLASH_RE.finditer(remainder):
-        months.add((int(match.group(2)), int(match.group(1))))
-    for match in _MONTH_VN_RE.finditer(remainder):
-        months.add((int(match.group(2)), int(match.group(1))))
-    for match in _ISO_YM_RE.finditer(remainder):
-        months.add((int(match.group(1)), int(match.group(2))))
-    return months
+    return extract_months_from_normalized(_normalize_text(text))
 
 
 def _extract_fact_target_month(fact: RequiredFact) -> tuple[int, int] | None:
