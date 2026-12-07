@@ -64,13 +64,9 @@ class RunEvaluationKwargs(TypedDict, total=False):
 def _load_and_guard_cases(
     cfg: EvalRunnerConfig,
 ) -> tuple[list[EvalCase], list[str], bool, str | None]:
-    dataset_path, manifest_path, confirm_locked = (
-        cfg.dataset_path,
-        cfg.manifest_path,
-        cfg.confirm_locked_test_run,
-    )
+    dataset_path, manifest_path = cfg.dataset_path, cfg.manifest_path
     path_is_locked = is_locked_test_path(dataset_path)
-    if path_is_locked and (manifest_path is None or not confirm_locked):
+    if path_is_locked and (manifest_path is None or not cfg.confirm_locked_test_run):
         raise PermissionError(
             f"Refusing to access locked private/test dataset {dataset_path}: "
             "both --manifest and --confirm-locked-test-run are mandatory."
@@ -86,7 +82,7 @@ def _load_and_guard_cases(
     locked_splits = sorted({case.split for case in cases if case.split in _LOCKED_TEST_SPLITS})
     is_locked_test_run = path_is_locked or bool(locked_splits)
     if is_locked_test_run:
-        if manifest_path is None or not confirm_locked:
+        if manifest_path is None or not cfg.confirm_locked_test_run:
             split_desc = ", ".join(f"split={s!r}" for s in locked_splits) or "split='test'"
             raise PermissionError(
                 f"Dataset {dataset_path} contains {split_desc} cases; "
@@ -132,24 +128,6 @@ def _enforce_sealed_test_v2_locks(
             f"{REGISTERED_TEST_V2_MODEL!r}, got {candidate!r}."
         )
     return REGISTERED_TEST_V2_MODEL
-
-
-async def _dispatch_evaluation_runs(
-    state: _ReplicateRunState,
-    *,
-    replay_store: ReplayStore | None,
-    pacer: TokenBucketPacer | None,
-    verified_sha256: str | None,
-    partial_json_path: Path | None,
-) -> str:
-    if state.config.n_runs <= 1 and not _is_v2_variants(state.variants):
-        return await _run_single_replicate_v1(state, replay_store=replay_store, pacer=pacer)
-    return await _run_isolated_replicates(
-        state,
-        replay_store=replay_store,
-        verified_sha256=verified_sha256,
-        partial_json_path=partial_json_path,
-    )
 
 
 def _finalize_run_bundle(
@@ -254,13 +232,17 @@ async def run_evaluation(
         records_by_variant={v: [] for v in variants},
         execution_order=[],
     )
-    llm_client_label = await _dispatch_evaluation_runs(
-        run_state,
-        replay_store=replay_store,
-        pacer=pacer,
-        verified_sha256=verified_sha256,
-        partial_json_path=partial_json_path,
-    )
+    if cfg.n_runs <= 1 and not _is_v2_variants(variants):
+        llm_client_label = await _run_single_replicate_v1(
+            run_state, replay_store=replay_store, pacer=pacer
+        )
+    else:
+        llm_client_label = await _run_isolated_replicates(
+            run_state,
+            replay_store=replay_store,
+            verified_sha256=verified_sha256,
+            partial_json_path=partial_json_path,
+        )
     return _finalize_run_bundle(
         run_state,
         verified_sha256=verified_sha256,

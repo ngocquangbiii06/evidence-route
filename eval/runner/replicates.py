@@ -153,6 +153,20 @@ async def _execute_v1_bridge_case(
         return result, 0, 0.0
 
 
+def _validate_replicate_client_and_replay(
+    state: _ReplicateRunState,
+    replay_store: ReplayStore | None,
+) -> Path | None:
+    configured_root = replay_store.base_dir if replay_store is not None else state.config.replay_dir
+    if state.is_locked_test_run and state.config.mode == "live":
+        _require_locked_live_replay_policy(
+            record_replay=state.config.record_replay, replay_dir=configured_root
+        )
+    if state.llm_client is not None and state.is_locked_test_run:
+        _validate_injected_llm_client_for_locked_test(state.llm_client, mode=state.config.mode)
+    return configured_root
+
+
 async def _run_single_replicate_v1(
     state: _ReplicateRunState,
     *,
@@ -161,14 +175,8 @@ async def _run_single_replicate_v1(
 ) -> str:
     """Preserve exact v1 single-replicate shared-client behavior."""
     cfg = state.config
-    if state.is_locked_test_run and cfg.mode == "live":
-        _require_locked_live_replay_policy(
-            record_replay=cfg.record_replay,
-            replay_dir=replay_store.base_dir if replay_store is not None else cfg.replay_dir,
-        )
+    _validate_replicate_client_and_replay(state, replay_store)
     if state.llm_client is not None:
-        if state.is_locked_test_run:
-            _validate_injected_llm_client_for_locked_test(state.llm_client, mode=cfg.mode)
         base_client = state.llm_client
     else:
         store = replay_store if replay_store is not None else ReplayStore(base_dir=cfg.replay_dir)
@@ -194,18 +202,8 @@ async def _run_single_replicate_v1(
     async with AsyncExitStack() as exit_stack:
         if state.llm_client is None and isinstance(base_client, OpenAICompatLLMClient):
             await exit_stack.enter_async_context(base_client)
-        for case_idx, case in enumerate(state.cases):
-            offset = case_idx % len(state.variants)
-            for variant in list(state.variants[offset:]) + list(state.variants[:offset]):
-                state.execution_order.append((case.case_id, variant))
-                run_id = f"eval_{variant.lower()}_{case.case_id}"
-                trace_id = f"trace_{variant.lower()}_{case.case_id}"
-                result, hits, cost = await _execute_in_process_case(
-                    state, variant, case, counting_client, run_id=run_id, trace_id=trace_id
-                )
-                _record_case_result(
-                    state, variant, case, result, run_index=0, cache_hits=hits, cost_usd=cost
-                )
+        shared_clients = {variant: counting_client for variant in state.variants}
+        await _run_replicate_cases(state, 1, shared_clients, {}, None)
     return label
 
 
@@ -360,28 +358,21 @@ async def _run_isolated_replicates(
     partial_json_path: Path | None,
 ) -> str:
     """Execute v2 or multi-replicate runs with per-(replicate, variant) isolated replay dirs."""
-    cfg = state.config
+    configured_root = _validate_replicate_client_and_replay(state, replay_store)
     if state.llm_client is not None:
-        if state.is_locked_test_run:
-            _validate_injected_llm_client_for_locked_test(state.llm_client, mode=cfg.mode)
         state.llm_client_label = scrub_secrets(repr(state.llm_client), secrets=state.active_secrets)
 
-    configured_root = replay_store.base_dir if replay_store is not None else cfg.replay_dir
-    if state.is_locked_test_run and cfg.mode == "live":
-        _require_locked_live_replay_policy(
-            record_replay=cfg.record_replay, replay_dir=configured_root
-        )
-
     async with AsyncExitStack() as outer_stack:
-        if configured_root is not None:
-            isolated_root = Path(configured_root)
-        else:
-            isolated_root = Path(
+        isolated_root = (
+            Path(configured_root)
+            if configured_root is not None
+            else Path(
                 outer_stack.enter_context(
                     tempfile.TemporaryDirectory(prefix="evidence_route_eval_rep_")
                 )
             )
-        for rep_num in range(1, cfg.n_runs + 1):
+        )
+        for rep_num in range(1, state.config.n_runs + 1):
             async with AsyncExitStack() as rep_stack:
                 rep_clients, rep_stores, rep_v1_bridge = await _prepare_replicate_clients(
                     state, isolated_root, rep_num, rep_stack
