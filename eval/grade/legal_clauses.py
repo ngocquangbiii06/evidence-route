@@ -5,19 +5,19 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from eval._grade_parts.legal_refs import (
+from eval.grade.legal_refs import (
     _POINT_MENTION_RE,
     _match_article_ref,
     _parse_article_points,
 )
-from eval._grade_parts.models import (
+from eval.grade.models import (
     _DOC_ALIASES,
     _fold_keep_d_bar,
     _normalize_text,
     _step_delim_stack,
     _strip_diacritics,
 )
-from eval._grade_parts.values import (
+from eval.grade.values import (
     _BOOL_EXPLICIT_FALSE_RE,
     _BOOL_EXPLICIT_TRUE_RE,
     _BOOL_FALSE_PATTERNS,

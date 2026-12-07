@@ -7,9 +7,9 @@ import unicodedata
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 
-from eval._grade_parts.models import _ExtractedNumber, _normalize_text, _strip_diacritics
 from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 from eval.datasets.schema import RequiredFact
+from eval.grade.models import _ExtractedNumber, _normalize_text, _strip_diacritics
 from evidence_route.contracts import EvidenceItem
 
 

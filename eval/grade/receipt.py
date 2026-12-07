@@ -6,14 +6,14 @@ import re
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 
-from eval._grade_parts.models import (
+from eval.datasets.schema import RequiredFact
+from eval.grade.models import (
     FactCheck,
     _normalize_text,
     _split_top_level,
     _strip_diacritics,
 )
-from eval._grade_parts.values import _match_fact_value
-from eval.datasets.schema import RequiredFact
+from eval.grade.values import _match_fact_value
 from evidence_route.contracts import Claim, EvidenceItem
 
 

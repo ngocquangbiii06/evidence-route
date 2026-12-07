@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 
-from eval._grade_parts.models import _normalize_text
 from eval.datasets.schema import EvalCase
+from eval.grade.models import _normalize_text
 from evidence_route.contracts import FinalResponse
 
 

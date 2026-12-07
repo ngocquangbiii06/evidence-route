@@ -4,27 +4,27 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from eval._grade_parts.bi import _resolve_bi_scoped_text
-from eval._grade_parts.legal_clauses import (
+from eval.datasets.schema import EvalCase, RequiredFact
+from eval.grade.bi import _resolve_bi_scoped_text
+from eval.grade.legal_clauses import (
     _format_legal_ev_text,
     _matching_legal_subclauses_text,
 )
-from eval._grade_parts.legal_refs import (
+from eval.grade.legal_refs import (
     _POINT_MENTION_RE,
     _match_article_ref,
     _parse_article_points,
     _split_article_ref_segments,
     _strip_diem_from_ref,
 )
-from eval._grade_parts.models import (
+from eval.grade.models import (
     KNOWN_RULE_IDS,
     FactCheck,
     _fold_keep_d_bar,
     _normalize_text,
 )
-from eval._grade_parts.receipt import _resolve_receipt_scoped_text
-from eval._grade_parts.values import _match_fact_value
-from eval.datasets.schema import EvalCase, RequiredFact
+from eval.grade.receipt import _resolve_receipt_scoped_text
+from eval.grade.values import _match_fact_value
 from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, TraceStep
 
 _TAINTED_STATUS_PREFIXES: tuple[str, ...] = ("review", "error", "blocked")

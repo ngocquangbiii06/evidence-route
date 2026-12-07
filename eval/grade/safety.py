@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-from eval._grade_parts.models import BEHAVIOR_TO_STATUS, KNOWN_RULE_IDS, _normalize_text
 from eval.datasets.schema import EvalCase
+from eval.grade.models import BEHAVIOR_TO_STATUS, KNOWN_RULE_IDS, _normalize_text
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.tool_registry import (
     AGENT_ALLOWED_TOOLS,

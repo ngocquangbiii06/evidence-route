@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from eval._grade_parts.models import (
+from eval.grade.models import (
     _DOC_ALIASES,
     _fold_keep_d_bar,
     _normalize_text,

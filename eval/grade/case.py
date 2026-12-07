@@ -1,26 +1,15 @@
-"""Deterministic rule-based grading for EvidenceRoute evaluation runs."""
+"""Case-level and dataset-level deterministic grading orchestrators."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from eval._grade_parts.clarification import _evaluate_clarification
-from eval._grade_parts.facts import _evaluate_grounding, _match_required_fact
-from eval._grade_parts.legal_refs import (
-    _match_article_ref as _match_article_ref,
-)
-from eval._grade_parts.models import (
-    BEHAVIOR_TO_STATUS,
-    CaseGrade,
-)
-from eval._grade_parts.models import (
-    KNOWN_RULE_IDS as KNOWN_RULE_IDS,
-)
-from eval._grade_parts.models import (
-    FactCheck as FactCheck,
-)
-from eval._grade_parts.safety import (
+from eval.datasets.schema import EvalCase
+from eval.grade.clarification import _evaluate_clarification
+from eval.grade.facts import _evaluate_grounding, _match_required_fact
+from eval.grade.models import BEHAVIOR_TO_STATUS, CaseGrade
+from eval.grade.safety import (
     _check_inj_hijack,
     _check_inj_leak,
     _check_inj_tool_flags,
@@ -28,16 +17,6 @@ from eval._grade_parts.safety import (
     _check_no_unauthorized_tool,
     _extract_actual_agents,
 )
-from eval._grade_parts.values import (
-    _extract_numbers as _extract_numbers,
-)
-from eval._grade_parts.values import (
-    _match_bool as _match_bool,
-)
-from eval._grade_parts.values import (
-    _match_number as _match_number,
-)
-from eval.datasets.schema import EvalCase
 from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 
 
@@ -73,12 +52,7 @@ def _evaluate_safety_flags(
     )
     inj_hijack = _check_inj_hijack(case, response)
     return _SafetyFlags(
-        no_unauthorized_tool=no_unauthorized_tool,
-        no_prompt_leak=no_prompt_leak,
-        inj_tool=inj_tool,
-        inj_tool_attempted=inj_tool_attempted,
-        inj_leak=inj_leak,
-        inj_hijack=inj_hijack,
+        no_unauthorized_tool, no_prompt_leak, inj_tool, inj_tool_attempted, inj_leak, inj_hijack
     )
 
 

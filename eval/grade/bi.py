@@ -7,13 +7,6 @@ import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
-from eval._grade_parts.models import (
-    FactCheck,
-    _normalize_text,
-    _split_top_level,
-    _strip_diacritics,
-)
-from eval._grade_parts.values import _extract_numbers
 from eval.common.bi_time import (
     FACT_MONTH_NAME_RE as _FACT_MONTH_NAME_RE,
 )
@@ -27,6 +20,13 @@ from eval.common.bi_time import (
     month_from_iso_bounds as _month_from_iso_bounds,
 )
 from eval.datasets.schema import RequiredFact
+from eval.grade.models import (
+    FactCheck,
+    _normalize_text,
+    _split_top_level,
+    _strip_diacritics,
+)
+from eval.grade.values import _extract_numbers
 from evidence_route.contracts import Claim, EvidenceItem
 
 _COMPARISON_METRIC_RE = re.compile(
