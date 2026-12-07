@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
-from eval._grade_parts.models import _normalize_text
+from eval._grade_parts.models import _ExtractedNumber, _normalize_text
+from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 
 _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\w)EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+(?!\w)"),
@@ -213,3 +214,148 @@ def _classify_suffix(suffix: str | None, day_prefix: str | None) -> _SuffixInfo:
         return _SUFFIX_RAW_TABLE[raw]
     low = _normalize_text(raw)
     return _SUFFIX_LOW_TABLE.get(low, default)
+
+
+def _canonicalize_mixed_seps(raw: str) -> str | None:
+    if raw.rfind(",") > raw.rfind("."):
+        int_part, frac_part = raw.rsplit(",", 1)
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", int_part):
+            return None
+        return int_part.replace(".", "") + "." + frac_part
+    int_part, frac_part = raw.rsplit(".", 1)
+    if not re.fullmatch(r"\d{1,3}(?:,\d{3})+", int_part):
+        return None
+    return int_part.replace(",", "") + "." + frac_part
+
+
+def _canonicalize_single_sep(raw: str, sep: str, *, is_percent: bool) -> str | None:
+    if raw.count(sep) > 1:
+        pattern = r"\d{1,3}(?:\.\d{3})+" if sep == "." else r"\d{1,3}(?:,\d{3})+"
+        return raw.replace(sep, "") if re.fullmatch(pattern, raw) else None
+    left, right = raw.split(sep)
+    if not is_percent and len(right) == 3 and 1 <= len(left) <= 3 and not left.startswith("0"):
+        return left + right
+    return raw if sep == "." else f"{left}.{right}"
+
+
+def _parse_numeric_token(raw: str, *, is_percent: bool = False) -> Decimal | None:
+    if "." in raw and "," in raw:
+        canonical = _canonicalize_mixed_seps(raw)
+    elif "." in raw:
+        canonical = _canonicalize_single_sep(raw, ".", is_percent=is_percent)
+    elif "," in raw:
+        canonical = _canonicalize_single_sep(raw, ",", is_percent=is_percent)
+    else:
+        canonical = raw
+    if canonical is None:
+        return None
+    try:
+        parsed = Decimal(canonical)
+    except InvalidOperation:
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _extract_numbers(text: str) -> list[_ExtractedNumber]:
+    masked = _mask_non_quantity_tokens(text)
+    extracted: list[_ExtractedNumber] = []
+
+    for match in _NUMBER_RE.finditer(masked):
+        num_start = match.start("sign") if match.group("sign") is not None else match.start("num")
+        if num_start > 0 and (masked[num_start - 1].isalnum() or masked[num_start - 1] == "_"):
+            continue
+        end_pos = match.end()
+        if (
+            match.group("suffix") is None
+            and end_pos < len(masked)
+            and (masked[end_pos].isalnum() or masked[end_pos] == "_")
+        ):
+            continue
+
+        multiplier, is_percent, unit_kind, has_currency = _classify_suffix(
+            match.group("suffix"),
+            match.group("day_prefix"),
+        )
+        base = _parse_numeric_token(match.group("num"), is_percent=is_percent)
+        if base is None:
+            continue
+        value = base * multiplier
+        sign = match.group("sign")
+        is_negative = bool(match.group("neg_word")) or sign in {"-", "−", "–"}
+        if is_negative and value != 0:
+            value = -abs(value)
+
+        extracted.append(
+            _ExtractedNumber(
+                value=value,
+                is_percent=is_percent,
+                unit_kind=unit_kind,
+                has_currency=has_currency,
+            )
+        )
+    return extracted
+
+
+def _match_bool(expected: bool, text: str) -> bool:
+    norm = _normalize_text(text)
+    has_explicit_true = bool(_BOOL_EXPLICIT_TRUE_RE.search(norm))
+    has_explicit_false = bool(_BOOL_EXPLICIT_FALSE_RE.search(norm))
+    if has_explicit_true and has_explicit_false:
+        return False
+    if has_explicit_true:
+        return expected is True
+    if has_explicit_false:
+        return expected is False
+
+    has_false = any(pat.search(norm) for pat in _BOOL_FALSE_PATTERNS)
+    cleaned_for_true = _BOOL_NEGATED_TRUE_RE.sub(" ", norm)
+    has_true = any(pat.search(cleaned_for_true) for pat in _BOOL_TRUE_PATTERNS)
+    if expected is False:
+        return has_false and not has_true
+    return has_true and not has_false
+
+
+def _match_number(expected: Decimal, unit: str | None, text: str) -> bool:
+    numbers = _extract_numbers(text)
+    unit_norm = unit.lower() if unit else None
+
+    if unit_norm == "percent":
+        return any(item.is_percent and item.value == expected for item in numbers)
+
+    if unit_norm == "vnd":
+        return any(
+            not item.is_percent and item.unit_kind is None and item.value == expected
+            for item in numbers
+        )
+
+    if unit_norm in {"hours", "days", "business_days", "months", "years", "day_of_month"}:
+        return any(item.unit_kind == unit_norm and item.value == expected for item in numbers)
+
+    if any(not item.is_percent and item.value == expected for item in numbers):
+        return True
+    if (unit_norm == "ratio" or unit_norm is None) and expected == Decimal("0.5"):
+        return bool(
+            re.search(
+                r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)",
+                _normalize_text(text),
+            )
+        )
+    return False
+
+
+def _match_date(expected: str, text: str) -> bool:
+    iso_match = _ISO_DATE_RE.fullmatch(expected.strip())
+    if iso_match is None:
+        return _normalize_text(expected) in _normalize_text(text)
+
+    year, month, day = iso_match.groups()
+    m_int = int(month)
+    d_int = int(day)
+    norm = _normalize_text(text)
+    candidates = (
+        rf"(?<!\d){year}[-/]{month}[-/]{day}(?!\d)",
+        rf"(?<!\d){year}[-/]0?{m_int}[-/]0?{d_int}(?!\d)",
+        rf"(?<!\d)0?{d_int}[-/.]0?{m_int}[-/.]{year}(?!\d)",
+        rf"\bngày\s+0?{d_int}\s+tháng\s+0?{m_int}\s+năm\s+{year}\b",
+    )
+    return any(re.search(pat, norm) for pat in candidates)
