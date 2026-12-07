@@ -8,76 +8,75 @@ import sys
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 import anyio
 
-from eval._runner_parts.case_exec import (
-    _resolve_dataset_split,
-    _run_single_replicate_v1,
-    _write_utf8_output,
-)
+from eval._runner_parts.case_exec import _resolve_dataset_split
 from eval._runner_parts.config import (
-    _LOCKED_TEST_SPLITS,
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_DATASET_PATH,
     DEFAULT_RECEIPTS_DIR,
     DEFAULT_SEED,
     DEFAULT_V2_VARIANTS,
     DEFAULT_VARIANTS,
-    REGISTERED_TEST_V2_MODEL,
     EvalMode,
     EvalRunBundle,
     EvalRunnerConfig,
     VariantRunnerFactory,
     VariantRunnerProtocol,
-    _is_v2_variants,
     _validate_runner_paths,
     parse_variants,
 )
+from eval._runner_parts.execute import (
+    _dispatch_evaluation_runs,
+    _enforce_sealed_test_v2_locks,
+    _load_and_guard_cases,
+    _write_run_outputs,
+)
 from eval._runner_parts.isolation import (
     _build_shared_mcp_pool,
-    _innermost_llm_client,
-    _require_locked_live_replay_policy,
-    _validate_injected_llm_client_for_locked_test,
     build_locked_llm_client,
     is_locked_test_path,
 )
 from eval._runner_parts.isolation import (
     _require_isolated_replay_dir as _require_isolated_replay_dir,
 )
+from eval._runner_parts.isolation import (
+    _require_locked_live_replay_policy as _require_locked_live_replay_policy,
+)
+from eval._runner_parts.isolation import (
+    _validate_injected_llm_client_for_locked_test as _validate_injected_llm_client_for_locked_test,
+)
 from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
-from eval._runner_parts.replicates import _ReplicateRunState, _run_isolated_replicates
+from eval._runner_parts.replicates import _ReplicateRunState
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
     CountingLLMClient,
+    extract_client_secrets,
 )
-from eval.common.telemetry import (
-    extract_client_secrets as _extract_client_secrets,
-)
-from eval.datasets.schema import validate_eval_dataset
-from eval.metrics import (
-    CaseExecutionRecord,
-    VariantName,
-    compute_benchmark_metrics,
-)
-from eval.report import (
-    export_blind_adjudication_sheet,
-    render_json_report,
-    render_markdown_report,
-    write_blind_adjudication_artifacts,
-)
+from eval.metrics import CaseExecutionRecord, VariantName, compute_benchmark_metrics
+from eval.report import render_json_report, render_markdown_report
 from evidence_route.contracts import LLMClient
-from evidence_route.llm import (
-    FallbackFn,
-    TokenBucketPacer,
-    scrub_secrets,
-)
+from evidence_route.llm import FallbackFn, TokenBucketPacer, scrub_secrets
 from evidence_route.llm.replay import ReplayStore
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 _CaseIsolatedReplayStore = CaseIsolatedReplayStore
 _CountingLLMClient = CountingLLMClient
+
+
+class RunEvaluationKwargs(TypedDict, total=False):
+    mcp_pool: MCPToolPool | None
+    llm_client: LLMClient | None
+    replay_store: ReplayStore | None
+    pacer: TokenBucketPacer | None
+    fallback_fn: FallbackFn | None
+    runner_factory: VariantRunnerFactory | None
+    environ: Mapping[str, str] | None
+    v1_checkout_dir: Path | None
+    v1_verify_commit: bool
 
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -101,195 +100,81 @@ async def run_evaluation(
     v1_verify_commit: bool = True,
 ) -> EvalRunBundle:
     """Execute interleaved v1 (M/S/K) or v2 (M_v2/S_v2/K_v2/M_v1) benchmark evaluation."""
-    effective_config = config if config is not None else EvalRunnerConfig()
-    dataset_path = effective_config.dataset_path
-    receipts_dir = effective_config.receipts_dir
-    manifest_path = effective_config.manifest_path
-    confirm_locked = effective_config.confirm_locked_test_run
-
-    # 1. Pre-load guard BEFORE opening or parsing a single byte of dataset_path.
-    path_is_locked = is_locked_test_path(dataset_path)
-    if path_is_locked and (manifest_path is None or not confirm_locked):
-        raise PermissionError(
-            f"Refusing to access locked private/test dataset {dataset_path}: "
-            "both --manifest and --confirm-locked-test-run are mandatory."
-        )
-
-    verified_sha256: str | None = None
-    if manifest_path is not None:
-        verified_sha256 = verify_manifest_sha256(dataset_path, manifest_path)
-
-    # 2. Load and validate JSONL schema + receipt fixtures.
-    cases = validate_eval_dataset(dataset_path, receipts_dir)
-    if not cases:
-        raise ValueError(f"Evaluation dataset {dataset_path} contains no cases.")
-
-    # 3. Post-load guard for any dataset containing split in {"test", "test_v2"}.
-    locked_splits = sorted({case.split for case in cases if case.split in _LOCKED_TEST_SPLITS})
-    has_test_split = bool(locked_splits)
-    is_locked_test_run = path_is_locked or has_test_split
-    if is_locked_test_run:
-        if manifest_path is None or not confirm_locked:
-            split_desc = ", ".join(f"split={s!r}" for s in locked_splits) or "split='test'"
-            raise PermissionError(
-                f"Dataset {dataset_path} contains {split_desc} cases; "
-                "both --manifest and --confirm-locked-test-run are mandatory."
-            )
-        if verified_sha256 is None:
-            verified_sha256 = verify_manifest_sha256(dataset_path, manifest_path)
-
-    # 4. Enforce single-provider lock on locked test runs and sealed test_v2 entrypoint locks.
+    cfg = config if config is not None else EvalRunnerConfig()
+    cases, locked_splits, is_locked_test_run, verified_sha256 = _load_and_guard_cases(cfg)
     if is_locked_test_run and fallback_fn is not None:
         raise ValueError(
             "fallback_fn is forbidden on locked test runs (single-provider lock per plan §5)."
         )
 
-    variants = list(effective_config.variants)
-    effective_model: str | None = effective_config.model
-    is_locked_test_v2 = ("test_v2" in locked_splits) or (
-        dataset_path.name.lower() == "test_v2.jsonl"
+    variants = list(cfg.variants)
+    effective_model = _enforce_sealed_test_v2_locks(
+        cfg,
+        variants,
+        locked_splits,
+        replay_store=replay_store,
+        llm_client=llm_client,
+        environ=environ,
     )
-    if is_locked_test_v2:
-        if set(variants) != set(DEFAULT_V2_VARIANTS):
-            raise ValueError(
-                f"Sealed test_v2 evaluation requires all 4 registered variants "
-                f"{list(DEFAULT_V2_VARIANTS)}, got {variants}."
-            )
-        if effective_config.n_runs != 3:
-            raise ValueError(
-                f"Sealed test_v2 evaluation requires n_runs=3, got {effective_config.n_runs}."
-            )
-        if effective_config.mode == "live":
-            configured_root_check = (
-                replay_store.base_dir if replay_store is not None else effective_config.replay_dir
-            )
-            _require_locked_live_replay_policy(
-                record_replay=effective_config.record_replay,
-                replay_dir=configured_root_check,
-            )
-            if llm_client is not None:
-                _validate_injected_llm_client_for_locked_test(
-                    llm_client, mode=effective_config.mode
-                )
-                inner_model = getattr(_innermost_llm_client(llm_client), "model", None)
-                if inner_model != REGISTERED_TEST_V2_MODEL:
-                    raise ValueError(
-                        f"Sealed live test_v2 runs require registered model "
-                        f"{REGISTERED_TEST_V2_MODEL!r}, got {inner_model!r}."
-                    )
-                effective_model = REGISTERED_TEST_V2_MODEL
-            else:
-                env_map = environ if environ is not None else os.environ
-                candidate_model = (
-                    effective_config.model or env_map.get("LLM_MODEL") or REGISTERED_TEST_V2_MODEL
-                ).strip()
-                if candidate_model != REGISTERED_TEST_V2_MODEL:
-                    raise ValueError(
-                        f"Sealed live test_v2 runs require registered model "
-                        f"{REGISTERED_TEST_V2_MODEL!r}, got {candidate_model!r}."
-                    )
-                effective_model = REGISTERED_TEST_V2_MODEL
-
-    is_v2_variants = _is_v2_variants(variants)
-    use_isolated_per_variant_replay = effective_config.n_runs > 1 or is_v2_variants
-
-    # 5. Build shared MCPToolPool and execute interleaved runs.
-    effective_pool = mcp_pool if mcp_pool is not None else _build_shared_mcp_pool(effective_config)
+    effective_pool = mcp_pool if mcp_pool is not None else _build_shared_mcp_pool(cfg)
     records_by_variant: dict[VariantName, list[CaseExecutionRecord]] = {v: [] for v in variants}
     execution_order: list[tuple[str, VariantName]] = []
-    active_secrets: tuple[str, ...] = _extract_client_secrets(llm_client, environ=environ)
-    llm_client_label = ""
-    partial_json_path: Path | None = (
-        effective_config.output_json.with_name(f"{effective_config.output_json.name}.partial.json")
-        if effective_config.output_json is not None
+    active_secrets = extract_client_secrets(llm_client, environ=environ)
+    partial_json_path = (
+        cfg.output_json.with_name(f"{cfg.output_json.name}.partial.json")
+        if cfg.output_json is not None
         else None
     )
-
-    if not use_isolated_per_variant_replay:
-        llm_client_label = await _run_single_replicate_v1(
-            effective_config,
-            cases,
-            variants,
-            effective_pool=effective_pool,
-            effective_model=effective_model,
-            is_locked_test_run=is_locked_test_run,
-            llm_client=llm_client,
-            replay_store=replay_store,
-            pacer=pacer,
-            fallback_fn=fallback_fn,
-            runner_factory=runner_factory,
-            environ=environ,
-            active_secrets=active_secrets,
-            records_by_variant=records_by_variant,
-            execution_order=execution_order,
-        )
-    else:
-        rep_state = _ReplicateRunState(
-            config=effective_config,
-            cases=cases,
-            variants=variants,
-            effective_pool=effective_pool,
-            effective_model=effective_model,
-            is_locked_test_run=is_locked_test_run,
-            llm_client=llm_client,
-            shared_pacer=pacer if pacer is not None else TokenBucketPacer(),
-            fallback_fn=fallback_fn,
-            runner_factory=runner_factory,
-            environ=environ,
-            v1_checkout_dir=v1_checkout_dir,
-            v1_verify_commit=v1_verify_commit,
-            active_secrets=active_secrets,
-            records_by_variant=records_by_variant,
-            execution_order=execution_order,
-        )
-        llm_client_label = await _run_isolated_replicates(
-            rep_state,
-            replay_store=replay_store,
-            verified_sha256=verified_sha256,
-            partial_json_path=partial_json_path,
-        )
+    run_state = _ReplicateRunState(
+        config=cfg,
+        cases=cases,
+        variants=variants,
+        effective_pool=effective_pool,
+        effective_model=effective_model,
+        is_locked_test_run=is_locked_test_run,
+        llm_client=llm_client,
+        shared_pacer=pacer if pacer is not None else TokenBucketPacer(),
+        fallback_fn=fallback_fn,
+        runner_factory=runner_factory,
+        environ=environ,
+        v1_checkout_dir=v1_checkout_dir,
+        v1_verify_commit=v1_verify_commit,
+        active_secrets=active_secrets,
+        records_by_variant=records_by_variant,
+        execution_order=execution_order,
+    )
+    llm_client_label = await _dispatch_evaluation_runs(
+        run_state,
+        replay_store=replay_store,
+        pacer=pacer,
+        verified_sha256=verified_sha256,
+        partial_json_path=partial_json_path,
+    )
 
     resolved_split = _resolve_dataset_split(cases)
     metrics = compute_benchmark_metrics(
-        {str(variant): records for variant, records in records_by_variant.items()},
-        dataset_name=dataset_path.name,
+        {str(v): recs for v, recs in records_by_variant.items()},
+        dataset_name=cfg.dataset_path.name,
         split=resolved_split,
-        mode=effective_config.mode,
-        bootstrap_resamples=effective_config.bootstrap_resamples,
-        seed=effective_config.seed,
+        mode=cfg.mode,
+        bootstrap_resamples=cfg.bootstrap_resamples,
+        seed=cfg.seed,
     )
     markdown_report = render_markdown_report(metrics, manifest_sha256=verified_sha256)
     json_report = render_json_report(
-        metrics,
-        manifest_sha256=verified_sha256,
-        records_by_variant=records_by_variant,
+        metrics, manifest_sha256=verified_sha256, records_by_variant=records_by_variant
     )
-
-    if effective_config.output_json is not None:
-        _write_utf8_output(effective_config.output_json, json_report)
-        if partial_json_path is not None and partial_json_path.exists():
-            partial_json_path.unlink()
-    if effective_config.output_md is not None:
-        _write_utf8_output(effective_config.output_md, markdown_report)
-    if (
-        effective_config.adjudication_out is not None
-        and effective_config.adjudication_key_out is not None
-    ):
-        adj_rows, adj_key_map = export_blind_adjudication_sheet(
-            cases,
-            records_by_variant,
-            seed=effective_config.seed,
-        )
-        write_blind_adjudication_artifacts(
-            effective_config.adjudication_out,
-            effective_config.adjudication_key_out,
-            adj_rows,
-            adj_key_map,
-        )
-
+    _write_run_outputs(
+        cfg,
+        cases,
+        records_by_variant,
+        json_report=json_report,
+        markdown_report=markdown_report,
+        partial_json_path=partial_json_path,
+    )
     return EvalRunBundle(
-        config=effective_config,
-        dataset_name=dataset_path.name,
+        config=cfg,
+        dataset_name=cfg.dataset_path.name,
         split=resolved_split,
         is_locked_test_run=is_locked_test_run,
         manifest_sha256=verified_sha256,
@@ -304,33 +189,10 @@ async def run_evaluation(
 
 def run_evaluation_sync(
     config: EvalRunnerConfig | None = None,
-    *,
-    mcp_pool: MCPToolPool | None = None,
-    llm_client: LLMClient | None = None,
-    replay_store: ReplayStore | None = None,
-    pacer: TokenBucketPacer | None = None,
-    fallback_fn: FallbackFn | None = None,
-    runner_factory: VariantRunnerFactory | None = None,
-    environ: Mapping[str, str] | None = None,
-    v1_checkout_dir: Path | None = None,
-    v1_verify_commit: bool = True,
+    **kwargs: Unpack[RunEvaluationKwargs],
 ) -> EvalRunBundle:
     """Synchronous entrypoint running ``run_evaluation`` inside ``anyio.run``."""
-    return anyio.run(
-        partial(
-            run_evaluation,
-            config,
-            mcp_pool=mcp_pool,
-            llm_client=llm_client,
-            replay_store=replay_store,
-            pacer=pacer,
-            fallback_fn=fallback_fn,
-            runner_factory=runner_factory,
-            environ=environ,
-            v1_checkout_dir=v1_checkout_dir,
-            v1_verify_commit=v1_verify_commit,
-        )
-    )
+    return anyio.run(partial(run_evaluation, config, **kwargs))
 
 
 def _variants_arg_type(raw: str) -> list[VariantName]:
