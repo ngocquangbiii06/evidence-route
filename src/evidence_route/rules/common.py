@@ -194,7 +194,7 @@ def _format_ratio_decimal(ratio: Decimal) -> Decimal:
 
 def _format_vnd(amount: Decimal) -> str:
     cleaned = _clean_decimal(amount)
-    if not cleaned.is_finite():
+    if cleaned.is_nan():
         raise InvalidOperation(f"Non-finite VND amount: {amount!r}")
     negative = cleaned < 0
     int_part, _, frac_part = format(abs(cleaned), "f").partition(".")

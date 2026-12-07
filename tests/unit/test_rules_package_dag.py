@@ -163,12 +163,19 @@ def test_rules_size_budgets_and_deleted_stub() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_value",
-    [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")],
+    ("bad_value", "expected_exc"),
+    [
+        (Decimal("NaN"), InvalidOperation),
+        (Decimal("Infinity"), ValueError),
+        (Decimal("-Infinity"), ValueError),
+    ],
 )
-def test_format_vnd_raises_invalid_operation_for_non_finite_decimal(bad_value: Decimal) -> None:
-    """Non-finite Decimals raise ``decimal.InvalidOperation`` (not ``ValueError``)."""
-    with pytest.raises(InvalidOperation):
+def test_format_vnd_non_finite_decimal_parity_with_main(
+    bad_value: Decimal,
+    expected_exc: type[Exception],
+) -> None:
+    """``NaN`` raises ``InvalidOperation`` while ``±Infinity`` raise ``ValueError`` (parity)."""
+    with pytest.raises(expected_exc):
         _format_vnd(bad_value)
     assert _format_vnd(Decimal("1250000.50")) == "1.250.000,5 VND"
     assert _format_vnd(Decimal("-5000")) == "-5.000 VND"
