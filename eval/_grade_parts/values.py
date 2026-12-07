@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 
-from eval._grade_parts.models import _ExtractedNumber, _normalize_text
+from eval._grade_parts.models import _ExtractedNumber, _normalize_text, _strip_diacritics
 from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
+from eval.datasets.schema import RequiredFact
+from evidence_route.contracts import EvidenceItem
 
 _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<!\w)EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+(?!\w)"),
@@ -359,3 +362,62 @@ def _match_date(expected: str, text: str) -> bool:
         rf"\bngày\s+0?{d_int}\s+tháng\s+0?{m_int}\s+năm\s+{year}\b",
     )
     return any(re.search(pat, norm) for pat in candidates)
+
+
+def _match_known_zero(text: str, source_items: Sequence[EvidenceItem]) -> bool:
+    extracted_nums = [
+        item for item in _extract_numbers(text) if not item.is_percent and item.unit_kind is None
+    ]
+    if any(item.value == Decimal(0) for item in extracted_nums):
+        return True
+    return not extracted_nums and any(
+        isinstance(ev.value, str) and ev.value.strip().lower() == "known_zero"
+        for ev in source_items
+    )
+
+
+def _match_string_token(
+    expected: str,
+    text: str,
+    source_items: Sequence[EvidenceItem],
+) -> bool:
+    norm_text = _normalize_text(text)
+    exp_key = expected.strip().lower()
+
+    if exp_key == "exceeds_limit":
+        cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm_text)
+        return any(pat.search(cleaned) for pat in _EXCEEDS_PATTERNS)
+
+    if exp_key == "within_limit":
+        return any(pat.search(norm_text) for pat in _WITHIN_PATTERNS)
+
+    if exp_key in _TOKEN_SYNONYMS:
+        if any(syn in norm_text for syn in _TOKEN_SYNONYMS[exp_key]):
+            return True
+        return exp_key == "known_zero" and _match_known_zero(text, source_items)
+
+    norm_expected = _normalize_text(expected)
+    if norm_expected in norm_text:
+        return True
+    return len(norm_expected) >= 6 and _strip_diacritics(norm_expected) in _strip_diacritics(
+        norm_text
+    )
+
+
+def _match_fact_value(
+    fact: RequiredFact,
+    text: str,
+    source_items: Sequence[EvidenceItem],
+) -> bool:
+    if not text.strip():
+        return False
+    expected = fact.expected_value
+    if isinstance(expected, bool):
+        return _match_bool(expected, text)
+    if isinstance(expected, (int, Decimal)):
+        return _match_number(Decimal(expected), fact.unit, text)
+    if fact.unit == "date" or (
+        isinstance(expected, str) and _ISO_DATE_RE.fullmatch(expected.strip()) is not None
+    ):
+        return _match_date(str(expected), text)
+    return _match_string_token(str(expected), text, source_items)

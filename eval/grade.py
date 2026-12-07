@@ -15,6 +15,7 @@ from eval._grade_parts.models import (
     FactCheck,
     _fold_keep_d_bar,
     _normalize_text,
+    _split_top_level,
     _strip_diacritics,
 )
 from eval._grade_parts.values import (
@@ -22,20 +23,17 @@ from eval._grade_parts.values import (
     _BOOL_EXPLICIT_TRUE_RE,
     _BOOL_FALSE_PATTERNS,
     _BOOL_TRUE_PATTERNS,
-    _EXCEEDS_PATTERNS,
-    _NEGATED_EXCEEDS_RE,
-    _TOKEN_SYNONYMS,
-    _WITHIN_PATTERNS,
     _extract_numbers,
-    _match_bool,
-    _match_date,
-    _match_number,
+    _match_fact_value,
+)
+from eval._grade_parts.values import (
+    _match_bool as _match_bool,
+)
+from eval._grade_parts.values import (
+    _match_number as _match_number,
 )
 from eval.common.bi_time import (
     FACT_MONTH_NAME_RE as _FACT_MONTH_NAME_RE,
-)
-from eval.common.bi_time import (
-    ISO_DATE_RE as _ISO_DATE_RE,
 )
 from eval.common.bi_time import (
     MONTH_NAME_MAP as _MONTH_NAME_MAP,
@@ -325,51 +323,6 @@ _STOPWORDS: frozenset[str] = frozenset(
         "clarify",
     }
 )
-
-
-def _match_string_token(
-    expected: str,
-    text: str,
-    source_items: Sequence[EvidenceItem],
-) -> bool:
-    norm_text = _normalize_text(text)
-    exp_key = expected.strip().lower()
-
-    if exp_key == "exceeds_limit":
-        cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm_text)
-        return any(pat.search(cleaned) for pat in _EXCEEDS_PATTERNS)
-
-    if exp_key == "within_limit":
-        return any(pat.search(norm_text) for pat in _WITHIN_PATTERNS)
-
-    if exp_key in _TOKEN_SYNONYMS:
-        synonyms = _TOKEN_SYNONYMS[exp_key]
-        if any(syn in norm_text for syn in synonyms):
-            return True
-        if exp_key == "known_zero":
-            extracted_nums = [
-                item
-                for item in _extract_numbers(text)
-                if not item.is_percent and item.unit_kind is None
-            ]
-            if any(item.value == Decimal(0) for item in extracted_nums):
-                return True
-            if not extracted_nums and any(
-                isinstance(ev.value, str) and ev.value.strip().lower() == "known_zero"
-                for ev in source_items
-            ):
-                return True
-        return False
-
-    norm_expected = _normalize_text(expected)
-    if norm_expected in norm_text:
-        return True
-    if len(norm_expected) >= 6:
-        folded_expected = _strip_diacritics(norm_expected)
-        folded_text = _strip_diacritics(norm_text)
-        if folded_expected in folded_text:
-            return True
-    return False
 
 
 def _expand_article_shorthand(text: str) -> str:
@@ -862,59 +815,6 @@ def _extract_group_ev_meta(ev: EvidenceItem) -> tuple[str, str] | None:
     return label.lower(), slot
 
 
-def _split_top_level(text: str, *, include_comma: bool) -> list[str]:
-    parts: list[str] = []
-    buf: list[str] = []
-    # Stack handles standard pairs "(...)", "[...]" as well as half-open intervals "[start, end)".
-    delims: list[str] = []
-    length = len(text)
-    idx = 0
-    while idx < length:
-        ch = text[idx]
-        if ch in "([":
-            delims.append(ch)
-            buf.append(ch)
-        elif ch == ")":
-            if delims:
-                delims.pop()
-            buf.append(ch)
-        elif ch == "]":
-            if delims and delims[-1] == "[":
-                delims.pop()
-            buf.append(ch)
-        elif not delims:
-            is_break = False
-            if ch in ";\n":
-                is_break = True
-            elif include_comma and ch == ",":
-                next_ch = text[idx + 1] if idx + 1 < length else ""
-                if not next_ch.isdigit():
-                    is_break = True
-            elif not include_comma and ch == ".":
-                prev_ch = text[idx - 1] if idx > 0 else ""
-                if idx + 1 < length and text[idx + 1].isspace() and not prev_ch.isdigit():
-                    j = idx + 1
-                    while j < length and text[j].isspace():
-                        j += 1
-                    if j < length and text[j].isupper():
-                        is_break = True
-            if is_break:
-                chunk = "".join(buf).strip()
-                if chunk:
-                    parts.append(chunk)
-                buf = []
-            else:
-                buf.append(ch)
-        else:
-            buf.append(ch)
-        idx += 1
-
-    tail = "".join(buf).strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
 def _split_va_subclauses(clause: str) -> list[str]:
     """Split a clause on ' và ' only when left has a number and right introduces a month/group."""
     pieces = _VA_SPLIT_RE.split(clause)
@@ -1259,25 +1159,6 @@ def _split_receipt_clauses(text: str) -> list[str]:
                 if cleaned:
                     clauses.append(cleaned)
     return clauses
-
-
-def _match_fact_value(
-    fact: RequiredFact,
-    text: str,
-    source_items: Sequence[EvidenceItem],
-) -> bool:
-    if not text.strip():
-        return False
-    expected = fact.expected_value
-    if isinstance(expected, bool):
-        return _match_bool(expected, text)
-    if isinstance(expected, (int, Decimal)):
-        return _match_number(Decimal(expected), fact.unit, text)
-    if fact.unit == "date" or (
-        isinstance(expected, str) and _ISO_DATE_RE.fullmatch(expected.strip()) is not None
-    ):
-        return _match_date(str(expected), text)
-    return _match_string_token(str(expected), text, source_items)
 
 
 def _match_required_fact(

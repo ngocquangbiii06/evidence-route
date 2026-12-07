@@ -93,3 +93,51 @@ _strip_diacritics = strip_diacritics_preserve_case
 def _fold_keep_d_bar(text: str) -> str:
     """Strip combining marks while preserving Vietnamese 'đ' distinct from 'd'."""
     return fold_keep_d_bar(text, lower=False)
+
+
+def _is_top_level_break(text: str, idx: int, *, include_comma: bool) -> bool:
+    ch = text[idx]
+    length = len(text)
+    if ch in ";\n":
+        return True
+    if include_comma and ch == ",":
+        next_ch = text[idx + 1] if idx + 1 < length else ""
+        return not next_ch.isdigit()
+    if not include_comma and ch == ".":
+        prev_ch = text[idx - 1] if idx > 0 else ""
+        if idx + 1 < length and text[idx + 1].isspace() and not prev_ch.isdigit():
+            j = idx + 1
+            while j < length and text[j].isspace():
+                j += 1
+            return j < length and text[j].isupper()
+    return False
+
+
+def _split_top_level(text: str, *, include_comma: bool) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    # Stack handles standard pairs "(...)", "[...]" as well as half-open intervals "[start, end)".
+    delims: list[str] = []
+    for idx, ch in enumerate(text):
+        if ch in "([":
+            delims.append(ch)
+            buf.append(ch)
+        elif ch == ")":
+            if delims:
+                delims.pop()
+            buf.append(ch)
+        elif ch == "]":
+            if delims and delims[-1] == "[":
+                delims.pop()
+            buf.append(ch)
+        elif not delims and _is_top_level_break(text, idx, include_comma=include_comma):
+            chunk = "".join(buf).strip()
+            if chunk:
+                parts.append(chunk)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
