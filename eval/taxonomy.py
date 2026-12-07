@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
-from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -33,176 +31,15 @@ from eval._taxonomy_parts.models import (
     is_sealed_taxonomy_path,
 )
 from eval._taxonomy_parts.receipt_acc import compute_receipt_field_accuracy
-from eval.datasets.schema import (
-    DIFFICULTY_TAG_ORDER as _DIFFICULTY_TAG_ORDER,
-)
-from eval.datasets.schema import (
-    SCENARIO_FAMILY_ORDER as _FAMILY_ORDER,
-)
-from eval.datasets.schema import (
-    EvalCase,
-    load_eval_cases,
-)
-from eval.grade import CaseGrade, grade_case
-from evidence_route.contracts import ErrorLayer, EvidenceItem, FinalResponse, TraceStep
+from eval._taxonomy_parts.summary import build_taxonomy_summary
+from eval.datasets.schema import load_eval_cases
+from eval.grade import CaseGrade
+from evidence_route.contracts import EvidenceItem, FinalResponse, TraceStep
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 # ---------------------------------------------------------------------------
-# 4. Aggregation, Markdown/JSON Rendering & CLI
+# 4. Markdown/JSON Rendering & CLI
 # ---------------------------------------------------------------------------
-
-
-def _normalize_taxonomy_record(
-    item: (
-        TaxonomyCaseRecord
-        | tuple[EvalCase, FinalResponse, Sequence[TraceStep], Sequence[EvidenceItem], CaseGrade]
-        | tuple[EvalCase, FinalResponse, Sequence[TraceStep], Sequence[EvidenceItem]]
-    ),
-) -> TaxonomyCaseRecord:
-    if isinstance(item, TaxonomyCaseRecord):
-        return item
-    if isinstance(item, tuple):
-        if len(item) == 4:
-            case, response, trace, evidence = item
-            return TaxonomyCaseRecord(
-                case=case,
-                response=response,
-                trace=list(trace),
-                evidence=list(evidence),
-            )
-        if len(item) == 5:
-            case, response, trace, evidence, grade = item
-            return TaxonomyCaseRecord(
-                case=case,
-                response=response,
-                trace=list(trace),
-                evidence=list(evidence),
-                grade=grade,
-            )
-    raise TypeError(f"Unsupported taxonomy record type: {type(item).__name__}.")
-
-
-def _build_slice_summary(
-    slice_name: str,
-    diagnoses: Sequence[CaseErrorDiagnosis],
-) -> SliceTaxonomySummary:
-    n_cases = len(diagnoses)
-    counts: dict[ErrorLayer, int] = {layer: 0 for layer in ERROR_LAYER_ORDER}
-    for diag in diagnoses:
-        counts[diag.layer] += 1
-    rates: dict[ErrorLayer, float] = {
-        layer: (counts[layer] / n_cases) if n_cases > 0 else 0.0 for layer in ERROR_LAYER_ORDER
-    }
-    passed = counts["none"]
-    return SliceTaxonomySummary(
-        slice_name=slice_name,
-        n_cases=n_cases,
-        task_success_count=passed,
-        task_success_rate=(passed / n_cases) if n_cases > 0 else 0.0,
-        layer_counts=counts,
-        layer_rates=rates,
-    )
-
-
-def build_taxonomy_summary(
-    records: Sequence[
-        TaxonomyCaseRecord
-        | tuple[EvalCase, FinalResponse, Sequence[TraceStep], Sequence[EvidenceItem], CaseGrade]
-        | tuple[EvalCase, FinalResponse, Sequence[TraceStep], Sequence[EvidenceItem]]
-    ],
-    *,
-    receipts_dir: Path | None = None,
-    k: int = 5,
-) -> TaxonomySummary:
-    """Aggregate 7-layer error diagnoses and domain sub-metrics over dev execution records."""
-    if k < 1:
-        raise ValueError(f"k must be >= 1, got {k}.")
-
-    normalized = [_normalize_taxonomy_record(rec) for rec in records]
-    for rec in normalized:
-        assert_allowed_taxonomy_case(rec.case)
-
-    diagnoses: list[CaseErrorDiagnosis] = []
-    legal_recalls: list[float] = []
-    by_family_diags: dict[str, list[CaseErrorDiagnosis]] = defaultdict(list)
-    by_tag_diags: dict[str, list[CaseErrorDiagnosis]] = defaultdict(list)
-    splits_seen: set[str] = set()
-
-    for rec in normalized:
-        splits_seen.add(rec.case.split)
-        grade = (
-            rec.grade
-            if rec.grade is not None
-            else grade_case(rec.case, rec.response, rec.trace, rec.evidence)
-        )
-        diag = classify_case_error(rec.case, rec.response, rec.trace, rec.evidence, grade)
-        diagnoses.append(diag)
-        by_family_diags[diag.scenario_family].append(diag)
-        for tag in diag.difficulty_tags:
-            by_tag_diags[tag].append(diag)
-
-        recall = compute_legal_recall_at_k(rec.case, rec.evidence, k=k)
-        if recall is not None:
-            legal_recalls.append(recall)
-
-    total_cases = len(diagnoses)
-    layer_counts: dict[ErrorLayer, int] = {layer: 0 for layer in ERROR_LAYER_ORDER}
-    for diag in diagnoses:
-        layer_counts[diag.layer] += 1
-
-    passed_cases = layer_counts["none"]
-    failed_cases = total_cases - passed_cases
-    layer_rates: dict[ErrorLayer, float] = {
-        layer: (layer_counts[layer] / total_cases) if total_cases > 0 else 0.0
-        for layer in ERROR_LAYER_ORDER
-    }
-    by_layer: dict[ErrorLayer, LayerStat] = {
-        layer: LayerStat(
-            layer=layer,
-            count=layer_counts[layer],
-            rate=layer_rates[layer],
-            failure_share=(
-                (layer_counts[layer] / failed_cases)
-                if layer != "none" and failed_cases > 0
-                else 0.0
-            ),
-        )
-        for layer in ERROR_LAYER_ORDER
-    }
-
-    ordered_families = [f for f in _FAMILY_ORDER if f in by_family_diags] + sorted(
-        f for f in by_family_diags if f not in set(_FAMILY_ORDER)
-    )
-    by_family = {fam: _build_slice_summary(fam, by_family_diags[fam]) for fam in ordered_families}
-
-    ordered_tags = [t for t in _DIFFICULTY_TAG_ORDER if t in by_tag_diags] + sorted(
-        t for t in by_tag_diags if t not in set(_DIFFICULTY_TAG_ORDER)
-    )
-    by_difficulty_tag = {tag: _build_slice_summary(tag, by_tag_diags[tag]) for tag in ordered_tags}
-
-    mean_legal_recall = math.fsum(legal_recalls) / len(legal_recalls) if legal_recalls else None
-    receipt_accuracy = (
-        compute_receipt_field_accuracy(normalized, receipts_dir) if receipts_dir is not None else {}
-    )
-    resolved_split = "+".join(sorted(splits_seen)) if splits_seen else "unknown"
-
-    return TaxonomySummary(
-        split=resolved_split,
-        total_cases=total_cases,
-        passed_cases=passed_cases,
-        failed_cases=failed_cases,
-        task_success_rate=(passed_cases / total_cases) if total_cases > 0 else 0.0,
-        recall_k=k,
-        layer_counts=layer_counts,
-        layer_rates=layer_rates,
-        by_layer=by_layer,
-        by_family=by_family,
-        by_difficulty_tag=by_difficulty_tag,
-        legal_recall_cases=len(legal_recalls),
-        mean_legal_recall_at_k=mean_legal_recall,
-        receipt_field_accuracy=receipt_accuracy,
-        diagnoses=diagnoses,
-    )
 
 
 def _fmt_pct_from_frac(value: float) -> str:
