@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import math
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -16,7 +15,10 @@ from eval._report_parts.adjudication_export import (
     write_blind_adjudication_artifacts,
 )
 from eval._report_parts.adjudication_recompute import (
-    recompute_paired_from_case_rates as _recompute_paired_from_case_rates,
+    recompute_confirmatory_comparisons as _recompute_confirmatory_comparisons,
+)
+from eval._report_parts.adjudication_recompute import (
+    recompute_paired_and_holm as _recompute_paired_and_holm,
 )
 from eval._report_parts.adjudication_recompute import (
     recompute_variant_system_stats as _recompute_variant_system_stats,
@@ -25,16 +27,10 @@ from eval._report_parts.adjudication_recompute import (
     reconstruct_exec_outcomes as _reconstruct_exec_outcomes,
 )
 from eval._report_parts.models import (
-    CONFIRMATORY_SPECS as _CONFIRMATORY_SPECS,
-)
-from eval._report_parts.models import (
     PRIMARY_ALPHA,
     BlindAdjudicationKey,
     BlindAdjudicationRow,
     HumanAdjudication,
-)
-from eval._report_parts.models import (
-    clean_zero as _clean_zero,
 )
 from eval._report_parts.models import (
     is_v2_metrics as _is_v2_metrics,
@@ -59,13 +55,7 @@ from eval.datasets.schema import EvalCase
 from eval.metrics import (
     BenchmarkMetrics,
     CaseExecutionRecord,
-    ClusterHypothesisComparison,
     compute_benchmark_metrics,
-)
-from eval.stats import (
-    cluster_bootstrap_diff_ci,
-    holm_bonferroni,
-    paired_cluster_permutation_test,
 )
 from evidence_route.shared.stdio import configure_utf8_stdio
 
@@ -359,161 +349,19 @@ def apply_human_adjudications(
                     seed=seed,
                 )
 
-            # Recompute confirmatory cluster comparisons (registered Holm m = 2).
-            if adj_dict.get("confirmatory_comparisons"):
-                active_specs = [
-                    (hid, sys_a, sys_b)
-                    for hid, sys_a, sys_b in _CONFIRMATORY_SPECS
-                    if sys_a in adj_dict["systems"] and sys_b in adj_dict["systems"]
-                ]
-                is_complete_family = len(active_specs) == len(_CONFIRMATORY_SPECS)
-                raw_conf_items: list[tuple[str, str, str, float, float, Any, float, float]] = []
-                raw_p_values: dict[str, float] = {}
-                for hid, sys_a, sys_b in active_specs:
-                    cluster_a = adj_dict["systems"][sys_a]["per_cluster_success_rate"]
-                    cluster_b = adj_dict["systems"][sys_b]["per_cluster_success_rate"]
-                    n_cl = len(cluster_a)
-                    rate_a_pct = _clean_zero((math.fsum(cluster_a.values()) / n_cl) * 100.0)
-                    rate_b_pct = _clean_zero((math.fsum(cluster_b.values()) / n_cl) * 100.0)
-                    perm = paired_cluster_permutation_test(cluster_a, cluster_b, seed=seed)
-                    boot = cluster_bootstrap_diff_ci(
-                        {sid: [val] for sid, val in cluster_a.items()},
-                        {sid: [val] for sid, val in cluster_b.items()},
-                        n_resamples=bootstrap_resamples,
-                        confidence=0.95,
-                        seed=seed,
-                    )
-                    raw_p_values[hid] = perm.p_value
-                    raw_conf_items.append(
-                        (
-                            hid,
-                            sys_a,
-                            sys_b,
-                            rate_a_pct,
-                            rate_b_pct,
-                            perm,
-                            boot.ci_low_pct,
-                            boot.ci_high_pct,
-                        )
-                    )
-                holm_inputs = {hid: raw_p_values.get(hid, 1.0) for hid, _, _ in _CONFIRMATORY_SPECS}
-                holm_adj = holm_bonferroni(holm_inputs, alpha=PRIMARY_ALPHA)
-                n_cases_total = int(adj_dict["n_cases"])
-                n_runs_total = int(adj_dict.get("n_runs", 1))
-                recomputed_conf: list[dict[str, Any]] = []
-                for hid, sys_a, sys_b, rate_a_pct, rate_b_pct, perm, ci_lo, ci_hi in raw_conf_items:
-                    adj_h = holm_adj[hid]
-                    recomputed_conf.append(
-                        ClusterHypothesisComparison(
-                            hypothesis_id=hid,
-                            comparison_id=f"{hid}:{sys_a}_vs_{sys_b}",
-                            system_a=sys_a,
-                            system_b=sys_b,
-                            is_confirmatory=is_complete_family,
-                            n_cases=n_cases_total,
-                            n_runs=n_runs_total,
-                            n_clusters=perm.n_clusters,
-                            rate_a_pct=rate_a_pct,
-                            rate_b_pct=rate_b_pct,
-                            diff_pct_points=perm.observed_mean_diff_pct,
-                            ci_95_low_pct=ci_lo,
-                            ci_95_high_pct=ci_hi,
-                            permutation=perm,
-                            holm_adjusted_p=adj_h.adjusted_p,
-                            holm_reject_null=bool(adj_h.reject_null and is_complete_family),
-                            holm_family_size=len(_CONFIRMATORY_SPECS),
-                        ).model_dump(mode="json")
-                    )
-                adj_dict["confirmatory_comparisons"] = recomputed_conf
-
-            # Recompute primary_m_vs_s, descriptive_m_vs_k, and family_m_vs_s.
-            n_runs_global = int(adj_dict.get("n_runs", 1))
-            prim_old = adj_dict["primary_m_vs_s"]
-            prim_a = prim_old["system_a"]
-            prim_b = prim_old["system_b"]
-            adj_dict["primary_m_vs_s"] = _recompute_paired_from_case_rates(
-                prim_old,
-                rates_a=adj_dict["systems"][prim_a]["per_case_success_rate"],
-                rates_b=adj_dict["systems"][prim_b]["per_case_success_rate"],
-                exec_a=exec_outcomes[prim_a],
-                exec_b=exec_outcomes[prim_b],
-                case_ids=ordered_all_cids,
-                case_to_cluster=case_to_cluster,
-                n_runs=n_runs_global,
+            _recompute_confirmatory_comparisons(
+                adj_dict, bootstrap_resamples=bootstrap_resamples, seed=seed
+            )
+            _recompute_paired_and_holm(
+                adj_dict,
+                exec_outcomes,
+                ordered_all_cids,
+                case_to_cluster,
+                case_to_family,
+                has_full_families=has_full_families,
                 bootstrap_resamples=bootstrap_resamples,
                 seed=seed,
             )
-
-            secondary_p_inputs: dict[str, float] = {}
-            desc_old = adj_dict.get("descriptive_m_vs_k")
-            if isinstance(desc_old, dict):
-                desc_a = desc_old["system_a"]
-                desc_b = desc_old["system_b"]
-                desc_new = _recompute_paired_from_case_rates(
-                    desc_old,
-                    rates_a=adj_dict["systems"][desc_a]["per_case_success_rate"],
-                    rates_b=adj_dict["systems"][desc_b]["per_case_success_rate"],
-                    exec_a=exec_outcomes[desc_a],
-                    exec_b=exec_outcomes[desc_b],
-                    case_ids=ordered_all_cids,
-                    case_to_cluster=case_to_cluster,
-                    n_runs=n_runs_global,
-                    bootstrap_resamples=bootstrap_resamples,
-                    seed=seed,
-                )
-                adj_dict["descriptive_m_vs_k"] = desc_new
-                secondary_p_inputs[str(desc_new["comparison_id"])] = float(
-                    desc_new["mcnemar"]["p_value"]
-                )
-
-            fam_comps_old = adj_dict.get("family_m_vs_s")
-            if isinstance(fam_comps_old, dict) and fam_comps_old and has_full_families:
-                new_fam_comps: dict[str, Any] = {}
-                for fam_name, fam_comp_old in fam_comps_old.items():
-                    fam_cids = [cid for cid in ordered_all_cids if case_to_family[cid] == fam_name]
-                    if not fam_cids:
-                        new_fam_comps[fam_name] = fam_comp_old
-                        continue
-                    fa = fam_comp_old["system_a"]
-                    fb = fam_comp_old["system_b"]
-                    fam_new = _recompute_paired_from_case_rates(
-                        fam_comp_old,
-                        rates_a=adj_dict["systems"][fa]["per_case_success_rate"],
-                        rates_b=adj_dict["systems"][fb]["per_case_success_rate"],
-                        exec_a=exec_outcomes[fa],
-                        exec_b=exec_outcomes[fb],
-                        case_ids=fam_cids,
-                        case_to_cluster=case_to_cluster,
-                        n_runs=n_runs_global,
-                        bootstrap_resamples=bootstrap_resamples,
-                        seed=seed,
-                    )
-                    new_fam_comps[fam_name] = fam_new
-                    secondary_p_inputs[str(fam_new["comparison_id"])] = float(
-                        fam_new["mcnemar"]["p_value"]
-                    )
-                adj_dict["family_m_vs_s"] = new_fam_comps
-
-            if secondary_p_inputs and (n_runs_global == 1 or "holm_secondary" in adj_dict):
-                holm_sec = holm_bonferroni(secondary_p_inputs, alpha=PRIMARY_ALPHA)
-                adj_dict["holm_secondary"] = {
-                    k: v.model_dump(mode="json") for k, v in holm_sec.items()
-                }
-                if isinstance(adj_dict.get("descriptive_m_vs_k"), dict):
-                    cid_key = str(adj_dict["descriptive_m_vs_k"]["comparison_id"])
-                    if cid_key in holm_sec:
-                        adj_dict["descriptive_m_vs_k"]["holm_adjusted_p"] = holm_sec[
-                            cid_key
-                        ].adjusted_p
-                        adj_dict["descriptive_m_vs_k"]["holm_reject_null"] = holm_sec[
-                            cid_key
-                        ].reject_null
-                if isinstance(adj_dict.get("family_m_vs_s"), dict):
-                    for fam_comp in adj_dict["family_m_vs_s"].values():
-                        cid_key = str(fam_comp["comparison_id"])
-                        if cid_key in holm_sec:
-                            fam_comp["holm_adjusted_p"] = holm_sec[cid_key].adjusted_p
-                            fam_comp["holm_reject_null"] = holm_sec[cid_key].reject_null
 
         adjudicated_model = BenchmarkMetrics.model_validate(adj_dict)
 
