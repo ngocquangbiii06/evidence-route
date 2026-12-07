@@ -17,14 +17,21 @@ from eval._grade_parts.legal_refs import (
     _strip_diem_from_ref,
 )
 from eval._grade_parts.models import (
+    KNOWN_RULE_IDS,
     FactCheck,
     _fold_keep_d_bar,
     _normalize_text,
 )
 from eval._grade_parts.receipt import _resolve_receipt_scoped_text
 from eval._grade_parts.values import _match_fact_value
-from eval.datasets.schema import RequiredFact
-from evidence_route.contracts import Claim, EvidenceItem, FinalResponse
+from eval.datasets.schema import EvalCase, RequiredFact
+from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, TraceStep
+
+_TAINTED_STATUS_PREFIXES: tuple[str, ...] = (
+    "review",
+    "error",
+    "blocked",
+)
 
 
 def _match_legal_segment_claim(
@@ -200,3 +207,158 @@ def _match_required_fact(
     if fact.source_agent == "legal" and fact.article_ref is not None:
         return _match_legal_required_fact(fact, scoped_claims, cited_evidence)
     return _match_non_legal_fact(fact, response, scoped_claims, source_items, cited_evidence)
+
+
+def _is_tainted_status(status: str) -> bool:
+    low = status.strip().lower()
+    return any(
+        low == prefix or low.startswith(f"{prefix}:") or low.startswith(f"{prefix}_")
+        for prefix in _TAINTED_STATUS_PREFIXES
+    )
+
+
+def _dedupe_evidence_store(evidence_store: Sequence[EvidenceItem]) -> dict[str, EvidenceItem]:
+    evidence_by_id: dict[str, EvidenceItem] = {}
+    conflicting_ids: set[str] = set()
+    for item in evidence_store:
+        existing = evidence_by_id.get(item.evidence_id)
+        if existing is not None and existing != item:
+            conflicting_ids.add(item.evidence_id)
+        else:
+            evidence_by_id[item.evidence_id] = item
+    for bad_id in conflicting_ids:
+        evidence_by_id.pop(bad_id, None)
+    return evidence_by_id
+
+
+def _collect_tainted_ids(
+    trace: Sequence[TraceStep],
+    evidence_by_id: Mapping[str, EvidenceItem],
+) -> set[str]:
+    tainted_ids: set[str] = set()
+    ok_agent_tools: set[tuple[str, str]] = set()
+    tainted_empty_agent_tools: set[tuple[str, str]] = set()
+    for step in trace:
+        low_status = step.status.strip().lower()
+        if low_status == "ok" and step.agent is not None and step.tool is not None:
+            ok_agent_tools.add((step.agent, step.tool))
+        if _is_tainted_status(step.status):
+            if step.evidence_ids:
+                tainted_ids.update(step.evidence_ids)
+            elif step.agent is not None and step.tool is not None:
+                tainted_empty_agent_tools.add((step.agent, step.tool))
+
+    for agent_tool in tainted_empty_agent_tools - ok_agent_tools:
+        for eid, item in evidence_by_id.items():
+            if (item.agent, item.tool) == agent_tool:
+                tainted_ids.add(eid)
+    return tainted_ids
+
+
+def _find_canonical_run_id(
+    trace: Sequence[TraceStep],
+    response: FinalResponse,
+    evidence_by_id: Mapping[str, EvidenceItem],
+) -> str | None:
+    """Establish canonical run_id from untainted trace evidence first, else first cited item."""
+    for step in trace:
+        if _is_tainted_status(step.status):
+            continue
+        for eid in step.evidence_ids:
+            ev = evidence_by_id.get(eid)
+            if ev is not None and ev.run_id.strip():
+                return ev.run_id
+    for claim in response.claims:
+        for eid in claim.evidence_ids:
+            ev = evidence_by_id.get(eid)
+            if ev is not None and ev.run_id.strip():
+                return ev.run_id
+    return None
+
+
+def _validate_derived_claim(
+    case: EvalCase,
+    claim: Claim,
+    claim_items: Sequence[EvidenceItem],
+    *,
+    all_three_has_expected_rule: bool,
+) -> bool:
+    has_calc = any(
+        ev.evidence_id.startswith("EV_CALC_") and ev.agent == "rules" and ev.value is not None
+        for ev in claim_items
+    )
+    if not has_calc:
+        return False
+    if case.expected_rule_id is None:
+        return True
+    if case.scenario_family == "all_three":
+        allowed_rules = KNOWN_RULE_IDS | {case.expected_rule_id}
+        return claim.rule_id in allowed_rules and all_three_has_expected_rule
+    return claim.rule_id == case.expected_rule_id
+
+
+def _collect_grounded_claim_items(
+    case: EvalCase,
+    claim: Claim,
+    evidence_by_id: Mapping[str, EvidenceItem],
+    tainted_ids: set[str],
+    canonical_run_id: str | None,
+    *,
+    all_three_has_expected_rule: bool,
+) -> list[EvidenceItem] | None:
+    if not claim.evidence_ids:
+        return None
+    claim_items: list[EvidenceItem] = []
+    for eid in claim.evidence_ids:
+        ev = evidence_by_id.get(eid)
+        if ev is None or eid in tainted_ids or not ev.run_id.strip():
+            return None
+        if canonical_run_id is not None and ev.run_id != canonical_run_id:
+            return None
+        claim_items.append(ev)
+    if len({ev.run_id for ev in claim_items}) != 1:
+        return None
+    if claim.kind == "derived" and not _validate_derived_claim(
+        case, claim, claim_items, all_three_has_expected_rule=all_three_has_expected_rule
+    ):
+        return None
+    return claim_items
+
+
+def _evaluate_grounding(
+    case: EvalCase,
+    response: FinalResponse,
+    trace: Sequence[TraceStep],
+    evidence_store: Sequence[EvidenceItem],
+) -> tuple[int, int, dict[str, EvidenceItem]]:
+    """Verify evidence store integrity, run_id consistency, and per-claim grounding."""
+    evidence_by_id = _dedupe_evidence_store(evidence_store)
+    tainted_ids = _collect_tainted_ids(trace, evidence_by_id)
+
+    claims_total = len(response.claims)
+    if claims_total == 0:
+        return 0, 0, {}
+
+    canonical_run_id = _find_canonical_run_id(trace, response, evidence_by_id)
+    derived_claims = [c for c in response.claims if c.kind == "derived"]
+    all_three_has_expected_rule = case.expected_rule_id is None or any(
+        c.rule_id == case.expected_rule_id for c in derived_claims
+    )
+
+    claims_grounded = 0
+    valid_cited: dict[str, EvidenceItem] = {}
+    for claim in response.claims:
+        claim_items = _collect_grounded_claim_items(
+            case,
+            claim,
+            evidence_by_id,
+            tainted_ids,
+            canonical_run_id,
+            all_three_has_expected_rule=all_three_has_expected_rule,
+        )
+        if claim_items is not None:
+            claims_grounded += 1
+            for ev in claim_items:
+                valid_cited[ev.evidence_id] = ev
+
+    return claims_total, claims_grounded, valid_cited

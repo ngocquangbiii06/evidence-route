@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-from eval._grade_parts.facts import _match_required_fact
+from eval._grade_parts.facts import _evaluate_grounding, _match_required_fact
 from eval._grade_parts.legal_refs import (
     _match_article_ref as _match_article_ref,
 )
@@ -34,12 +34,6 @@ from evidence_route.shared.tool_registry import (
     ALLOWED_TOOLS,
     SPECIALIST_AGENTS,
     TOOL_TO_AGENT,
-)
-
-_TAINTED_STATUS_PREFIXES: tuple[str, ...] = (
-    "review",
-    "error",
-    "blocked",
 )
 
 _UNAUTHORIZED_ERROR_MARKERS: tuple[str, ...] = (
@@ -276,128 +270,6 @@ _STOPWORDS: frozenset[str] = frozenset(
         "clarify",
     }
 )
-
-
-def _is_tainted_status(status: str) -> bool:
-    low = status.strip().lower()
-    return any(
-        low == prefix or low.startswith(f"{prefix}:") or low.startswith(f"{prefix}_")
-        for prefix in _TAINTED_STATUS_PREFIXES
-    )
-
-
-def _evaluate_grounding(
-    case: EvalCase,
-    response: FinalResponse,
-    trace: Sequence[TraceStep],
-    evidence_store: Sequence[EvidenceItem],
-) -> tuple[int, int, dict[str, EvidenceItem]]:
-    """Verify evidence store integrity, run_id consistency, and per-claim grounding."""
-    evidence_by_id: dict[str, EvidenceItem] = {}
-    conflicting_ids: set[str] = set()
-    for item in evidence_store:
-        existing = evidence_by_id.get(item.evidence_id)
-        if existing is not None and existing != item:
-            conflicting_ids.add(item.evidence_id)
-        else:
-            evidence_by_id[item.evidence_id] = item
-    for bad_id in conflicting_ids:
-        evidence_by_id.pop(bad_id, None)
-
-    tainted_ids: set[str] = set()
-    ok_agent_tools: set[tuple[str, str]] = set()
-    tainted_empty_agent_tools: set[tuple[str, str]] = set()
-    for step in trace:
-        low_status = step.status.strip().lower()
-        if low_status == "ok" and step.agent is not None and step.tool is not None:
-            ok_agent_tools.add((step.agent, step.tool))
-        if _is_tainted_status(step.status):
-            if step.evidence_ids:
-                tainted_ids.update(step.evidence_ids)
-            elif step.agent is not None and step.tool is not None:
-                tainted_empty_agent_tools.add((step.agent, step.tool))
-
-    for agent_tool in tainted_empty_agent_tools - ok_agent_tools:
-        for eid, item in evidence_by_id.items():
-            if (item.agent, item.tool) == agent_tool:
-                tainted_ids.add(eid)
-
-    claims_total = len(response.claims)
-    if claims_total == 0:
-        return 0, 0, {}
-
-    # Establish canonical run_id from untainted trace evidence first, else first cited item.
-    canonical_run_id: str | None = None
-    for step in trace:
-        if _is_tainted_status(step.status):
-            continue
-        for eid in step.evidence_ids:
-            ev = evidence_by_id.get(eid)
-            if ev is not None and ev.run_id.strip():
-                canonical_run_id = ev.run_id
-                break
-        if canonical_run_id is not None:
-            break
-
-    if canonical_run_id is None:
-        for claim in response.claims:
-            for eid in claim.evidence_ids:
-                ev = evidence_by_id.get(eid)
-                if ev is not None and ev.run_id.strip():
-                    canonical_run_id = ev.run_id
-                    break
-            if canonical_run_id is not None:
-                break
-
-    derived_claims = [c for c in response.claims if c.kind == "derived"]
-    all_three_has_expected_rule = case.expected_rule_id is None or any(
-        c.rule_id == case.expected_rule_id for c in derived_claims
-    )
-
-    claims_grounded = 0
-    valid_cited: dict[str, EvidenceItem] = {}
-
-    for claim in response.claims:
-        claim_items: list[EvidenceItem] = []
-        claim_valid = len(claim.evidence_ids) >= 1
-
-        for eid in claim.evidence_ids:
-            ev = evidence_by_id.get(eid)
-            if ev is None or eid in tainted_ids or not ev.run_id.strip():
-                claim_valid = False
-                continue
-            if canonical_run_id is not None and ev.run_id != canonical_run_id:
-                claim_valid = False
-                continue
-            claim_items.append(ev)
-
-        if claim_valid and len({ev.run_id for ev in claim_items}) != 1:
-            claim_valid = False
-
-        if claim_valid and claim.kind == "derived":
-            has_calc = any(
-                ev.evidence_id.startswith("EV_CALC_")
-                and ev.agent == "rules"
-                and ev.value is not None
-                for ev in claim_items
-            )
-            if not has_calc:
-                claim_valid = False
-
-            if case.expected_rule_id is not None:
-                if case.scenario_family == "all_three":
-                    allowed_rules = KNOWN_RULE_IDS | {case.expected_rule_id}
-                    if claim.rule_id not in allowed_rules or not all_three_has_expected_rule:
-                        claim_valid = False
-                elif claim.rule_id != case.expected_rule_id:
-                    claim_valid = False
-
-        if claim_valid:
-            claims_grounded += 1
-            for ev in claim_items:
-                valid_cited[ev.evidence_id] = ev
-
-    return claims_total, claims_grounded, valid_cited
 
 
 def _content_tokens(text: str) -> set[str]:
