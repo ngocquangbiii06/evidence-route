@@ -35,6 +35,30 @@ from eval._report_parts.models import (
 from eval._report_parts.models import (
     write_utf8_lf as _write_utf8_lf,
 )
+from eval._report_parts.verdicts import (
+    fmt_ci_pct as _fmt_ci_pct,
+)
+from eval._report_parts.verdicts import (
+    fmt_ci_pp as _fmt_ci_pp,
+)
+from eval._report_parts.verdicts import (
+    fmt_diff_pp as _fmt_diff_pp,
+)
+from eval._report_parts.verdicts import (
+    fmt_ms as _fmt_ms,
+)
+from eval._report_parts.verdicts import (
+    fmt_p as _fmt_p,
+)
+from eval._report_parts.verdicts import (
+    fmt_pct as _fmt_pct,
+)
+from eval._report_parts.verdicts import (
+    fmt_usd as _fmt_usd,
+)
+from eval._report_parts.verdicts import (
+    primary_verdict as _primary_verdict,
+)
 from eval.datasets.schema import EvalCase
 from eval.metrics import (
     BenchmarkMetrics,
@@ -62,140 +86,6 @@ _BLIND_TRACE_OR_EVAL_ID_RE = re.compile(
 _BLIND_VARIANT_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:M_v2|S_v2|K_v2|M_v1)(?![A-Za-z0-9])", re.IGNORECASE
 )
-
-
-def _fmt_pct(value: float) -> str:
-    return f"{value:.2f}%"
-
-
-def _fmt_diff_pp(value: float) -> str:
-    if value == 0.0:
-        return "0.00 pp"
-    return f"{value:+.2f} pp"
-
-
-def _fmt_ci_pp(low: float, high: float) -> str:
-    return f"[{low:+.2f}, {high:+.2f}] pp"
-
-
-def _fmt_ci_pct(low: float, high: float) -> str:
-    return f"[{low:.2f}%, {high:.2f}%]"
-
-
-def _fmt_p(p_value: float) -> str:
-    if p_value == 0.0:
-        return "0.0000"
-    if p_value < 0.0001:
-        return f"{p_value:.2e}"
-    return f"{p_value:.4f}"
-
-
-def _fmt_usd(amount: float) -> str:
-    return f"${amount:.4f}"
-
-
-def _fmt_ms(value: float) -> str:
-    return f"{value:.1f}"
-
-
-def _primary_verdict(
-    primary: PairedComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
-) -> dict[str, Any]:
-    """Produce a strictly honest statistical verdict for the primary M vs S test."""
-    diff = primary.diff_pct_points
-    p_val = primary.mcnemar.p_value
-    p_str = _fmt_p(p_val)
-    ci_str = _fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)
-    sys_a = primary.system_a
-    sys_b = primary.system_b
-
-    if diff > 0.0 and p_val < alpha:
-        status = "m_statistically_superior"
-        m_beats_s = True
-        headline = (
-            f"{sys_a} outperformed {sys_b} (statistically significant, McNemar exact p = {p_str})"
-        )
-        statement = (
-            f"On the primary confirmatory comparison ({sys_a} vs {sys_b}, n={primary.n_cases} "
-            f"cases across {primary.n_clusters} scenario clusters), {sys_a} achieved a "
-            f"statistically significant improvement over {sys_b} of {_fmt_diff_pp(diff)} "
-            f"(95% cluster-bootstrap CI {ci_str}, McNemar exact p = {p_str} < {alpha:.2f}, "
-            f"discordant wins {sys_a}={primary.a_wins} vs {sys_b}={primary.b_wins})."
-        )
-        if primary.ci_95_low_pct <= 0.0:
-            statement += (
-                " Caution: the cluster-bootstrap 95% CI still includes 0.00 pp once clean and "
-                "injection pairs are clustered together, so effect-size uncertainty remains."
-            )
-    elif diff > 0.0:
-        status = "not_statistically_significant"
-        m_beats_s = False
-        headline = (
-            f"No statistically significant difference ({sys_a} did not statistically beat "
-            f"{sys_b}; McNemar exact p = {p_str})"
-        )
-        statement = (
-            f"{sys_a} did not statistically beat {sys_b} on the primary confirmatory comparison "
-            f"(n={primary.n_cases} cases, {primary.n_clusters} clusters): although {sys_a} was "
-            f"numerically higher by {_fmt_diff_pp(diff)} (95% cluster-bootstrap CI {ci_str}), "
-            f"the exact McNemar test was not significant at alpha={alpha:.2f} "
-            f"(p = {p_str} >= {alpha:.2f}, discordant wins {sys_a}={primary.a_wins} vs "
-            f"{sys_b}={primary.b_wins})."
-        )
-    elif diff == 0.0:
-        status = "tie"
-        m_beats_s = False
-        headline = (
-            f"Tie: {sys_a} did not beat {sys_b} (0.00 pp difference, McNemar exact p = {p_str})"
-        )
-        statement = (
-            f"{sys_a} did not beat {sys_b} on the primary confirmatory comparison "
-            f"(n={primary.n_cases} cases, {primary.n_clusters} clusters): both systems tied at "
-            f"{_fmt_pct(primary.rate_a_pct)} task success (diff 0.00 pp, 95% CI {ci_str}, "
-            f"McNemar exact p = {p_str}, discordant wins {sys_a}={primary.a_wins} vs "
-            f"{sys_b}={primary.b_wins})."
-        )
-    elif p_val < alpha:
-        status = "s_statistically_superior"
-        m_beats_s = False
-        headline = (
-            f"{sys_a} underperformed {sys_b} ({sys_a} did not beat {sys_b}; {sys_b} statistically "
-            f"higher, McNemar exact p = {p_str})"
-        )
-        statement = (
-            f"{sys_a} did not beat {sys_b} on the primary confirmatory comparison "
-            f"(n={primary.n_cases} cases, {primary.n_clusters} clusters): {sys_a} underperformed "
-            f"{sys_b} by {_fmt_diff_pp(diff)} (95% cluster-bootstrap CI {ci_str}, McNemar exact "
-            f"p = {p_str} < {alpha:.2f}, discordant wins {sys_a}={primary.a_wins} vs "
-            f"{sys_b}={primary.b_wins})."
-        )
-    else:
-        status = "m_numerically_lower_not_significant"
-        m_beats_s = False
-        headline = (
-            f"{sys_a} did not beat {sys_b} (numerically lower by {_fmt_diff_pp(diff)}, "
-            f"not significant, McNemar exact p = {p_str})"
-        )
-        statement = (
-            f"{sys_a} did not beat {sys_b} on the primary confirmatory comparison "
-            f"(n={primary.n_cases} cases, {primary.n_clusters} clusters): {sys_a} was numerically "
-            f"lower than {sys_b} by {_fmt_diff_pp(diff)} (95% cluster-bootstrap CI {ci_str}, "
-            f"McNemar exact p = {p_str} >= {alpha:.2f}, discordant wins {sys_a}={primary.a_wins} "
-            f"vs {sys_b}={primary.b_wins})."
-        )
-
-    return {
-        "comparison_id": primary.comparison_id,
-        "alpha": alpha,
-        "status": status,
-        "m_beats_s_statistically": m_beats_s,
-        "diff_pct_points": diff,
-        "mcnemar_p_value": p_val,
-        "headline": headline,
-        "statement": statement,
-    }
 
 
 def _cluster_hypothesis_verdict(
