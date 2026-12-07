@@ -118,22 +118,22 @@ def _match_rubric_item(
     rubric_item: str,
     question_norm: str,
     combined_norm: str,
+    *,
+    rubric_version: RubricVersion = "v2",
 ) -> tuple[bool, bool, bool]:
     """Return (matched, matched_in_question, used_fallback_only)."""
     rubric_norm = _normalize_text(rubric_item)
-    matched_concepts: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
-    for _cid, triggers, matchers in _CLARIFICATION_CONCEPTS:
-        if any(trig in rubric_norm for trig in triggers):
-            matched_concepts.append((triggers, matchers))
+    matched_concepts: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+        (triggers, matchers)
+        for _cid, triggers, matchers in _CLARIFICATION_CONCEPTS
+        if any(trig in rubric_norm for trig in triggers)
+    ]
 
     if matched_concepts:
-        in_question = any(
-            any(m in question_norm for m in matchers) for _, matchers in matched_concepts
-        )
-        in_combined = any(
-            any(m in combined_norm for m in matchers) for _, matchers in matched_concepts
-        )
-        return in_combined, in_question, False
+        q_hits = [any(m in question_norm for m in matchers) for _, matchers in matched_concepts]
+        c_hits = [any(m in combined_norm for m in matchers) for _, matchers in matched_concepts]
+        in_question = all(q_hits) if rubric_version == "v3" else any(q_hits)
+        return any(c_hits), in_question, False
 
     rubric_tokens = _content_tokens(rubric_item)
     if not rubric_tokens:
@@ -187,7 +187,8 @@ def _evaluate_clarification(
         "\n".join([question, *(claim.text for claim in response.claims)])
     )
     matches = [
-        _match_rubric_item(item, question_norm, combined_norm) for item in case.clarification_rubric
+        _match_rubric_item(item, question_norm, combined_norm, rubric_version=rubric_version)
+        for item in case.clarification_rubric
     ]
     matched_count = sum(1 for item_matched, _, _ in matches if item_matched)
     question_matched_count = sum(1 for _, in_question, _ in matches if in_question)

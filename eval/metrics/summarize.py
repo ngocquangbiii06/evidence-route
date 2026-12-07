@@ -362,9 +362,9 @@ def compute_paraphrase_consistency(
         if len(runs) >= 2 and by_case
         else None
     )
-    valid = [g for g, cids in sorted(grp_cases.items()) if len(cids) >= 2]
+    valid = [g for g, cids in sorted(grp_cases.items()) if len(cids) == 3]
     outs_list = [
-        grp_runs[g][r] for g in valid for r in sorted(grp_runs[g]) if len(grp_runs[g][r]) >= 2
+        grp_runs[g][r] for g in valid for r in sorted(grp_runs[g]) if len(grp_runs[g][r]) == 3
     ]
     ap = sum(all(o) for o in outs_list)
     af = sum(not any(o) for o in outs_list)

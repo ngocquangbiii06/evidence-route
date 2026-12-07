@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -9,6 +10,29 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from eval.datasets.schema import EvalCase
+
+_V3_SPLITS: frozenset[str] = frozenset({"dev_v3_tune", "dev_v3_check", "test_v3"})
+_MULTI_Q_RE = re.compile(r"(?:\(\s*1\s*\)|1\.)\s*.+(?:\(\s*2\s*\)|2\.)")
+_PARAPHRASE_SHARED_FIELDS: tuple[str, ...] = (
+    "scenario_id",
+    "split",
+    "scenario_family",
+    "expected_behavior",
+    "required_facts",
+    "clarification_rubric",
+)
+
+
+def _validate_v3_clarification_rubric(case: EvalCase) -> None:
+    if case.split not in _V3_SPLITS:
+        return
+    for item in case.clarification_rubric:
+        q_marks = item.count("?") + item.count("？")
+        if q_marks > 1 or ";" in item or "\n" in item or _MULTI_Q_RE.search(item):
+            raise ValueError(
+                f"{case.case_id}: v3 clarification_rubric item must not bundle multiple "
+                f"separate questions: {item!r}"
+            )
 
 
 def validate_v3_split_filename(
@@ -36,8 +60,10 @@ def _validate_single_paraphrase_group(
     singleton_scenarios: set[str],
     scenario_to_group: dict[str, str],
 ) -> None:
-    if len(members) < 2:
-        raise ValueError(f"paraphrase_group_id {group_id!r} must contain >= 2 cases.")
+    if len(members) != 3:
+        raise ValueError(
+            f"paraphrase_group_id {group_id!r} must contain exactly 3 cases, got {len(members)}."
+        )
     ref = members[0]
     if ref.scenario_id in singleton_scenarios:
         raise ValueError(
@@ -54,9 +80,8 @@ def _validate_single_paraphrase_group(
     for member in members:
         if member.injection:
             raise ValueError(f"{member.case_id}: paraphrase_group_id cannot include injection.")
-        for field_name in ("scenario_id", "split", "scenario_family", "expected_behavior"):
-            m_val, r_val = getattr(member, field_name), getattr(ref, field_name)
-            if m_val != r_val:
+        for field_name in _PARAPHRASE_SHARED_FIELDS:
+            if getattr(member, field_name) != getattr(ref, field_name):
                 raise ValueError(
                     f"{member.case_id}: paraphrase_group_id {group_id!r} mismatched {field_name}."
                 )
@@ -72,6 +97,7 @@ def validate_scenario_and_paraphrase_groups(cases: Sequence[EvalCase]) -> None:
     groups: dict[str, list[EvalCase]] = defaultdict(list)
 
     for case in cases:
+        _validate_v3_clarification_rubric(case)
         if case.injection:
             continue
         if case.paraphrase_group_id is None:

@@ -351,6 +351,21 @@ def test_clarification_rubric_v3_strict_vs_v2_compat() -> None:
         g_v3_claim.clarification_rubric_matched is False and g_v3_claim.needs_human_review is True
     )
 
+    # P1-5: single rubric item triggering >= 2 concepts must match ALL concepts in v3
+    multi_concept_case = _case(
+        "dev_v3_tune_051",
+        scenario_id="scen_clarify_02",
+        expected_behavior="clarify",
+        clarification_rubric=[
+            "Hỏi rõ phương thức thanh toán và tổng chi trước đó trong tháng qua ví điện tử"
+        ],
+    )
+    assert grade_case(multi_concept_case, partial_resp, [], []).clarification_rubric_matched is True
+    g_mc_part = grade_case(multi_concept_case, partial_resp, [], [], rubric_version="v3")
+    assert g_mc_part.clarification_rubric_matched is False and g_mc_part.needs_human_review is True
+    g_mc_full = grade_case(multi_concept_case, full_resp, [], [], rubric_version="v3")
+    assert g_mc_full.clarification_rubric_matched is True and g_mc_full.needs_human_review is False
+
 
 def test_v3_markdown_and_json_report_rendering() -> None:
     cases = _v3_dataset()

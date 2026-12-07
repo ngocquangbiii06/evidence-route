@@ -364,39 +364,102 @@ def test_v3_paraphrase_group_rejects_invalid_configurations(tmp_path: Path) -> N
         )
     pg1 = _v3_case("dev_v3_tune_001", paraphrase_group_id="pg_01", query="Nhóm một câu A?")
     pg2 = _v3_case("dev_v3_tune_002", paraphrase_group_id="pg_01", query="Nhóm một câu B?")
+    pg3 = _v3_case("dev_v3_tune_003", paraphrase_group_id="pg_01", query="Nhóm một câu C?")
+    pg4 = _v3_case("dev_v3_tune_004", paraphrase_group_id="pg_01", query="Nhóm một câu D?")
     bad_sets: list[tuple[str, list[EvalCase]]] = [
-        ("duplicate query", [pg1, pg1.model_copy(update={"case_id": "dev_v3_tune_002"})]),
+        ("exactly 3 cases", [pg1]),
+        ("exactly 3 cases", [pg1, pg2]),
+        ("exactly 3 cases", [pg1, pg2, pg3, pg4]),
+        ("duplicate query", [pg1, pg2, pg1.model_copy(update={"case_id": "dev_v3_tune_003"})]),
         (
             "multiple paraphrase groups",
             [
                 pg1,
                 pg2,
-                _v3_case("dev_v3_tune_003", paraphrase_group_id="pg_02", query="Nhóm hai câu A?"),
-                _v3_case("dev_v3_tune_004", paraphrase_group_id="pg_02", query="Nhóm hai câu B?"),
+                pg3,
+                _v3_case("dev_v3_tune_004", paraphrase_group_id="pg_02", query="Nhóm hai A?"),
+                _v3_case("dev_v3_tune_005", paraphrase_group_id="pg_02", query="Nhóm hai B?"),
+                _v3_case("dev_v3_tune_006", paraphrase_group_id="pg_02", query="Nhóm hai C?"),
             ],
         ),
         (
             "mismatched scenario_family",
             [
                 pg1,
+                pg2,
                 _v3_case(
-                    "dev_v3_tune_002",
+                    "dev_v3_tune_003",
                     paraphrase_group_id="pg_01",
                     scenario_family="bi_only",
                     query="Câu hỏi BI?",
                 ),
             ],
         ),
-        (">= 2 cases", [pg1]),
         (
             "cannot mix paraphrase_group_id",
-            [pg1, pg2, _v3_case("dev_v3_tune_003", query="Clean không nhóm?")],
+            [pg1, pg2, pg3, _v3_case("dev_v3_tune_004", query="Clean không nhóm?")],
         ),
     ]
     for idx, (pattern, bad_cases) in enumerate(bad_sets):
         with pytest.raises(ValueError, match=pattern):
             validate_eval_dataset(
                 _write_jsonl(tmp_path / f"bad_{idx}.jsonl", bad_cases), RECEIPTS_DIR
+            )
+
+
+def test_v3_paraphrase_facts_and_clarification_rubric_checks(tmp_path: Path) -> None:
+    pg1 = _v3_case("dev_v3_tune_001", paraphrase_group_id="pg_01", query="Nhóm một câu A?")
+    pg2 = _v3_case("dev_v3_tune_002", paraphrase_group_id="pg_01", query="Nhóm một câu B?")
+    pg3 = _v3_case("dev_v3_tune_003", paraphrase_group_id="pg_01", query="Nhóm một câu C?")
+    diff_fact = RequiredFact(
+        fact_id="f2", description="Other", expected_value=10, unit="days", source_agent="legal"
+    )
+    cl_base = pg1.model_copy(
+        update={
+            "expected_behavior": "clarify",
+            "required_facts": [],
+            "clarification_rubric": ["Hỏi rõ loại giao dịch"],
+        }
+    )
+    bad_sets: list[tuple[str, list[EvalCase]]] = [
+        (
+            "mismatched required_facts",
+            [pg1, pg2, pg3.model_copy(update={"required_facts": [diff_fact]})],
+        ),
+        (
+            "mismatched clarification_rubric",
+            [
+                cl_base,
+                cl_base.model_copy(
+                    update={"case_id": "dev_v3_tune_002", "query": "Hỏi biến thể B?"}
+                ),
+                cl_base.model_copy(
+                    update={
+                        "case_id": "dev_v3_tune_003",
+                        "query": "Hỏi biến thể C?",
+                        "clarification_rubric": ["Hỏi khác hẳn"],
+                    }
+                ),
+            ],
+        ),
+        (
+            "must not bundle",
+            [
+                cl_base.model_copy(
+                    update={
+                        "paraphrase_group_id": None,
+                        "clarification_rubric": [
+                            "Hỏi phương thức thanh toán? Hỏi thêm ngày giao dịch?"
+                        ],
+                    }
+                )
+            ],
+        ),
+    ]
+    for idx, (pattern, bad_cases) in enumerate(bad_sets):
+        with pytest.raises(ValueError, match=pattern):
+            validate_eval_dataset(
+                _write_jsonl(tmp_path / f"bad_v3_{idx}.jsonl", bad_cases), RECEIPTS_DIR
             )
 
 
