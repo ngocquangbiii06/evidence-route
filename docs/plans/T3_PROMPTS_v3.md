@@ -13,14 +13,14 @@ Hai thread review này đã đọc `src/`, nên **sẽ không được dùng đ�
 Bạn điều phối vòng review hướng v3 (vòng 1/2). Repo `D:\multi-agent-assistant`, nhánh `feat/v3-plan` (không tạo worktree mới,
 không push, không đụng `main`). Áp dụng vùng CẤM ở đầu file `docs/plans/T3_PROMPTS_v3.md`.
 Bước 1: dùng `delegate_task` gửi SONG SONG hai review, nội dung lấy NGUYÊN VĂN từ file đó:
-- khối "Thread 1 — Astra review" → `providerInstanceId: "codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f"`,
+- khối "Thread 1 — Astra review" → `providerInstanceId: "codex"` (`dotai`),
   `model: "gpt-6.2-astra"`, `target.options: { reasoningEffort: "xhigh" }`;
 - khối "Thread 2 — Neon review" → `providerInstanceId: "antigravity_2"`, `model: "gemini-4-neon"`,
   `target.options: { thought_level: "xhigh" }`.
 Nếu không gọi được một reviewer, KHÔNG tự review thay bằng Claude: ghi "chưa review độc lập" cho phần đó và báo người dùng.
 Bước 2: khi có đủ hai bản review, làm đúng khối "Thread 3 — Chốt". Không viết code.
 
-## Thread 1 — Astra review (Codex `full`, model `gpt-6.2-astra`, reasoningEffort `xhigh`)
+## Thread 1 — Astra review (Codex `dotai`, model `gpt-6.2-astra`, reasoningEffort `xhigh`)
 
 Bạn là reviewer độc lập, CHỈ ĐỌC, không sửa file. Repo `D:\multi-agent-assistant`, nhánh `feat/v3-plan`.
 Đọc: `docs/plans/2026-12-07-v3-direction-draft.md` (bản cần review), `eval/results/v2/locked_test_v2.md`,
