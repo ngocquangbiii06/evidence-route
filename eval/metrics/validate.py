@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
-from eval._metrics_parts.models import (
+from eval.datasets.schema import EvalCase
+from eval.metrics.models import (
     _V1_VARIANT_ORDER,
     _V2_VARIANT_ORDER,
     CaseExecutionRecord,
 )
-from eval.datasets.schema import EvalCase
 
 
 def _resolve_variant_mode(keys: set[str]) -> tuple[tuple[str, ...], bool, str]:

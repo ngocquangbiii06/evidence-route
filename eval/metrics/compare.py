@@ -5,12 +5,12 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 
-from eval._metrics_parts.models import (
+from eval.metrics.models import (
     CaseExecutionRecord,
     ClusterHypothesisComparison,
     PairedComparison,
 )
-from eval._metrics_parts.trace_stats import (
+from eval.metrics.trace_stats import (
     _clean_zero,
     _compute_cluster_success_means,
     _group_case_means_by_cluster,

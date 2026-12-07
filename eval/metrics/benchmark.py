@@ -4,25 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from eval._metrics_parts.compare import (
+from eval.metrics.compare import (
     _apply_holm_to_secondary,
     _build_case_lookup_maps,
     _build_confirmatory_cluster_comparisons,
     _compare_paired,
 )
-from eval._metrics_parts.models import (
+from eval.metrics.models import (
     BenchmarkMetrics,
     CaseExecutionRecord,
-    ClusterHypothesisComparison,
-    FamilySummary,
     PairedComparison,
-    SystemMetrics,
     SystemSummary,
-    VariantName,
 )
-from eval._metrics_parts.summarize import _summarize_system
-from eval._metrics_parts.trace_stats import _ordered_families
-from eval._metrics_parts.validate import _index_and_validate_runs
+from eval.metrics.summarize import _summarize_system
+from eval.metrics.trace_stats import _ordered_families
+from eval.metrics.validate import _index_and_validate_runs
 from eval.stats import HolmAdjustment
 
 
@@ -216,16 +212,3 @@ def compute_benchmark_metrics(
         bootstrap_resamples=bootstrap_resamples,
         seed=seed,
     )
-
-
-__all__ = [
-    "BenchmarkMetrics",
-    "CaseExecutionRecord",
-    "ClusterHypothesisComparison",
-    "FamilySummary",
-    "PairedComparison",
-    "SystemMetrics",
-    "SystemSummary",
-    "VariantName",
-    "compute_benchmark_metrics",
-]

@@ -6,7 +6,7 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 
-from eval._metrics_parts.models import (
+from eval.metrics.models import (
     _FAMILY_ORDER,
     _HANDOFF_ERROR_PREFIXES,
     CaseExecutionRecord,

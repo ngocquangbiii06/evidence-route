@@ -6,13 +6,13 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from eval._metrics_parts.models import (
+from eval.metrics.models import (
     CaseExecutionRecord,
     FamilySummary,
     SystemSummary,
     VariantName,
 )
-from eval._metrics_parts.trace_stats import (
+from eval.metrics.trace_stats import (
     _compute_case_success_means,
     _compute_clean_to_attack_drop_pp,
     _compute_cluster_success_means,
