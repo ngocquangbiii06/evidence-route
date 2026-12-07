@@ -20,7 +20,6 @@ from mcp.types import TextContent
 from evidence_route import receipt as receipt_pkg
 from evidence_route.contracts import ToolResult
 from evidence_route.mcp_servers import receipt as mcp_receipt
-from evidence_route.mcp_servers import receipt_fields as mcp_receipt_fields
 from evidence_route.receipt import default_fixtures_dir
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -90,28 +89,30 @@ def test_receipt_package_is_flat_and_obeys_leaf_dag() -> None:
 def test_mcp_receipt_entrypoints_are_thin_orchestrator_free_and_compatible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """mcp_servers/receipt*.py stay thin, avoid orchestrator imports, and wrap verify."""
+    """mcp_servers/receipt.py stays thin, receipt_fields stub is deleted, and verify wraps."""
     receipt_lines = (_MCP_DIR / "receipt.py").read_text(encoding="utf-8").splitlines()
-    fields_lines = (_MCP_DIR / "receipt_fields.py").read_text(encoding="utf-8").splitlines()
     assert len(receipt_lines) <= 230
-    assert len(fields_lines) <= 25
+    assert not (_MCP_DIR / "receipt_fields.py").exists(), "receipt_fields.py stub must be deleted"
 
     all_domain_files = [
         *sorted(_RECEIPT_PKG_DIR.glob("*.py")),
         _MCP_DIR / "receipt.py",
-        _MCP_DIR / "receipt_fields.py",
     ]
     total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in all_domain_files)
     assert total_lines <= 890, f"Receipt domain budget exceeded: {total_lines} > 890"
 
-    for path in (_MCP_DIR / "receipt.py", _MCP_DIR / "receipt_fields.py"):
-        for mod in _iter_imported_modules(path):
-            assert not mod.startswith("evidence_route.orchestrator"), (
-                f"{path.name} must not import from orchestrator: {mod}"
-            )
+    for mod in _iter_imported_modules(_MCP_DIR / "receipt.py"):
+        assert not mod.startswith("evidence_route.orchestrator"), (
+            f"receipt.py must not import from orchestrator: {mod}"
+        )
 
-    for sym in mcp_receipt_fields.__all__:
-        assert getattr(mcp_receipt_fields, sym) is getattr(receipt_pkg, sym)
+    for sym in (
+        "ReceiptFieldCheckResult",
+        "check_receipt_ocr_fields",
+        "sanitize_receipt_display_field",
+    ):
+        assert hasattr(receipt_pkg, sym)
+        assert not hasattr(mcp_receipt, sym), f"unused re-export {sym!r} should be removed"
 
     calls: list[str] = []
     real_verify = mcp_receipt.verify_receipt

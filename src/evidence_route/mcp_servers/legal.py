@@ -23,16 +23,9 @@ from evidence_route.legal.retrieval import (
     LegalBackend,
     _dedupe_passages,
 )
-from evidence_route.legal.retrieval import _parse_passage_item as _parse_passage_item
-from evidence_route.legal.scoring import _tokenize_content as _tokenize_content
-from evidence_route.legal.titles import _STATUTORY_ARTICLE_TITLES as _STATUTORY_ARTICLE_TITLES
 from evidence_route.legal.validation import (
     LEGAL_SOURCE_VERSION,
     LOCKED_CORPUS,
-    MAX_QUERY_LENGTH,
-    MAX_TOP_K,
-    MIN_QUERY_LENGTH,
-    MIN_TOP_K,
     is_personal_case_query,
     make_legal_evidence_id,
     validate_lookup_args,
@@ -188,10 +181,6 @@ __all__ = [
     "LOCKED_CORPUS",
     "LegalBackend",
     "LegalPassage",
-    "MAX_QUERY_LENGTH",
-    "MAX_TOP_K",
-    "MIN_QUERY_LENGTH",
-    "MIN_TOP_K",
     "build_legal_server",
     "is_personal_case_query",
     "main",

@@ -37,8 +37,7 @@ ALLOWED_CORE_EDGES: dict[str, set[str]] = {
     "__init__": {"engine", "mcp_pool", "runtime", "single_agent", "verifier", "verify_pipeline"},
 }
 TEMP_STUBS: frozenset[str] = frozenset(
-    "anthropic_llm bi_normalize decomposer guard keyword_router legal_extract legal_query "
-    "llm llm_router policy ratio_binding replay rules".split()
+    "decomposer guard keyword_router llm_router policy rules".split()
 )
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
 CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_230, 500, 80

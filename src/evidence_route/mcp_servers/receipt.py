@@ -13,11 +13,6 @@ from mcp.types import ToolAnnotations
 from vireceipt.verify import verify_receipt
 
 from evidence_route.contracts import ToolResult
-from evidence_route.receipt.fields import (
-    ReceiptFieldCheckResult,
-    check_receipt_ocr_fields,
-    sanitize_receipt_display_field,
-)
 from evidence_route.receipt.verify import (
     RECEIPT_ID_RE,
     RECEIPT_SOURCE_VERSION,
@@ -170,11 +165,8 @@ __all__ = [
     "INSTRUCTIONS",
     "RECEIPT_ID_RE",
     "RECEIPT_SOURCE_VERSION",
-    "ReceiptFieldCheckResult",
     "build_receipt_server",
-    "check_receipt_ocr_fields",
     "main",
-    "sanitize_receipt_display_field",
     "verify_and_build_receipt_result",
     "verify_receipt",
 ]

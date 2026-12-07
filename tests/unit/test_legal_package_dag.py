@@ -67,28 +67,29 @@ def test_legal_package_leaf_dag_has_no_upward_or_cross_domain_imports() -> None:
     assert not violations, "\n".join(violations)
 
 
-def test_legal_package_size_and_stub_budgets() -> None:
+def test_legal_package_size_and_deleted_stubs() -> None:
     for py_file in sorted(LEGAL_PKG_DIR.rglob("*.py")):
         line_count = len(py_file.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{py_file.name} has {line_count} lines (> 500)"
 
     assert len(MCP_LEGAL_FILE.read_text(encoding="utf-8").splitlines()) <= 200
-    assert len(STUB_QUERY_FILE.read_text(encoding="utf-8").splitlines()) <= 25
-    assert len(STUB_EXTRACT_FILE.read_text(encoding="utf-8").splitlines()) <= 25
+    assert not STUB_QUERY_FILE.exists(), "orchestrator/legal_query.py stub must be deleted"
+    assert not STUB_EXTRACT_FILE.exists(), "orchestrator/legal_extract.py stub must be deleted"
 
 
-def test_legal_public_exports_and_reexport_stubs() -> None:
+def test_legal_public_exports_and_thin_mcp_entrypoint() -> None:
+    import evidence_route.legal as legal_pkg
     import evidence_route.mcp_servers.legal as mcp_legal
-    import evidence_route.orchestrator.legal_extract as stub_extract
-    import evidence_route.orchestrator.legal_query as stub_query
 
-    assert stub_query.build_legal_subqueries is build_legal_subqueries
-    assert stub_extract.extract_legal_spans is extract_legal_spans
-    assert stub_extract.evaluate_legal_condition_polarity is evaluate_legal_condition_polarity
-    assert stub_extract.normalize_polarity_query is normalize_polarity_query
-    assert "normalize_polarity_query" in getattr(stub_extract, "__all__", ())
+    assert legal_pkg.build_legal_subqueries is build_legal_subqueries
+    assert legal_pkg.extract_legal_spans is extract_legal_spans
+    assert legal_pkg.evaluate_legal_condition_polarity is evaluate_legal_condition_polarity
+    assert legal_pkg.normalize_polarity_query is normalize_polarity_query
+    assert "normalize_polarity_query" in getattr(legal_pkg, "__all__", ())
     assert mcp_legal.is_personal_case_query is is_personal_case_query
     assert mcp_legal.InMemoryLegalBackend is InMemoryLegalBackend
+    for removed in ("_parse_passage_item", "_tokenize_content", "_STATUTORY_ARTICLE_TITLES"):
+        assert not hasattr(mcp_legal, removed), f"compat alias {removed!r} should be removed"
 
 
 @pytest.mark.anyio

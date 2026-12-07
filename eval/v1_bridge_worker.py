@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -94,8 +95,18 @@ def _sanitize_worker_sys_path(v1_checkout_dir: Path) -> None:
     sys.path[:] = cleaned
 
 
+def _import_first_available(*module_names: str) -> Any:
+    for idx, name in enumerate(module_names):
+        try:
+            return importlib.import_module(name)
+        except ModuleNotFoundError as exc:
+            if exc.name != name or idx == len(module_names) - 1:
+                raise
+    raise RuntimeError("No module names provided to _import_first_available.")
+
+
 def _import_v1_runtime(v1_checkout_dir: Path) -> dict[str, Any]:
-    import evidence_route
+    evidence_route = importlib.import_module("evidence_route")
 
     pkg_file = getattr(evidence_route, "__file__", None)
     if pkg_file is None or not Path(pkg_file).resolve().is_relative_to(v1_checkout_dir):
@@ -104,22 +115,18 @@ def _import_v1_runtime(v1_checkout_dir: Path) -> dict[str, Any]:
             f"(expected under {v1_checkout_dir})."
         )
 
-    import evidence_route.mcp_servers.legal as v1_legal
-    import evidence_route.mcp_servers.receipt as v1_receipt
-    import evidence_route.orchestrator.bi_normalize as v1_bi
-    import evidence_route.orchestrator.engine as v1_engine
-    import evidence_route.orchestrator.llm as v1_llm
-    import evidence_route.orchestrator.mcp_pool as v1_mcp_pool
-    import evidence_route.orchestrator.replay as v1_replay
-
     return {
-        "legal": v1_legal,
-        "receipt": v1_receipt,
-        "bi": v1_bi,
-        "engine": v1_engine,
-        "llm": v1_llm,
-        "mcp_pool": v1_mcp_pool,
-        "replay": v1_replay,
+        "legal": importlib.import_module("evidence_route.mcp_servers.legal"),
+        "receipt": importlib.import_module("evidence_route.mcp_servers.receipt"),
+        "bi": _import_first_available(
+            "evidence_route.orchestrator.bi_normalize", "evidence_route.bi"
+        ),
+        "engine": importlib.import_module("evidence_route.orchestrator.engine"),
+        "llm": _import_first_available("evidence_route.orchestrator.llm", "evidence_route.llm"),
+        "mcp_pool": importlib.import_module("evidence_route.orchestrator.mcp_pool"),
+        "replay": _import_first_available(
+            "evidence_route.orchestrator.replay", "evidence_route.llm.replay"
+        ),
     }
 
 

@@ -15,7 +15,6 @@ import pytest
 from evidence_route import bi
 from evidence_route.bi.demo_server import _default_bi_demo_dir, build_bi_demo_server, call_bi_tool
 from evidence_route.contracts import ToolResult
-from evidence_route.orchestrator import bi_normalize, ratio_binding
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BI_PKG_DIR = _REPO_ROOT / "src" / "evidence_route" / "bi"
@@ -98,19 +97,27 @@ def test_bi_package_is_flat_and_obeys_leaf_dag() -> None:
                 assert top not in _FORBIDDEN_DOMAINS
 
 
-def test_temporary_orchestrator_stubs_are_thin_and_identical() -> None:
-    """Both orchestrator compatibility stubs stay <= 25 lines and re-export identical objects."""
+def test_bi_orchestrator_stubs_are_deleted_and_exports_canonical() -> None:
+    """Both legacy BI orchestrator stubs are deleted and canonical exports live on ``bi``."""
     for stub_name in ("bi_normalize.py", "ratio_binding.py"):
-        stub_lines = (_ORCH_DIR / stub_name).read_text(encoding="utf-8").splitlines()
-        assert len(stub_lines) <= 25, (
-            f"{stub_name} exceeded 25-line stub budget ({len(stub_lines)})"
-        )
+        assert not (_ORCH_DIR / stub_name).exists(), f"{stub_name} stub must be deleted"
 
-    for symbol in bi_normalize.__all__:
-        assert getattr(bi_normalize, symbol) is getattr(bi, symbol)
-
-    for symbol in ratio_binding.__all__:
-        assert getattr(ratio_binding, symbol) is getattr(bi, symbol)
+    expected = {
+        "BI_ALLOWED_TOOLS",
+        "BI_SOURCE_VERSION",
+        "RatioBindingResult",
+        "RatioBindingStatus",
+        "RatioDenominatorSpec",
+        "bind_ratio_denominator",
+        "build_bi_demo_server",
+        "call_bi_tool",
+        "extract_mcp_payload",
+        "extract_ratio_denominator_spec",
+        "normalize_bi_result",
+    }
+    assert expected <= set(bi.__all__)
+    for symbol in expected:
+        assert hasattr(bi, symbol)
 
 
 @pytest.mark.parametrize("use_system_temp", [False, True])

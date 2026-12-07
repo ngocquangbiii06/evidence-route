@@ -9,9 +9,6 @@ from pathlib import Path
 from evidence_route import llm as llm_pkg
 from evidence_route.llm.base import parse_retry_after
 from evidence_route.llm.openai_parsers import _parse_openai_response, _parse_openai_tool_calls
-from evidence_route.orchestrator import anthropic_llm as legacy_anthropic
-from evidence_route.orchestrator import llm as legacy_llm
-from evidence_route.orchestrator import replay as legacy_replay
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LLM_DIR = REPO_ROOT / "src" / "evidence_route" / "llm"
@@ -139,35 +136,22 @@ def test_llm_internal_dag_is_acyclic_and_layered() -> None:
         _dfs(node)
 
 
-def test_orchestrator_llm_stubs_size_and_identity() -> None:
-    """Legacy orchestrator LLM/replay stubs stay <= 25 lines and preserve object identity."""
+def test_orchestrator_llm_stubs_are_deleted_and_exports_canonical() -> None:
+    """Legacy orchestrator LLM/replay stubs are deleted and canonical exports live on ``llm``."""
     for stub_name in ("llm.py", "anthropic_llm.py", "replay.py"):
-        lines = (ORCH_DIR / stub_name).read_text(encoding="utf-8").splitlines()
-        assert len(lines) <= 25, (
-            f"orchestrator/{stub_name} exceeded 25-line stub cap ({len(lines)})"
-        )
+        assert not (ORCH_DIR / stub_name).exists(), f"orchestrator/{stub_name} stub must be deleted"
 
-    llm_syms = (
+    expected_syms = (
         "DEFAULT_DATA_VERSION DEFAULT_PROMPT_VERSION LOCKED_TEMPERATURE LLMClientError "
         "LLMRateLimitError OpenAICompatLLMClient ReplayCacheMissError ReplayLLMClient "
         "TokenBucketPacer build_default_llm_client compute_llm_cache_key parse_retry_after "
-        "resolve_llm_api_key resolve_llm_provider scrub_replay_payload scrub_secrets"
-    ).split()
-    for sym in llm_syms:
-        assert getattr(legacy_llm, sym) is getattr(llm_pkg, sym)
-
-    anthropic_syms = (
+        "resolve_llm_api_key resolve_llm_provider scrub_replay_payload scrub_secrets "
         "ANTHROPIC_DEFAULT_EFFORT ANTHROPIC_DEFAULT_MAX_TOKENS ANTHROPIC_DEFAULT_MODEL "
-        "AnthropicLLMClient anthropic_cache_params"
-    ).split()
-    for sym in anthropic_syms:
-        assert getattr(legacy_anthropic, sym) is getattr(llm_pkg, sym)
-
-    replay_syms = (
+        "AnthropicLLMClient anthropic_cache_params "
         "DEFAULT_REPLAY_DIR ReplayStore compute_replay_key sanitize_replay_payload"
     ).split()
-    for sym in replay_syms:
-        assert getattr(legacy_replay, sym) is getattr(llm_pkg, sym)
+    for sym in expected_syms:
+        assert hasattr(llm_pkg, sym), f"Missing canonical export evidence_route.llm.{sym}"
 
 
 def test_refactored_retry_after_and_openai_parsers_direct() -> None:
