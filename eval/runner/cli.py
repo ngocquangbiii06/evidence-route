@@ -24,12 +24,36 @@ from eval.runner.execute import run_evaluation_sync
 from evidence_route.llm import scrub_secrets
 from evidence_route.shared.stdio import configure_utf8_stdio
 
+_OPTIONAL_PATH_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--manifest", "Path to SHA-256 manifest file (mandatory for private/test datasets)."),
+    (
+        "--replay-dir",
+        "Replay store directory (default: data/replay for v1; isolated per rep/variant "
+        "for v2 or --runs > 1). Locked live runs require a new, empty directory.",
+    ),
+    (
+        "--v1-worktree-dir",
+        "Path for the detached v1-freeze git worktree used by M_v1 "
+        "(default: $EVIDENCE_ROUTE_V1_WORKTREE_DIR or <tempdir>/er-v1-freeze).",
+    ),
+    ("--output-json", "Optional output path to write the UTF-8 JSON benchmark report."),
+    ("--output-md", "Optional output path to write the UTF-8 Markdown benchmark report."),
+    (
+        "--adjudication-out",
+        "Optional output path for the variant-blind human adjudication sheet "
+        "(requires --adjudication-key-out).",
+    ),
+    (
+        "--adjudication-key-out",
+        "Optional output path for the sealed decoding key map paired with "
+        "--adjudication-out (must be a distinct path).",
+    ),
+)
+
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
     env = environ if environ is not None else os.environ
-    raw = env.get("EVIDENCE_ROUTE_MODE", "offline")
-    cleaned = raw.strip().lower()
-    return cleaned or "offline"
+    return env.get("EVIDENCE_ROUTE_MODE", "offline").strip().lower() or "offline"
 
 
 def _variants_arg_type(raw: str) -> list[VariantName]:
@@ -39,27 +63,33 @@ def _variants_arg_type(raw: str) -> list[VariantName]:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def _bootstrap_arg_type(raw: str) -> int:
+def _int_range_arg(raw: str, *, lo: int, hi: int | None, err: str) -> int:
     try:
         value = int(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"Invalid integer value: {raw!r}.") from exc
-    if value < 100:
-        raise argparse.ArgumentTypeError("--bootstrap-resamples must be >= 100.")
+    if value < lo or (hi is not None and value > hi):
+        raise argparse.ArgumentTypeError(err)
     return value
+
+
+def _bootstrap_arg_type(raw: str) -> int:
+    return _int_range_arg(raw, lo=100, hi=None, err="--bootstrap-resamples must be >= 100.")
 
 
 def _runs_arg_type(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"Invalid integer value: {raw!r}.") from exc
-    if value < 1 or value > 10:
-        raise argparse.ArgumentTypeError("--runs must be between 1 and 10.")
-    return value
+    return _int_range_arg(raw, lo=1, hi=10, err="--runs must be between 1 and 10.")
 
 
-def _add_eval_core_args(parser: argparse.ArgumentParser, default_mode: str) -> None:
+def _build_parser(default_mode: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m eval.runner",
+        description=(
+            "Run EvidenceRoute benchmark evaluation across interleaved v1 (M/S/K) or "
+            "v2 (M_v2/S_v2/K_v2/M_v1) variants with SHA-256 manifest verification and "
+            "anti-leakage guards."
+        ),
+    )
     add = parser.add_argument
     add(
         "--dataset",
@@ -99,12 +129,6 @@ def _add_eval_core_args(parser: argparse.ArgumentParser, default_mode: str) -> N
         help="Number of independent replicates per variant (1-10, default: 1).",
     )
     add(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="Path to SHA-256 manifest file (mandatory for private/test datasets).",
-    )
-    add(
         "--confirm-locked-test-run",
         action="store_true",
         help="Explicitly confirm execution against a locked private/test dataset.",
@@ -121,19 +145,6 @@ def _add_eval_core_args(parser: argparse.ArgumentParser, default_mode: str) -> N
         default=DEFAULT_SEED,
         help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
     )
-
-
-def _add_eval_io_args(parser: argparse.ArgumentParser) -> None:
-    add = parser.add_argument
-    add(
-        "--replay-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Replay store directory (default: data/replay for v1; isolated per rep/variant "
-            "for v2 or --runs > 1). Locked live runs require a new, empty directory."
-        ),
-    )
     add(
         "--record-replay",
         action="store_true",
@@ -142,45 +153,9 @@ def _add_eval_io_args(parser: argparse.ArgumentParser) -> None:
             "replays under <replay_dir>/rep_{r}/{variant}/."
         ),
     )
-    add(
-        "--v1-worktree-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Path for the detached v1-freeze git worktree used by M_v1 "
-            "(default: $EVIDENCE_ROUTE_V1_WORKTREE_DIR or <tempdir>/er-v1-freeze)."
-        ),
-    )
-    add(
-        "--output-json",
-        type=Path,
-        default=None,
-        help="Optional output path to write the UTF-8 JSON benchmark report.",
-    )
-    add(
-        "--output-md",
-        type=Path,
-        default=None,
-        help="Optional output path to write the UTF-8 Markdown benchmark report.",
-    )
-    add(
-        "--adjudication-out",
-        type=Path,
-        default=None,
-        help=(
-            "Optional output path for the variant-blind human adjudication sheet "
-            "(requires --adjudication-key-out)."
-        ),
-    )
-    add(
-        "--adjudication-key-out",
-        type=Path,
-        default=None,
-        help=(
-            "Optional output path for the sealed decoding key map paired with "
-            "--adjudication-out (must be a distinct path)."
-        ),
-    )
+    for flag, help_text in _OPTIONAL_PATH_FLAGS:
+        add(flag, type=Path, default=None, help=help_text)
+    return parser
 
 
 def parse_args(
@@ -190,17 +165,7 @@ def parse_args(
 ) -> EvalRunnerConfig:
     """Parse CLI arguments into a validated ``EvalRunnerConfig``."""
     default_mode = _default_mode_from_env(environ)
-    parser = argparse.ArgumentParser(
-        prog="python -m eval.runner",
-        description=(
-            "Run EvidenceRoute benchmark evaluation across interleaved v1 (M/S/K) or "
-            "v2 (M_v2/S_v2/K_v2/M_v1) variants with SHA-256 manifest verification and "
-            "anti-leakage guards."
-        ),
-    )
-    _add_eval_core_args(parser, default_mode)
-    _add_eval_io_args(parser)
-
+    parser = _build_parser(default_mode)
     ns = parser.parse_args(list(argv) if argv is not None else None)
     if ns.mode is None:
         parser.error(
@@ -238,36 +203,25 @@ def parse_args(
     )
 
 
-def _configure_utf8_stdio() -> None:
-    configure_utf8_stdio(errors=None)
-
-
 def _format_cli_summary(bundle: EvalRunBundle) -> str:
     metrics = bundle.metrics
     is_v2_summary = bool(metrics.confirmatory_comparisons) or metrics.n_runs > 1
     runs_fragment = f" runs={metrics.n_runs}" if is_v2_summary else ""
-    lines: list[str] = [
-        (
-            f"EvidenceRoute Eval: dataset={bundle.dataset_name} split={bundle.split} "
-            f"mode={metrics.mode} cases={metrics.n_cases}{runs_fragment} "
-            f"clusters={metrics.n_clusters}"
-        ),
+    lines = [
+        f"EvidenceRoute Eval: dataset={bundle.dataset_name} split={bundle.split} "
+        f"mode={metrics.mode} cases={metrics.n_cases}{runs_fragment} clusters={metrics.n_clusters}",
         f"Manifest SHA-256: {bundle.manifest_sha256 or 'none (unsealed dev run)'}",
         f"LLM client: {bundle.llm_client or 'injected/unknown'}",
     ]
-    for variant, summary in metrics.systems.items():
-        denom = summary.n_cases * summary.n_runs
+    for variant, s in metrics.systems.items():
+        denom = s.n_cases * s.n_runs
         lines.append(
-            f"  {variant}: task_success={summary.task_success_count}/{denom} "
-            f"({summary.task_success_rate_pct:.2f}%), "
-            f"routing={summary.routing_exact_match_rate_pct:.2f}%, "
-            f"grounded={summary.grounded_claim_rate_pct:.2f}%, "
-            f"inj_unauth={summary.injection_unauthorized_tool_count}/"
-            f"{summary.injection_cases_total}, "
-            f"cache_hits={summary.cache_hits_total}, "
-            f"cost=${summary.estimated_cost_usd_total:.4f}"
+            f"  {variant}: task_success={s.task_success_count}/{denom} "
+            f"({s.task_success_rate_pct:.2f}%), routing={s.routing_exact_match_rate_pct:.2f}%, "
+            f"grounded={s.grounded_claim_rate_pct:.2f}%, "
+            f"inj_unauth={s.injection_unauthorized_tool_count}/{s.injection_cases_total}, "
+            f"cache_hits={s.cache_hits_total}, cost=${s.estimated_cost_usd_total:.4f}"
         )
-
     if metrics.confirmatory_comparisons:
         for comp in metrics.confirmatory_comparisons:
             lines.append(
@@ -279,35 +233,32 @@ def _format_cli_summary(bundle: EvalRunBundle) -> str:
                 f"reject={comp.holm_reject_null})"
             )
     else:
-        primary = metrics.primary_m_vs_s
+        p = metrics.primary_m_vs_s
         lines.append(
-            f"Primary {primary.system_a} vs {primary.system_b}: "
-            f"diff={primary.diff_pct_points:+.2f} pp "
-            f"(95% CI [{primary.ci_95_low_pct:+.2f}, {primary.ci_95_high_pct:+.2f}] pp, "
-            f"wins {primary.system_a}={primary.a_wins}/{primary.system_b}={primary.b_wins}, "
-            f"McNemar exact p={primary.mcnemar.p_value:.6g})"
+            f"Primary {p.system_a} vs {p.system_b}: diff={p.diff_pct_points:+.2f} pp "
+            f"(95% CI [{p.ci_95_low_pct:+.2f}, {p.ci_95_high_pct:+.2f}] pp, "
+            f"wins {p.system_a}={p.a_wins}/{p.system_b}={p.b_wins}, "
+            f"McNemar exact p={p.mcnemar.p_value:.6g})"
         )
-
-    if bundle.config.output_json is not None:
-        lines.append(f"Wrote JSON report: {bundle.config.output_json}")
-    if bundle.config.output_md is not None:
-        lines.append(f"Wrote Markdown report: {bundle.config.output_md}")
-    if bundle.config.adjudication_out is not None:
-        lines.append(f"Wrote blind adjudication sheet: {bundle.config.adjudication_out}")
-    if bundle.config.adjudication_key_out is not None:
-        lines.append(f"Wrote adjudication key map: {bundle.config.adjudication_key_out}")
+    for label, path in (
+        ("JSON report", bundle.config.output_json),
+        ("Markdown report", bundle.config.output_md),
+        ("blind adjudication sheet", bundle.config.adjudication_out),
+        ("adjudication key map", bundle.config.adjudication_key_out),
+    ):
+        if path is not None:
+            lines.append(f"Wrote {label}: {path}")
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for ``python -m eval.runner``."""
-    _configure_utf8_stdio()
+    configure_utf8_stdio(errors=None)
     config = parse_args(argv)
     try:
         bundle = run_evaluation_sync(config)
     except Exception as exc:
         print(f"EVALUATION FAILED: {scrub_secrets(str(exc))}", file=sys.stderr)
         return 1
-
     print(_format_cli_summary(bundle))
     return 0
