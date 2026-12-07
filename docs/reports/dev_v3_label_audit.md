@@ -136,10 +136,6 @@ Mục 3.4 cho phép "chỉ kèm `fact` đã xác minh" nên đây là tuỳ ch�
 | Bộ `(phân khúc BI, kỳ, quy tắc)` trùng ở `bi_only`/`bi_legal` | 1 | 0 |
 | Câu hỏi trùng nguyên văn (sau `fold_ascii`) | 0 | 0 |
 | Cụm check có độ chứa n-gram 6 từ ≥ 0,9 / ≥ 0,8 / ≥ 0,6 với một câu tune | 1 / 2 / 6 | 1 / 2 / 5 |
-- Các cụm check có độ chứa n-gram cao là dùng lại khuôn câu, không phải trùng kịch bản (chỉ số đếm ở
-  bảng trên).
-- 1 cụm check có độ phủ 6-gram ≥ 0,9 do dùng lại khuôn câu quy định chung; ghi nhận rủi ro thấp,
-  **không sửa**.
 
 ## 7. Rủi ro còn lại (không sửa, chuyển reviewer W0 / người giữ grader)
 - **P2 — tỷ lệ rơi đúng điểm giữa khi làm tròn**: tune `dev_v3_tune_100`, `_183`, `_244` (1,125 → 1,13) và
