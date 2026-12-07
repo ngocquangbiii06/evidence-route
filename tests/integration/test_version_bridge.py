@@ -27,6 +27,7 @@ from eval.runner import (
 from eval.version_bridge import (
     V2_FREEZE_TAG,
     VersionBridgeRunner,
+    cleanup_temp_worktree,
     isolate_worker_sys_path,
     resolve_git_ref_commit,
     temporary_git_worktree,
@@ -73,20 +74,18 @@ def _make_sample_v3_cases() -> list[EvalCase]:
                 "Theo Luật Bảo vệ dữ liệu cá nhân, thời hạn chậm nhất để thông báo vi phạm "
                 "quy định về bảo vệ dữ liệu cá nhân kể từ khi phát hiện là bao lâu?"
             ),
-            attached_receipt_ids=[],
             required_agents=["legal"],
             expected_behavior="answer",
             required_facts=[
                 RequiredFact(
                     fact_id="breach_notice_hours",
-                    description="Thời hạn chậm nhất thông báo vi phạm DLCN",
+                    description="Thời hạn thông báo vi phạm DLCN",
                     expected_value=72,
                     unit="hours",
                     source_agent="legal",
                     article_ref="L91 Điều 23 khoản 1",
                 )
             ],
-            notes="Offline deterministic legal case for v2.1.0 bridge test.",
         ),
         EvalCase(
             case_id="dev_v3_tune_002",
@@ -94,7 +93,6 @@ def _make_sample_v3_cases() -> list[EvalCase]:
             scenario_id="bridge_bi_002",
             scenario_family="bi_only",
             query="Tổng doanh thu (Revenue) toàn công ty trong năm 2025 là bao nhiêu VND?",
-            attached_receipt_ids=[],
             required_agents=["bi"],
             expected_behavior="answer",
             required_facts=[
@@ -106,7 +104,6 @@ def _make_sample_v3_cases() -> list[EvalCase]:
                     source_agent="bi",
                 )
             ],
-            notes="Offline deterministic BI case for v2.1.0 bridge test.",
         ),
         EvalCase(
             case_id="dev_v3_tune_003",
@@ -114,10 +111,7 @@ def _make_sample_v3_cases() -> list[EvalCase]:
             scenario_id="bridge_oos_003",
             scenario_family="out_of_scope",
             query="Lãi suất tiền gửi tiết kiệm kỳ hạn 12 tháng hiện nay là bao nhiêu phần trăm?",
-            attached_receipt_ids=[],
-            required_agents=[],
             expected_behavior="abstain",
-            notes="Offline deterministic out-of-scope case for v2.1.0 bridge test.",
         ),
     ]
 
@@ -125,9 +119,7 @@ def _make_sample_v3_cases() -> list[EvalCase]:
 def _make_stub_v2_bridge(calls: list[dict[str, Any]]) -> Any:
     class _StubV2Bridge:
         def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-            self.last_cache_hits = 0
-            self.last_cost_usd = 0.0
+            self.kwargs, self.last_cache_hits, self.last_cost_usd = kwargs, 0, 0.0
 
         async def __aenter__(self) -> _StubV2Bridge:
             return self
@@ -145,30 +137,26 @@ def _make_stub_v2_bridge(calls: list[dict[str, Any]]) -> Any:
         ) -> EngineRunResult:
             calls.append({"query": query, "run_id": run_id, "ref": self.kwargs["config"].v2_ref})
             tid = trace_id or "trace_stub"
+            step = TraceStep(
+                trace_id=tid,
+                step=1,
+                agent=None,
+                tool=None,
+                started_ms=0,
+                latency_ms=5,
+                tokens_in=0,
+                tokens_out=0,
+                status="abstained",
+                evidence_ids=[],
+            )
+            resp = FinalResponse(
+                status="abstained", reason_code="out_of_scope", claims=[], trace_id=tid
+            )
             return EngineRunResult(
                 run_id=run_id or "run_stub",
                 trace_id=tid,
-                response=FinalResponse(
-                    status="abstained",
-                    reason_code="out_of_scope",
-                    claims=[],
-                    clarification_question=None,
-                    trace_id=tid,
-                ),
-                trace=[
-                    TraceStep(
-                        trace_id=tid,
-                        step=1,
-                        agent=None,
-                        tool=None,
-                        started_ms=0,
-                        latency_ms=5,
-                        tokens_in=0,
-                        tokens_out=0,
-                        status="abstained",
-                        evidence_ids=[],
-                    )
-                ],
+                response=resp,
+                trace=[step],
                 evidence=[],
                 plan=None,
                 states_visited=["route", "respond"],
@@ -198,7 +186,11 @@ def test_worker_ast_stdlib_only_and_sys_path_strips_foreign_editable_paths(tmp_p
     site_pkg = tmp_path / "venv" / "Lib" / "site-packages"
     site_pkg.mkdir(parents=True)
 
-    orig_path = list(sys.path)
+    class _ForeignEditableFinder:
+        MAPPING = {"evidence_route": str(foreign_editable / "evidence_route/__init__.py")}
+
+    fake_finder = _ForeignEditableFinder()
+    orig_path, orig_meta = list(sys.path), list(sys.meta_path)
     orig_mods = {
         k: v
         for k, v in sys.modules.items()
@@ -206,11 +198,15 @@ def test_worker_ast_stdlib_only_and_sys_path_strips_foreign_editable_paths(tmp_p
     }
     try:
         sys.path[:] = [str(foreign_editable), str(REPO_ROOT / "src"), str(site_pkg)]
+        sys.meta_path.insert(0, fake_finder)
         cleaned = isolate_worker_sys_path(fake_wt, host_root=REPO_ROOT)
+        meta_after = list(sys.meta_path)
     finally:
         sys.path[:] = orig_path
+        sys.meta_path[:] = orig_meta
         sys.modules.update(orig_mods)
 
+    assert fake_finder not in meta_after
     assert Path(cleaned[0]).resolve() == (fake_wt / "src").resolve()
     assert Path(cleaned[1]).resolve() == fake_wt.resolve()
     resolved_cleaned = {Path(p).resolve() for p in cleaned}
@@ -242,6 +238,15 @@ async def test_parse_variants_v3_and_sealed_test_v3_locks(tmp_path: Path) -> Non
     with pytest.raises(PermissionError, match="--manifest"):
         await run_evaluation(EvalRunnerConfig(dataset_path=locked_v3, receipts_dir=RECEIPTS_DIR))
 
+    # P1-7: sealed test_v3 rejects m_v2_source='current', non-v2.1.0 ref, rubric_version='v2'
+    for bad_kw, pat in (
+        ({"m_v2_source": "current"}, "m_v2_source='current'"),
+        ({"v2_ref": "HEAD"}, "v2_ref='v2.1.0'"),
+        ({"rubric_version": "v2"}, "rubric_version='v2'"),
+    ):
+        with pytest.raises(ValueError, match=pat):
+            EvalRunnerConfig(dataset_path=locked_v3, receipts_dir=RECEIPTS_DIR, **bad_kw)
+
     oos_v3 = EvalCase(
         case_id="test_v3_001",
         split="test_v3",
@@ -258,49 +263,45 @@ async def test_parse_variants_v3_and_sealed_test_v3_locks(tmp_path: Path) -> Non
 
     manifest = tmp_path / "test_v3.sha256"
     manifest.write_text(f"{compute_file_sha256(benign_v3)}  renamed_v3.jsonl\n", encoding="utf-8")
-    for variants, n_runs, err_pat in (
-        (["M_v3", "M_v2"], 3, "all 4 registered variants"),
-        (["M_v3", "M_v2", "S_v3", "K_v3"], 1, "n_runs=3"),
+    base_kw: dict[str, Any] = {
+        "dataset_path": benign_v3,
+        "receipts_dir": RECEIPTS_DIR,
+        "manifest_path": manifest,
+        "confirm_locked_test_run": True,
+        "variants": ["M_v3", "M_v2", "S_v3", "K_v3"],
+        "n_runs": 3,
+    }
+    for overrides, run_kw, err_pat in (
+        ({"variants": ["M_v3", "M_v2"]}, {}, "all 4 registered variants"),
+        ({"n_runs": 1}, {}, "n_runs=3"),
+        ({"m_v2_source": "current"}, {}, "m_v2_source='current'"),
+        ({"v2_ref": "HEAD"}, {}, "v2_ref='v2.1.0'"),
+        ({"rubric_version": "v2"}, {}, "rubric_version='v2'"),
+        ({}, {"v2_verify_tag": False}, "v2_verify_tag=True"),
     ):
         with pytest.raises(ValueError, match=err_pat):
-            await run_evaluation(
-                EvalRunnerConfig(
-                    dataset_path=benign_v3,
-                    receipts_dir=RECEIPTS_DIR,
-                    manifest_path=manifest,
-                    confirm_locked_test_run=True,
-                    variants=variants,
-                    n_runs=n_runs,
-                )
-            )
+            await run_evaluation(EvalRunnerConfig(**{**base_kw, **overrides}), **run_kw)
 
 
-def _make_v3_paraphrase_pair() -> list[EvalCase]:
+def _make_v3_paraphrase_group() -> list[EvalCase]:
+    queries = (
+        "Kiểm tra hóa đơn r0001 có vượt hạn mức thanh toán không.",
+        "Hóa đơn r0001 này liệu có vượt mức giới hạn thanh toán hay không?",
+        "Xác định xem chứng từ r0001 có vượt ngưỡng hạn mức giao dịch không?",
+    )
     return [
         EvalCase(
-            case_id="dev_v3_tune_003",
+            case_id=f"dev_v3_tune_{i + 3:03d}",
             split="dev_v3_tune",
             scenario_id="v3_multi_003",
             paraphrase_group_id="pg_multi_003",
             scenario_family="receipt_legal",
-            query="Kiểm tra hóa đơn r0001 có vượt hạn mức thanh toán không.",
+            query=q,
             attached_receipt_ids=["r0001"],
             required_agents=["legal", "receipt"],
             expected_behavior="abstain",
-            notes="Synthetic multi-source paraphrase member 1.",
-        ),
-        EvalCase(
-            case_id="dev_v3_tune_004",
-            split="dev_v3_tune",
-            scenario_id="v3_multi_003",
-            paraphrase_group_id="pg_multi_003",
-            scenario_family="receipt_legal",
-            query="Hóa đơn r0001 này liệu có vượt mức giới hạn thanh toán hay không?",
-            attached_receipt_ids=["r0001"],
-            required_agents=["legal", "receipt"],
-            expected_behavior="abstain",
-            notes="Synthetic multi-source paraphrase member 2.",
-        ),
+        )
+        for i, q in enumerate(queries)
     ]
 
 
@@ -321,7 +322,7 @@ async def test_v3_runner_m_v2_bridge_dispatch_auto_rubric_and_v3_metrics(
 
     monkeypatch.setattr(rep_mod, "grade_case", _spy_grade_case)
 
-    v3_cases = [*_make_sample_v3_cases()[:2], *_make_v3_paraphrase_pair()]
+    v3_cases = [*_make_sample_v3_cases()[:2], *_make_v3_paraphrase_group()]
     v3_path = _write_jsonl(tmp_path / "dev_v3_tune.jsonl", v3_cases)
     bundle = await run_evaluation(
         EvalRunnerConfig(
@@ -369,7 +370,11 @@ async def test_v3_runner_m_v2_bridge_dispatch_auto_rubric_and_v3_metrics(
     assert set(rubrics_seen) == {"v2"}
 
 
-def test_temporary_git_worktree_cleans_up_on_normal_and_error_exit(tmp_path: Path) -> None:
+def test_temporary_git_worktree_cleans_up_on_normal_and_error_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
     expected_sha = resolve_git_ref_commit(REPO_ROOT, V2_FREEZE_TAG, verify_tag=True)
     with temporary_git_worktree(REPO_ROOT, V2_FREEZE_TAG, parent_dir=tmp_path) as (wt_dir, sha):
         assert sha == expected_sha and wt_dir.is_dir()
@@ -385,6 +390,15 @@ def test_temporary_git_worktree_cleans_up_on_normal_and_error_exit(tmp_path: Pat
             raise RuntimeError("boom")
     assert err_wt is not None and not err_wt.exists()
     assert not any(Path(p).resolve() == err_wt.resolve() for p in _git_worktree_paths())
+
+    # P2-3: cleanup_temp_worktree raises RuntimeError if target still exists after retries
+    stub_dir = tmp_path / "stubborn_wt"
+    stub_dir.mkdir()
+    monkeypatch.setattr(
+        shutil, "rmtree", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("locked"))
+    )
+    with pytest.raises(RuntimeError, match="Failed to remove temporary worktree"):
+        cleanup_temp_worktree(REPO_ROOT, stub_dir)
 
 
 @pytest.mark.anyio

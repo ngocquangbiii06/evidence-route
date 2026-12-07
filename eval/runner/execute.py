@@ -32,6 +32,7 @@ from eval.runner.config import (
     _is_v3_variants,
     _resolve_rubric_version,
     _resolve_use_v2_bridge,
+    _validate_sealed_test_v3_overrides,
 )
 from eval.runner.isolation import (
     _build_shared_mcp_pool,
@@ -108,10 +109,12 @@ def _enforce_sealed_test_v2_locks(
     replay_store: ReplayStore | None,
     llm_client: LLMClient | None,
     environ: Mapping[str, str] | None,
+    v2_verify_tag: bool = True,
 ) -> str | None:
     name_lo = cfg.dataset_path.name.lower()
     if "test_v3" in locked_splits or name_lo == "test_v3.jsonl":
         label, req_variants, req_model = "test_v3", DEFAULT_V3_VARIANTS, REGISTERED_TEST_V3_MODEL
+        _validate_sealed_test_v3_overrides(cfg, v2_verify_tag=v2_verify_tag)
     elif "test_v2" in locked_splits or name_lo == "test_v2.jsonl":
         label, req_variants, req_model = "test_v2", DEFAULT_V2_VARIANTS, REGISTERED_TEST_V2_MODEL
     else:
@@ -220,6 +223,7 @@ async def run_evaluation(
         replay_store=replay_store,
         llm_client=llm_client,
         environ=environ,
+        v2_verify_tag=v2_verify_tag,
     )
     partial_path = (
         cfg.output_json.with_name(f"{cfg.output_json.name}.partial.json")

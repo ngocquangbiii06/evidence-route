@@ -18,8 +18,28 @@ _SITE_DIRS = frozenset({"site-packages", "dist-packages"})
 BRIDGE_CONFIG_ENV = "EVIDENCE_ROUTE_VERSION_BRIDGE_CONFIG"
 
 
+def _is_foreign_editable_finder(finder: Any, target: Path) -> bool:
+    mod = (getattr(finder, "__module__", "") or "").lower()
+    name = (getattr(finder, "__name__", None) or type(finder).__name__).lower()
+    if "editable" not in mod and "editable" not in name and "redirectingfinder" not in name:
+        return False
+    paths: list[str] = []
+    for attr in ("MAPPING", "_mapping", "mapping", "_redirections", "path", "_path"):
+        val = getattr(finder, attr, None)
+        if isinstance(val, Mapping):
+            paths.extend(str(v) for v in val.values() if isinstance(v, (str, Path)))
+        elif isinstance(val, (str, Path)):
+            paths.append(str(val))
+    if not paths:
+        return True
+    try:
+        return any(not Path(p).resolve().is_relative_to(target) for p in paths)
+    except OSError:
+        return True
+
+
 def isolate_worker_sys_path(checkout_dir: Path, *, host_root: Path | None = None) -> list[str]:
-    """Pin ``checkout_dir/src`` first and strip editable/host ``evidence_route`` paths."""
+    """Pin ``checkout_dir/src`` first and strip foreign editable/host paths and meta finders."""
     target, h_root = Path(checkout_dir).resolve(), (host_root or _HOST_ROOT).resolve()
     t_src, host_dirs = (target / "src").resolve(), {h_root, (h_root / "src").resolve()}
     pinned, seen = [str(t_src), str(target)], {t_src, target}
@@ -42,10 +62,21 @@ def isolate_worker_sys_path(checkout_dir: Path, *, host_root: Path | None = None
             seen.add(res)
             pinned.append(entry)
     sys.path[:] = pinned
+    sys.meta_path[:] = [f for f in sys.meta_path if not _is_foreign_editable_finder(f, target)]
     for k in list(sys.modules):
         if k in {"evidence_route", "eval"} or k.startswith(("evidence_route.", "eval.")):
             del sys.modules[k]
     return list(sys.path)
+
+
+def _assert_modules_within_checkout(checkout: Path) -> None:
+    t_src = (checkout / "src").resolve()
+    for name, mod in list(sys.modules.items()):
+        if name != "evidence_route" and not name.startswith("evidence_route."):
+            continue
+        mod_file = getattr(mod, "__file__", None)
+        if mod_file and not Path(mod_file).resolve().is_relative_to(t_src):
+            raise RuntimeError(f"Module {name!r} loaded outside {t_src}: {mod_file}")
 
 
 def _init_runtime(cfg: Mapping[str, Any], checkout: Path) -> tuple[Any, ...]:
@@ -89,6 +120,7 @@ def _init_runtime(cfg: Mapping[str, Any], checkout: Path) -> tuple[Any, ...]:
             leg.InMemoryLegalBackend.from_json_file(chunks)
         )
     engine = eng.OrchestratorEngine(mcp_pool=pool, variant="M", llm_client=cnt)
+    _assert_modules_within_checkout(checkout)
     secrets = tel.collect_env_secrets(env)
     return engine, base, cnt, store, llm.scrub_secrets, secrets, str(p_file), str(e_file)
 

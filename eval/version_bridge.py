@@ -63,17 +63,21 @@ def cleanup_temp_worktree(repo_root: Path, worktree_dir: Path) -> None:
             os.chmod(p, stat.S_IWRITE)
             fn(p)
 
+    last_err: OSError | None = None
     for i in range(4):
         if not target.exists():
             break
         try:
             shutil.rmtree(target, onexc=_onexc)
-        except OSError:
-            if i == 3:
-                raise
-            time.sleep(0.08 * (i + 1))
-    if rm.returncode != 0:
+        except OSError as exc:
+            last_err = exc
+            if i < 3:
+                time.sleep(0.08 * (i + 1))
+    if rm.returncode != 0 or target.exists():
         _git(root, "worktree", "prune")
+    if target.exists():
+        detail = f": {last_err}" if last_err is not None else ""
+        raise RuntimeError(f"Failed to remove temporary worktree {target}{detail}")
 
 
 @contextmanager

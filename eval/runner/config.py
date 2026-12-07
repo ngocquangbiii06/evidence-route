@@ -89,61 +89,62 @@ def _resolve_rubric_version(cfg: EvalRunnerConfig, split: str) -> RubricVersion:
     return "v3" if _is_v3_split(split) else "v2"
 
 
+def _validate_sealed_test_v3_overrides(
+    cfg: EvalRunnerConfig, *, v2_verify_tag: bool = True
+) -> None:
+    if cfg.m_v2_source == "current":
+        raise ValueError(
+            "Sealed test_v3 evaluation forbids m_v2_source='current'; M_v2 must run via v2.1.0."
+        )
+    if cfg.v2_ref != "v2.1.0":
+        raise ValueError(f"Sealed test_v3 evaluation requires v2_ref='v2.1.0', got {cfg.v2_ref!r}.")
+    if not v2_verify_tag:
+        raise ValueError("Sealed test_v3 evaluation requires v2_verify_tag=True.")
+    if cfg.rubric_version == "v2":
+        raise ValueError(
+            "Sealed test_v3 evaluation forbids rubric_version='v2'; requires 'v3' or 'auto'."
+        )
+
+
 def _tokenize_variants(raw: str | Sequence[str]) -> list[str]:
     if isinstance(raw, str):
         tokens = [part.strip() for part in raw.split(",")]
         if not tokens or any(not tok for tok in tokens):
-            raise ValueError(
-                f"Invalid variants specification {raw!r}; expected comma-separated subset of "
-                "M,S,K or M_v2,S_v2,K_v2,M_v1."
-            )
+            raise ValueError(f"Invalid variants specification {raw!r}.")
         return tokens
     if isinstance(raw, Sequence):
         tokens = []
         for item in raw:
             if not isinstance(item, str) or not item.strip():
-                raise ValueError(
-                    f"Invalid variant entry {item!r}; expected one of 'M', 'S', 'K' or "
-                    "'M_v2', 'S_v2', 'K_v2', 'M_v1'."
-                )
+                raise ValueError(f"Invalid variant entry {item!r}.")
             tokens.append(item.strip())
         return tokens
     raise ValueError(f"Unsupported variants value type: {type(raw).__name__}.")
 
 
 def _validate_variant_family(seen: set[str]) -> None:
-    has_v1 = bool(seen & _V1_VALID_VARIANTS)
-    has_v3_only = bool(seen & _V3_ONLY_VARIANTS)
-    has_v2 = bool(seen & _V2_VALID_VARIANTS)
+    has_v1, has_v3_only, has_v2 = (
+        bool(seen & _V1_VALID_VARIANTS),
+        bool(seen & _V3_ONLY_VARIANTS),
+        bool(seen & _V2_VALID_VARIANTS),
+    )
     if has_v1 and (has_v2 or has_v3_only):
         raise ValueError(f"Cannot mix v1 and v2/v3 variants in one evaluation run: {sorted(seen)}.")
     if has_v3_only and bool(seen & _V2_ONLY_VARIANTS):
         raise ValueError(f"Cannot mix v2 and v3 variants in one evaluation run: {sorted(seen)}.")
     if has_v3_only:
         if "M_v3" not in seen or not (seen & _V3_COMPARATORS):
-            raise ValueError(
-                "v3 variants must include 'M_v3' and at least one comparator "
-                "('M_v2', 'S_v3', or 'K_v3')."
-            )
+            raise ValueError("v3 variants require 'M_v3' and a comparator ('M_v2'/'S_v3'/'K_v3').")
         return
     if has_v2:
         if "M_v2" not in seen:
-            raise ValueError(
-                "v2 variants must include 'M_v2' and at least one comparator ('M_v1' or 'S_v2'); "
-                "missing ['M_v2']."
-            )
+            raise ValueError("v2 variants require 'M_v2' and a comparator; missing ['M_v2'].")
         if not (seen & _V2_COMPARATORS):
-            raise ValueError(
-                "v2 variants must include at least one comparator ('M_v1' or 'S_v2') "
-                "alongside 'M_v2'."
-            )
+            raise ValueError("v2 variants require at least one comparator ('M_v1' or 'S_v2').")
         return
     missing_required = sorted(_V1_REQUIRED_VARIANTS - seen)
     if missing_required:
-        raise ValueError(
-            f"Variants must include both 'M' and 'S' for primary evaluation; "
-            f"missing {missing_required}."
-        )
+        raise ValueError(f"Variants must include 'M' and 'S'; missing {missing_required}.")
 
 
 def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
@@ -261,6 +262,8 @@ class EvalRunnerConfig(BaseModel):
             adjudication_out=self.adjudication_out,
             adjudication_key_out=self.adjudication_key_out,
         )
+        if self.dataset_path.name.lower() == "test_v3.jsonl":
+            _validate_sealed_test_v3_overrides(self)
         return self
 
 
