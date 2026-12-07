@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from eval.metrics.benchmark import compute_benchmark_metrics
+from eval.metrics.compare import compute_benchmark_metrics
 from eval.metrics.models import (
     BenchmarkMetrics,
     CaseExecutionRecord,

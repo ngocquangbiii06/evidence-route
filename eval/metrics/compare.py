@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping, Sequence
 
 from eval.metrics.models import (
+    BenchmarkMetrics,
     CaseExecutionRecord,
     ClusterHypothesisComparison,
     PairedComparison,
@@ -14,8 +15,11 @@ from eval.metrics.summarize import (
     _clean_zero,
     _compute_cluster_success_means,
     _group_case_means_by_cluster,
+    _ordered_families,
     _safe_rate_pct,
+    _summarize_system,
 )
+from eval.metrics.validate import _index_and_validate_runs
 from eval.stats import (
     ClusterPermutationResult,
     HolmAdjustment,
@@ -206,3 +210,122 @@ def _build_case_lookup_maps(
         for cid, fam in sorted({r.case.case_id: r.case.scenario_family for r in records}.items())
     }
     return case_to_cluster, case_to_family
+
+
+def _collect_secondary_and_holm(
+    aligned: Mapping[str, Sequence[CaseExecutionRecord]],
+    *,
+    system_m: str,
+    system_s: str,
+    system_k: str,
+    bootstrap_resamples: int,
+    seed: int,
+) -> tuple[dict[str, HolmAdjustment], PairedComparison | None, dict[str, PairedComparison]]:
+    records_m = aligned[system_m]
+    raw_secondary: dict[str, PairedComparison] = {}
+    m_vs_k_raw: PairedComparison | None = None
+    if system_k in aligned:
+        m_vs_k_raw = _compare_paired(
+            comparison_id=f"{system_m}_vs_{system_k}",
+            system_a=system_m,
+            system_b=system_k,
+            records_a=records_m,
+            records_b=aligned[system_k],
+            is_primary_confirmatory=False,
+            bootstrap_resamples=bootstrap_resamples,
+            seed=seed,
+        )
+        raw_secondary[m_vs_k_raw.comparison_id] = m_vs_k_raw
+
+    family_raw: dict[str, PairedComparison] = {}
+    if system_s in aligned:
+        records_s = aligned[system_s]
+        for fam in _ordered_families(records_m):
+            comp = _compare_paired(
+                comparison_id=f"family:{fam}:{system_m}_vs_{system_s}",
+                system_a=system_m,
+                system_b=system_s,
+                records_a=[r for r in records_m if r.case.scenario_family == fam],
+                records_b=[r for r in records_s if r.case.scenario_family == fam],
+                is_primary_confirmatory=False,
+                bootstrap_resamples=bootstrap_resamples,
+                seed=seed,
+            )
+            family_raw[fam] = comp
+            raw_secondary[comp.comparison_id] = comp
+
+    return _apply_holm_to_secondary(raw_secondary, m_vs_k_raw, family_raw)
+
+
+def compute_benchmark_metrics(
+    runs_by_variant: Mapping[str, Sequence[CaseExecutionRecord]],
+    *,
+    dataset_name: str = "dev.jsonl",
+    split: str = "dev",
+    mode: str = "offline",
+    bootstrap_resamples: int = 10_000,
+    seed: int = 42,
+) -> BenchmarkMetrics:
+    """Compute full EvidenceRoute benchmark metrics across v1 (M/S/K) or v2 variants."""
+    aligned, variant_order, is_v2, n_runs = _index_and_validate_runs(runs_by_variant)
+    systems = {
+        variant: _summarize_system(
+            variant, aligned[variant], bootstrap_resamples=bootstrap_resamples, seed=seed
+        )
+        for variant in variant_order
+        if variant in aligned
+    }
+    sys_m, sys_s, sys_k = ("M_v2", "S_v2", "K_v2") if is_v2 else ("M", "S", "K")
+    n_cases = systems[sys_m].n_cases
+    n_clusters = systems[sys_m].n_clusters
+    confirmatory = (
+        _build_confirmatory_cluster_comparisons(
+            aligned,
+            n_cases=n_cases,
+            n_runs=n_runs,
+            bootstrap_resamples=bootstrap_resamples,
+            seed=seed,
+        )
+        if is_v2
+        else []
+    )
+    primary_base = (
+        ("S_v2" if "S_v2" in aligned else ("M_v1" if "M_v1" in aligned else "K_v2"))
+        if is_v2
+        else "S"
+    )
+    primary_m_vs_s = _compare_paired(
+        comparison_id=f"{sys_m}_vs_{primary_base}",
+        system_a=sys_m,
+        system_b=primary_base,
+        records_a=aligned[sys_m],
+        records_b=aligned[primary_base],
+        is_primary_confirmatory=not is_v2,
+        bootstrap_resamples=bootstrap_resamples,
+        seed=seed,
+    )
+    holm_secondary, descriptive_m_vs_k, family_m_vs_s = _collect_secondary_and_holm(
+        aligned,
+        system_m=sys_m,
+        system_s=sys_s,
+        system_k=sys_k,
+        bootstrap_resamples=bootstrap_resamples,
+        seed=seed,
+    )
+    case_to_cluster, case_to_family = _build_case_lookup_maps(aligned[sys_m])
+    return BenchmarkMetrics(
+        dataset_name=dataset_name,
+        split=split,
+        n_cases=n_cases,
+        n_runs=n_runs,
+        n_clusters=n_clusters,
+        mode=mode,
+        systems=systems,
+        primary_m_vs_s=primary_m_vs_s,
+        descriptive_m_vs_k=descriptive_m_vs_k,
+        family_m_vs_s=family_m_vs_s,
+        holm_secondary=holm_secondary,
+        confirmatory_comparisons=confirmatory,
+        case_to_cluster=case_to_cluster,
+        case_to_family=case_to_family,
+    )
