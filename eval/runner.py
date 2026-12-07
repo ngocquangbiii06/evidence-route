@@ -3,29 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
-import tempfile
 from collections.abc import Mapping, Sequence
-from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path
 
 import anyio
 
 from eval._runner_parts.case_exec import (
-    _execute_in_process_case,
-    _execute_v1_bridge_case,
-    _record_case_result,
     _resolve_dataset_split,
     _run_single_replicate_v1,
     _write_utf8_output,
 )
-from eval._runner_parts.client_clone import _clone_isolated_injected_client
 from eval._runner_parts.config import (
     _LOCKED_TEST_SPLITS,
-    _REPO_ROOT,
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_DATASET_PATH,
     DEFAULT_RECEIPTS_DIR,
@@ -54,17 +46,13 @@ from eval._runner_parts.isolation import (
     _require_isolated_replay_dir as _require_isolated_replay_dir,
 )
 from eval._runner_parts.manifest import compute_file_sha256, verify_manifest_sha256
+from eval._runner_parts.replicates import _ReplicateRunState, _run_isolated_replicates
 from eval.common.telemetry import (
-    CaseIsolatedReplayStore as _CaseIsolatedReplayStore,
-)
-from eval.common.telemetry import (
-    CountingLLMClient as _CountingLLMClient,
+    CaseIsolatedReplayStore,
+    CountingLLMClient,
 )
 from eval.common.telemetry import (
     extract_client_secrets as _extract_client_secrets,
-)
-from eval.common.telemetry import (
-    merge_secrets as _merge_secrets,
 )
 from eval.datasets.schema import validate_eval_dataset
 from eval.metrics import (
@@ -78,17 +66,18 @@ from eval.report import (
     render_markdown_report,
     write_blind_adjudication_artifacts,
 )
-from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import (
     FallbackFn,
-    OpenAICompatLLMClient,
     TokenBucketPacer,
     scrub_secrets,
 )
 from evidence_route.llm.replay import ReplayStore
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.shared.stdio import configure_utf8_stdio
+
+_CaseIsolatedReplayStore = CaseIsolatedReplayStore
+_CountingLLMClient = CountingLLMClient
 
 
 def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -235,183 +224,30 @@ async def run_evaluation(
             execution_order=execution_order,
         )
     else:
-        # v2 or multi-replicate (R > 1) path: isolate LLM replay dirs per (replicate, variant).
-        if llm_client is not None:
-            if is_locked_test_run:
-                _validate_injected_llm_client_for_locked_test(
-                    llm_client, mode=effective_config.mode
-                )
-            llm_client_label = scrub_secrets(repr(llm_client), secrets=active_secrets)
-
-        configured_replay_root = (
-            replay_store.base_dir if replay_store is not None else effective_config.replay_dir
+        rep_state = _ReplicateRunState(
+            config=effective_config,
+            cases=cases,
+            variants=variants,
+            effective_pool=effective_pool,
+            effective_model=effective_model,
+            is_locked_test_run=is_locked_test_run,
+            llm_client=llm_client,
+            shared_pacer=pacer if pacer is not None else TokenBucketPacer(),
+            fallback_fn=fallback_fn,
+            runner_factory=runner_factory,
+            environ=environ,
+            v1_checkout_dir=v1_checkout_dir,
+            v1_verify_commit=v1_verify_commit,
+            active_secrets=active_secrets,
+            records_by_variant=records_by_variant,
+            execution_order=execution_order,
         )
-        if is_locked_test_run and effective_config.mode == "live":
-            _require_locked_live_replay_policy(
-                record_replay=effective_config.record_replay,
-                replay_dir=configured_replay_root,
-            )
-
-        shared_pacer = pacer if pacer is not None else TokenBucketPacer()
-
-        async with AsyncExitStack() as outer_stack:
-            if configured_replay_root is not None:
-                isolated_replay_root = Path(configured_replay_root)
-            else:
-                temp_dir = outer_stack.enter_context(
-                    tempfile.TemporaryDirectory(prefix="evidence_route_eval_rep_")
-                )
-                isolated_replay_root = Path(temp_dir)
-
-            for rep_num in range(1, effective_config.n_runs + 1):
-                run_index = rep_num - 1
-                async with AsyncExitStack() as rep_stack:
-                    rep_clients: dict[VariantName, _CountingLLMClient] = {}
-                    rep_stores: dict[VariantName, _CaseIsolatedReplayStore] = {}
-                    rep_v1_bridge: V1FreezeBridgeRunner | None = None
-
-                    for variant in variants:
-                        variant_replay_dir = isolated_replay_root / f"rep_{rep_num}" / variant
-                        if variant == "M_v1" and runner_factory is None:
-                            bridge = V1FreezeBridgeRunner(
-                                v1_checkout_dir=v1_checkout_dir,
-                                repo_root=_REPO_ROOT,
-                                worktree_dir=(
-                                    effective_config.v1_worktree_dir
-                                    if effective_config.v1_worktree_dir is not None
-                                    else DEFAULT_V1_WORKTREE_DIR
-                                ),
-                                receipts_dir=effective_config.receipts_dir,
-                                legal_chunks_path=_REPO_ROOT
-                                / "data"
-                                / "replay"
-                                / "legal_chunks.json",
-                                bi_demo_dir=_REPO_ROOT / "configs" / "bi_demo",
-                                mode=effective_config.mode,
-                                is_locked_test_run=is_locked_test_run,
-                                replay_dir=variant_replay_dir,
-                                record_replay=effective_config.record_replay,
-                                model=effective_model,
-                                prompt_version="v1",
-                                data_version=effective_config.data_version,
-                                verify_commit=v1_verify_commit,
-                                environ=environ,
-                            )
-                            rep_v1_bridge = await rep_stack.enter_async_context(bridge)
-                        elif llm_client is not None:
-                            variant_store = _CaseIsolatedReplayStore(base_dir=variant_replay_dir)
-                            variant_base, uses_store = await _clone_isolated_injected_client(
-                                llm_client,
-                                variant_store=variant_store,
-                                mode=effective_config.mode,
-                                record_replay=effective_config.record_replay,
-                                shared_pacer=shared_pacer,
-                                rep_stack=rep_stack,
-                            )
-                            if uses_store:
-                                rep_stores[variant] = variant_store
-                            rep_clients[variant] = _CountingLLMClient(variant_base)
-                        else:
-                            variant_store = _CaseIsolatedReplayStore(base_dir=variant_replay_dir)
-                            variant_base = build_locked_llm_client(
-                                mode=effective_config.mode,
-                                is_locked_test_run=is_locked_test_run,
-                                replay_store=variant_store,
-                                pacer=shared_pacer,
-                                model=effective_model,
-                                prompt_version=effective_config.prompt_version,
-                                data_version=effective_config.data_version,
-                                read_replay=(effective_config.mode != "live"),
-                                record_replay=effective_config.record_replay,
-                                fallback_fn=fallback_fn,
-                                environ=environ,
-                            )
-                            if isinstance(variant_base, OpenAICompatLLMClient):
-                                await rep_stack.enter_async_context(variant_base)
-                            active_secrets = _merge_secrets(
-                                active_secrets,
-                                _extract_client_secrets(variant_base, environ=environ),
-                            )
-                            if not llm_client_label:
-                                llm_client_label = scrub_secrets(
-                                    repr(variant_base), secrets=active_secrets
-                                )
-                            rep_stores[variant] = variant_store
-                            rep_clients[variant] = _CountingLLMClient(variant_base)
-
-                    for case_idx, case in enumerate(cases):
-                        offset = (rep_num - 1 + case_idx) % len(variants)
-                        rotated = variants[offset:] + variants[:offset]
-
-                        for variant in rotated:
-                            execution_order.append((case.case_id, variant))
-                            rep_suffix = f"_rep{rep_num}" if effective_config.n_runs > 1 else ""
-                            run_id = f"eval_{variant.lower()}_{case.case_id}{rep_suffix}"
-                            trace_id = f"trace_{variant.lower()}_{case.case_id}{rep_suffix}"
-
-                            if variant in rep_stores:
-                                rep_stores[variant].set_active_case(case.case_id)
-
-                            if variant == "M_v1" and runner_factory is None:
-                                assert rep_v1_bridge is not None
-                                (
-                                    result,
-                                    run_cache_hits,
-                                    run_cost_usd,
-                                ) = await _execute_v1_bridge_case(
-                                    rep_v1_bridge,
-                                    case,
-                                    run_id=run_id,
-                                    trace_id=trace_id,
-                                    active_secrets=active_secrets,
-                                )
-                            else:
-                                (
-                                    result,
-                                    run_cache_hits,
-                                    run_cost_usd,
-                                ) = await _execute_in_process_case(
-                                    variant,
-                                    case,
-                                    effective_pool=effective_pool,
-                                    counting_client=rep_clients[variant],
-                                    runner_factory=runner_factory,
-                                    run_id=run_id,
-                                    trace_id=trace_id,
-                                    active_secrets=active_secrets,
-                                )
-                            _record_case_result(
-                                records_by_variant,
-                                variant,
-                                case,
-                                result,
-                                run_index=run_index,
-                                cache_hits=run_cache_hits,
-                                cost_usd=run_cost_usd,
-                                active_secrets=active_secrets,
-                            )
-
-                if partial_json_path is not None:
-                    checkpoint_payload = {
-                        "completed_replicates": rep_num,
-                        "total_replicates": effective_config.n_runs,
-                        "dataset_name": dataset_path.name,
-                        "manifest_sha256": verified_sha256,
-                        "execution_records": {
-                            str(v): [r.model_dump(mode="json") for r in recs]
-                            for v, recs in records_by_variant.items()
-                        },
-                    }
-                    _write_utf8_output(
-                        partial_json_path,
-                        json.dumps(
-                            checkpoint_payload,
-                            indent=2,
-                            ensure_ascii=False,
-                            allow_nan=False,
-                        )
-                        + "\n",
-                    )
+        llm_client_label = await _run_isolated_replicates(
+            rep_state,
+            replay_store=replay_store,
+            verified_sha256=verified_sha256,
+            partial_json_path=partial_json_path,
+        )
 
     resolved_split = _resolve_dataset_split(cases)
     metrics = compute_benchmark_metrics(
