@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from eval._report_parts.models import CONFIRMATORY_SPECS
-from eval._report_parts.verdicts import (
+from eval.metrics import BenchmarkMetrics, PairedComparison
+from eval.report.models import CONFIRMATORY_SPECS
+from eval.report.verdicts import (
     cluster_hypothesis_verdict,
     fmt_ci_pct,
     fmt_ci_pp,
@@ -16,7 +17,6 @@ from eval._report_parts.verdicts import (
     fmt_pct,
     fmt_usd,
 )
-from eval.metrics import BenchmarkMetrics, PairedComparison
 
 _SECONDARY_TABLE_HEADER = (
     "| Comparison | Cases | Clusters | Sys A % | Sys B % | Diff (A - B) | "

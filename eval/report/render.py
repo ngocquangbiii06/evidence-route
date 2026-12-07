@@ -7,8 +7,9 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from eval._report_parts.models import is_v2_metrics
-from eval._report_parts.render_sections import (
+from eval.metrics import BenchmarkMetrics, CaseExecutionRecord
+from eval.report.models import is_v2_metrics
+from eval.report.render_sections import (
     render_adjudication_section,
     render_efficiency_table,
     render_quality_safety_table,
@@ -16,12 +17,11 @@ from eval._report_parts.render_sections import (
     render_v2_comparisons,
     render_v2_safety_table,
 )
-from eval._report_parts.verdicts import (
+from eval.report.verdicts import (
     cluster_hypothesis_verdict,
     primary_verdict,
     v2_primary_verdict,
 )
-from eval.metrics import BenchmarkMetrics, CaseExecutionRecord
 
 
 def _render_run_metadata(

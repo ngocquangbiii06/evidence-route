@@ -9,13 +9,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-from eval._report_parts.models import (
+from eval.datasets.schema import EvalCase
+from eval.metrics import CaseExecutionRecord
+from eval.report.models import (
     BlindAdjudicationKey,
     BlindAdjudicationRow,
     write_utf8_lf,
 )
-from eval.datasets.schema import EvalCase
-from eval.metrics import CaseExecutionRecord
 from evidence_route.contracts.models import EvidenceItem
 
 _RESIDUAL_EVIDENCE_ID_RE = re.compile(

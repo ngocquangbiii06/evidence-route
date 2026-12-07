@@ -6,25 +6,25 @@ import copy
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from eval._report_parts.adjudication_recompute import (
+from eval.metrics import BenchmarkMetrics, CaseExecutionRecord, compute_benchmark_metrics
+from eval.report.adjudication_recompute import (
     RecomputeContext,
     recompute_confirmatory_comparisons,
     recompute_paired_and_holm,
     recompute_variant_system_stats,
     reconstruct_exec_outcomes,
 )
-from eval._report_parts.models import (
+from eval.report.models import (
     BlindAdjudicationKey,
     HumanAdjudication,
     is_v2_metrics,
     parse_execution_records,
 )
-from eval._report_parts.verdicts import (
+from eval.report.verdicts import (
     cluster_hypothesis_verdict,
     primary_verdict,
     v2_primary_verdict,
 )
-from eval.metrics import BenchmarkMetrics, CaseExecutionRecord, compute_benchmark_metrics
 
 ResolvedAdjudication = tuple[str, int, str, str | None, str | None, bool, bool]
 

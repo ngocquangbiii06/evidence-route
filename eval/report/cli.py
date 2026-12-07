@@ -1,4 +1,4 @@
-"""Markdown/JSON report rendering, blind human adjudication helpers, and CLI."""
+"""CLI entrypoint for ``python -m eval.report``."""
 
 from __future__ import annotations
 
@@ -9,26 +9,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from eval._report_parts.adjudication_apply import apply_human_adjudications
-from eval._report_parts.adjudication_export import (
+from eval.datasets.schema import EvalCase
+from eval.metrics import BenchmarkMetrics
+from eval.report.adjudication_apply import apply_human_adjudications
+from eval.report.adjudication_export import (
     export_blind_adjudication_sheet,
     write_blind_adjudication_artifacts,
 )
-from eval._report_parts.models import (
-    PRIMARY_ALPHA,
-    BlindAdjudicationKey,
-    BlindAdjudicationRow,
-    HumanAdjudication,
-)
-from eval._report_parts.models import (
-    parse_execution_records as _parse_execution_records,
-)
-from eval._report_parts.models import (
-    write_utf8_lf as _write_utf8_lf,
-)
-from eval._report_parts.render import render_json_report, render_markdown_report
-from eval.datasets.schema import EvalCase
-from eval.metrics import BenchmarkMetrics
+from eval.report.models import HumanAdjudication, parse_execution_records, write_utf8_lf
+from eval.report.render import render_markdown_report
 from evidence_route.shared.stdio import configure_utf8_stdio
 
 
@@ -139,7 +128,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _export_from_report_payload(payload: Mapping[str, Any], args: argparse.Namespace) -> None:
-    parsed_records = _parse_execution_records(payload.get("execution_records"))
+    parsed_records = parse_execution_records(payload.get("execution_records"))
     if not parsed_records:
         raise ValueError(
             f"{args.report_json}: missing 'execution_records' required to export blind "
@@ -206,9 +195,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         json_text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
         if args.output_md is not None:
-            _write_utf8_lf(args.output_md, md_text)
+            write_utf8_lf(args.output_md, md_text)
         if args.output_json is not None:
-            _write_utf8_lf(args.output_json, json_text)
+            write_utf8_lf(args.output_json, json_text)
         if (
             args.output_md is None
             and args.output_json is None
@@ -219,21 +208,3 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"REPORT FAILED: {exc}", file=sys.stderr)
         return 1
     return 0
-
-
-__all__ = [
-    "PRIMARY_ALPHA",
-    "BlindAdjudicationKey",
-    "BlindAdjudicationRow",
-    "HumanAdjudication",
-    "apply_human_adjudications",
-    "export_blind_adjudication_sheet",
-    "main",
-    "render_json_report",
-    "render_markdown_report",
-    "write_blind_adjudication_artifacts",
-]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

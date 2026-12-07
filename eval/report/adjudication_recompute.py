@@ -9,8 +9,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from eval._report_parts.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA, clean_zero
 from eval.metrics import BenchmarkMetrics, ClusterHypothesisComparison
+from eval.report.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA, clean_zero
 from eval.stats import (
     cluster_bootstrap_diff_ci,
     cluster_bootstrap_mean_ci,

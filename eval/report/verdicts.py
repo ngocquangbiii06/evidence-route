@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from eval._report_parts.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA
 from eval.metrics import BenchmarkMetrics, ClusterHypothesisComparison, PairedComparison
+from eval.report.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA
 
 
 def fmt_pct(value: float) -> str:
