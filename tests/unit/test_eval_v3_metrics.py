@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -429,20 +431,64 @@ def test_v3_rubric_unit_aliases_and_percent_rounding_tolerance() -> None:
     assert _match_fact_value(mid_fact, "Tỷ lệ là 1,125%.", [], rubric_version="v3") is True
     assert _match_fact_value(mid_fact, "Tỷ lệ là 1,12%.", [], rubric_version="v3") is True
 
-    vi_units = [
+    for val, unit_str, ok_text, wrong_text in [
         (Decimal(3), "tháng", "Thời hạn là 3 tháng.", "Thời hạn là 3 năm."),
         (Decimal(15), "ngày", "Trong vòng 15 ngày.", "Trong vòng 15 tháng."),
         (Decimal(5), "ngày làm việc", "Chậm nhất 5 ngày làm việc.", "Chậm nhất 5 ngày."),
         (Decimal(2), "năm", "Lưu trữ tối thiểu 2 năm.", "Lưu trữ tối thiểu 2 tháng."),
         (Decimal(72), "giờ", "Báo cáo trong 72 giờ.", "Báo cáo trong 72 ngày."),
-    ]
-    for val, unit_str, ok_text, wrong_unit_text in vi_units:
+    ]:
         fact = RequiredFact(
-            fact_id="u",
-            description="Đơn vị TV",
-            expected_value=val,
-            unit=unit_str,
-            source_agent="legal",
+            fact_id="u", description="TV", expected_value=val, unit=unit_str, source_agent="legal"
         )
         assert _match_fact_value(fact, ok_text, [], rubric_version="v3") is True
-        assert _match_fact_value(fact, wrong_unit_text, [], rubric_version="v3") is False
+        assert _match_fact_value(fact, wrong_text, [], rubric_version="v3") is False
+
+
+def test_v3_report_cli_and_adjudication_round_trip(tmp_path: Path) -> None:
+    from eval.report.adjudication_apply import apply_human_adjudications
+    from eval.report.adjudication_export import export_blind_adjudication_sheet, scrub_blind_text
+    from eval.report.cli import main as report_cli_main
+
+    cases = _v3_dataset()
+    runs = {
+        "M_v3": [_rec(c, run_index=0, task_success=True) for c in cases],
+        "M_v2": [
+            _rec(c, run_index=0, task_success=(c.scenario_family not in MULTI_SOURCE_FAMILIES))
+            for c in cases
+        ],
+        "S_v3": [_rec(c, run_index=0, task_success=False) for c in cases],
+        "K_v3": [_rec(c, run_index=0, task_success=False) for c in cases],
+    }
+    metrics = compute_benchmark_metrics(
+        runs, dataset_name="dev_v3_tune.jsonl", split="dev_v3_tune", bootstrap_resamples=100, seed=3
+    )
+    rep_path, out_md = tmp_path / "v3_report.json", tmp_path / "v3_report.md"
+    rep_path.write_text(render_json_report(metrics, records_by_variant=runs), encoding="utf-8")
+    assert report_cli_main(["--report-json", str(rep_path), "--output-md", str(out_md)]) == 0
+    assert "## Paraphrase Consistency (v3)" in out_md.read_text(encoding="utf-8")
+    assert (
+        scrub_blind_text("M_v3 beat S_v3 and K_v3", ev_aliases={}, exact_ids=[])
+        == "[REDACTED_VARIANT] beat [REDACTED_VARIANT] and [REDACTED_VARIANT]"
+    )
+    rows, key_map = export_blind_adjudication_sheet(cases, runs, min_unflagged_sample=0, seed=3)
+    auto_passed = sum(1 for recs in runs.values() for r in recs if r.grade.task_success)
+    assert len(rows) == math.ceil(0.20 * auto_passed)
+
+    payload = json.loads(rep_path.read_text(encoding="utf-8"))
+    adj = [{"item_id": rows[0].item_id, "human_task_success": not rows[0].auto_task_success}]
+    applied = apply_human_adjudications(payload, adj, key_map=key_map, bootstrap_resamples=100)
+    assert applied["schema_version"] == "3.0"
+    assert "paraphrase_consistency" in applied["adjudicated_metrics"]
+    assert applied["adjudicated_primary_verdict"]["system_a"] == "M_v3"
+
+    summary_only = {k: v for k, v in payload.items() if k != "execution_records"}
+    applied_sum = apply_human_adjudications(
+        summary_only, adj, key_map=key_map, bootstrap_resamples=100
+    )
+    assert applied_sum["schema_version"] == "3.0"
+    assert "paraphrase_consistency" in applied_sum["adjudicated_metrics"]
+    adj_path = tmp_path / "v3_adj.json"
+    adj_path.write_text(json.dumps(applied_sum, ensure_ascii=False), encoding="utf-8")
+    cli_args = ["--report-json", str(adj_path), "--output-md", str(tmp_path / "a.md")]
+    assert report_cli_main(cli_args) == 0
