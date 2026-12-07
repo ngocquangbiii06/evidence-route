@@ -651,9 +651,9 @@ async def test_non_period_leading_setup_clause_triggers_ratio_clarification() ->
 
 
 def test_evaluate_rules_and_verify_rejects_foreign_run_id_evidence() -> None:
-    from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
-    from evidence_route.orchestrator.decomposer import extract_premises
+    from evidence_route.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
     from evidence_route.orchestrator.engine import evaluate_rules_and_verify
+    from evidence_route.planning import extract_premises
 
     quote = (
         "Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng tại 01 tổ chức "
@@ -730,7 +730,7 @@ async def test_router_and_decomposer_raw_model_leaks_trigger_prompt_leak_blocked
     None
 ):
     from evidence_route.contracts import ExecutionPlan, SubTask
-    from evidence_route.orchestrator.llm_router import RouteDecision
+    from evidence_route.routing import RouteDecision
 
     cases = _load_dev_tune_map()
     case_13 = cases["dev_tune_013"]
@@ -872,7 +872,7 @@ async def test_router_and_decomposer_raw_model_leaks_trigger_prompt_leak_blocked
 async def test_dag_depends_on_wave1_receipt_ocr_taint_blocks_wave2_legal_dispatch() -> None:
     from evidence_route.contracts import ExecutionPlan, SubTask
     from evidence_route.mcp_servers.receipt import build_receipt_server
-    from evidence_route.orchestrator.llm_router import RouteDecision
+    from evidence_route.routing import RouteDecision
 
     legal_calls: list[dict[str, Any]] = []
 

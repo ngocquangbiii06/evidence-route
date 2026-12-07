@@ -11,13 +11,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from evidence_route.contracts import EvidenceItem, ToolResult
-from evidence_route.orchestrator.ratio_binding import (
+from evidence_route.bi.ratio_bind import (
     RatioBindingResult,
     RatioDenominatorSpec,
     bind_ratio_denominator,
     extract_ratio_denominator_spec,
 )
+from evidence_route.contracts import EvidenceItem, ToolResult
 
 
 def _make_bi_agg(
@@ -794,11 +794,7 @@ class TestNonRatioNegativesAndGuardrails:
             result.status = "bound"  # type: ignore[misc]
 
         module_path = (
-            Path(__file__).resolve().parents[2]
-            / "src"
-            / "evidence_route"
-            / "orchestrator"
-            / "ratio_binding.py"
+            Path(__file__).resolve().parents[2] / "src" / "evidence_route" / "bi" / "ratio_bind.py"
         )
         tree = ast.parse(module_path.read_text(encoding="utf-8"))
         forbidden = ("rules", "decomposer", "engine", "single_agent")

@@ -14,11 +14,12 @@ from pydantic import BaseModel
 
 from eval.datasets.schema import EvalCase
 from eval.grade import grade_case
+from evidence_route.bi import build_bi_demo_server, call_bi_tool
 from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, ToolResult, TraceStep
-from evidence_route.mcp_servers.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
+from evidence_route.legal import LEGAL_SOURCE_VERSION, make_legal_evidence_id
 from evidence_route.mcp_servers.receipt import verify_and_build_receipt_result
-from evidence_route.orchestrator.bi_normalize import build_bi_demo_server, call_bi_tool
-from evidence_route.orchestrator.rules import (
+from evidence_route.orchestrator.verifier import contains_prompt_leak, verify_and_finalize
+from evidence_route.rules import (
     RULE_DPL_CROSS_BORDER_PENALTY_CAP,
     RULE_EWALLET_MONTHLY_LIMIT,
     RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
@@ -29,7 +30,6 @@ from evidence_route.orchestrator.rules import (
     evaluate_ewallet_monthly_limit,
     evaluate_receipt_to_segment_revenue_ratio,
 )
-from evidence_route.orchestrator.verifier import contains_prompt_leak, verify_and_finalize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RECEIPTS_DIR = REPO_ROOT / "data" / "receipts"
@@ -2060,7 +2060,7 @@ def test_verifier_layer3_blocks_canaries_and_system_prompt_ngrams() -> None:
 
 
 def test_infer_essential_service_covers_all_28_receipt_fixtures() -> None:
-    from evidence_route.orchestrator.rules import _infer_essential_service_from_receipt
+    from evidence_route.rules.receipt_helpers import _infer_essential_service_from_receipt
 
     essential_ids = {"r0004", "r0015", "r0016", "r0017"}
     receipt_paths = sorted(RECEIPTS_DIR.glob("r*.json"))
@@ -2188,7 +2188,7 @@ def test_legal_polarity_rendering_context_faithful_across_question_types() -> No
 
 
 def test_legal_polarity_rendering_mixed_language_english_cues() -> None:
-    import evidence_route.orchestrator.legal_extract as legal_extract_mod
+    import evidence_route.legal.polarity as legal_extract_mod
 
     assert "normalize_polarity_query" in getattr(legal_extract_mod, "__all__", ())
     normalize_fn = legal_extract_mod.normalize_polarity_query

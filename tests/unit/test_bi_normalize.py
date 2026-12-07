@@ -14,8 +14,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
-from evidence_route.contracts import EVIDENCE_ID_PATTERN, ToolResult
-from evidence_route.orchestrator.bi_normalize import (
+from evidence_route.bi import (
     BI_ALLOWED_TOOLS,
     BI_SOURCE_VERSION,
     build_bi_demo_server,
@@ -23,6 +22,7 @@ from evidence_route.orchestrator.bi_normalize import (
     extract_mcp_payload,
     normalize_bi_result,
 )
+from evidence_route.contracts import EVIDENCE_ID_PATTERN, ToolResult
 
 _EVIDENCE_RE = re.compile(EVIDENCE_ID_PATTERN)
 _RUN_ID = "run_bi_test_001"

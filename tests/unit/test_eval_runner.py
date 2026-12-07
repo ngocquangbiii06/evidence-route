@@ -39,15 +39,15 @@ from evidence_route.contracts import (
     LLMUsage,
     TraceStep,
 )
-from evidence_route.orchestrator.engine import EngineRunResult
-from evidence_route.orchestrator.llm import (
+from evidence_route.llm import (
     LOCKED_TEMPERATURE,
     OpenAICompatLLMClient,
     ReplayLLMClient,
     TokenBucketPacer,
 )
+from evidence_route.llm.replay import ReplayStore
+from evidence_route.orchestrator.engine import EngineRunResult
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
-from evidence_route.orchestrator.replay import ReplayStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_DATASET_PATH = REPO_ROOT / "eval" / "datasets" / "dev.jsonl"
@@ -1552,7 +1552,7 @@ async def test_locked_test_v2_entrypoint_locks_and_local_legal_corpus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from eval.runner import _build_shared_mcp_pool
-    from evidence_route.mcp_servers.legal import InMemoryLegalBackend
+    from evidence_route.legal import InMemoryLegalBackend
 
     # 1. _build_shared_mcp_pool uses local legal_chunks.json even when TRUST_LAYER_RAG_URL is set.
     monkeypatch.setenv("TRUST_LAYER_RAG_URL", "http://127.0.0.1:19999/should-never-be-called")
@@ -1875,7 +1875,7 @@ async def test_v1_bridge_timeout_restarts_worker_and_runner_fault_tolerance_chec
     import os
 
     from eval.v1_bridge import V1FreezeBridgeRunner
-    from evidence_route.orchestrator.llm import LLMClientError
+    from evidence_route.llm import LLMClientError
 
     # 1. Verify default V1FreezeBridgeRunner timeout is 300.0s.
     default_bridge = V1FreezeBridgeRunner(v1_checkout_dir=REPO_ROOT, verify_commit=False)

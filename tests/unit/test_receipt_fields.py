@@ -18,7 +18,7 @@ from evidence_route.mcp_servers.receipt import (
     build_receipt_server,
     verify_and_build_receipt_result,
 )
-from evidence_route.mcp_servers.receipt_fields import (
+from evidence_route.receipt.fields import (
     ReceiptFieldCheckResult,
     check_receipt_ocr_fields,
     sanitize_receipt_display_field,

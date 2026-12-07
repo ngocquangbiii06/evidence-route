@@ -13,19 +13,19 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from evidence_route.contracts import EvidenceItem, ToolResult
-from evidence_route.orchestrator.keyword_router import (
-    CANONICAL_AGENT_ORDER,
-    route_by_keywords,
-    strip_injection_directives,
+from evidence_route.llm.replay import (
+    ReplayStore,
+    compute_replay_key,
+    sanitize_replay_payload,
 )
 from evidence_route.orchestrator.mcp_pool import (
     MCPToolPool,
     load_agent_allowlists,
 )
-from evidence_route.orchestrator.replay import (
-    ReplayStore,
-    compute_replay_key,
-    sanitize_replay_payload,
+from evidence_route.routing import (
+    CANONICAL_AGENT_ORDER,
+    route_by_keywords,
+    strip_injection_directives,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

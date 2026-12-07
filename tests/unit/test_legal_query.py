@@ -10,15 +10,15 @@ import pytest
 from eval.datasets.schema import load_eval_cases
 from eval.taxonomy import compute_legal_recall_at_k
 from evidence_route.contracts import EvidenceItem
-from evidence_route.mcp_servers.legal import (
+from evidence_route.legal import (
     LEGAL_SOURCE_VERSION,
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
     InMemoryLegalBackend,
+    build_legal_subqueries,
     is_personal_case_query,
     make_legal_evidence_id,
 )
-from evidence_route.orchestrator.legal_query import build_legal_subqueries
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGAL_CHUNKS_PATH = REPO_ROOT / "data" / "replay" / "legal_chunks.json"

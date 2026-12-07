@@ -16,8 +16,6 @@ from evidence_route.contracts import (
     ToolResult,
 )
 from evidence_route.orchestrator import engine, runtime
-from evidence_route.orchestrator.llm_router import detect_oos_reason
-from evidence_route.orchestrator.rules import RuleOutcome
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
     RunSession,
@@ -34,6 +32,8 @@ from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint,
 )
 from evidence_route.orchestrator.single_agent import SINGLE_AGENT_TOOL_TO_AGENT
+from evidence_route.routing import detect_oos_reason
+from evidence_route.rules import RuleOutcome
 from evidence_route.shared.tool_registry import ALLOWED_TOOLS, TOOL_TO_AGENT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -236,9 +236,10 @@ def test_engine_reexports_and_single_agent_import_hygiene() -> None:
 
     tree = ast.parse(SINGLE_AGENT_PATH.read_text(encoding="utf-8"))
     forbidden_modules = {
-        "evidence_route.orchestrator.keyword_router",
-        "evidence_route.orchestrator.llm_router",
-        "evidence_route.orchestrator.rules",
+        "evidence_route.routing",
+        "evidence_route.routing.keyword",
+        "evidence_route.routing.llm",
+        "evidence_route.rules",
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in forbidden_modules:

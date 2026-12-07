@@ -13,6 +13,11 @@ import mcp
 import pytest
 from pydantic import BaseModel
 
+from evidence_route.bi import (
+    build_bi_demo_server,
+    call_bi_tool,
+    extract_mcp_payload,
+)
 from evidence_route.contracts import (
     ExecutionPlan,
     LLMMessage,
@@ -27,19 +32,14 @@ from evidence_route.mcp_servers.legal import (
     build_legal_server,
     is_personal_case_query,
 )
-from evidence_route.orchestrator.bi_normalize import (
-    build_bi_demo_server,
-    call_bi_tool,
-    extract_mcp_payload,
-)
-from evidence_route.orchestrator.decomposer import (
+from evidence_route.planning import (
     Decomposer,
     extract_premises,
 )
-from evidence_route.orchestrator.keyword_router import route_by_keywords
-from evidence_route.orchestrator.llm_router import (
+from evidence_route.routing import (
     LLMRouter,
     RouteDecision,
+    route_by_keywords,
     sanitize_untrusted_query,
 )
 
@@ -1663,7 +1663,7 @@ def test_router_and_decomposer_capture_raw_output_text_on_llm_responses() -> Non
 
 
 def test_sanitize_llm_plan_preserves_dag_depends_on_waves_and_filters_dropped_deps() -> None:
-    from evidence_route.orchestrator.engine import _topological_waves
+    from evidence_route.orchestrator.result_select import _topological_waves
 
     draft = ExecutionPlan(
         intent="receipt_then_legal_dag",

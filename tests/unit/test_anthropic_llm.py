@@ -13,15 +13,15 @@ from anthropic.types import Message
 
 from eval.runner import build_locked_llm_client
 from evidence_route.contracts import ExecutionPlan, LLMMessage, LLMToolCall
-from evidence_route.orchestrator.anthropic_llm import AnthropicLLMClient
-from evidence_route.orchestrator.llm import (
+from evidence_route.llm import (
+    AnthropicLLMClient,
     LLMClientError,
     ReplayLLMClient,
     build_default_llm_client,
     scrub_replay_payload,
 )
-from evidence_route.orchestrator.llm_router import RouteDecision
-from evidence_route.orchestrator.replay import ReplayStore
+from evidence_route.llm.replay import ReplayStore
+from evidence_route.routing import RouteDecision
 
 MODEL = "claude-haiku-5-5"
 
@@ -399,7 +399,7 @@ def test_read_replay_false_bypasses_cache_reads_while_recording_live_replies(
 ) -> None:
     import httpx
 
-    from evidence_route.orchestrator.llm import OpenAICompatLLMClient
+    from evidence_route.llm import OpenAICompatLLMClient
 
     store = ReplayStore(tmp_path / "anthropic_store")
     messages = [LLMMessage(role="user", content="identical prompt")]
