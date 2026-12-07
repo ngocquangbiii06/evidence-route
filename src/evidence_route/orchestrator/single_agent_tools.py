@@ -7,10 +7,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from evidence_route.contracts import SpecialistAgentName
-from evidence_route.mcp_servers.legal import MAX_QUERY_LENGTH
+from evidence_route.mcp_servers.legal import MAX_QUERY_LENGTH, MIN_QUERY_LENGTH
 from evidence_route.orchestrator.decomposer import (
     ExtractedPremises,
     _detect_breakdown_dimension,
+    _extract_periods,
     _select_comparison_periods,
 )
 from evidence_route.orchestrator.keyword_router import (
@@ -23,8 +24,10 @@ from evidence_route.orchestrator.llm_router import (
     EXTRA_BI_SIGNAL_FOLDED_RE,
     EXTRA_BI_SIGNAL_RE,
     EXTRA_LEGAL_SIGNAL_RE,
+    detect_oos_reason,
 )
 from evidence_route.orchestrator.mcp_pool import RECEIPT_ID_RE
+from evidence_route.orchestrator.ratio_binding import extract_ratio_denominator_spec
 from evidence_route.shared.domain_signals import (
     CHANNEL_EWALLET_LABEL_FOLDED_RE,
     LEGAL_SIGNAL_FOLDED_RE,
@@ -285,6 +288,112 @@ def _build_flat_comparison_call(
                 segment_filter=premises.bi_segment_filter,
             )
     return None
+
+
+_DESCRIBE_CUE_FOLDED_RE = re.compile(
+    r"(?:describe_dataset|pham\s+vi\s+(?:thoi\s+gian|du\s+lieu|phu)|"
+    r"du\s+lieu\s+da\s+xac\s+nhan|mo\s+ta\s+bo\s+du\s+lieu|cau\s+truc\s+bo\s+du\s+lieu|"
+    r"\bcoverage\b|so\s+dong|bao\s+nhieu\s+dong)"
+)
+_RATIO_CUE_FOLDED_RE = re.compile(
+    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
+    r"(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*(?:%|phan\s+tram)|"
+    r"t[iy]\s+(?:le|trong)(?:\s+phan\s+tram)?|"
+    r"so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
+)
+
+
+def _build_flat_bi_call(
+    cleaned: str,
+    premises: ExtractedPremises,
+    *,
+    has_receipt: bool,
+) -> tuple[str, dict[str, Any]]:
+    """Build at most ONE flat BI tool call without multi-subtask decomposition."""
+    if (
+        premises.scope_out_of_bounds_reason == "unsupported_bi_metric"
+        or "bi_period_year" in premises.missing_premise_keys
+        or "bi_comparison_periods" in premises.missing_premise_keys
+    ):
+        return "describe_dataset", {}
+
+    folded = fold_ascii(cleaned)
+    periods = _extract_periods(cleaned)
+    ratio_spec = extract_ratio_denominator_spec(cleaned) if has_receipt else None
+    has_ratio = bool(
+        has_receipt
+        and (
+            (ratio_spec is not None and ratio_spec.has_ratio_clause)
+            or _RATIO_CUE_FOLDED_RE.search(folded)
+        )
+    )
+    if has_ratio and ratio_spec is not None and not ratio_spec.has_explicit_period:
+        return "describe_dataset", {}
+
+    comp_call = _build_flat_comparison_call(cleaned, folded, periods, premises, has_ratio=has_ratio)
+    if comp_call is not None:
+        return comp_call
+
+    if (
+        has_ratio
+        and ratio_spec is not None
+        and ratio_spec.has_explicit_period
+        and ratio_spec.period_start is not None
+        and ratio_spec.period_end is not None
+    ):
+        ratio_args: dict[str, Any] = {
+            "metric_id": "Revenue",
+            "start": ratio_spec.period_start,
+            "end": ratio_spec.period_end,
+        }
+        if ratio_spec.filters:
+            ratio_args["filters"] = {k: list(v) for k, v in sorted(ratio_spec.filters.items())}
+        return "aggregate_metric", ratio_args
+
+    has_metric_query = bool(
+        periods
+        or premises.bi_segment_filter
+        or re.search(r"(?:doanh\s+thu|\brevenue\b|bao\s+nhieu\s+vnd)", folded)
+    )
+    if _DESCRIBE_CUE_FOLDED_RE.search(folded) and not has_metric_query:
+        return "describe_dataset", {}
+
+    start, end = _resolve_flat_agg_period(folded, periods, premises)
+    agg_args: dict[str, Any] = {"metric_id": "Revenue", "start": start, "end": end}
+    if premises.bi_segment_filter:
+        agg_args["filters"] = dict(premises.bi_segment_filter)
+    return "aggregate_metric", agg_args
+
+
+def _build_flat_offline_calls(
+    cleaned: str,
+    premises: ExtractedPremises,
+    valid_attached: Sequence[str],
+) -> list[tuple[SpecialistAgentName, str, dict[str, Any]]]:
+    """Build flat single-agent tool calls without specialist routing or query rewriting."""
+    if premises.mentions_unattached_receipt:
+        return []
+    if not valid_attached and detect_oos_reason(cleaned, has_attached_receipts=False) is not None:
+        return []
+
+    calls: list[tuple[SpecialistAgentName, str, dict[str, Any]]] = []
+    for rid in valid_attached:
+        calls.append(("receipt", "receipt_get", {"receipt_id": rid}))
+
+    if _has_legal_signal(cleaned):
+        raw_legal_q = _clamp_legal_query(cleaned)
+        if len(raw_legal_q) >= MIN_QUERY_LENGTH:
+            calls.append(("legal", "legal_lookup", {"query": raw_legal_q, "top_k": 3}))
+
+    if _has_bi_signal(cleaned):
+        bi_tool, bi_args = _build_flat_bi_call(
+            cleaned,
+            premises,
+            has_receipt=bool(valid_attached),
+        )
+        calls.append(("bi", bi_tool, bi_args))
+
+    return calls
 
 
 __all__ = [
