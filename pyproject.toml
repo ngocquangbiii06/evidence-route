@@ -50,7 +50,10 @@ max-complexity = 12
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
-addopts = "-q"
+addopts = "-q --strict-markers"
+markers = [
+  "slow: integration and subprocess-heavy tests excluded from Check-fast",
+]
 
 [tool.pyright]
 include = ["src", "eval", "scripts", "tools"]

@@ -2,6 +2,10 @@
 
 ``dev`` and ``dev_tune`` keep full canonical JSON under ``tests/golden/``. ``dev_check`` keeps only
 per-(variant, case_id) SHA-256 digests and never prints anything but mismatch counts.
+
+``--allow-diff <manifest>`` accepts pre-declared golden changes: open datasets list literal
+``case_ids`` per business rule (undeclared or declared-but-unchanged cases fail); hash-only
+``*_check`` datasets accept only a ``max_changed`` count and never print case identifiers.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,20 +35,40 @@ from _golden_common import (
 )
 
 DATASETS: tuple[str, ...] = ("dev", "dev_tune", "dev_check")
-HASH_ONLY = "dev_check"
 GOLDEN_DIR = REPO_ROOT / "tests" / "golden"
 
 Records = dict[str, dict[str, Any]]
 Collector = Callable[[str], Records]
+Diff = tuple[str, str]
+
+_WILDCARD_CHARS = frozenset("*?[]{}()|^$\\+")
+_OPEN_GROUP_KEYS = frozenset({"rule", "reason", "case_ids"})
+_HIDDEN_KEYS = frozenset({"rule", "reason", "max_changed"})
+
+
+class ManifestError(ValueError):
+    """An ``--allow-diff`` manifest violates its schema."""
+
+
+@dataclass(frozen=True)
+class Allowance:
+    """Declared golden drift for one dataset: literal case ids (open) or a count (hash-only)."""
+
+    case_ids: frozenset[str] = frozenset()
+    max_changed: int = 0
+
+
+def is_hash_only(name: str) -> bool:
+    return name.endswith("_check")
 
 
 def golden_path(name: str, golden_dir: Path) -> Path:
-    return golden_dir / (f"{name}.sha256.json" if name == HASH_ONLY else f"{name}.json")
+    return golden_dir / (f"{name}.sha256.json" if is_hash_only(name) else f"{name}.json")
 
 
 def build_payload(name: str, records: Records) -> dict[str, Any]:
     base: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "dataset": name}
-    if name == HASH_ONLY:
+    if is_hash_only(name):
         base["digests"] = {
             variant: {cid: digest_record(rec) for cid, rec in sorted(cases.items())}
             for variant, cases in records.items()
@@ -63,7 +88,7 @@ def write_dataset(name: str, records: Records, golden_dir: Path) -> Path:
     return path
 
 
-def _hash_only_problems(stored: dict[str, Any], expected: dict[str, Any]) -> list[str]:
+def _hash_only_problems(name: str, stored: dict[str, Any], expected: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     for variant in sorted(set(stored["digests"]) | set(expected["digests"])):
         golden = stored["digests"].get(variant, {})
@@ -74,29 +99,131 @@ def _hash_only_problems(stored: dict[str, Any], expected: dict[str, Any]) -> lis
         extra = sum(1 for cid in fresh if cid not in golden)
         for count, label in ((mismatched, "mismatched"), (missing, "missing")):
             if count:
-                problems.append(f"{HASH_ONLY} {variant}: {count}/{total} {label}")
+                problems.append(f"{name} {variant}: {count}/{total} {label}")
         if extra:
-            problems.append(f"{HASH_ONLY} {variant}: {extra} unexpected case(s)")
+            problems.append(f"{name} {variant}: {extra} unexpected case(s)")
     return problems
 
 
-def _full_problems(name: str, stored: dict[str, Any], expected: dict[str, Any]) -> list[str]:
-    problems: list[str] = []
+def _full_diffs(name: str, stored: dict[str, Any], expected: dict[str, Any]) -> list[Diff]:
+    """Return ``(case_id, problem line)`` for every differing (variant, case) of an open dataset."""
+    problems: list[Diff] = []
     old, new = stored.get("records", {}), expected["records"]
     for variant in sorted(set(old) | set(new)):
         old_cases, new_cases = old.get(variant, {}), new.get(variant, {})
         for cid in sorted(set(old_cases) | set(new_cases)):
             if cid not in old_cases or cid not in new_cases:
                 state = "unexpected" if cid not in old_cases else "missing"
-                problems.append(f"{name} {variant} {cid}: {state}")
+                problems.append((cid, f"{name} {variant} {cid}: {state}"))
                 continue
             where = first_diff(old_cases[cid], new_cases[cid])
             if where is not None:
-                problems.append(f"{name} {variant} {cid}: differs at {where}")
+                problems.append((cid, f"{name} {variant} {cid}: differs at {where}"))
     return problems
 
 
-def verify_dataset(name: str, records: Records, golden_dir: Path) -> list[str]:
+def _changed_digest_ids(stored: dict[str, Any], expected: dict[str, Any]) -> set[str]:
+    old, new = stored.get("digests", {}), expected["digests"]
+    changed: set[str] = set()
+    for variant in set(old) | set(new):
+        golden, fresh = old.get(variant, {}), new.get(variant, {})
+        for cid in set(golden) | set(fresh):
+            if golden.get(cid) != fresh.get(cid):
+                changed.add(cid)
+    return changed
+
+
+def _strict_problems(name: str, stored: dict[str, Any], expected: dict[str, Any]) -> list[str]:
+    if is_hash_only(name):
+        return _hash_only_problems(name, stored, expected)
+    return [line for _, line in _full_diffs(name, stored, expected)]
+
+
+def _allowed_problems(
+    name: str, stored: dict[str, Any], expected: dict[str, Any], allow: Allowance
+) -> tuple[list[str], bool]:
+    """Check drift against a declared allowance; return (problems, any case changed)."""
+    if is_hash_only(name):
+        changed = len(_changed_digest_ids(stored, expected))
+        if changed > allow.max_changed:
+            msg = f"{name}: changed={changed}, max_changed={allow.max_changed} exceeds allowance"
+            return [msg], True
+        return [], changed > 0
+    diffs = _full_diffs(name, stored, expected)
+    changed_ids = {cid for cid, _ in diffs}
+    problems = [line for cid, line in diffs if cid not in allow.case_ids]
+    problems.extend(
+        f"{name} {cid}: declared in allow-diff but unchanged"
+        for cid in sorted(allow.case_ids - changed_ids)
+    )
+    return problems, bool(changed_ids)
+
+
+def _entry_fields(entry: Any, allowed: frozenset[str], where: str) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise ManifestError(f"{where}: entry must be an object")
+    unsupported = sorted(set(entry) - allowed)
+    if unsupported:
+        raise ManifestError(f"{where}: unsupported keys {unsupported}")
+    for key in ("rule", "reason"):
+        value = entry.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ManifestError(f"{where}: '{key}' must be a non-empty string")
+    return entry
+
+
+def _parse_hidden(name: str, entry: Any) -> Allowance:
+    where = f"allow-diff {name}"
+    if isinstance(entry, dict) and "case_ids" in entry:
+        raise ManifestError(f"{where}: 'case_ids' is forbidden for a hash-only dataset")
+    limit = _entry_fields(entry, _HIDDEN_KEYS, where).get("max_changed")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ManifestError(f"{where}: 'max_changed' must be an integer >= 0")
+    return Allowance(max_changed=limit)
+
+
+def _literal_case_ids(raw: Any, where: str) -> list[str]:
+    if not isinstance(raw, list) or not raw:
+        raise ManifestError(f"{where}: 'case_ids' must be a non-empty list")
+    for cid in raw:
+        if not isinstance(cid, str) or not cid.strip() or _WILDCARD_CHARS & set(cid):
+            raise ManifestError(f"{where}: case id {cid!r} must be a literal id (no glob/regex)")
+    return raw
+
+
+def _parse_open(name: str, groups: Any) -> Allowance:
+    where = f"allow-diff {name}"
+    if not isinstance(groups, list) or not groups:
+        raise ManifestError(f"{where}: expected a non-empty list of rule groups")
+    seen: set[str] = set()
+    for index, group in enumerate(groups):
+        group_where = f"{where}[{index}]"
+        fields = _entry_fields(group, _OPEN_GROUP_KEYS, group_where)
+        for cid in _literal_case_ids(fields.get("case_ids"), group_where):
+            if cid in seen:
+                raise ManifestError(f"{group_where}: duplicate case id {cid!r}")
+            seen.add(cid)
+    return Allowance(case_ids=frozenset(seen))
+
+
+def load_allow_manifest(path: Path) -> dict[str, Allowance]:
+    """Parse ``{"datasets": {name: [rule groups] | {rule, reason, max_changed}}}`` strictly."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ManifestError(f"allow-diff manifest unreadable: {exc}") from exc
+    datasets = data.get("datasets") if isinstance(data, dict) else None
+    if not isinstance(datasets, dict) or set(data) != {"datasets"}:
+        raise ManifestError('allow-diff manifest must be {"datasets": {...}}')
+    return {
+        name: _parse_hidden(name, entry) if is_hash_only(name) else _parse_open(name, entry)
+        for name, entry in datasets.items()
+    }
+
+
+def verify_dataset(
+    name: str, records: Records, golden_dir: Path, allow: Allowance | None = None
+) -> list[str]:
     """Compare fresh records with the stored golden; return human-safe problem lines."""
     path = golden_path(name, golden_dir)
     if not path.is_file():
@@ -108,12 +235,12 @@ def verify_dataset(name: str, records: Records, golden_dir: Path) -> list[str]:
         stored = json.loads(raw)
     except ValueError:
         return [*problems, f"{name}: golden file is not valid JSON"]
-    if name == HASH_ONLY:
-        found = _hash_only_problems(stored, expected)
+    if allow is None:
+        found, changed = _strict_problems(name, stored, expected), False
     else:
-        found = _full_problems(name, stored, expected)
+        found, changed = _allowed_problems(name, stored, expected, allow)
     problems.extend(found)
-    if not problems and raw != dump_bytes(expected):
+    if not problems and not changed and raw != dump_bytes(expected):
         problems.append(f"{name}: bytes differ from canonical serialization")
     return problems
 
@@ -144,11 +271,27 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     mode.add_argument("--verify", action="store_true", help="Compare current output to goldens.")
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     parser.add_argument("--golden-dir", type=Path, default=GOLDEN_DIR)
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--allow-diff",
+        type=Path,
+        metavar="MANIFEST",
+        help="With --verify: JSON manifest of pre-declared golden changes.",
+    )
+    args = parser.parse_args(argv)
+    if args.allow_diff is not None and not args.verify:
+        parser.error("--allow-diff requires --verify")
+    return args
 
 
 def main(argv: Sequence[str] | None = None, *, collect: Collector = collect_dataset) -> int:
     args = _parse_args(argv)
+    allowances: dict[str, Allowance] = {}
+    if args.allow_diff is not None:
+        try:
+            allowances = load_allow_manifest(args.allow_diff)
+        except ManifestError as exc:
+            print(f"ALLOW-DIFF INVALID: {exc}", file=sys.stderr)
+            return 1
     fresh = {name: collect(name) for name in args.datasets}
     if args.write:
         try:
@@ -160,7 +303,7 @@ def main(argv: Sequence[str] | None = None, *, collect: Collector = collect_data
         return 0
     failed = False
     for name, records in fresh.items():
-        problems = verify_dataset(name, records, args.golden_dir)
+        problems = verify_dataset(name, records, args.golden_dir, allowances.get(name))
         failed = failed or bool(problems)
         print("\n".join(problems) if problems else f"golden OK: {name}")
     return 1 if failed else 0

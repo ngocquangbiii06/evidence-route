@@ -266,3 +266,147 @@ def test_verify_against_committed_goldens() -> None:
         raw = (golden / name).read_bytes()
         assert common.find_format_violations(raw) == []
     assert gc.main(["--verify"]) == 0
+
+
+# --- --allow-diff manifest -------------------------------------------------------------------
+
+_RULE = "EWALLET_MONTHLY_CAP: receipts paid by e-wallet"
+_REASON = "v3 dataflow binds the receipt total into the rule step"
+
+
+def _group(*case_ids: str) -> dict[str, Any]:
+    return {"rule": _RULE, "reason": _REASON, "case_ids": list(case_ids)}
+
+
+def _manifest(tmp: Path, datasets: dict[str, Any]) -> Path:
+    path = tmp / "allow.json"
+    path.write_text(json.dumps({"datasets": datasets}), encoding="utf-8")
+    return path
+
+
+def _change(data: dict[str, Any], dataset: str, case_id: str) -> None:
+    data[dataset]["M_v2"][case_id]["response"]["reason_code"] = f"{SECRET}_changed"
+
+
+def _verify_allow(
+    tmp_path: Path, data: dict[str, Any], dataset: str, datasets: dict[str, Any]
+) -> int:
+    gdir = str(tmp_path / "g")
+    manifest = str(_manifest(tmp_path, datasets))
+    args = ["--verify", "--golden-dir", gdir, "--datasets", dataset, "--allow-diff", manifest]
+    return gc.main(args, collect=_collect_from(data))
+
+
+def _recorded(tmp_path: Path) -> dict[str, Any]:
+    data = {n: _fresh(n) for n in ("dev", "dev_tune", "dev_check")}
+    assert (
+        gc.main(["--write", "--golden-dir", str(tmp_path / "g")], collect=_collect_from(data)) == 0
+    )
+    return data
+
+
+def test_allow_diff_accepts_exactly_declared_changes(tmp_path: Path) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev", "dev_001")
+    assert _verify_allow(tmp_path, data, "dev", {"dev": [_group("dev_001")]}) == 0
+    assert (
+        gc.main(
+            ["--verify", "--golden-dir", str(tmp_path / "g"), "--datasets", "dev"],
+            collect=_collect_from(data),
+        )
+        == 1
+    )
+
+
+def test_allow_diff_fails_on_undeclared_change(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev", "dev_001")
+    _change(data, "dev", "dev_002")
+    assert _verify_allow(tmp_path, data, "dev", {"dev": [_group("dev_001")]}) == 1
+    out = capsys.readouterr().out
+    assert "dev M_v2 dev_002: differs at" in out
+    assert "dev M_v2 dev_001" not in out
+
+
+def test_allow_diff_fails_on_declared_but_unchanged_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev", "dev_001")
+    manifest = {"dev": [_group("dev_001"), _group("dev_002")]}
+    assert _verify_allow(tmp_path, data, "dev", manifest) == 1
+    assert "dev dev_002: declared in allow-diff but unchanged" in capsys.readouterr().out
+
+
+def test_allow_diff_without_entry_for_dataset_stays_strict(tmp_path: Path) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev_tune", "dev_tune_001")
+    assert _verify_allow(tmp_path, data, "dev_tune", {"dev": [_group("dev_001")]}) == 1
+
+
+@pytest.mark.parametrize(
+    "datasets",
+    [
+        {"dev": [{"reason": _REASON, "case_ids": ["dev_001"]}]},
+        {"dev": [{"rule": _RULE, "reason": "  ", "case_ids": ["dev_001"]}]},
+        {"dev": [_group("*")]},
+        {"dev": [_group("dev_0*")]},
+        {"dev": [_group("dev_00[12]")]},
+        {"dev": [_group("dev_00.+")]},
+        {"dev": [_group()]},
+        {"dev": [_group("dev_001"), _group("dev_001")]},
+        {"dev": [{**_group("dev_001"), "glob": "dev_*"}]},
+        {"dev": []},
+        {"dev_check": {"rule": _RULE, "reason": _REASON, "case_ids": ["dev_check_001"]}},
+        {"dev_check": {"rule": _RULE, "reason": _REASON, "max_changed": -1}},
+        {"dev_check": {"rule": _RULE, "reason": _REASON, "max_changed": True}},
+        {"dev_check": {"rule": _RULE, "max_changed": 1}},
+        {"dev_check": [_group("dev_check_001")]},
+    ],
+)
+def test_allow_diff_rejects_invalid_manifest(
+    tmp_path: Path, datasets: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(gc.ManifestError):
+        gc.load_allow_manifest(_manifest(tmp_path, datasets))
+    data = {n: _fresh(n) for n in ("dev", "dev_check")}
+    assert _verify_allow(tmp_path, data, "dev", datasets) == 1
+    err = capsys.readouterr().err
+    assert "ALLOW-DIFF INVALID" in err
+    assert "dev_check_001" not in err
+
+
+def test_allow_diff_rejects_wrong_top_level_shape(tmp_path: Path) -> None:
+    path = tmp_path / "bad.json"
+    for payload in ('{"dev": []}', "[]", '{"datasets": [], "extra": 1}', "not json"):
+        path.write_text(payload, encoding="utf-8")
+        with pytest.raises(gc.ManifestError):
+            gc.load_allow_manifest(path)
+
+
+def test_allow_diff_requires_verify_mode(tmp_path: Path) -> None:
+    manifest = str(_manifest(tmp_path, {"dev": [_group("dev_001")]}))
+    with pytest.raises(SystemExit):
+        gc.main(["--write", "--allow-diff", manifest], collect=_collect_from({}))
+
+
+def test_allow_diff_hash_only_counts_without_leaking_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _recorded(tmp_path)
+    _change(data, "dev_check", "dev_check_001")
+    _change(data, "dev_check", "dev_check_002")
+    capsys.readouterr()
+
+    def allowance(limit: int) -> dict[str, Any]:
+        return {"dev_check": {"rule": _RULE, "reason": _REASON, "max_changed": limit}}
+
+    assert _verify_allow(tmp_path, data, "dev_check", allowance(2)) == 0
+    assert _verify_allow(tmp_path, data, "dev_check", allowance(1)) == 1
+    out = capsys.readouterr()
+    combined = out.out + out.err
+    assert "dev_check: changed=2, max_changed=1" in combined
+    for forbidden in (SECRET, "dev_check_001", "dev_check_002", "M_v2", "#"):
+        assert forbidden not in combined
