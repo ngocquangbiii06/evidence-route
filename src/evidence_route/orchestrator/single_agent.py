@@ -36,18 +36,10 @@ from evidence_route.orchestrator.runtime import (
     scan_receipt_result_for_taint,
 )
 from evidence_route.orchestrator.single_agent_tools import (
-    SINGLE_AGENT_ROLE as SINGLE_AGENT_ROLE,
-)
-from evidence_route.orchestrator.single_agent_tools import (
-    SINGLE_AGENT_SYSTEM_PROMPT as SINGLE_AGENT_SYSTEM_PROMPT,
-)
-from evidence_route.orchestrator.single_agent_tools import (
-    SINGLE_AGENT_TOOL_SCHEMAS as SINGLE_AGENT_TOOL_SCHEMAS,
-)
-from evidence_route.orchestrator.single_agent_tools import (
-    SINGLE_AGENT_TOOL_TO_AGENT as SINGLE_AGENT_TOOL_TO_AGENT,
-)
-from evidence_route.orchestrator.single_agent_tools import (
+    SINGLE_AGENT_ROLE,
+    SINGLE_AGENT_SYSTEM_PROMPT,
+    SINGLE_AGENT_TOOL_SCHEMAS,
+    SINGLE_AGENT_TOOL_TO_AGENT,
     _build_flat_offline_calls,
     _valid_attached_receipt_ids,
 )
@@ -133,52 +125,45 @@ class SingleAgentRunner:
 
     async def _dispatch_single_agent_tool(
         self,
-        *,
+        state: _SingleAgentRunState,
         tool_name: str,
         args: Mapping[str, Any],
-        run_id: str,
-        attached_receipt_ids: Sequence[str],
-        collector: TraceCollector,
-        guard_verdict: GuardVerdict,
-        sanitized_query: str,
-        tainted_snippets: list[str],
     ) -> tuple[str, ToolResult, GuardVerdict]:
         target_agent = SINGLE_AGENT_TOOL_TO_AGENT.get(tool_name, "unknown")
-        started = collector.current_ms()
+        started = state.collector.current_ms()
         allowed, block_reason, next_verdict = check_tool_dispatch(
-            guard_verdict,
+            state.guard_verdict,
             tool=tool_name,
             args=args,
-            attached_receipt_ids=attached_receipt_ids,
-            tainted_snippets=tainted_snippets,
+            attached_receipt_ids=state.attached_receipt_ids,
+            tainted_snippets=state.tainted_snippets,
         )
         if not allowed:
-            blocked_result, blocked_status = build_blocked_tool_result(block_reason)
-            collector.record(
+            blocked_res, blocked_status = build_blocked_tool_result(block_reason)
+            state.collector.record(
                 agent=None,
                 tool=tool_name,
                 started_ms=started,
-                latency_ms=collector.current_ms() - started,
+                latency_ms=state.collector.current_ms() - started,
                 status=blocked_status,
                 evidence_ids=[],
             )
-            return target_agent, blocked_result, next_verdict
+            return target_agent, blocked_res, next_verdict
 
         result = await self.mcp_pool.call_tool(
             role=SINGLE_AGENT_ROLE,
             agent=target_agent,
             tool=tool_name,
             args=dict(args),
-            run_id=run_id,
-            attached_receipt_ids=attached_receipt_ids,
+            run_id=state.run_id,
+            attached_receipt_ids=state.attached_receipt_ids,
             timeout_ms=self.tool_timeout_ms,
         )
-        latency = collector.current_ms() - started
-        collector.record(
+        state.collector.record(
             agent=None,
             tool=tool_name,
             started_ms=started,
-            latency_ms=latency,
+            latency_ms=state.collector.current_ms() - started,
             status=format_tool_trace_status(result),
             evidence_ids=[ev.evidence_id for ev in result.evidence],
         )
@@ -186,32 +171,21 @@ class SingleAgentRunner:
             next_verdict = scan_receipt_result_for_taint(
                 result,
                 verdict=next_verdict,
-                sanitized_query=sanitized_query,
-                attached_receipt_ids=attached_receipt_ids,
-                tainted_snippets=tainted_snippets,
+                sanitized_query=state.sanitized_query,
+                attached_receipt_ids=state.attached_receipt_ids,
+                tainted_snippets=state.tainted_snippets,
             )
         return target_agent, result, next_verdict
 
     async def _execute_tool_step(
-        self,
-        state: _SingleAgentRunState,
-        *,
-        tool_name: str,
-        args: Mapping[str, Any],
+        self, state: _SingleAgentRunState, *, tool_name: str, args: Mapping[str, Any]
     ) -> ToolResult | None:
         if state.tool_steps_used >= self.max_steps:
             state.budget_exceeded = True
             record_budget_exceeded(state.collector)
             return None
         target_agent, res, state.guard_verdict = await self._dispatch_single_agent_tool(
-            tool_name=tool_name,
-            args=args,
-            run_id=state.run_id,
-            attached_receipt_ids=state.attached_receipt_ids,
-            collector=state.collector,
-            guard_verdict=state.guard_verdict,
-            sanitized_query=state.sanitized_query,
-            tainted_snippets=state.tainted_snippets,
+            state, tool_name, args
         )
         state.tool_steps_used += 1
         state.subtask_results[f"s_{state.tool_steps_used}"] = res
@@ -219,11 +193,7 @@ class SingleAgentRunner:
         return res
 
     async def _run_llm_tool_loop(
-        self,
-        state: _SingleAgentRunState,
-        *,
-        cleaned: str,
-        valid_attached: Sequence[str],
+        self, state: _SingleAgentRunState, *, cleaned: str, valid_attached: Sequence[str]
     ) -> bool:
         attached_str = ", ".join(valid_attached) if valid_attached else "none"
         messages: list[LLMMessage] = [
@@ -233,23 +203,18 @@ class SingleAgentRunner:
                 content=f"Sanitized query: {cleaned}\nAttached receipt IDs: {attached_str}",
             ),
         ]
-
         for turn in range(self.max_steps + 1):
             turn_start = state.collector.current_ms()
             try:
                 llm_resp = await self.llm_client.complete(
-                    messages,
-                    tools=SINGLE_AGENT_TOOL_SCHEMAS,
-                    schema=None,
+                    messages, tools=SINGLE_AGENT_TOOL_SCHEMAS, schema=None
                 )
             except Exception as exc:
                 if is_replay_miss_error(exc):
                     return turn == 0
                 raise
-
             if isinstance(llm_resp.content, str) and llm_resp.content.strip():
                 state.raw_assistant_texts.append(llm_resp.content)
-
             state.collector.record(
                 agent=None,
                 tool=None,
@@ -260,10 +225,8 @@ class SingleAgentRunner:
                 tokens_in=llm_resp.usage.tokens_in,
                 tokens_out=llm_resp.usage.tokens_out,
             )
-
             if not llm_resp.tool_calls:
                 break
-
             messages.append(
                 LLMMessage(
                     role="assistant",
@@ -272,11 +235,7 @@ class SingleAgentRunner:
                 )
             )
             for call in llm_resp.tool_calls:
-                res = await self._execute_tool_step(
-                    state,
-                    tool_name=call.name,
-                    args=call.arguments,
-                )
+                res = await self._execute_tool_step(state, tool_name=call.name, args=call.arguments)
                 if res is None:
                     break
                 messages.append(
@@ -299,11 +258,10 @@ class SingleAgentRunner:
         premises: ExtractedPremises,
         valid_attached: Sequence[str],
     ) -> None:
-        for _expected_agent, tool_name, tool_args in _build_flat_offline_calls(
+        for _agent, tool_name, tool_args in _build_flat_offline_calls(
             cleaned, premises, valid_attached
         ):
-            res = await self._execute_tool_step(state, tool_name=tool_name, args=tool_args)
-            if res is None:
+            if await self._execute_tool_step(state, tool_name=tool_name, args=tool_args) is None:
                 break
 
     async def run(

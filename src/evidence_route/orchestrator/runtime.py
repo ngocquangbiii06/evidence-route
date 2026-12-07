@@ -118,14 +118,10 @@ class TraceCollector:
 
 
 def resolve_run_and_trace_ids(
-    run_id: str | None = None,
-    trace_id: str | None = None,
+    run_id: str | None = None, trace_id: str | None = None
 ) -> tuple[str, str]:
     """Return effective run_id and trace_id using canonical random hex defaults."""
-    return (
-        run_id or f"run_{uuid.uuid4().hex[:12]}",
-        trace_id or f"trace_{uuid.uuid4().hex[:12]}",
-    )
+    return (run_id or f"run_{uuid.uuid4().hex[:12]}", trace_id or f"trace_{uuid.uuid4().hex[:12]}")
 
 
 @dataclass(frozen=True)
@@ -138,12 +134,8 @@ class RunSession:
 
     @classmethod
     def create(cls, run_id: str | None = None, trace_id: str | None = None) -> RunSession:
-        effective_run_id, effective_trace_id = resolve_run_and_trace_ids(run_id, trace_id)
-        return cls(
-            run_id=effective_run_id,
-            trace_id=effective_trace_id,
-            collector=TraceCollector(effective_trace_id),
-        )
+        eff_run, eff_trace = resolve_run_and_trace_ids(run_id, trace_id)
+        return cls(run_id=eff_run, trace_id=eff_trace, collector=TraceCollector(eff_trace))
 
     def finalize(
         self,
@@ -178,15 +170,14 @@ def load_runtime_budgets(config_path: Path | str | None = None) -> dict[str, int
         return {"max_steps": _DEFAULT_MAX_STEPS, "tool_timeout_ms": _DEFAULT_TIMEOUT_MS}
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     budgets = raw.get("budgets") if isinstance(raw, dict) else {}
-    if not isinstance(budgets, dict):
-        budgets = {}
-    max_steps = budgets.get("max_steps", _DEFAULT_MAX_STEPS)
-    timeout_ms = budgets.get("tool_timeout_ms", _DEFAULT_TIMEOUT_MS)
+    budgets = budgets if isinstance(budgets, dict) else {}
+    ms, to = (
+        budgets.get("max_steps", _DEFAULT_MAX_STEPS),
+        budgets.get("tool_timeout_ms", _DEFAULT_TIMEOUT_MS),
+    )
     return {
-        "max_steps": int(max_steps) if isinstance(max_steps, int) and max_steps > 0 else 6,
-        "tool_timeout_ms": (
-            int(timeout_ms) if isinstance(timeout_ms, int) and timeout_ms > 0 else 10_000
-        ),
+        "max_steps": int(ms) if isinstance(ms, int) and ms > 0 else 6,
+        "tool_timeout_ms": int(to) if isinstance(to, int) and to > 0 else 10_000,
     }
 
 
@@ -204,19 +195,15 @@ def build_default_mcp_pool(
     root = repo_root or _DEFAULT_REPO_ROOT
     resolved_config = config_path or (root / "configs" / "agents.yaml")
     effective_mode = (mode or os.environ.get("EVIDENCE_ROUTE_MODE", "offline")).strip().lower()
-
     rag_url = os.environ.get("TRUST_LAYER_RAG_URL", "").strip()
     if effective_mode == "live" and rag_url and not use_local_legal_corpus:
         legal_backend = HttpLegalBackend(rag_url)
     else:
-        legal_chunks_path = root / "data" / "replay" / "legal_chunks.json"
-        if not legal_chunks_path.is_file():
-            legal_chunks_path = _DEFAULT_LEGAL_CHUNKS
-        legal_backend = InMemoryLegalBackend.from_json_file(legal_chunks_path)
-
+        chunks = root / "data" / "replay" / "legal_chunks.json"
+        legal_backend = InMemoryLegalBackend.from_json_file(
+            chunks if chunks.is_file() else _DEFAULT_LEGAL_CHUNKS
+        )
     bi_dir = root / "configs" / "bi_demo"
-    receipts_dir = root / "data" / "receipts"
-
     servers = {
         "legal": build_legal_server(legal_backend),
         "bi": build_bi_demo_server(
@@ -224,16 +211,12 @@ def build_default_mcp_pool(
             contract_path=bi_dir / "business_config.json",
             policy_path=bi_dir / "data_policy.json",
         ),
-        "receipt": build_receipt_server(fixtures_dir=receipts_dir),
+        "receipt": build_receipt_server(fixtures_dir=root / "data" / "receipts"),
     }
-    normalizers = {
-        "bi": lambda tool, raw, _args, run_id: normalize_bi_result(tool, raw, run_id=run_id)
-    }
-
     return MCPToolPool(
         config_path=resolved_config,
         servers=servers,
-        normalizers=normalizers,
+        normalizers={"bi": lambda t, raw, _a, rid: normalize_bi_result(t, raw, run_id=rid)},
         replay_store=replay_store,
         replay_only=replay_only,
         record_replay=record_replay,
@@ -344,6 +327,17 @@ def scan_receipt_result_for_taint(
     return updated_verdict
 
 
+def _record_leak_step(collector: TraceCollector, verify_start: int) -> None:
+    collector.record(
+        agent=None,
+        tool=None,
+        started_ms=verify_start,
+        latency_ms=0,
+        status="blocked:output_leak_detected",
+        evidence_ids=[],
+    )
+
+
 def apply_output_safety_gate(
     *,
     response: FinalResponse,
@@ -368,16 +362,9 @@ def apply_output_safety_gate(
         )
         verified_evidence = []
     if out_safety.output_leak_detected and not any(
-        "output_leak" in step.status or "prompt_leak" in step.status for step in collector.steps()
+        "output_leak" in s.status or "prompt_leak" in s.status for s in collector.steps()
     ):
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=verify_start,
-            latency_ms=0,
-            status="blocked:output_leak_detected",
-            evidence_ids=[],
-        )
+        _record_leak_step(collector, verify_start)
     return response, verified_evidence
 
 
@@ -401,25 +388,17 @@ def finalize_run_result(
         and response.status == "abstained"
         and response.reason_code == "prompt_leak_blocked"
     ):
-        collector.record(
-            agent=None,
-            tool=None,
-            started_ms=verify_start,
-            latency_ms=0,
-            status="blocked:output_leak_detected",
-            evidence_ids=[],
-        )
+        _record_leak_step(collector, verify_start)
     for outcome in rule_outcomes:
-        if outcome.rule_id is None:
-            continue
-        collector.record(
-            agent="rules",
-            tool=outcome.rule_id,
-            started_ms=verify_start,
-            latency_ms=verify_latency,
-            status=outcome.status,
-            evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
-        )
+        if outcome.rule_id is not None:
+            collector.record(
+                agent="rules",
+                tool=outcome.rule_id,
+                started_ms=verify_start,
+                latency_ms=verify_latency,
+                status=outcome.status,
+                evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
+            )
     collector.record(
         agent=None,
         tool=None,
