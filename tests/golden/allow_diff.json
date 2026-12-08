@@ -1,0 +1,47 @@
+{
+  "datasets": {
+    "dev": [
+      {
+        "rule": "clarify_question_mark_v3_p2",
+        "reason": "P2 build_clarification_question normalizes mandatory-slot clarification prompts to end with '?'",
+        "case_ids": [
+          "dev_013",
+          "dev_015",
+          "dev_018",
+          "dev_026"
+        ]
+      }
+    ],
+    "dev_tune": [
+      {
+        "rule": "clarify_question_mark_v3_p2",
+        "reason": "P2 build_clarification_question normalizes mandatory-slot clarification prompts to end with '?'",
+        "case_ids": [
+          "dev_tune_010",
+          "dev_tune_011",
+          "dev_tune_012",
+          "dev_tune_022",
+          "dev_tune_023",
+          "dev_tune_030",
+          "dev_tune_032",
+          "dev_tune_041",
+          "dev_tune_044",
+          "dev_tune_053",
+          "dev_tune_054",
+          "dev_tune_063",
+          "dev_tune_069"
+        ]
+      }
+    ],
+    "dev_check": {
+      "rule": "clarify_question_mark_v3_p2",
+      "reason": "P2 calibrated mandatory-slot clarification question formatting",
+      "max_changed": 7
+    },
+    "dev_v3_check": {
+      "rule": "clarify_mandatory_premise_v3_p2",
+      "reason": "P2 mandatory/optional premise classification and ?-ended clarification prompts",
+      "max_changed": 62
+    }
+  }
+}
