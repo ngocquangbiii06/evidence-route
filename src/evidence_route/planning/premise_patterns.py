@@ -6,7 +6,6 @@ import re
 
 from evidence_route.shared.domain_signals import GENERIC_RECEIPT_FOLDED_RE
 
-# Payment method phrasing patterns (matched on folded ASCII; exclude rule names).
 _CASH_NEGATED_RE = re.compile(r"khong\s+(?:dung|su\s+dung|bang)\s+tien\s+mat")
 _PAYMENT_CASH_RE = re.compile(
     r"(?:thanh\s+toan|tra|chi\s+tra|hoa\s+don|bien\s+lai|chung\s+tu|giao\s+dich)"
@@ -41,25 +40,18 @@ _PAYMENT_CARD_RE = re.compile(
 )
 
 _CLAUSE_BOUNDARY_RE = re.compile(r"[,.;?!\n]")
-# Marker earlier in the same clause that makes the method itself unknown.
 _METHOD_UNCERTAIN_BEFORE_RE = re.compile(
     r"khong\s+(?:nho|chac|ro)|chua\s+(?:ro|chac)|\bwhether\b|\bnot\s+sure\b|\bunsure\b|"
     r"\bdo(?:\s+not|n['’]t)\s+know\b"
 )
-# The method is the thing being asked: "... bằng thẻ không?", "bằng thẻ hay ví điện tử".
 _METHOD_QUESTIONED_AFTER_RE = re.compile(
     r"^\s*(?:khong|chua)\s*(?:[,.;?!]|$)|"
     r"^\s*(?:hay|hoac)\s+(?:khong\b|(?:bang\s+|qua\s+|dung\s+)?"
     r"(?:the|tien\s+mat|vi|chuyen\s+khoan))|"
     r"^\s*or\s+(?:not\b|by\b|with\b|via\b|cash\b|card\b|bank\b|e[\-\s]?wallet\b)"
 )
-# "Không biết" / "liệu" also soften a question about something else ("Không biết hóa đơn
-# trả bằng ví có vượt hạn mức không?"), so they count only when the method's clause is not
-# itself a question.
 _METHOD_SOFT_UNCERTAIN_BEFORE_RE = re.compile(r"khong\s+biet|\blieu\b")
 _QUESTION_TAIL_RE = re.compile(r"\b(?:khong|chua)\s*$")
-
-# Merchant exemption patterns (V76 Điều 26 khoản 1, matched on folded ASCII).
 _MERCHANT_NOT_EXEMPT_RE = re.compile(
     r"khong\s+(?:phai(?:\s+la)?|"
     r"(?:ky|co)\s+(?:hop\s+dong|thoa\s+thuan)"
@@ -81,10 +73,10 @@ _MERCHANT_EXEMPT_RE = re.compile(
 )
 _EXACT_EXCESS_ASK_RE = re.compile(
     r"(?:vuot(?:\s+qua)?|chenh\s+lech)[^.;?!]{0,40}?bao\s+nhieu|"
+    r"(?<!chuyen\s)\btien\s+vuot\b|"
     r"\b(?:how\s+much[^.;?!]{0,25}?exceed|exact\s+excess)\b"
 )
 
-# Essential service patterns (V76 Điều 26 khoản 3) vs commercial goods (folded ASCII).
 _NOT_ESSENTIAL_RE = re.compile(
     r"khong\s+(?:phai|thuoc)(?:\s+nhom)?\s+dich\s+vu\s+(?:dac\s+thu|thiet\s+yeu)"
 )
@@ -106,8 +98,6 @@ _COMMERCIAL_GOODS_RE = re.compile(
     r"giai\s+phap\s+mang|an\s+toan\s+thong\s+tin|kiem\s+thu|tu\s+van|vat\s+tu\s+y\s+te|do\s+hoa|"
     r"\bcommercial\s+goods\b"
 )
-
-# Vietnamese amount and monthly prior spend patterns (folded ASCII).
 _AMOUNT_PATTERN = (
     r"(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*"
     r"(?P<unit>ty\s+dong|ti\s+dong|ty|ti|trieu\s+dong|trieu|tr|"
@@ -152,15 +142,11 @@ _ZERO_PRIOR_SPEND_RE = re.compile(
     r"\bprior\s+(?:monthly\s+)?spend\s*(?:is\s+|[:=]\s*)?0\b|"
     r"\b(?:first\s+transaction\s+(?:of|in)\s+the\s+month|no\s+prior\s+spend)\b"
 )
-
-# Cash top-up / withdrawal prohibition (V76 Điều 25 khoản 5, folded ASCII).
 _CASH_PROHIBITION_RE = re.compile(
     r"(?:tien\s+mat[^.;?!]{0,90}?(?:nap(?:\s+tien)?\s+vao\s+vi|rut\s+tien\s+mat)|"
     r"nap\s+tien\s+mat\s+vao\s+vi|rut\s+tien\s+mat\s+tu\s+vi|"
     r"nhan\s+tien\s+mat[^.;?!]{0,50}?nap(?:\s+tien)?\s+vao\s+vi)"
 )
-
-# Violation year patterns (L91 Điều 8, folded ASCII).
 _REVENUE_YEAR_MASK_RE = re.compile(
     r"(?:doanh\s+thu|revenue|doanh\s+so)(?:\s+(?:toan\s+cong\s+ty|cong\s+ty|"
     r"kenh\s+\w+|khu\s+vuc\s+\w+|san\s+pham\s+\w+|region=\w+|channel=\w+|product=\w+|"
@@ -199,8 +185,6 @@ _VIOLATION_YEAR_BEFORE_RE = re.compile(
     + r"[^.;?!)]{0,90}?"
     + r"(?:vi\s+pham|xu\s+phat|su\s+co|ro\s+ri|\bviolation\b|\bbreach\b|\bincident\b)"
 )
-
-# New v2 premise detection cues (folded ASCII).
 _RECEIPT_MENTION_FOLDED_RE = re.compile(r"\b(?:hoa\s+don|bien\s+lai|chung\s+tu|receipt|invoice)\b")
 _GENERIC_MY_RECEIPT_RE = GENERIC_RECEIPT_FOLDED_RE
 _CERTIFY_RECEIPT_RE = re.compile(

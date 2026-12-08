@@ -295,7 +295,7 @@ def test_sanitizer_rejects_cross_receipt_rule_steps_and_empty_garbage_draft() ->
     )
     sanitized = _sanitize_llm_plan(
         draft,
-        cleaned="Hóa đơn r0001 và r0002",
+        cleaned="Hóa đơn r0001 và r0002 chiếm bao nhiêu % doanh thu?",
         agents=["receipt", "bi"],
         attached_receipt_ids=["r0001", "r0002"],
         premises=ExtractedPremises(),
