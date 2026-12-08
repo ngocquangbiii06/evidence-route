@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
-from evidence_route.contracts import ContractModel, ExecutionPlan, LLMUsage
+from pydantic import BaseModel, ConfigDict, Field
+
+from evidence_route.contracts import ContractModel, ExecutionPlan, LLMUsage, SubTask
 from evidence_route.legal.validation import (
     MAX_QUERY_LENGTH,
     MIN_QUERY_LENGTH,
@@ -112,6 +114,39 @@ class ExtractedPremises(ContractModel):
     mentions_unattached_receipt: bool = False
 
 
+class _DraftModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class DraftArgBinding(_DraftModel):
+    target_arg: str = ""
+    source_subtask_id: str = ""
+    source_field: str = ""
+    transform: str = "identity"
+
+
+class DraftRuleStep(_DraftModel):
+    step_id: str = ""
+    rule_id: str = ""
+    inputs: dict[str, str] = Field(default_factory=dict)
+
+
+class DraftSubTask(_DraftModel):
+    subtask_id: str = ""
+    agent: str = ""
+    tool: str = ""
+    args: dict[str, Any] = Field(default_factory=dict)
+    depends_on: list[str] = Field(default_factory=list)
+    bindings: list[DraftArgBinding] = Field(default_factory=list)
+
+
+class DraftExecutionPlan(_DraftModel):
+    intent: str = ""
+    subtasks: list[DraftSubTask] = Field(default_factory=list)
+    rule_id: str | None = None
+    rule_steps: list[DraftRuleStep] = Field(default_factory=list)
+
+
 class DecompositionResult(ContractModel):
     """Output of Decomposer.decompose containing validated ExecutionPlan and premises."""
 
@@ -119,6 +154,17 @@ class DecompositionResult(ContractModel):
     premises: ExtractedPremises
     usage: LLMUsage | None = None
     raw_output_text: str | None = None
+
+
+def _subtask_receipt_lineage(subtask_ids: Iterable[str], by_id: Mapping[str, SubTask]) -> set[str]:
+    stack, seen, receipts = list(subtask_ids), set[str](), set[str]()
+    while stack:
+        if (sid := stack.pop()) in seen or sid not in by_id:
+            continue
+        seen.add(sid)
+        st = by_id[sid]
+        receipts.add(sid) if st.agent == "receipt" else stack.extend(st.depends_on)
+    return receipts
 
 
 def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
@@ -149,6 +195,10 @@ def _rewrite_generic_legal_query(cleaned: str) -> str:
 __all__ = [
     "BIDimension",
     "DecompositionResult",
+    "DraftArgBinding",
+    "DraftExecutionPlan",
+    "DraftRuleStep",
+    "DraftSubTask",
     "ExtractedPremises",
     "PaymentMethod",
 ]

@@ -21,6 +21,7 @@ from evidence_route.planning.models import (
     _RATIO_CUE_RE,
     _RECEIPT_ID_INLINE_RE,
     DecompositionResult,
+    DraftExecutionPlan,
     ExtractedPremises,
     _rewrite_generic_legal_query,
     _sanitize_untrusted_query,
@@ -234,7 +235,7 @@ class Decomposer:
             response = await active_client.complete(
                 messages,
                 tools=None,
-                schema=ExecutionPlan,
+                schema=DraftExecutionPlan,
             )
         except Exception as exc:
             if is_replay_miss_error(exc):
