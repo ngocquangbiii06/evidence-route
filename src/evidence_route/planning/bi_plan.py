@@ -10,24 +10,9 @@ from typing import Any
 from evidence_route.bi import RatioDenominatorSpec, extract_ratio_denominator_spec
 from evidence_route.bi.ratio_patterns import WHOLE_COMPANY_RE as _BI_WHOLE_COMPANY_RE
 from evidence_route.contracts import ArgBinding, BindingTransform, SubTask
-from evidence_route.planning.models import (
-    _BI_METRIC_WORD_RE,
-    _BREAKDOWN_CUE_RE,
-    _COMPARE_CUE_RE,
-    _DESCRIBE_CUE_RE,
-    _PENALTY_CUE_RE,
-    _RATIO_CUE_RE,
-    BIDimension,
-    ExtractedPremises,
-)
-from evidence_route.planning.periods import (
-    _detect_breakdown_dimension,
-    _distinct_period_spans,
-    _extract_bi_segment_filter,
-    _extract_periods,
-    _PeriodSpan,
-    _select_comparison_periods,
-)
+from evidence_route.planning import models as _pm
+from evidence_route.planning import periods as _pp
+from evidence_route.planning.models import BIDimension, ExtractedPremises
 from evidence_route.shared.text_norm import fold_ascii
 
 _WHOLE_COMPANY_RE = re.compile(r"(?:toan\s+cong\s+ty|toan\s+doanh\s+nghiep|\bwhole\s+company\b)")
@@ -52,24 +37,21 @@ def _agg_dedupe_key(args: dict[str, Any], binds: Sequence[ArgBinding] = ()) -> A
 
 
 def _clauses_to_aggs(
-    clauses: Sequence[str],
-    premises: ExtractedPremises,
-    *,
-    exclude: set[tuple[str, str]] | None = None,
-    distinct: bool = False,
-    require_metric: bool = False,
-    skip_cmp: bool = False,
-) -> list[dict[str, Any]]:
+    clauses: Sequence[str], premises: ExtractedPremises, *,
+    exclude: set[tuple[str, str]] | None = None, distinct: bool = False,
+    require_metric: bool = False, skip_cmp: bool = False,
+) -> list[dict[str, Any]]:  # fmt: skip
     exc, out = exclude or set(), list[dict[str, Any]]()
     for cl in clauses:
-        if (require_metric and not _BI_METRIC_WORD_RE.search(cl)) or (
-            skip_cmp and (_BREAKDOWN_CUE_RE.search(cl) or _COMPARE_CUE_RE.search(cl))
+        if (require_metric and not _pm._BI_METRIC_WORD_RE.search(cl)) or (
+            skip_cmp and (_pm._BREAKDOWN_CUE_RE.search(cl) or _pm._COMPARE_CUE_RE.search(cl))
         ):
             continue
-        ps = _distinct_period_spans(_extract_periods(cl)) if distinct else _extract_periods(cl)
+        raw_ps = _pp._extract_periods(cl)
+        ps = _pp._distinct_period_spans(raw_ps) if distinct else raw_ps
         if not ps:
             continue
-        flt = _extract_bi_segment_filter(cl)
+        flt = _pp._extract_bi_segment_filter(cl)
         if flt is None and not _WHOLE_COMPANY_RE.search(cl) and premises.bi_segment_filter:
             flt = dict(premises.bi_segment_filter)
         out.extend(
@@ -102,44 +84,30 @@ def _split_bi_clauses(cleaned: str) -> list[str]:
 
 
 def _extract_clause_agg_requests(
-    cleaned: str,
-    premises: ExtractedPremises,
-    *,
-    exclude_bounds: set[tuple[str, str]] | None = None,
-    skip_compare_clauses: bool = False,
-) -> list[dict[str, Any]]:
+    cleaned: str, premises: ExtractedPremises, *,
+    exclude_bounds: set[tuple[str, str]] | None = None, skip_compare_clauses: bool = False,
+) -> list[dict[str, Any]]:  # fmt: skip
     return _clauses_to_aggs(
-        _split_bi_clauses(cleaned),
-        premises,
-        exclude=exclude_bounds or set(),
-        distinct=True,
-        skip_cmp=skip_compare_clauses,
-    )
+        _split_bi_clauses(cleaned), premises, exclude=exclude_bounds or set(),
+        distinct=True, skip_cmp=skip_compare_clauses,
+    )  # fmt: skip
 
 
 def _select_clause_comparison_periods(
-    cleaned: str,
-    periods: Sequence[_PeriodSpan],
-    *,
-    cue_pattern: re.Pattern[str],
+    cleaned: str, periods: Sequence[_pp._PeriodSpan], *, cue_pattern: re.Pattern[str]
 ) -> tuple[tuple[str, str], tuple[str, str]] | None:
-    distinct = _distinct_period_spans(periods)
-    if len(distinct) > 2:
+    if len(_pp._distinct_period_spans(periods)) > 2:
         for clause in _split_bi_clauses(cleaned):
             if cue_pattern.search(clause):
-                clause_comp = _select_comparison_periods(clause, _extract_periods(clause))
-                if clause_comp is not None:
-                    return clause_comp
-    return _select_comparison_periods(cleaned, periods)
+                if comp := _pp._select_comparison_periods(clause, _pp._extract_periods(clause)):
+                    return comp
+    return _pp._select_comparison_periods(cleaned, periods)
 
 
 def _revenue_agg_args(
-    start: str | None = None,
-    end: str | None = None,
-    filters: dict[str, list[str]] | None = None,
-    *,
-    sort_filters: bool = False,
-) -> dict[str, Any]:
+    start: str | None = None, end: str | None = None,
+    filters: dict[str, list[str]] | None = None, *, sort_filters: bool = False,
+) -> dict[str, Any]:  # fmt: skip
     args: dict[str, Any] = {"metric_id": "Revenue"}
     if start is not None and end is not None:
         args["start"], args["end"] = start, end
@@ -155,8 +123,8 @@ class _BIPlanBuilder:
     cleaned: str
     folded: str
     premises: ExtractedPremises
-    periods: Sequence[_PeriodSpan]
-    distinct_periods: Sequence[_PeriodSpan]
+    periods: Sequence[_pp._PeriodSpan]
+    distinct_periods: Sequence[_pp._PeriodSpan]
     wants_describe: bool
     receipt_subtask_ids: tuple[str, ...] = ()
     subtasks: list[SubTask] = field(default_factory=list)
@@ -169,11 +137,10 @@ class _BIPlanBuilder:
         self, tool: str, args: dict[str, Any], d: Sequence[str] = (), b: tuple[ArgBinding, ...] = ()
     ) -> None:
         sid = f"bi_{len(self.subtasks) + 1}"
-        self.subtasks.append(
-            SubTask(
-                subtask_id=sid, agent="bi", tool=tool, args=args, depends_on=list(d), bindings=b
-            )
+        st = SubTask(
+            subtask_id=sid, agent="bi", tool=tool, args=args, depends_on=list(d), bindings=b
         )
+        self.subtasks.append(st)
 
     def add_agg(
         self, args: dict[str, Any], d: Sequence[str] = (), b: tuple[ArgBinding, ...] = ()
@@ -188,13 +155,9 @@ class _BIPlanBuilder:
         self.add_agg(_revenue_agg_args(s, e, flt, sort_filters=sort_filters))
 
     def add_rec_aggs(
-        self,
-        period: BindingTransform | None = None,
-        span: tuple[str, str] | None = None,
-        flt: dict[str, list[str]] | None = None,
-        ch: bool = False,
-        sf: bool = False,
-    ) -> None:
+        self, period: BindingTransform | None = None, span: tuple[str, str] | None = None,
+        flt: dict[str, list[str]] | None = None, ch: bool = False, sf: bool = False,
+    ) -> None:  # fmt: skip
         base = _revenue_agg_args(*(span or (None, None)), flt, sort_filters=sf)
         for rid in self.receipt_subtask_ids:
             bs = [*([_b("period_bounds", rid, "issued_date", period)] if period else [])]
@@ -218,9 +181,12 @@ def _add_ratio_target(
             b.add_rec_aggs(span=span, flt=flt, ch=True, sf=sf)
         else:
             b.add_agg_span(span[0], span[1], flt, sort_filters=sf)
-    elif b.receipt_subtask_ids:
+        return
+    r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or b.cleaned
+    rel = _pm.receipt_relative_period_transform(r_txt, allow_prior_year=False)
+    if b.receipt_subtask_ids and rel is not None:
         rf = rs.filters if (rs and rs.has_ratio_clause) else flt
-        b.add_rec_aggs("month_bounds", flt=rf, ch=_needs_ch(b.folded, rf), sf=True)
+        b.add_rec_aggs(rel, flt=rf, ch=_needs_ch(b.folded, rf), sf=True)
     else:
         b.add_describe()
 
@@ -232,7 +198,11 @@ def _add_penalty_year(
         y = b.premises.violation_year - 1
     elif fallback_2025 and (ys := [p for p in b.periods if p.granularity == "year"]):
         y = int(ys[0].start[:4])
-    elif b.receipt_subtask_ids:
+    elif (
+        b.receipt_subtask_ids
+        and _pm.receipt_relative_period_transform(b.cleaned, allow_prior_year=True)
+        == "prior_calendar_year_bounds"
+    ):
         b.add_rec_aggs("prior_calendar_year_bounds", flt=flt)
         if b.wants_describe:
             b.add_describe()
@@ -262,37 +232,27 @@ def _append_penalty_only_bi(builder: _BIPlanBuilder) -> None:
 def _try_append_comparison_bi(
     builder: _BIPlanBuilder, *, breakdown_dim: BIDimension | None
 ) -> bool:
-    cue = _BREAKDOWN_CUE_RE if breakdown_dim is not None else _COMPARE_CUE_RE
+    cue = _pm._BREAKDOWN_CUE_RE if breakdown_dim is not None else _pm._COMPARE_CUE_RE
     comp = _select_clause_comparison_periods(builder.cleaned, builder.periods, cue_pattern=cue)
     if comp is None:
         return False
     (ps, pe), (cs, ce) = comp
     args: dict[str, Any] = {
-        "metric_id": "Revenue",
-        "previous_start": ps,
-        "previous_end": pe,
-        "current_start": cs,
-        "current_end": ce,
-    }
+        "metric_id": "Revenue", "previous_start": ps, "previous_end": pe,
+        "current_start": cs, "current_end": ce,
+    }  # fmt: skip
     if breakdown_dim is not None:
         args["dimension"] = breakdown_dim
     if seg := builder.premises.bi_segment_filter:
-        flt = (
-            {k: list(v) for k, v in seg.items() if k != breakdown_dim}
-            if breakdown_dim
-            else dict(seg)
-        )
-        if flt:
+        if flt := {k: list(v) for k, v in seg.items() if k != breakdown_dim}:
             args["filters"] = flt
     builder.add_tool("breakdown_change" if breakdown_dim is not None else "compare_periods", args)
     if len(builder.distinct_periods) > 2:
         cap = 5 if builder.wants_describe else 6
         for extra in _extract_clause_agg_requests(
-            builder.cleaned,
-            builder.premises,
-            exclude_bounds={(ps, pe), (cs, ce)},
-            skip_compare_clauses=True,
-        ):
+            builder.cleaned, builder.premises,
+            exclude_bounds={(ps, pe), (cs, ce)}, skip_compare_clauses=True,
+        ):  # fmt: skip
             if len(builder.subtasks) >= cap:
                 break
             builder.add_agg(extra)
@@ -330,8 +290,12 @@ def _append_standard_agg_bi(builder: _BIPlanBuilder) -> None:
         p0 = builder.distinct_periods[0]
         builder.add_agg_span(p0.start, p0.end, builder.premises.bi_segment_filter)
     elif builder.receipt_subtask_ids:
-        flt = builder.premises.bi_segment_filter
-        builder.add_rec_aggs("month_bounds", flt=flt, ch=_needs_ch(builder.folded, flt))
+        rel = _pm.receipt_relative_period_transform(builder.cleaned, allow_prior_year=True)
+        if rel is not None:
+            flt = builder.premises.bi_segment_filter
+            builder.add_rec_aggs(rel, flt=flt, ch=_needs_ch(builder.folded, flt))
+        else:
+            builder.add_describe()
     else:
         builder.add_agg_span("2025-01-01", "2026-01-01", builder.premises.bi_segment_filter)
     if builder.wants_describe:
@@ -352,41 +316,43 @@ def _has_explicit_ratio_spec(rs: RatioDenominatorSpec | None) -> bool:
 
 
 def _has_bi_metric_query(b: _BIPlanBuilder) -> bool:
-    pat = r"(?:doanh\s+thu|\brevenue\b|bao\s+nhieu\s+vnd)"
-    return bool(b.periods or b.premises.bi_segment_filter or re.search(pat, b.folded))
+    if b.periods or b.premises.bi_segment_filter or _pm._BI_METRIC_WORD_RE.search(b.folded):
+        return True
+    toks = [t.strip(_pm._TOK_STRIP) for t in b.folded.split() if t.strip(_pm._TOK_STRIP)]
+    return ("bao", "nhieu", "vnd") in set(zip(toks, toks[1:], toks[2:], strict=False))
 
 
 def _build_bi_subtasks(
-    cleaned: str,
-    premises: ExtractedPremises,
-    *,
-    has_receipt: bool,
-    has_legal: bool,
+    cleaned: str, premises: ExtractedPremises, *, has_receipt: bool, has_legal: bool,
     receipt_subtask_ids: Sequence[str] = (),
-) -> list[SubTask]:
+) -> list[SubTask]:  # fmt: skip
     folded = fold_ascii(cleaned)
     has_pen = bool(
-        has_legal and (_PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
+        has_legal and (_pm._PENALTY_CUE_RE.search(folded) or premises.violation_year is not None)
     )
     has_rec = bool(receipt_subtask_ids)
     if _has_early_bi_describe(premises, allow_rec_pen=has_pen and has_rec):
         return [SubTask(subtask_id="bi_1", agent="bi", tool="describe_dataset", args={})]
-    ps = _extract_periods(cleaned)
+    ps = _pp._extract_periods(cleaned)
     b = _BIPlanBuilder(
-        cleaned,
-        folded,
-        premises,
-        ps,
-        _distinct_period_spans(ps),
-        bool(_DESCRIBE_CUE_RE.search(folded)),
-        tuple(receipt_subtask_ids),
-    )
-    dim = _detect_breakdown_dimension(cleaned)
+        cleaned, folded, premises, ps, _pp._distinct_period_spans(ps),
+        bool(_pm._DESCRIBE_CUE_RE.search(folded)), tuple(receipt_subtask_ids),
+    )  # fmt: skip
+    dim = _pp._detect_breakdown_dimension(cleaned)
     rs = extract_ratio_denominator_spec(cleaned) if has_receipt else None
-    has_r = bool(has_receipt and ((rs and rs.has_ratio_clause) or _RATIO_CUE_RE.search(folded)))
-    miss_rp = has_r and rs is not None and not rs.has_explicit_period
-    miss_vy = has_pen and "violation_year" in premises.missing_premise_keys
-    if (miss_rp and not has_pen and not has_rec) or (miss_vy and not has_r and not has_rec):
+    has_r = bool(has_receipt and ((rs and rs.has_ratio_clause) or _pm._RATIO_CUE_RE.search(folded)))
+    r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or cleaned
+    rel_r = (
+        has_rec and _pm.receipt_relative_period_transform(r_txt, allow_prior_year=False) is not None
+    )
+    rel_p = (
+        has_rec
+        and _pm.receipt_relative_period_transform(cleaned, allow_prior_year=True)
+        == "prior_calendar_year_bounds"
+    )
+    miss_rp = has_r and rs is not None and not rs.has_explicit_period and not rel_r
+    miss_vy = has_pen and "violation_year" in premises.missing_premise_keys and not rel_p
+    if (miss_rp and not has_pen) or (miss_vy and not has_r):
         b.add_describe()
     elif has_r and has_pen:
         _append_ratio_and_penalty_bi(b, rs)
@@ -395,12 +361,11 @@ def _build_bi_subtasks(
     elif dim is not None and _try_append_comparison_bi(b, breakdown_dim=dim):
         pass
     elif (
-        not has_r
-        and _COMPARE_CUE_RE.search(folded)
+        not has_r and _pm._COMPARE_CUE_RE.search(folded)
         and _try_append_comparison_bi(b, breakdown_dim=None)
-    ):
+    ):  # fmt: skip
         pass
-    elif has_r and (_has_explicit_ratio_spec(rs) or has_rec):
+    elif has_r and (_has_explicit_ratio_spec(rs) or rel_r):
         _append_ratio_only_bi(b, rs)
     elif b.wants_describe and not _has_bi_metric_query(b):
         b.add_describe()

@@ -9,14 +9,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from evidence_route.contracts import ContractModel, ExecutionPlan, LLMUsage, SubTask
-from evidence_route.legal.validation import (
-    MAX_QUERY_LENGTH,
-    MIN_QUERY_LENGTH,
-    is_personal_case_query,
-)
+from evidence_route.contracts import BindingTransform, ContractModel, ExecutionPlan, LLMUsage
+from evidence_route.contracts import SubTask as _SubTask
+from evidence_route.legal import validation as _lv
 from evidence_route.routing import sanitize_untrusted_query
 from evidence_route.shared.domain_signals import RECEIPT_ID_RE
+from evidence_route.shared.text_norm import fold_ascii
 
 PaymentMethod = Literal["cash", "card", "bank_transfer", "e_wallet", "other"]
 BIDimension = Literal["Region", "Channel", "Product"]
@@ -112,6 +110,7 @@ class ExtractedPremises(ContractModel):
     scope_out_of_bounds_reason: str | None = None
     certify_receipt_ask: bool = False
     mentions_unattached_receipt: bool = False
+    dpl_uses_company_revenue: bool = False
 
 
 class _DraftModel(BaseModel):
@@ -156,7 +155,7 @@ class DecompositionResult(ContractModel):
     raw_output_text: str | None = None
 
 
-def _subtask_receipt_lineage(subtask_ids: Iterable[str], by_id: Mapping[str, SubTask]) -> set[str]:
+def _subtask_receipt_lineage(subtask_ids: Iterable[str], by_id: Mapping[str, _SubTask]) -> set[str]:
     stack, seen, receipts = list(subtask_ids), set[str](), set[str]()
     while stack:
         if (sid := stack.pop()) in seen or sid not in by_id:
@@ -185,20 +184,80 @@ def _rewrite_generic_legal_query(cleaned: str) -> str:
     for pattern in _PERSONAL_STRIP_PATTERNS:
         rewritten = pattern.sub(" ", rewritten)
     rewritten = re.sub(r"\s+", " ", rewritten).strip(" ,;:-")
-    if len(rewritten) > MAX_QUERY_LENGTH:
-        rewritten = rewritten[:MAX_QUERY_LENGTH].rstrip()
-    if len(rewritten) < MIN_QUERY_LENGTH or is_personal_case_query(rewritten):
+    if len(rewritten) > _lv.MAX_QUERY_LENGTH:
+        rewritten = rewritten[: _lv.MAX_QUERY_LENGTH].rstrip()
+    if len(rewritten) < _lv.MIN_QUERY_LENGTH or _lv.is_personal_case_query(rewritten):
         return "quy định pháp luật V76 trung gian thanh toán và L91 bảo vệ dữ liệu cá nhân"
     return rewritten
 
 
+_TOK_STRIP = ".,;:?!()[]{}\"'/-"
+_PRIOR_YR_P = frozenset({
+    ("nam", "truoc"), ("nam", "ngoai"), ("prior", "year"),
+    ("previous", "year"), ("last", "year"), ("preceding", "year"),
+})  # fmt: skip
+_REL_MO_P = frozenset({
+    ("cung", "thang"), ("thang", "xuat"), ("thang", "lap"), ("thang", "do"), ("thang", "ghi"),
+    ("issued", "month"), ("issuance", "month"), ("same", "month"), ("that", "month"),
+    ("receipt", "month"),
+})  # fmt: skip
+_REL_YR_P = frozenset({
+    ("cung", "nam"), ("nam", "xuat"), ("nam", "lap"), ("nam", "do"),
+    ("issued", "year"), ("same", "year"), ("that", "year"),
+})  # fmt: skip
+_REL_MO_T = frozenset({
+    ("thang", "phat", "hanh"), ("thang", "tuong", "ung"),
+    ("month", "of", "issuance"), ("month", "of", "receipt"),
+})  # fmt: skip
+_REL_YR_T = frozenset({("nam", "phat", "hanh"), ("nam", "tuong", "ung")})
+_EW_SPEND_CTX = frozenset("chi tieu luy ke han muc truoc dung spend".split())
+_REC_NOUNS = frozenset("hoa bien chung giao receipt invoice".split())
+
+
+def _is_rec_tok(t: str) -> bool:
+    return t in _REC_NOUNS or (len(t) == 5 and t[0] == "r" and t[1:].isdigit())
+
+
+def _has_cua_rec(toks: Sequence[str], head: str) -> bool:
+    return any(
+        toks[i : i + 2] == [head, "cua"] and any(_is_rec_tok(t) for t in toks[i + 2 : i + 4])
+        for i in range(len(toks) - 1)
+    )
+
+
+def receipt_relative_period_transform(
+    text: str, *, allow_prior_year: bool = False
+) -> BindingTransform | None:
+    """Return receipt-anchored BindingTransform when text names a receipt-relative period."""
+    toks = [t.strip(_TOK_STRIP) for t in fold_ascii(text).split() if t.strip(_TOK_STRIP)]
+    n, pairs = len(toks), set(zip(toks, toks[1:], strict=False))
+    trips = set(zip(toks, toks[1:], toks[2:], strict=False))
+    if allow_prior_year and (
+        bool(pairs & _PRIOR_YR_P)
+        or ("nam", "lien", "ke") in trips
+        or any(toks[i : i + 4] == ["nam", "tai", "chinh", "truoc"] for i in range(n - 3))
+    ):
+        return "prior_calendar_year_bounds"
+    if (pairs & _REL_MO_P) or (trips & _REL_MO_T) or _has_cua_rec(toks, "thang"):
+        return "month_bounds"
+    for i in range(n - 1):
+        if toks[i : i + 2] == ["trong", "thang"]:
+            nxt = toks[i + 2] if i + 2 < n else ""
+            prev = set(toks[max(0, i - 4) : i])
+            if not any(c.isdigit() for c in nxt) and not (prev & _EW_SPEND_CTX):
+                return "month_bounds"
+    if (pairs & _REL_YR_P) or (trips & _REL_YR_T) or _has_cua_rec(toks, "nam"):
+        return "year_bounds"
+    return None
+
+
+def has_receipt_relative_period(text: str, *, allow_prior_year: bool = False) -> bool:
+    """Return True when text references a period relative to an attached receipt's date."""
+    return receipt_relative_period_transform(text, allow_prior_year=allow_prior_year) is not None
+
+
 __all__ = [
-    "BIDimension",
-    "DecompositionResult",
-    "DraftArgBinding",
-    "DraftExecutionPlan",
-    "DraftRuleStep",
-    "DraftSubTask",
-    "ExtractedPremises",
-    "PaymentMethod",
-]
+    "BIDimension", "DecompositionResult", "DraftArgBinding", "DraftExecutionPlan",
+    "DraftRuleStep", "DraftSubTask", "ExtractedPremises", "PaymentMethod",
+    "has_receipt_relative_period", "receipt_relative_period_transform",
+]  # fmt: skip

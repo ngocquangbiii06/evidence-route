@@ -11,22 +11,11 @@ from typing import Any, get_args
 
 from pydantic import ValidationError
 
-from evidence_route.contracts import (
-    ArgBinding,
-    ExecutionPlan,
-    LLMResponse,
-    RuleStep,
-    SpecialistAgentName,
-    SubTask,
-)
+from evidence_route.contracts import ArgBinding, ExecutionPlan, LLMResponse, RuleStep, SubTask
+from evidence_route.contracts import SpecialistAgentName as _AgentName
 from evidence_route.contracts.dataflow import AGENT_SOURCE_FIELDS, AGENT_TARGET_ARGS, KnownRuleId
+from evidence_route.legal import validation as _lv
 from evidence_route.legal.query import build_legal_subqueries
-from evidence_route.legal.validation import (
-    MAX_QUERY_LENGTH,
-    MAX_TOP_K,
-    MIN_QUERY_LENGTH,
-    is_personal_case_query,
-)
 from evidence_route.planning import models as _pm
 from evidence_route.shared.json_utils import parse_llm_json_model
 from evidence_route.shared.text_norm import fold_ascii
@@ -198,7 +187,7 @@ def _resolve_id(raw: Any, id_map: dict[str, str]) -> str | None:
 @dataclass
 class _DraftSanitizeState:
     cleaned: str
-    allowed_agents: set[SpecialistAgentName]
+    allowed_agents: set[_AgentName]
     attached_valid: set[str]
     explicit_ids: set[str]
     premises: _pm.ExtractedPremises
@@ -209,11 +198,7 @@ class _DraftSanitizeState:
     legal_count: int = 0
 
     def keep(
-        self,
-        task: _pm.DraftSubTask | SubTask,
-        agent: SpecialistAgentName,
-        tool: str,
-        args: dict[str, Any],
+        self, task: _pm.DraftSubTask | SubTask, agent: _AgentName, tool: str, args: dict[str, Any]
     ) -> _KeptDraft:
         sid = _alloc_unique_subtask_id(task.subtask_id, self.used_ids)
         self.id_map.setdefault(task.subtask_id, sid)
@@ -272,8 +257,7 @@ def _sanitize_draft_subtask(
 
 
 def _sanitize_legal_subtask(
-    task: _pm.DraftSubTask | SubTask,
-    state: _DraftSanitizeState,
+    task: _pm.DraftSubTask | SubTask, state: _DraftSanitizeState
 ) -> _KeptDraft | None:
     if task.tool != "legal_lookup" or state.legal_count >= 3:
         return None
@@ -282,7 +266,8 @@ def _sanitize_legal_subtask(
     if _is_english_only_legal_query(q_text) and not _is_english_only_legal_query(state.cleaned):
         state.rejected_agents.add("legal")
         return None
-    if not (MIN_QUERY_LENGTH <= len(q_text) <= MAX_QUERY_LENGTH) or is_personal_case_query(q_text):
+    bad_len = not (_lv.MIN_QUERY_LENGTH <= len(q_text) <= _lv.MAX_QUERY_LENGTH)
+    if bad_len or _lv.is_personal_case_query(q_text):
         rewritten = build_legal_subqueries(
             q_text or state.cleaned, max_queries=1, remaining_step_budget=1
         )
@@ -290,17 +275,13 @@ def _sanitize_legal_subtask(
             rewritten[0] if rewritten else _pm._rewrite_generic_legal_query(q_text or state.cleaned)
         )
     state.legal_count += 1
-    return state.keep(task, "legal", "legal_lookup", {"query": q_text, "top_k": MAX_TOP_K})
+    return state.keep(task, "legal", "legal_lookup", {"query": q_text, "top_k": _lv.MAX_TOP_K})
 
 
 def _sanitize_bindings(
-    st: SubTask,
-    raw_binds: Sequence[_pm.DraftArgBinding | ArgBinding],
-    by_id: dict[str, SubTask],
-    id_map: dict[str, str],
-    adj: dict[str, list[str]],
-    deps: list[str],
-) -> tuple[ArgBinding, ...]:
+    st: SubTask, raw_binds: Sequence[_pm.DraftArgBinding | ArgBinding], by_id: dict[str, SubTask],
+    id_map: dict[str, str], adj: dict[str, list[str]], deps: list[str],
+) -> tuple[ArgBinding, ...]:  # fmt: skip
     out, seen, has_b, has_se = list[ArgBinding](), set[str](), False, False
     for rb in raw_binds:
         src = _resolve_id(rb.source_subtask_id, id_map)
@@ -315,11 +296,9 @@ def _sanitize_bindings(
             st.tool == "describe_dataset"
             or (st.agent == "bi" and (is_b or is_se) and st.tool != "aggregate_metric")
             or b.source_field not in AGENT_SOURCE_FIELDS[by_id[src].agent]
-            or b.target_arg not in AGENT_TARGET_ARGS[st.agent]
-            or b.target_arg in seen
-            or (is_b and has_se)
-            or (is_se and has_b)
-        ):
+            or b.target_arg not in AGENT_TARGET_ARGS[st.agent] or b.target_arg in seen
+            or (is_b and has_se) or (is_se and has_b)
+        ):  # fmt: skip
             continue
         if src not in deps:
             if _dag_can_reach(adj, st.subtask_id, src):
@@ -351,9 +330,7 @@ def _rebuild_acyclic_depends_on(kept: list[_KeptDraft], id_map: dict[str, str]) 
 
 
 def _fill_missing_agent_coverage(
-    sanitized_tasks: list[SubTask],
-    fallback: ExecutionPlan,
-    state: _DraftSanitizeState,
+    sanitized_tasks: list[SubTask], fallback: ExecutionPlan, state: _DraftSanitizeState
 ) -> None:
     present_agents = {t.agent for t in sanitized_tasks}
     for fb_task in fallback.subtasks:
@@ -367,49 +344,46 @@ def _fill_missing_agent_coverage(
 
 
 def _restore_prior_year_dpl_bi(
-    sanitized_tasks: list[SubTask],
-    fallback: ExecutionPlan,
-    state: _DraftSanitizeState,
+    sanitized_tasks: list[SubTask], fallback: ExecutionPlan, state: _DraftSanitizeState
 ) -> None:
-    violation_year = state.premises.violation_year
+    vy = state.premises.violation_year
     if not (
-        "bi" in state.allowed_agents
-        and "legal" in state.allowed_agents
-        and violation_year is not None
+        "bi" in state.allowed_agents and "legal" in state.allowed_agents and vy is not None
         and "violation_year" not in state.premises.missing_premise_keys
         and _pm._PENALTY_CUE_RE.search(fold_ascii(state.cleaned))
-    ):
+    ):  # fmt: skip
         return
-    prior_year = violation_year - 1
-    prior_start, prior_end = f"{prior_year:04d}-01-01", f"{violation_year:04d}-01-01"
+    py = vy - 1
+    ps, pe = f"{py:04d}-01-01", f"{vy:04d}-01-01"
     if any(
-        t.agent == "bi"
-        and t.tool == "aggregate_metric"
-        and t.args.get("start") == prior_start
-        and t.args.get("end") == prior_end
+        t.agent == "bi" and t.tool == "aggregate_metric"
+        and t.args.get("start") == ps and t.args.get("end") == pe
         for t in sanitized_tasks
-    ):
+    ):  # fmt: skip
         return
-    for fb_task in fallback.subtasks:
+    for fb in fallback.subtasks:
         if len(sanitized_tasks) >= 8:
             break
-        if fb_task.agent != "bi":
+        if fb.agent != "bi":
             continue
-        is_prior_agg = (
-            fb_task.tool == "aggregate_metric"
-            and fb_task.args.get("start") == prior_start
-            and fb_task.args.get("end") == prior_end
-        )
-        is_coverage_desc = fb_task.tool == "describe_dataset" and not (2025 <= prior_year < 2026)
-        if is_prior_agg or is_coverage_desc:
-            state.append_if_new(sanitized_tasks, fb_task)
+        is_pa = fb.tool == "aggregate_metric" and fb.args.get("start") == ps
+        if (is_pa and fb.args.get("end") == pe) or (
+            fb.tool == "describe_dataset" and not (2025 <= py < 2026)
+        ):
+            state.append_if_new(sanitized_tasks, fb)
+
+
+_REQUIRED_RULE_SLOTS: dict[str, frozenset[str]] = {
+    "ewallet_monthly_limit": frozenset({"receipt"}),
+    "dpl_cross_border_penalty_cap": frozenset({"bi"}),
+    "receipt_to_segment_revenue_ratio": frozenset({"receipt", "bi"}),
+}
 
 
 def _sanitize_rule_steps(
-    raw_steps: Sequence[_pm.DraftRuleStep | RuleStep],
-    by_id: dict[str, SubTask],
+    raw_steps: Sequence[_pm.DraftRuleStep | RuleStep], by_id: dict[str, SubTask],
     id_map: dict[str, str],
-) -> tuple[RuleStep, ...]:
+) -> tuple[RuleStep, ...]:  # fmt: skip
     out, used, seen = list[RuleStep](), set[str](), set[tuple[str, tuple[tuple[str, str], ...]]]()
     for idx, rs in enumerate(raw_steps, 1):
         inp = {sl: r for sl, s in rs.inputs.items() if (r := _resolve_id(s, id_map)) in by_id and r}
@@ -419,6 +393,8 @@ def _sanitize_rule_steps(
         try:
             step = RuleStep.model_validate({"step_id": sid, "rule_id": rs.rule_id, "inputs": inp})
         except ValidationError:
+            continue
+        if not (_REQUIRED_RULE_SLOTS.get(step.rule_id, frozenset()) <= step.inputs.keys()):
             continue
         key = (step.rule_id, tuple(sorted(step.inputs.items())))
         if len(_pm._subtask_receipt_lineage(step.inputs.values(), by_id)) <= 1 and key not in seen:
@@ -438,32 +414,25 @@ def _drop_ids(tasks: list[SubTask], drop: set[str]) -> list[SubTask]:
 
 
 def _sanitize_llm_plan(
-    draft: _pm.DraftExecutionPlan | ExecutionPlan,
-    *,
-    cleaned: str,
-    agents: Sequence[SpecialistAgentName],
-    attached_receipt_ids: Sequence[str],
-    premises: _pm.ExtractedPremises,
-    fallback: ExecutionPlan,
-) -> ExecutionPlan:
+    draft: _pm.DraftExecutionPlan | ExecutionPlan, *, cleaned: str,
+    agents: Sequence[_AgentName], attached_receipt_ids: Sequence[str],
+    premises: _pm.ExtractedPremises, fallback: ExecutionPlan,
+) -> ExecutionPlan:  # fmt: skip
     state = _DraftSanitizeState(
-        cleaned=cleaned,
-        allowed_agents=set(agents),
+        cleaned=cleaned, allowed_agents=set(agents),
         attached_valid=set(_pm._valid_attached_receipt_ids(attached_receipt_ids)),
         explicit_ids={rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)},
         premises=premises,
-    )
+    )  # fmt: skip
     kept = [
-        e
-        for t in draft.subtasks
+        e for t in draft.subtasks
         if t.agent in state.allowed_agents and (e := _sanitize_draft_subtask(t, state))
-    ]
+    ]  # fmt: skip
     tasks = _rebuild_acyclic_depends_on(kept, state.id_map)
     while drop := {
-        t.subtask_id
-        for t in tasks
+        t.subtask_id for t in tasks
         if t.agent == "bi" and not _is_valid_bi_args(t.tool, t.args, t.bindings)
-    }:
+    }:  # fmt: skip
         state.rejected_agents.add("bi")
         tasks = _drop_ids(tasks, drop)
     rec = {t.args["receipt_id"]: t.subtask_id for t in tasks if t.agent == "receipt"}
@@ -484,8 +453,6 @@ def _sanitize_llm_plan(
         )
     rid = draft.rule_id if draft.rule_id in _VALID_RULE_IDS else fallback.rule_id
     return ExecutionPlan(
-        intent=draft.intent.strip() or fallback.intent,
-        subtasks=tasks,
-        rule_id=steps[0].rule_id if steps else rid,
-        rule_steps=steps,
-    )
+        intent=draft.intent.strip() or fallback.intent, subtasks=tasks,
+        rule_id=steps[0].rule_id if steps else rid, rule_steps=steps,
+    )  # fmt: skip
