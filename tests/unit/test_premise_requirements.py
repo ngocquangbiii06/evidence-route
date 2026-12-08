@@ -63,6 +63,19 @@ def test_classify_query_scope_general_rule_queries(query: str) -> None:
         ("Theo L91 thời hạn thông báo là bao lâu?", (), None),
         ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"receipt", "legal"})),
         ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"bi", "legal"})),
+        ("Giao dịch hôm qua của tôi qua ví có vượt hạn mức không?", (), None),
+        (
+            "Tôi thanh toán bằng ví điện tử cho một cửa hàng, "
+            "khoản này có vượt hạn mức tháng không?",
+            (),
+            None,
+        ),
+        (
+            "Tháng này tôi đã dùng ví điện tử đủ 100 triệu đồng, "
+            "giao dịch tiếp theo có vượt hạn mức không?",
+            (),
+            None,
+        ),
     ],
 )
 def test_classify_query_scope_specific_transaction_queries(
@@ -171,45 +184,43 @@ def test_resolve_premise_requirements_general_vs_specific_roundtrip() -> None:
         "xuyên biên giới."
     )
     dpl_prem = extract_premises(dpl_q)
+    assert dpl_prem.dpl_uses_company_revenue is True
     assert dpl_prem.missing_premise_keys == ("violation_year", "entity_scope")
     scope_d, man_d, opt_d = resolve_premise_requirements(dpl_q, premises=dpl_prem)
-    assert scope_d == "specific_transaction"
-    assert man_d == ("violation_year", "entity_scope")
+    assert scope_d == "specific_transaction" and man_d == ("violation_year", "entity_scope")
     assert opt_d == ()
+
+    q_5pct = (
+        "Công ty tôi vi phạm chuyển dữ liệu cá nhân xuyên biên giới, dựa theo doanh thu "
+        "công ty thì mức phạt tối đa 5% là bao nhiêu?"
+    )
+    p_5pct = extract_premises(q_5pct)
+    assert p_5pct.dpl_uses_company_revenue is True
+    assert p_5pct.missing_premise_keys == ("violation_year", "entity_scope")
+    q_stat = (
+        "Theo L91 Điều 8 khoản 4, tổ chức vi phạm phạt tối đa 5% hay 3 tỷ khi không có doanh thu?"
+    )
+    p_stat = extract_premises(q_stat)
+    assert p_stat.dpl_uses_company_revenue is False and p_stat.missing_premise_keys == ()
 
 
 def _ev(
-    eid: str,
-    agent: str,
-    tool: str,
-    ref: str,
-    val: Any,
-    unit: str | None = None,
-    quote: str | None = None,
-) -> Any:
+    eid: str, agent: str, tool: str, ref: str, val: Any,
+    unit: str | None = None, quote: str | None = None,
+) -> Any:  # fmt: skip
     from evidence_route.contracts import EvidenceItem
 
     return EvidenceItem(
-        evidence_id=eid,
-        run_id="r",
-        agent=agent,  # type: ignore[arg-type]
-        tool=tool,
-        source_ref=ref,
-        source_version="v1",
-        value=val,
-        unit=unit,
-        quote=quote,
-    )
+        evidence_id=eid, run_id="r", agent=agent, tool=tool,  # type: ignore[arg-type]
+        source_ref=ref, source_version="v1", value=val, unit=unit, quote=quote,
+    )  # fmt: skip
 
 
 def _mk_rec(
-    rid: str = "r0099",
-    total: int = 120_000_000,
-    pm: str | None = "e_wallet",
-    seller: str = "Công ty TNHH Dịch vụ Tổng hợp",
-    status: str = "ok",
+    rid: str = "r0099", total: int = 120_000_000, pm: str | None = "e_wallet",
+    seller: str = "Công ty TNHH Dịch vụ Tổng hợp", status: str = "ok",
     warnings: list[str] | None = None,
-) -> Any:
+) -> Any:  # fmt: skip
     from decimal import Decimal
 
     from evidence_route.contracts import ToolResult
@@ -222,13 +233,9 @@ def _mk_rec(
         _ev(f"EV_REC_{rid}_seller", "receipt", "receipt_get", f"receipt:{rid}", seller),
     ]
     data = {
-        "receipt_id": rid,
-        "total": total if total >= 0 else None,
-        "payment_method": pm,
-        "issued_date": "2026-02-10",
-        "seller_name": seller,
-        "item_names": ["Thanh toán hợp đồng"],
-    }
+        "receipt_id": rid, "total": total if total >= 0 else None, "payment_method": pm,
+        "issued_date": "2026-02-10", "seller_name": seller, "item_names": ["Thanh toán hợp đồng"],
+    }  # fmt: skip
     return ToolResult(status=status, evidence=ev, data=data, warnings=warnings or [])  # type: ignore[arg-type]
 
 
@@ -304,35 +311,29 @@ def test_ewallet_exemptions_review_and_dominance() -> None:
 
 
 def test_ewallet_100m_boundary_and_dpl_premise_needs() -> None:
-    from evidence_route.rules.dpl_penalty import classify_dpl_premise_needs
-    from evidence_route.rules.ewallet import (
-        classify_ewallet_premise_needs as cls_ew,
+    from evidence_route.rules.dpl_penalty import (
+        classify_dpl_premise_needs,
+        evaluate_dpl_cross_border_penalty_cap,
     )
-    from evidence_route.rules.ewallet import (
-        evaluate_ewallet_monthly_limit as eval_ew,
-    )
+    from evidence_route.rules.ewallet import classify_ewallet_premise_needs as cls_ew
+    from evidence_route.rules.ewallet import evaluate_ewallet_monthly_limit as eval_ew
 
     legal, r65 = _mk_legal(), _mk_rec("r0103", total=65_000_000)
     p100 = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_000}
     assert {n.key: n.requirement for n in cls_ew(receipt_result=r65, premises=p100)} == {
         "is_essential_service": "optional"
     }
-    assert (
-        eval_ew(run_id="r", receipt_result=r65, legal_result=legal, premises=p100).reason_code
-        == "within_limit"
-    )
+    ok_out = eval_ew(run_id="r", receipt_result=r65, legal_result=legal, premises=p100)
+    assert ok_out.reason_code == "within_limit"
     p_over = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_001}
     over = eval_ew(run_id="r", receipt_result=r65, legal_result=legal, premises=p_over)
     assert over.status == "needs_clarification" and over.missing_premises == [
         "is_essential_service"
     ]
-
     s_out = eval_ew(
-        run_id="r",
-        receipt_result=_mk_rec("r0104", total=30_000_000),
-        legal_result=legal,
-        premises={"monthly_prior_spend_vnd": 50_000_000},
-    )
+        run_id="r", receipt_result=_mk_rec("r0104", total=30_000_000),
+        legal_result=legal, premises={"monthly_prior_spend_vnd": 50_000_000},
+    )  # fmt: skip
     assert s_out.status == "ok" and s_out.reason_code == "within_limit"
 
     bi_desc = _mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset")
@@ -347,6 +348,14 @@ def test_ewallet_100m_boundary_and_dpl_premise_needs() -> None:
         ("prior_year_2026_revenue_vnd", "mandatory")
     ]
     assert classify_dpl_premise_needs(bi_result=bi_2025, premises={"violation_year": 2026}) == ()
+
+    dpl_28 = evaluate_dpl_cross_border_penalty_cap(
+        run_id="r", bi_result=bi_2025, legal_result=legal, premises={"violation_year": 2028}
+    )
+    q28 = dpl_28.clarification_question or ""
+    assert dpl_28.status == "needs_clarification"
+    assert dpl_28.missing_premises == ["prior_year_2027_revenue_vnd"]
+    assert "2027" in q28 and "2025–2026" in q28 and "năm 2026" not in q28 and "năm 2025" not in q28
 
 
 def _dec(**overrides: Any) -> Any:
@@ -463,32 +472,22 @@ def test_p2_end_to_end_planning_rules_policy_flow() -> None:
         prem = extract_premises(query, attached_receipt_ids=("r0101",))
         exact = query_asks_exact_excess(query)
         out = evaluate_ewallet_monthly_limit(
-            run_id="r",
-            receipt_result=rec_big,
-            legal_result=legal,
-            premises=prem,
-            needs_exact_excess=exact,
-        )
+            run_id="r", receipt_result=rec_big, legal_result=legal,
+            premises=prem, needs_exact_excess=exact,
+        )  # fmt: skip
         needs = classify_ewallet_premise_needs(
             receipt_result=rec_big, premises=prem, needs_exact_excess=exact
         )
         missing = tuple(dict.fromkeys((*prem.missing_premise_keys, *(n.key for n in needs))))
         scope, man, opt = resolve_premise_requirements(
-            query,
-            premises=prem,
-            attached_receipt_ids=("r0101",),
-            missing_premises=missing,
-            rule_needs=needs,
-        )
+            query, premises=prem, attached_receipt_ids=("r0101",),
+            missing_premises=missing, rule_needs=needs,
+        )  # fmt: skip
         dec = _dec(
-            attached_receipt_ids=("r0101",),
-            rule_id="ewallet_monthly_limit",
-            rule_status="ok" if out.status == "ok" else "review",
-            missing_premises=missing,
-            mandatory_missing_keys=man,
-            optional_missing_keys=opt,
-            query_scope=scope,
-        )
+            attached_receipt_ids=("r0101",), rule_id="ewallet_monthly_limit",
+            rule_status="ok" if out.status == "ok" else "review", missing_premises=missing,
+            mandatory_missing_keys=man, optional_missing_keys=opt, query_scope=scope,
+        )  # fmt: skip
         assert dec.action == expect
         if expect == "answer":
             assert dec == PolicyDecision(action="answer", reason_code="verified")

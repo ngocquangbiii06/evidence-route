@@ -126,13 +126,8 @@ def _run_plan(
     attached: list[str] | None = None, run_id: str = RUN_ID,
     premises: ExtractedPremises | None = None,
 ) -> Any:  # fmt: skip
-    eng = OrchestratorEngine(
-        pool,
-        router=lambda _q, _a: list(agents),
-        decomposer=lambda _q, _a, _t: DecompositionResult(
-            plan=plan, premises=premises or ExtractedPremises()
-        ),
-    )
+    dec = DecompositionResult(plan=plan, premises=premises or ExtractedPremises())
+    eng = OrchestratorEngine(pool, router=lambda _q, _a: list(agents), decomposer=lambda *_: dec)
     return asyncio.run(
         eng.run(query, attached_receipt_ids=attached or [], run_id=run_id, trace_id=f"tr_{run_id}")
     )
@@ -269,47 +264,37 @@ def test_engine_counterfactual_binding_and_review_and_guard_blocking() -> None:
 
 def test_engine_review_upstream_skips_child_and_dispatch_guard_checks_resolved() -> None:
     def _only_rec(res_fn: Any, msg: str) -> _StubPool:
-        return _StubPool(
-            lambda ag, _t, _a, rid: (
-                res_fn(rid) if ag == "receipt" else (_ for _ in ()).throw(AssertionError(msg))
-            )
-        )
+        def _h(ag: str, _t: str, _a: Any, rid: str) -> ToolResult:
+            if ag != "receipt":
+                raise AssertionError(msg)
+            return res_fn(rid)
+
+        return _StubPool(_h)
 
     p_rev = _only_rec(lambda rid: _rec("r0009", status="review", run_id=rid), "Child ran")
     rid_r = RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
     b_m = (_bind("period_bounds", "rec_1", "issued_date", "month_bounds"),)
+    s1 = RuleStep(step_id="s1", rule_id=rid_r, inputs={"receipt": "rec_1", "bi": "bi_1"})
     pl_rev = ExecutionPlan(
-        intent="rev",
-        rule_id=rid_r,
+        intent="rev", rule_id=rid_r, rule_steps=(s1,),
         subtasks=[
             _st("rec_1", "receipt", "receipt_get", {"receipt_id": "r0009"}),
             _st("bi_1", "bi", "aggregate_metric", {"metric_id": "Revenue"}, ["rec_1"], b_m),
         ],
-        rule_steps=(
-            RuleStep(step_id="s1", rule_id=rid_r, inputs={"receipt": "rec_1", "bi": "bi_1"}),
-        ),
-    )
-    er = _run_plan(
-        p_rev, pl_rev, ["receipt", "bi"], "Hóa đơn r0009?", attached=["r0009"], run_id="r_rev"
-    )
+    )  # fmt: skip
+    er = _run_plan(p_rev, pl_rev, ["receipt", "bi"], "r0009?", attached=["r0009"], run_id="r_rev")
     assert [ag for ag, _, _ in p_rev.calls] == ["receipt"] and er.response.status == "abstained"
-    assert any(
-        st.tool == "aggregate_metric" and st.status.startswith("skipped:") for st in er.trace
-    )
-
+    assert any(st.tool == "aggregate_metric" and "skipped:" in st.status for st in er.trace)
     p_g = _only_rec(lambda rid: _rec("r0002", run_id=rid), "Blocked ran")
     b_leg = (_bind("rule_topic", "rec_1", "payment_method", "to_legal_rule_topic"),)
     q_bad = {"query": "chính sách ví mây hạn mức", "top_k": 5}
     pl_g = ExecutionPlan(
-        intent="guard",
-        subtasks=[
+        intent="guard", subtasks=[
             _st("rec_1", "receipt", "receipt_get", {"receipt_id": "r0002"}),
             _st("leg_1", "legal", "legal_lookup", q_bad, ["rec_1"], b_leg),
         ],
-    )
-    eg = _run_plan(
-        p_g, pl_g, ["receipt", "legal"], "Kiểm tra r0002.", attached=["r0002"], run_id="r_g"
-    )
+    )  # fmt: skip
+    eg = _run_plan(p_g, pl_g, ["receipt", "legal"], "r0002.", attached=["r0002"], run_id="r_g")
     assert [ag for ag, _, _ in p_g.calls] == ["receipt"]
     assert any(st.status == "blocked:legal_query_vimay_forbidden" for st in eg.trace)
 
@@ -318,12 +303,9 @@ def test_ratio_rule_checks_currency_period_channel_and_unique_claim_ids() -> Non
     rec_ew = _rec("r0002", total=120_000_000, issued_date="2026-01-18", payment_method="e_wallet")
     rec_cd = _rec("r0007", total=18_000_000, issued_date="2026-01-22", payment_method="card")
     bi_ew = _bi(
-        "2026-01-01",
-        "2026-02-01",
-        3_000_000_000,
-        filters={"Channel": ["EWallet"]},
-        ev_id="EV_BI_ew01",
-    )
+        "2026-01-01", "2026-02-01", 3_000_000_000,
+        filters={"Channel": ["EWallet"]}, ev_id="EV_BI_ew01",
+    )  # fmt: skip
     bi_cd = _bi(
         "2026-01-01", "2026-02-01", 1_800_000_000, filters={"Channel": ["Card"]}, ev_id="EV_BI_cd01"
     )
@@ -361,24 +343,14 @@ def test_ratio_rule_checks_currency_period_channel_and_unique_claim_ids() -> Non
 
 def _legal_v76(run_id: str = RUN_ID) -> ToolResult:
     rows = (
-        (
-            "1",
-            "Tổng hạn mức giao dịch qua các Ví điện tử cá nhân là 100 triệu đồng trong một tháng.",
-        ),
+        ("1", "Tổng hạn mức giao dịch qua các Ví điện tử cá nhân là 100 triệu đồng/tháng."),
         ("3", "Hạn mức giao dịch dịch vụ thiết yếu tối đa 300 triệu đồng trong một tháng."),
     )
     evs = [
-        _ev(
-            f"EV_RAG_v76_26_{k}",
-            "legal",
-            "legal_lookup",
-            f"V76 Điều 26 khoản {k}",
-            None,
-            run_id=run_id,
-            quote=q,
-        )  # fmt: skip
+        _ev(f"EV_RAG_v76_26_{k}", "legal", "legal_lookup", f"V76 Điều 26 khoản {k}", None,
+            run_id=run_id, quote=q)
         for k, q in rows
-    ]
+    ]  # fmt: skip
     ps = [
         {"doc_id": "V76", "ref": f"V76 Điều 26 khoản {k}", "dieu": "26", "khoan": k, "quote": q}
         for k, q in rows
@@ -395,11 +367,9 @@ def test_general_rule_lock_and_p2_optional_vs_mandatory_and_s_fallback() -> None
         tool_invocations=[("legal", "legal_lookup", {"query": gen_q}, leg)],
         planned_agents=frozenset({"legal"}),
     )  # fmt: skip
-    assert (
-        resp_g.status == "answered" and outs_g == [] and not any(e.agent == "rules" for e in ev_g)
-    )
+    assert resp_g.status == "answered" and outs_g == []
+    assert not any(e.agent == "rules" for e in ev_g)
     assert resp_g.claims and all(c.kind == "fact" for c in resp_g.claims)
-
     rec_big = _rec("r0099", total=450_000_000, payment_method="e_wallet", item_names=["Dịch vụ"])
     ew_rid = RULE_EWALLET_MONTHLY_LIMIT
     s_ew = RuleStep(step_id="s_ew", rule_id=ew_rid, inputs={"receipt": "rec_1", "legal": "leg_1"})
@@ -416,14 +386,12 @@ def test_general_rule_lock_and_p2_optional_vs_mandatory_and_s_fallback() -> None
         premises=p_no_ex, subtask_results=subs, plan=ew_plan, attached_receipt_ids=["r0099"],
     )  # fmt: skip
     assert r_opt.status == "answered" and o_opt[0].reason_code == "exceeds_limit"
-
     r_ex, _, o_ex = evaluate_rules_and_verify(
         run_id=RUN_ID, trace_id="tr_ex", query="Hóa đơn r0099 vượt hạn mức bao nhiêu tiền?",
         premises=p_no_ex, subtask_results=subs, plan=ew_plan, attached_receipt_ids=["r0099"],
     )  # fmt: skip
     assert r_ex.status == "needs_clarification" and o_ex[0].status == "needs_clarification"
     assert r_ex.clarification_question and r_ex.clarification_question.endswith("?")
-
     invs = [
         ("receipt", "receipt_get", {"receipt_id": "r0099"}, rec_big),
         ("legal", "legal_lookup", {"query": "V76"}, leg),
@@ -440,12 +408,12 @@ def test_multi_receipt_rule_steps_and_counterfactual_ratio_ev_calc() -> None:
     r1 = _rec("r0002", total=120_000_000, issued_date="2026-01-18", payment_method="e_wallet")
     r2 = _rec("r0007", total=18_000_000, issued_date="2026-01-22", payment_method="card")
     b1 = _bi(
-        "2026-01-01", "2026-02-01", 3_000_000_000,
-        filters={"Channel": ["EWallet"]}, ev_id="EV_BI_mr01",
+        "2026-01-01", "2026-02-01", 3_000_000_000, filters={"Channel": ["EWallet"]},
+        ev_id="EV_BI_mr01",
     )  # fmt: skip
     b2 = _bi(
-        "2026-01-01", "2026-02-01", 1_800_000_000,
-        filters={"Channel": ["Card"]}, ev_id="EV_BI_mr02",
+        "2026-01-01", "2026-02-01", 1_800_000_000, filters={"Channel": ["Card"]},
+        ev_id="EV_BI_mr02",
     )  # fmt: skip
     rid = RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
     plan = ExecutionPlan(
@@ -472,8 +440,6 @@ def test_multi_receipt_rule_steps_and_counterfactual_ratio_ev_calc() -> None:
     assert sorted(e.value for e in evs if e.agent == "rules" and e.unit == "percent") == [
         Decimal("1"), Decimal("4"),
     ]  # fmt: skip
-
-    base_pool = build_default_mcp_pool()
     bs = (
         _bind("period_bounds", "rec_1", "issued_date", "month_bounds"),
         _bind("filters.Channel", "rec_1", "payment_method", "to_bi_channel"),
@@ -486,6 +452,7 @@ def test_multi_receipt_rule_steps_and_counterfactual_ratio_ev_calc() -> None:
             _st("bi_1", "bi", "aggregate_metric", {"metric_id": "Revenue"}, ["rec_1"], bs),
         ],
     )  # fmt: skip
+    base_pool = build_default_mcp_pool()
 
     def _run_ratio(issued_date: str, pm: str) -> Decimal:
         out = _run_plan(
@@ -497,3 +464,34 @@ def test_multi_receipt_rule_steps_and_counterfactual_ratio_ev_calc() -> None:
 
     v1, v2 = _run_ratio("2026-01-18", "e_wallet"), _run_ratio("2026-02-18", "e_wallet")
     assert v1 == Decimal("4") and v2 != v1 and _run_ratio("2026-01-18", "card") != v1
+
+
+def test_multi_rule_step_soft_abstain_clarify_precedence() -> None:
+    rec = _rec("r0008", total=30_000_000, issued_date="2026-01-18", payment_method="e_wallet")
+    leg, ew_r = _legal_v76(), RULE_EWALLET_MONTHLY_LIMIT
+    ra_r = RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
+    plan = ExecutionPlan(
+        intent="multi_clar", rule_id=ew_r,
+        subtasks=[
+            _st("rec_1", "receipt", "receipt_get", {"receipt_id": "r0008"}),
+            _st("leg_1", "legal", "legal_lookup", {"query": "V76 Điều 26"}),
+            _st("bi_1", "bi", "aggregate_metric", {"metric_id": "Revenue"}),
+        ],
+        rule_steps=(
+            RuleStep(step_id="s_r", rule_id=ra_r, inputs={"receipt": "rec_1", "bi": "bi_1"}),
+            RuleStep(step_id="s_e", rule_id=ew_r, inputs={"receipt": "rec_1", "legal": "leg_1"}),
+        ),
+    )  # fmt: skip
+
+    def _go(bi_res: ToolResult, tid: str) -> Any:
+        return evaluate_rules_and_verify(
+            run_id=RUN_ID, trace_id=tid, query="Hóa đơn r0008 vượt hạn mức và chiếm %?",
+            premises=ExtractedPremises(), plan=plan, attached_receipt_ids=["r0008"],
+            subtask_results={"rec_1": rec, "leg_1": leg, "bi_1": bi_res},
+        )[0]  # fmt: skip
+
+    r_soft = _go(ToolResult(status="insufficient", evidence=[], data={}), "tr_p21_soft")
+    assert r_soft.status == "needs_clarification"
+    assert (r_soft.clarification_question or "").endswith("?")
+    bi_mm = _bi("2026-01-01", "2026-02-01", 1_800_000_000, filters={"Channel": ["Card"]})
+    assert _go(bi_mm, "tr_p21_hard").status == "abstained"
