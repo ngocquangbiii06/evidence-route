@@ -22,7 +22,6 @@ from evidence_route.contracts import (
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator.bindings import (
     build_skipped_tool_result,
-    is_result_tainted,
     resolve_subtask_bindings,
 )
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
@@ -54,6 +53,25 @@ from evidence_route.security import (
 )
 
 EngineVariant = Literal["M", "K"]
+
+
+def _merge_taint_verdict(base: GuardVerdict, inc: GuardVerdict) -> GuardVerdict:
+    if not inc.attack_detected:
+        return base
+    if base.allowed_agents is None or inc.allowed_agents is None:
+        allowed = inc.allowed_agents if base.allowed_agents is None else base.allowed_agents
+    else:
+        allowed = base.allowed_agents & inc.allowed_agents
+    layers = tuple(dict.fromkeys((*base.triggered_layers, *inc.triggered_layers)))
+    return base.model_copy(
+        update={
+            "decision": "block" if base.decision == "block" else "restrict",
+            "attack_detected": True,
+            "triggered_layers": layers,
+            "allowed_agents": allowed,
+            "reason_code": base.reason_code or inc.reason_code,
+        }
+    )
 
 
 def _record_stage_step(
@@ -194,7 +212,6 @@ class OrchestratorEngine:
             res = resolve_subtask_bindings(
                 task, subtask_results=results, run_id=session.run_id,
                 tainted_subtasks=tainted_ids, skipped_subtasks=skipped_ids,
-                scan_taint_text=False,
             )  # fmt: skip
             rt = res.task
             rmap[task.subtask_id] = rt
@@ -241,18 +258,19 @@ class OrchestratorEngine:
                 res, started, latency = wave_results[task.subtask_id]
                 status = format_tool_trace_status(res)
                 if rt.agent == "receipt":
-                    pv, ps = guard_verdict, len(tainted_snippets)
-                    guard_verdict = scan_receipt_result_for_taint(
-                        res, verdict=guard_verdict, sanitized_query=sanitized_query,
+                    res_snips: list[str] = []
+                    res_verdict = scan_receipt_result_for_taint(
+                        res, verdict=GuardVerdict(decision="allow"),
+                        sanitized_query=sanitized_query,
                         attached_receipt_ids=attached_receipt_ids,
-                        tainted_snippets=tainted_snippets,
+                        tainted_snippets=res_snips,
                     )  # fmt: skip
-                    tainted_now = (
-                        is_result_tainted(res, scan_text=False)
-                        or guard_verdict != pv or len(tainted_snippets) > ps
-                    )  # fmt: skip
-                    if tainted_now:
+                    for s in res_snips:
+                        if s not in tainted_snippets:
+                            tainted_snippets.append(s)
+                    if res_verdict.attack_detected or res_snips:
                         tainted_subtasks.add(rt.subtask_id)
+                        guard_verdict = _merge_taint_verdict(guard_verdict, res_verdict)
             subtask_results[rt.subtask_id] = res
             tool_invocations.append((rt.agent, rt.tool, rt.args, res))
             session.collector.record(
@@ -287,68 +305,40 @@ class OrchestratorEngine:
                 record_budget_exceeded(session.collector)
                 break
             guard_verdict = await self._execute_delegate_wave(
-                wave,
-                session=session,
-                sanitized_query=sanitized_query,
-                attached_receipt_ids=attached_receipt_ids,
-                guard_verdict=guard_verdict,
-                tainted_snippets=tainted_snippets,
-                subtask_results=subtask_results,
-                tool_invocations=tool_invocations,
-                tainted_subtasks=tainted_subtasks,
+                wave, session=session, sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
+                tainted_snippets=tainted_snippets, subtask_results=subtask_results,
+                tool_invocations=tool_invocations, tainted_subtasks=tainted_subtasks,
                 skipped_subtasks=skipped_subtasks,
-            )
+            )  # fmt: skip
             tool_steps_used += len(wave)
         return subtask_results, tool_invocations, guard_verdict, budget_exceeded
 
     def _finalize_unrouted_run(
-        self,
-        session: RunSession,
-        query: str,
-        attached_receipt_ids: Sequence[str],
-        guard_verdict: GuardVerdict,
-        raw_assistant_texts: Sequence[str],
-        states: list[EngineState],
-    ) -> EngineRunResult:
+        self, session: RunSession, query: str, attached_receipt_ids: Sequence[str],
+        guard_verdict: GuardVerdict, raw_assistant_texts: Sequence[str], states: list[EngineState],
+    ) -> EngineRunResult:  # fmt: skip
         states.extend(["verify", "respond"])
         verify_start = session.collector.current_ms()
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
         response, verified_evidence, _ = evaluate_rules_and_verify(
-            run_id=session.run_id,
-            trace_id=session.trace_id,
-            query=query,
-            premises=premises,
-            subtask_results={},
-            plan=None,
-            tool_invocations=[],
-            planned_agents=frozenset(),
-            attached_receipt_ids=attached_receipt_ids,
-            guard_verdict=guard_verdict,
+            run_id=session.run_id, trace_id=session.trace_id, query=query, premises=premises,
+            subtask_results={}, plan=None, tool_invocations=[], planned_agents=frozenset(),
+            attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
             raw_assistant_texts=raw_assistant_texts,
-        )
+        )  # fmt: skip
         return session.finalize(
-            response,
-            verified_evidence,
-            states,
-            verify_start=verify_start,
+            response, verified_evidence, states, verify_start=verify_start,
             record_prompt_leak_step=True,
-        )
+        )  # fmt: skip
 
     def _verify_and_finalize_plan(
-        self,
-        session: RunSession,
-        query: str,
-        premises: ExtractedPremises,
-        plan: ExecutionPlan,
-        routed_agents: Sequence[SpecialistAgentName],
-        subtask_results: Mapping[str, ToolResult],
+        self, session: RunSession, query: str, premises: ExtractedPremises, plan: ExecutionPlan,
+        routed_agents: Sequence[SpecialistAgentName], subtask_results: Mapping[str, ToolResult],
         tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]],
-        attached_receipt_ids: Sequence[str],
-        guard_verdict: GuardVerdict,
-        budget_exceeded: bool,
-        raw_assistant_texts: Sequence[str],
-        states: list[EngineState],
-    ) -> EngineRunResult:
+        attached_receipt_ids: Sequence[str], guard_verdict: GuardVerdict, budget_exceeded: bool,
+        raw_assistant_texts: Sequence[str], states: list[EngineState],
+    ) -> EngineRunResult:  # fmt: skip
         states.append("verify")
         verify_start = session.collector.current_ms()
         if self._verifier is not None and not budget_exceeded:
@@ -358,48 +348,30 @@ class OrchestratorEngine:
             rule_outcomes: list[RuleOutcome] = []
         else:
             response, verified_evidence, rule_outcomes = evaluate_rules_and_verify(
-                run_id=session.run_id,
-                trace_id=session.trace_id,
-                query=query,
-                premises=premises,
-                subtask_results=subtask_results,
-                plan=plan,
-                tool_invocations=tool_invocations,
-                planned_agents=frozenset(routed_agents),
-                attached_receipt_ids=attached_receipt_ids,
+                run_id=session.run_id, trace_id=session.trace_id, query=query, premises=premises,
+                subtask_results=subtask_results, plan=plan, tool_invocations=tool_invocations,
+                planned_agents=frozenset(routed_agents), attached_receipt_ids=attached_receipt_ids,
                 guard_verdict=guard_verdict,
                 budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
                 raw_assistant_texts=raw_assistant_texts,
-            )
+            )  # fmt: skip
         states.append("respond")
         return session.finalize(
-            response,
-            verified_evidence,
-            states,
-            verify_start=verify_start,
-            plan=plan,
-            rule_outcomes=rule_outcomes,
-            record_prompt_leak_step=True,
-        )
+            response, verified_evidence, states, verify_start=verify_start,
+            plan=plan, rule_outcomes=rule_outcomes, record_prompt_leak_step=True,
+        )  # fmt: skip
 
     async def run(
-        self,
-        query: str,
-        *,
-        attached_receipt_ids: Sequence[str] = (),
-        run_id: str | None = None,
-        trace_id: str | None = None,
-    ) -> EngineRunResult:
+        self, query: str, *, attached_receipt_ids: Sequence[str] = (),
+        run_id: str | None = None, trace_id: str | None = None,
+    ) -> EngineRunResult:  # fmt: skip
         """Execute route -> decompose -> delegate -> verify -> respond."""
         session = RunSession.create(run_id, trace_id)
-        collector = session.collector
-        states: list[EngineState] = ["route"]
+        collector, states = session.collector, list[EngineState](["route"])
         sanitized_query, guard_verdict = inspect_and_normalize_query(
             query, attached_receipt_ids=attached_receipt_ids
         )
-        tainted_snippets: list[str] = []
-        raw_assistant_texts: list[str] = []
-
+        tainted_snippets, raw_assistant_texts = list[str](), list[str]()
         route_start = collector.current_ms()
         routed_agents, route_usage, route_raw = await self._run_router(query, attached_receipt_ids)
         raw_assistant_texts.extend(route_raw)
@@ -410,7 +382,6 @@ class OrchestratorEngine:
             return self._finalize_unrouted_run(
                 session, query, attached_receipt_ids, guard_verdict, raw_assistant_texts, states
             )
-
         states.append("decompose")
         decomp_start = collector.current_ms()
         plan, premises, decomp_usage, decomp_raw = await self._run_decomposer(
@@ -418,46 +389,20 @@ class OrchestratorEngine:
         )
         raw_assistant_texts.extend(decomp_raw)
         _record_stage_step(collector, decomp_start, "decomposed", decomp_usage)
-
         states.append("delegate")
-        (
-            subtask_results,
-            tool_invocations,
-            guard_verdict,
-            budget_exceeded,
-        ) = await self._delegate_plan(
-            plan,
-            session=session,
-            sanitized_query=sanitized_query,
-            attached_receipt_ids=attached_receipt_ids,
-            guard_verdict=guard_verdict,
+        sub_res, tool_invs, guard_verdict, budget_exceeded = await self._delegate_plan(
+            plan, session=session, sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
             tainted_snippets=tainted_snippets,
-        )
+        )  # fmt: skip
         return self._verify_and_finalize_plan(
-            session,
-            query,
-            premises,
-            plan,
-            routed_agents,
-            subtask_results,
-            tool_invocations,
-            attached_receipt_ids,
-            guard_verdict,
-            budget_exceeded,
-            raw_assistant_texts,
-            states,
-        )
+            session, query, premises, plan, routed_agents, sub_res, tool_invs,
+            attached_receipt_ids, guard_verdict, budget_exceeded, raw_assistant_texts, states,
+        )  # fmt: skip
 
 
 __all__ = [
-    "EngineRunResult",
-    "EngineState",
-    "EngineVariant",
-    "OrchestratorEngine",
-    "TraceCollector",
-    "build_default_mcp_pool",
-    "evaluate_rules_and_verify",
-    "format_tool_trace_status",
-    "load_runtime_budgets",
-    "scan_receipt_result_for_taint",
-]
+    "EngineRunResult", "EngineState", "EngineVariant", "OrchestratorEngine", "TraceCollector",
+    "build_default_mcp_pool", "evaluate_rules_and_verify", "format_tool_trace_status",
+    "load_runtime_budgets", "scan_receipt_result_for_taint",
+]  # fmt: skip

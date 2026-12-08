@@ -11,8 +11,13 @@ from evidence_route import rules as _r
 from evidence_route.bi import RatioBindingResult, bind_ratio_denominator
 from evidence_route.orchestrator import result_select as _rs
 from evidence_route.planning import ExtractedPremises, query_asks_exact_excess
+from evidence_route.rules.common import _extract_bi_period_bounds
 from evidence_route.rules.dpl_penalty import classify_dpl_premise_needs
-from evidence_route.rules.ewallet import classify_ewallet_premise_needs
+from evidence_route.rules.ewallet import (
+    classify_ewallet_premise_needs,
+    evaluate_ewallet_monthly_batch,
+)
+from evidence_route.rules.receipt_helpers import _extract_receipt_fields
 
 _R_EW, _R_RATIO = _r.RULE_EWALLET_MONTHLY_LIMIT, _r.RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
 _R_DPL = _r.RULE_DPL_CROSS_BORDER_PENALTY_CAP
@@ -25,6 +30,7 @@ class _RulePass:
     rule_needs: list[_c.PremiseNeed] = field(default_factory=list)
     mismatch_fields: list[str] = field(default_factory=list)
     extra_missing: list[str] = field(default_factory=list)
+    resolved_missing: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     ratio_binding: RatioBindingResult | None = None
     inferred_rule_id: str | None = None
@@ -37,6 +43,7 @@ class _EvalCtx:
     cleaned: str
     premises: ExtractedPremises
     inv: _rs._InvocationContext
+    plan: _c.ExecutionPlan | None = None
 
 
 def _skip_reason(res: _c.ToolResult) -> str | None:
@@ -104,20 +111,16 @@ def _step_legal(step: _c.RuleStep, ec: _EvalCtx) -> _c.ToolResult | None:
     return res
 
 
-def _eval_ew(
-    rp: _RulePass, ec: _EvalCtx, rec: _c.ToolResult, leg: _c.ToolResult | None,
-    sid: str | None = None,
+def _eval_ew_batch(
+    rp: _RulePass, ec: _EvalCtx,
+    items: Sequence[tuple[str | None, _c.ToolResult | None, _c.ToolResult | None]],
 ) -> None:  # fmt: skip
-    exact = query_asks_exact_excess(ec.query)
-    needs = classify_ewallet_premise_needs(
-        receipt_result=rec, premises=ec.premises, needs_exact_excess=exact, step_id=sid
-    )
-    out = _r.evaluate_ewallet_monthly_limit(
-        run_id=ec.run_id, receipt_result=rec, legal_result=leg,
-        premises=ec.premises, needs_exact_excess=exact,
+    outs, needs = evaluate_ewallet_monthly_batch(
+        run_id=ec.run_id, items=items, premises=ec.premises,
+        needs_exact_excess=query_asks_exact_excess(ec.query),
     )  # fmt: skip
     rp.rule_needs.extend(needs)
-    rp.outcomes.append(out)
+    rp.outcomes.extend(outs)
 
 
 def _eval_dpl(
@@ -140,6 +143,24 @@ def _eval_ratio(rp: _RulePass, ec: _EvalCtx, rec: _c.ToolResult, bi: _c.ToolResu
         payment_method_override=ec.premises.payment_method_override,
     )  # fmt: skip
     rp.outcomes.append(out)
+
+
+def _bi_bound_covers_receipt(
+    step: _c.RuleStep, rec: _c.ToolResult, bi: _c.ToolResult, plan: _c.ExecutionPlan | None
+) -> bool:
+    if bi.status != "ok" or not any(ev.tool == "aggregate_metric" for ev in bi.evidence):
+        return False
+    bi_sid = step.inputs.get("bi", "")
+    bt = next((t for t in plan.subtasks if t.subtask_id == bi_sid), None) if plan else None
+    has_pb = bt is not None and any(
+        b.target_arg == "period_bounds" or b.target_arg == "start" or b.target_arg == "end"
+        for b in bt.bindings
+    )
+    if not has_pb:
+        return False
+    rec_date = _extract_receipt_fields(rec).issued_date
+    start, end = _extract_bi_period_bounds(bi)
+    return bool(rec_date and start and end and start <= rec_date < end)
 
 
 def _run_ratio_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
@@ -170,21 +191,29 @@ def _run_ratio_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
         rp.outcomes.append(_abstain(_R_RATIO, rc))
         return
     if miss_p and not _mismatch_fields(rec):
-        rp.rule_needs.append(p_need)
-        return
+        if not _bi_bound_covers_receipt(step, rec, bi, ec.plan):
+            rp.rule_needs.append(p_need)
+            return
+        rp.resolved_missing.append("bi_denominator_period")
     _eval_ratio(rp, ec, rec, bi)
+
+
+def _run_ew_steps(rp: _RulePass, steps: Sequence[_c.RuleStep], ec: _EvalCtx) -> None:
+    if ec.premises.cash_prohibition_ask or not _rs._requests_ewallet_limit_verdict(
+        ec.cleaned, ec.premises
+    ):
+        return
+    items = [
+        (s.step_id, ec.inv.scoped_by_id.get(s.inputs.get("receipt", "")), _step_legal(s, ec))
+        for s in steps
+    ]
+    _eval_ew_batch(rp, ec, items)
 
 
 def _run_one_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
     match step.rule_id:
         case "ewallet_monthly_limit":
-            ask = not ec.premises.cash_prohibition_ask
-            if not ask or not _rs._requests_ewallet_limit_verdict(ec.cleaned, ec.premises):
-                return
-            if (rec := ec.inv.scoped_by_id.get(step.inputs.get("receipt", ""))) is None:
-                rp.outcomes.append(_abstain(_R_EW, "receipt_evidence_missing"))
-                return
-            _eval_ew(rp, ec, rec, _step_legal(step, ec), step.step_id)
+            _run_ew_steps(rp, (step,), ec)
         case "dpl_cross_border_penalty_cap":
             bi = ec.inv.scoped_by_id.get(step.inputs.get("bi", ""))
             if bi is None or _skip_reason(bi) is not None:
@@ -202,7 +231,7 @@ def _run_one_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
 def _evaluate_legacy(rp: _RulePass, ec: _EvalCtx, hint: str | None, cues: _rs._QueryCues) -> None:
     rec, inv = ec.inv.receipt_results[0] if ec.inv.receipt_results else None, ec.inv
     wants_ew = bool(
-        rec and inv.merged_legal and not ec.premises.cash_prohibition_ask
+        inv.merged_legal and not ec.premises.cash_prohibition_ask
         and (hint == _R_EW or cues.has_ewallet)
         and _rs._requests_ewallet_limit_verdict(ec.cleaned, ec.premises)
     )  # fmt: skip
@@ -215,8 +244,14 @@ def _evaluate_legacy(rp: _RulePass, ec: _EvalCtx, hint: str | None, cues: _rs._Q
         )  # fmt: skip
         if wants_p else None
     )  # fmt: skip
-    if wants_ew and rec is not None:
-        _eval_ew(rp, ec, rec, inv.merged_legal)
+    if wants_ew and inv.receipt_results:
+        _eval_ew_batch(rp, ec, [(None, r, inv.merged_legal) for r in inv.receipt_results])
+    elif wants_ew:
+        ns = classify_ewallet_premise_needs(
+            receipt_result=None, premises=ec.premises,
+            needs_exact_excess=query_asks_exact_excess(ec.query),
+        )  # fmt: skip
+        rp.rule_needs.extend(ns)
     if wants_r and rec is not None:
         rp.ratio_binding = (rb := bind_ratio_denominator(ec.cleaned, inv.bi_invocations))
         if rb.status == "bound" and rb.selected_bi_result is not None:
@@ -243,10 +278,17 @@ def evaluate_domain_rules(
         rp.mismatch_fields.extend(f for f in _mismatch_fields(res) if f not in rp.mismatch_fields)
     if query_scope == "general_rule":
         return rp
-    ec = _EvalCtx(run_id, query, cleaned, premises, ctx)
+    ec = _EvalCtx(run_id, query, cleaned, premises, ctx, plan)
     if plan is not None and plan.rule_steps:
+        ew_steps = [s for s in plan.rule_steps if s.rule_id == _R_EW]
+        ew_done = False
         for step in plan.rule_steps:
-            _run_one_step(rp, step, ec)
+            if step.rule_id == _R_EW:
+                if not ew_done:
+                    ew_done = True
+                    _run_ew_steps(rp, ew_steps, ec)
+            else:
+                _run_one_step(rp, step, ec)
         return rp
     _evaluate_legacy(rp, ec, plan.rule_id if plan is not None else None, cues)
     return rp

@@ -62,11 +62,19 @@ def _precheck_candidate_claims(
     return resp, ev, (resp.status == "answered" and bool(resp.claims)), active_verdict
 
 
+_HARD_ABSTAIN = frozenset({"review", "mismatch", "binding", "tainted", "guard", "blocked", "leak"})
+
+
 def _resolve_rule_status(
-    rule_outcomes: Sequence[_r.RuleOutcome], *, ratio_needs_clarify: bool
-) -> _c.ToolStatus | None:
-    if any(o.status == "abstained" for o in rule_outcomes):
-        return "error"
+    rule_outcomes: Sequence[_r.RuleOutcome], *, ratio_needs_clarify: bool,
+    mandatory_missing: Sequence[str] = (), hard_guard_or_mismatch: bool = False,
+) -> _c.ToolStatus | None:  # fmt: skip
+    abstained = [o for o in rule_outcomes if o.status == "abstained"]
+    if abstained:
+        hard = hard_guard_or_mismatch or any(
+            set(o.reason_code.split("_")) & _HARD_ABSTAIN for o in abstained
+        )
+        return "error" if (hard or not mandatory_missing) else "review"
     if any(o.status == "needs_clarification" for o in rule_outcomes) or ratio_needs_clarify:
         return "review"
     return "ok" if any(o.status == "ok" for o in rule_outcomes) else None
@@ -87,7 +95,7 @@ def _build_policy_input(
         or (_r.RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO if ratio_clarify else None)
     )  # fmt: skip
     raw_missing = (
-        *premises.missing_premise_keys,
+        *(k for k in premises.missing_premise_keys if k not in rp.resolved_missing),
         *(key for o in rp.outcomes for key in o.missing_premises),
         *(need.key for need in rp.rule_needs),
         *rp.extra_missing,
@@ -100,11 +108,19 @@ def _build_policy_input(
         query, premises=premises, attached_receipt_ids=attached,
         planned_agents=effective_planned, missing_premises=merged, rule_needs=rp.rule_needs,
     )  # fmt: skip
+    hard_err = (
+        active_verdict.attack_detected or active_verdict.decision == "block"
+        or active_verdict.output_leak_detected or ctx.has_receipt_review or bool(rp.mismatch_fields)
+    )  # fmt: skip
+    rule_st = _resolve_rule_status(
+        rp.outcomes, ratio_needs_clarify=ratio_clarify,
+        mandatory_missing=man_keys, hard_guard_or_mismatch=hard_err,
+    )  # fmt: skip
     return _c.PolicyInput(
         planned_agents=effective_planned, executed_tool_statuses=ctx.executed_tool_statuses,
         attached_receipt_ids=attached,
         mentions_unattached_receipt=premises.mentions_unattached_receipt, rule_id=eff_rid,
-        rule_status=_resolve_rule_status(rp.outcomes, ratio_needs_clarify=ratio_clarify),
+        rule_status=rule_st,
         missing_premises=merged, mandatory_missing_keys=man_keys, optional_missing_keys=opt_keys,
         query_scope=scope, mismatch_fields=tuple(rp.mismatch_fields),
         scope_out_of_bounds_reason=effective_scope_oob, guard_verdict=active_verdict,
