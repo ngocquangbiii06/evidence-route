@@ -169,33 +169,24 @@ def _merge_legal_results(legal_results: Sequence[ToolResult], *, run_id: str) ->
     """Merge multiple run-scoped legal_lookup ToolResults into one deduplicated ToolResult."""
     if not legal_results:
         return None
-    scoped_results = [_scope_tool_result_to_run(res, run_id) for res in legal_results]
-    merged_evidence: list[EvidenceItem] = []
-    seen_eids: set[str] = set()
-    merged_passages: list[Any] = []
-    seen_passages: set[tuple[str, str]] = set()
-    merged_warnings: list[str] = []
-    has_ok = False
-    for res in scoped_results:
-        for warn in res.warnings:
-            if warn not in merged_warnings:
-                merged_warnings.append(warn)
+    scoped = [_scope_tool_result_to_run(res, run_id) for res in legal_results]
+    evs: list[EvidenceItem] = []
+    seen_e, passages, seen_p = set[str](), list[Any](), set[tuple[str, str]]()
+    warnings, has_ok = list[str](), False
+    for res in scoped:
+        warnings.extend(w for w in res.warnings if w not in warnings)
         if res.status != "ok":
             continue
         has_ok = True
         for ev in res.evidence:
-            if ev.evidence_id not in seen_eids:
-                seen_eids.add(ev.evidence_id)
-                merged_evidence.append(ev)
-        _append_unique_passages(res, merged_passages, seen_passages)
-    if has_ok and merged_evidence:
-        return ToolResult(
-            status="ok",
-            evidence=merged_evidence,
-            data={"corpus": "legal", "passages": merged_passages},
-            warnings=merged_warnings,
-        )
-    return scoped_results[0]
+            if ev.evidence_id not in seen_e:
+                seen_e.add(ev.evidence_id)
+                evs.append(ev)
+        _append_unique_passages(res, passages, seen_p)
+    if has_ok and evs:
+        data = {"corpus": "legal", "passages": passages}
+        return ToolResult(status="ok", evidence=evs, data=data, warnings=warnings)
+    return scoped[0]
 
 
 def _extract_bi_scope_meta(
@@ -248,45 +239,40 @@ class _InvocationContext:
     merged_legal: ToolResult | None
     executed_tool_statuses: dict[SpecialistAgentName, tuple[ToolStatus, ...]]
     has_receipt_review: bool
+    scoped_by_id: dict[str, ToolResult]
 
 
 def _prepare_invocations(
-    *,
-    run_id: str,
-    subtask_results: Mapping[str, ToolResult],
-    plan: ExecutionPlan | None,
+    *, run_id: str, subtask_results: Mapping[str, ToolResult], plan: ExecutionPlan | None,
     tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], ToolResult]] | None,
-) -> _InvocationContext:
-    raw: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
+) -> _InvocationContext:  # fmt: skip
     if tool_invocations is not None:
-        raw.extend(tool_invocations)
+        raw = list(tool_invocations)
     else:
-        task_by_id = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
-        for sid, res in subtask_results.items():
-            task = task_by_id.get(sid)
-            if task is not None:
-                raw.append((task.agent, task.tool, task.args, res))
-            else:
-                agent = res.evidence[0].agent if res.evidence else ""
-                tool = res.evidence[0].tool if res.evidence else ""
-                raw.append((agent, tool, {}, res))
-
+        tmap = {t.subtask_id: t for t in plan.subtasks} if plan is not None else {}
+        raw = [
+            (t.agent, t.tool, t.args, res) if (t := tmap.get(sid)) is not None
+            else (
+                res.evidence[0].agent if res.evidence else "",
+                res.evidence[0].tool if res.evidence else "", {}, res,
+            )
+            for sid, res in subtask_results.items()
+        ]  # fmt: skip
     scoped = [(a, t, args, _scope_tool_result_to_run(r, run_id)) for a, t, args, r in raw]
-    receipt_results = [r for a, _, _, r in scoped if a == "receipt"]
-    legal_results = [r for a, _, _, r in scoped if a == "legal"]
-    bi_invocations = [(t, args, r) for a, t, args, r in scoped if a == "bi"]
+    receipts = [r for a, _, _, r in scoped if a == "receipt"]
+    legals = [r for a, _, _, r in scoped if a == "legal"]
+    bis = [(t, args, r) for a, t, args, r in scoped if a == "bi"]
     buckets: dict[SpecialistAgentName, list[ToolStatus]] = {}
     for agent, _t, _a, res in scoped:
         if agent in ("legal", "bi", "receipt"):
             buckets.setdefault(cast(SpecialistAgentName, agent), []).append(res.status)
+    by_id = {sid: _scope_tool_result_to_run(r, run_id) for sid, r in subtask_results.items()}
     return _InvocationContext(
-        all_tool_results=[r for _, _, _, r in raw],
-        receipt_results=receipt_results,
-        bi_invocations=bi_invocations,
-        merged_legal=_merge_legal_results(legal_results, run_id=run_id),
+        all_tool_results=[r for _, _, _, r in raw], receipt_results=receipts, bi_invocations=bis,
+        merged_legal=_merge_legal_results(legals, run_id=run_id),
         executed_tool_statuses={k: tuple(v) for k, v in buckets.items()},
-        has_receipt_review=any(r.status == "review" for r in receipt_results),
-    )
+        has_receipt_review=any(r.status == "review" for r in receipts), scoped_by_id=by_id,
+    )  # fmt: skip
 
 
 def _normalize_bi_filters(raw_filters: Mapping[str, Any] | None) -> dict[str, list[str]]:

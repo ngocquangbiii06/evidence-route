@@ -35,10 +35,12 @@ class BindingResolution:
     bound_evidence_ids: tuple[str, ...] = ()
 
 
-def is_result_tainted(result: _c.ToolResult) -> bool:
+def is_result_tainted(result: _c.ToolResult, *, scan_text: bool = True) -> bool:
     """Return True if a ToolResult carries source-side taint or untrusted injection text."""
     if isinstance(result.data, Mapping) and result.data.get("untrusted_taint_detected") is True:
         return True
+    if not scan_text:
+        return False
     return any(
         inspect_untrusted_text(t)[1].attack_detected
         for t in extract_receipt_untrusted_texts(result)
@@ -72,9 +74,7 @@ def _rec_field(ev: _c.EvidenceItem) -> str | None:
 
 
 def _extract_bi_bound(evs: Sequence[_c.EvidenceItem], key: str) -> tuple[bool, Any, str | None]:
-    for ev in evs:
-        if ev.agent != "bi":
-            continue
+    for ev in (e for e in evs if e.agent == "bi"):
         try:
             obj = json.loads(ev.source_ref.split("#", 1)[0].strip())
         except (json.JSONDecodeError, TypeError):
@@ -93,9 +93,13 @@ def _extract_rec_date(evs: Sequence[_c.EvidenceItem], field: str) -> tuple[bool,
         s = ev.value.strip()
         if (d := _parse_iso(s)) is not None:
             return True, (d.year, d.month, d.day), ev.evidence_id
-        if field == "issued_month" and len(s) == 7 and s[4] == "-":
-            if (dm := _parse_iso(f"{s}-01")) is not None:
-                return True, (dm.year, dm.month, 1), ev.evidence_id
+        if (
+            field == "issued_month"
+            and len(s) == 7
+            and s[4] == "-"
+            and (dm := _parse_iso(f"{s}-01"))
+        ):
+            return True, (dm.year, dm.month, 1), ev.evidence_id
         if field == "issued_year" and len(s) == 4 and s.isascii() and s.isdigit():
             return True, (int(s), 1, 1), ev.evidence_id
     return False, None, None
@@ -190,20 +194,20 @@ def _apply_binding(res: dict[str, Any], b: _c.ArgBinding, raw: Any) -> str | Non
 
 
 def _gate_one_upstream(
-    sid: str, res: _c.ToolResult, run_id: str, *, has_b: bool, tainted: frozenset[str] | set[str]
-) -> tuple[list[_c.EvidenceItem] | None, str | None]:
+    sid: str, res: _c.ToolResult, run_id: str, *, has_b: bool, tainted: frozenset[str] | set[str],
+    scan_text: bool = True,
+) -> tuple[list[_c.EvidenceItem] | None, str | None]:  # fmt: skip
     d = res.data if isinstance(res.data, Mapping) else {}
     mm = d.get("mismatch_fields")
     has_mm = bool(
-        isinstance(mm, Sequence)
-        and not isinstance(mm, str | bytes)
+        isinstance(mm, Sequence) and not isinstance(mm, str | bytes)
         and any(isinstance(x, str) and x.strip() for x in mm)
-    )
+    )  # fmt: skip
     if res.status == "review" or "review" in (d.get("verification_status"), d.get("review_status")):
         return None, "upstream_review"
     if has_mm or res.status != "ok":
         return None, "upstream_mismatch" if has_mm else f"upstream_{res.status}"
-    if has_b and (sid in tainted or is_result_tainted(res)):
+    if has_b and (sid in tainted or is_result_tainted(res, scan_text=scan_text)):
         return None, "upstream_tainted"
     seen, bad = dict[str, _c.EvidenceItem](), set[str]()
     for ev in (e for e in res.evidence if e.run_id == run_id):
@@ -232,6 +236,7 @@ def resolve_subtask_bindings(
     task: _c.SubTask, *, subtask_results: Mapping[str, _c.ToolResult], run_id: str,
     tainted_subtasks: frozenset[str] | set[str] = frozenset(),
     skipped_subtasks: frozenset[str] | set[str] = frozenset(),
+    scan_taint_text: bool = True,
 ) -> BindingResolution:  # fmt: skip
     """Gate upstream status/review/mismatch/taint and resolve ArgBindings from run-scoped EV_*."""
     ups = tuple(dict.fromkeys((*task.depends_on, *(b.source_subtask_id for b in task.bindings))))
@@ -242,8 +247,9 @@ def resolve_subtask_bindings(
         if sid in skipped_subtasks or sid not in subtask_results:
             return BindingResolution(False, task, "upstream_skipped")
         evs, err = _gate_one_upstream(
-            sid, subtask_results[sid], run_id, has_b=has_b, tainted=tainted_subtasks
-        )
+            sid, subtask_results[sid], run_id,
+            has_b=has_b, tainted=tainted_subtasks, scan_text=scan_taint_text,
+        )  # fmt: skip
         if err is not None or evs is None:
             return BindingResolution(False, task, err)
         scoped[sid] = evs

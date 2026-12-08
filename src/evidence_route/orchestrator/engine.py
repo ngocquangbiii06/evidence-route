@@ -194,6 +194,7 @@ class OrchestratorEngine:
             res = resolve_subtask_bindings(
                 task, subtask_results=results, run_id=session.run_id,
                 tainted_subtasks=tainted_ids, skipped_subtasks=skipped_ids,
+                scan_taint_text=False,
             )  # fmt: skip
             rt = res.task
             rmap[task.subtask_id] = rt
@@ -246,7 +247,11 @@ class OrchestratorEngine:
                         attached_receipt_ids=attached_receipt_ids,
                         tainted_snippets=tainted_snippets,
                     )  # fmt: skip
-                    if is_result_tainted(res) or guard_verdict != pv or len(tainted_snippets) > ps:
+                    tainted_now = (
+                        is_result_tainted(res, scan_text=False)
+                        or guard_verdict != pv or len(tainted_snippets) > ps
+                    )  # fmt: skip
+                    if tainted_now:
                         tainted_subtasks.add(rt.subtask_id)
             subtask_results[rt.subtask_id] = res
             tool_invocations.append((rt.agent, rt.tool, rt.args, res))
