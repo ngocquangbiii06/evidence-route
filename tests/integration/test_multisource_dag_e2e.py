@@ -474,3 +474,25 @@ async def test_e2e_p1_specific_tx_clarify_and_receipt_relative_vs_missing_ratio_
     assert res_miss.response.claims == []
     assert (res_miss.response.clarification_question or "").endswith("?")
     assert not any(ag == "bi" and t == "aggregate_metric" for ag, t, _ in p_miss.calls)
+
+
+@pytest.mark.anyio
+async def test_e2e_region_plus_channel_binding_and_subject_mismatch_fail_closed() -> None:
+    base = build_default_mcp_pool()
+    p_rc = _RecordingOverridePool(base)
+    res_rc = await OrchestratorEngine(p_rc, variant="M").run(
+        "Hóa đơn r0002 chiếm bao nhiêu % doanh thu tháng 01/2026 tại miền Bắc "
+        "qua cùng kênh thanh toán của hóa đơn?",
+        attached_receipt_ids=["r0002"], run_id="run_e2e_rc", trace_id="tr_e2e_rc",
+    )  # fmt: skip
+    bi_rc = next(a for ag, t, a in p_rc.calls if ag == "bi" and t == "aggregate_metric")
+    assert res_rc.response.status == "answered"
+    assert bi_rc["filters"] == {"Region": ["North"], "Channel": ["EWallet"]}
+    w = _synth_receipt("r0007", total=50_000_000, issued_date="2026-01-12", payment_method="card")
+    p_bad = _RecordingOverridePool(base, receipt_overrides={"r0002": w})
+    res_b = await OrchestratorEngine(p_bad, variant="M").run(
+        "Hóa đơn r0002 chiếm bao nhiêu % doanh thu cùng kênh tháng 01/2026?",
+        attached_receipt_ids=["r0002"], run_id="run_e2e_subj", trace_id="tr_e2e_subj",
+    )  # fmt: skip
+    assert res_b.response.status == "abstained" and not any(a == "bi" for a, _, _ in p_bad.calls)
+    assert not any("r0007" in ev.evidence_id for ev in res_b.evidence)
