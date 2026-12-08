@@ -1,19 +1,9 @@
 """G2-v3 replay-only equivalence harness for M_v3/S_v3/K_v3 (zero network, zero API keys).
 
-Re-runs every ``dev_tune`` case x variant against a recorded replay directory
-(``tmp/w1_live_g2_v3/rep_1`` or ``EVIDENCE_ROUTE_G2_REPLAY_DIR``) with
-``ReplayLLMClient(replay_only=True)`` and the same case-isolated cache scoping used by
-``eval.runner._CaseIsolatedReplayStore``.
-
-The ReplayStore layer is intercepted *before* any caller can catch a replay miss: ``llm_router``,
-``decomposer`` and ``single_agent`` swallow replay-miss errors and silently fall back to
-deterministic execution, so counters above the store would under-report. Every ``get_llm`` lookup
-is recorded as ``(scoped_key, logical_key, hit)`` in call order and compared with
-``tests/golden/g2_v3_manifest.json`` (hashes and ordered lookup keys only, no raw text).
-
-Known boundary (T19): a replay cache hit happens before ``AnthropicLLMClient`` builds the outbound
-HTTP payload (``anthropic_llm.py:239,333``), so tasks touching ``anthropic_llm`` must additionally
-test outbound payload serialization against a mock transport.
+Re-runs ``dev_tune`` x variants on ``tmp/w1_live_g2_v3/rep_1`` (or ``EVIDENCE_ROUTE_G2_REPLAY_DIR``)
+with ``ReplayLLMClient(replay_only=True)`` and case-isolated scoping, intercepting ``ReplayStore``
+before fallbacks swallow misses. Compares ordered lookups and consumed inventory against
+``tests/golden/g2_v3_manifest.json`` (hashes/keys only, no raw text; T19 HTTP mock separate).
 """
 
 from __future__ import annotations
@@ -292,6 +282,14 @@ def _miss_problems(collected: Collected) -> list[str]:
     ]
 
 
+def _unconsumed_problems(files: Mapping[str, Any], collected: Collected) -> list[str]:
+    return [
+        f"{v}: unconsumed replay {n}/{len(files.get(v, {}))} file(s)"
+        for v in G2_VARIANTS
+        if (n := len(set(files.get(v, {})) - {f"{k}.json" for k in collected.consumed[v]}))
+    ]
+
+
 def _load_stored(manifest_path: Path) -> tuple[dict[str, Any], list[str]]:
     if not manifest_path.is_file():
         return {}, ["manifest file missing"]
@@ -312,6 +310,7 @@ def verify_manifest(replay_dir: Path, manifest_path: Path, collected: Collected)
     files = inventory(replay_dir)
     expected = build_manifest(files, collected)
     problems.extend(_miss_problems(collected))
+    problems.extend(_unconsumed_problems(files, collected))
     for field in ("schema_version", "dataset", "model", "variants"):
         if stored.get(field) != expected[field]:
             problems.append(f"manifest field {field} differs")
@@ -350,7 +349,12 @@ def _write(manifest_path: Path, replay_dir: Path, collected: Collected) -> int:
         print("\n".join(_miss_problems(collected)), file=sys.stderr)
         print(f"WRITE FAILED: {collected.misses()} replay miss(es)", file=sys.stderr)
         return 1
-    manifest = build_manifest(inventory(replay_dir), collected)
+    files = inventory(replay_dir)
+    if unconsumed := _unconsumed_problems(files, collected):
+        print("\n".join(unconsumed), file=sys.stderr)
+        print("WRITE FAILED: unconsumed replay file(s)", file=sys.stderr)
+        return 1
+    manifest = build_manifest(files, collected)
     violations = find_format_violations(dump_bytes(manifest))
     if violations:
         print(f"WRITE FAILED: {', '.join(violations)}", file=sys.stderr)

@@ -213,6 +213,20 @@ def test_write_refuses_when_any_lookup_missed(tmp_path: Path) -> None:
     assert not out.exists()
 
 
+def test_write_refuses_when_replay_files_unconsumed(
+    recorded: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replay_dir, _ = recorded
+    out = tmp_path / "unconsumed.json"
+    code = rc.main(
+        ["--write", "--replay-dir", str(replay_dir), "--manifest", str(out)],
+        collect=lambda d: _collect(d, drop_last=True),
+    )
+    assert code == 1
+    assert not out.exists()
+    assert "unconsumed replay" in capsys.readouterr().err
+
+
 def test_main_write_then_verify_exit_zero(
     recorded: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
