@@ -35,10 +35,9 @@ def _precheck_candidate_claims(
     evidence_pool: Sequence[_c.EvidenceItem], active_verdict: _c.GuardVerdict, eligible: bool,
 ) -> tuple[_c.FinalResponse | None, list[_c.EvidenceItem], bool, _c.GuardVerdict]:  # fmt: skip
     sources: list[_c.ToolResult] = [
-        *ctx.receipt_results,
-        *([ctx.merged_legal] if ctx.merged_legal is not None else ()),
+        *ctx.receipt_results, *([ctx.merged_legal] if ctx.merged_legal is not None else ()),
         *(res for _t, _a, res in ctx.bi_invocations),
-    ]
+    ]  # fmt: skip
     ok_res = [r for r in sources if r.status == "ok" and r.evidence]
     if not eligible or not ok_res:
         return None, [], False, active_verdict
@@ -179,8 +178,9 @@ def evaluate_rules_and_verify(
         else (plan.rule_id if plan is not None else None)
     )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
-    br = budget_exceeded_reason.strip() if isinstance(budget_exceeded_reason, str) else ""
-    budget_reason = br or None
+    budget_reason = (
+        budget_exceeded_reason.strip() if isinstance(budget_exceeded_reason, str) else ""
+    ) or None
     eff_scope_oob = (
         "cannot_certify_review_receipt" if premises.certify_receipt_ask and ctx.has_receipt_review
         else premises.scope_out_of_bounds_reason

@@ -81,14 +81,11 @@ class _QueryCues:
 def _requests_ewallet_limit_verdict(cleaned: str, p: ExtractedPremises) -> bool:
     """Distinguish e-wallet compliance verdict requests from pure informational lookups."""
     if any(
-        v is not None
-        for v in (
-            p.payment_method_override,
-            p.is_merchant_exempt,
-            p.is_essential_service,
-            p.monthly_prior_spend_vnd,
-        )  # fmt: skip
-    ):
+        v is not None for v in (
+            p.payment_method_override, p.is_merchant_exempt,
+            p.is_essential_service, p.monthly_prior_spend_vnd,
+        )
+    ):  # fmt: skip
         return True
     folded = fold_ascii(cleaned)
     if _EWALLET_VERDICT_CUE_RE.search(cleaned) or _EWALLET_VERDICT_CUE_FOLDED_RE.search(folded):
@@ -100,21 +97,18 @@ def _requests_ewallet_limit_verdict(cleaned: str, p: ExtractedPremises) -> bool:
 
 def _detect_query_cues(cleaned: str, folded: str, premises: ExtractedPremises) -> _QueryCues:
     rs = extract_ratio_denominator_spec(cleaned)
-    return _QueryCues(
-        has_ratio=bool(
-            _RATIO_CUE_RE.search(cleaned)
-            or _RATIO_CUE_FOLDED_RE.search(folded)
-            or (rs is not None and rs.has_ratio_clause)
-        ),  # fmt: skip
-        has_ewallet=bool(
-            _EWALLET_LIMIT_CUE_RE.search(cleaned) or _EWALLET_LIMIT_CUE_FOLDED_RE.search(folded)
-        ),
-        has_penalty=bool(
-            _PENALTY_CUE_RE.search(cleaned)
-            or _PENALTY_CUE_FOLDED_RE.search(folded)
-            or premises.violation_year is not None
-        ),  # fmt: skip
+    has_r = bool(
+        _RATIO_CUE_RE.search(cleaned) or _RATIO_CUE_FOLDED_RE.search(folded)
+        or (rs and rs.has_ratio_clause)
+    )  # fmt: skip
+    has_ew = bool(
+        _EWALLET_LIMIT_CUE_RE.search(cleaned) or _EWALLET_LIMIT_CUE_FOLDED_RE.search(folded)
     )
+    has_p = bool(
+        _PENALTY_CUE_RE.search(cleaned) or _PENALTY_CUE_FOLDED_RE.search(folded)
+        or premises.violation_year is not None
+    )  # fmt: skip
+    return _QueryCues(has_ratio=has_r, has_ewallet=has_ew, has_penalty=has_p)
 
 
 def _topological_waves(plan: _c.ExecutionPlan) -> list[list[_c.SubTask]]:
@@ -141,21 +135,24 @@ def _scope_tool_result_to_run(res: _c.ToolResult, run_id: str) -> _c.ToolResult:
     if len(scoped) == len(res.evidence):
         return res
     st: _c.ToolStatus = "insufficient" if (not scoped and res.status == "ok") else res.status
-    return res.model_copy(update={"status": st, "evidence": scoped})
+    ws = list(dict.fromkeys((*res.warnings, "FOREIGN_RUN_EVIDENCE_STRIPPED")))
+    return res.model_copy(
+        update={"status": st, "evidence": scoped, "warnings": list(res.warnings) if scoped else ws}
+    )
 
 
 def _append_unique_passages(
-    res: _c.ToolResult, merged_passages: list[Any], seen_passages: set[tuple[str, str]]
+    res: _c.ToolResult, merged_passages: list[Any], seen_passages: set[tuple[str, ...]]
 ) -> None:
     passages = res.data.get("passages") if isinstance(res.data, dict) else None
-    if not isinstance(passages, list):
-        return
-    for p in passages:
-        if isinstance(p, dict):
-            key = (str(p.get("ref", "")), str(p.get("quote", "")))
-            if key not in seen_passages:
-                seen_passages.add(key)
-                merged_passages.append(p)
+    for p in passages if isinstance(passages, list) else ():
+        key: tuple[str, ...] = (
+            tuple(str(p.get(k, "")) for k in ("ref", "quote", "text", "content"))
+            if isinstance(p, dict) else ((p,) if isinstance(p, str) else ())
+        )  # fmt: skip
+        if key and key not in seen_passages:
+            seen_passages.add(key)
+            merged_passages.append(p)
 
 
 def _merge_legal_results(
@@ -166,24 +163,28 @@ def _merge_legal_results(
         return None
     scoped = [_scope_tool_result_to_run(res, run_id) for res in legal_results]
     evs, seen_e, passages, seen_p = (
-        list[_c.EvidenceItem](), set[str](), list[Any](), set[tuple[str, str]](),
+        list[_c.EvidenceItem](), set[str](), list[Any](), set[tuple[str, ...]](),
     )  # fmt: skip
-    warnings, has_ok = list[str](), False
+    warnings, has_ok, tainted = list[str](), False, False
     for res in scoped:
         warnings.extend(w for w in res.warnings if w not in warnings)
         if res.status != "ok":
             continue
         has_ok = True
+        tainted |= isinstance(res.data, dict) and res.data.get("untrusted_taint_detected") is True
         for ev in res.evidence:
             if ev.evidence_id not in seen_e:
                 seen_e.add(ev.evidence_id)
                 evs.append(ev)
+            elif ev.quote and (k := (ev.source_ref, ev.quote, "", "")) not in seen_p:
+                seen_p.add(k)
+                passages.append({"ref": ev.source_ref, "quote": ev.quote})
         _append_unique_passages(res, passages, seen_p)
     if has_ok and evs:
-        return _c.ToolResult(
-            status="ok", evidence=evs, data={"corpus": "legal", "passages": passages},
-            warnings=warnings,
-        )  # fmt: skip
+        data: dict[str, Any] = {"corpus": "legal", "passages": passages}
+        if tainted:
+            data["untrusted_taint_detected"] = True
+        return _c.ToolResult(status="ok", evidence=evs, data=data, warnings=warnings)
     return scoped[0]
 
 
@@ -272,9 +273,7 @@ def _prepare_invocations(
     by_id: dict[str, _c.ToolResult] = {}
     for sid, r in subtask_results.items():
         st = tmap.get(sid)
-        is_r = (st and st.agent == "receipt") or (
-            not st and any(e.agent == "receipt" for e in r.evidence)
-        )
+        is_r = st.agent == "receipt" if st else any(e.agent == "receipt" for e in r.evidence)
         cr = _sanitize_rec_entry("receipt" if is_r else "", st.args if st else {}, r, att)
         by_id[sid] = _scope_tool_result_to_run(cr, run_id)
     return _InvocationContext(
@@ -301,12 +300,9 @@ def _normalize_bi_filters(raw_filters: Mapping[str, Any] | None) -> dict[str, li
 def _resolve_preferred_annual_filters(
     bi_segment_filter: Mapping[str, Sequence[str]] | None, *, has_ratio: bool
 ) -> dict[str, list[str]] | None:
-    if not bi_segment_filter:
+    if not (norm := _normalize_bi_filters(bi_segment_filter)):
         return None
-    norm = _normalize_bi_filters(bi_segment_filter)
-    if not has_ratio:
-        return norm or None
-    return {"Region": list(norm["Region"])} if "Region" in norm else None
+    return ({"Region": list(norm["Region"])} if "Region" in norm else None) if has_ratio else norm
 
 
 def _pick_annual_entry(
@@ -314,14 +310,13 @@ def _pick_annual_entry(
     bi_invocations: Sequence[tuple[str, Mapping[str, Any], _c.ToolResult]],
     *, preferred_filters: dict[str, list[str]] | None, fallback_last: bool = False,
 ) -> _c.ToolResult:  # fmt: skip
-    if preferred_filters is not None:
-        for _y, flt, res in entries:
-            if flt == preferred_filters:
-                return _enrich_bi_coverage(res, bi_invocations)
-    for _y, flt, res in entries:
-        if "Channel" not in flt:
-            return _enrich_bi_coverage(res, bi_invocations)
-    return _enrich_bi_coverage((entries[-1] if fallback_last else entries[0])[2], bi_invocations)
+    picked = (
+        next((r for _, f, r in entries if f == preferred_filters), None)
+        if preferred_filters is not None else None
+    ) or next((r for _, f, r in entries if "Channel" not in f), None)  # fmt: skip
+    return _enrich_bi_coverage(
+        picked or (entries[-1] if fallback_last else entries[0])[2], bi_invocations
+    )
 
 
 def _find_describe_dataset_result(
@@ -352,13 +347,14 @@ def _select_annual_bi_result(
             return _pick_annual_entry(t_entries, bi_invocations, preferred_filters=pref)
         if (target_year < 2025 or target_year >= 2026) and (
             desc := _find_describe_dataset_result(bi_invocations)
-        ) is not None:
+        ):
             return desc
     if fy := [e for e in agg if e[0] is not None]:
         return _pick_annual_entry(fy, bi_invocations, preferred_filters=pref, fallback_last=True)
-    if agg:
-        return _pick_annual_entry(agg, bi_invocations, preferred_filters=pref)
-    return _enrich_bi_coverage(bi_invocations[0][2], bi_invocations)
+    return (
+        _pick_annual_entry(agg, bi_invocations, preferred_filters=pref) if agg
+        else _enrich_bi_coverage(bi_invocations[0][2], bi_invocations)
+    )  # fmt: skip
 
 
 def _select_segment_bi_result(

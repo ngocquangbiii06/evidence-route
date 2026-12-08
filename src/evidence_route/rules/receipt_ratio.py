@@ -13,6 +13,7 @@ from evidence_route.contracts import EvidenceItem, ToolResult
 from evidence_route.rules import common as _cm
 from evidence_route.rules.common import RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO, RuleOutcome
 from evidence_route.rules.receipt_helpers import _extract_receipt_fields
+from evidence_route.shared.domain_signals import RECEIPT_ID_RE
 
 _R_RATIO = RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
 _PM_TO_BI_CHANNEL: dict[str, str] = {
@@ -29,21 +30,30 @@ class _RatioInputs:
     bi_evs: list[EvidenceItem]
 
 
+def _parse_rec_source_ref(ref: str, ev_rid: str, has_field: bool) -> str | None:
+    if not ref:
+        return ev_rid if has_field else None
+    rids = [m.lower() for m in RECEIPT_ID_RE.findall(ref.replace("_", " "))]
+    if ref.startswith("receipt:"):
+        body = ref[8:]
+        head = body.split("#", 1)[0].split(":", 1)[0] if (body and not body[0].isspace()) else ""
+        bad = not head or (rids and (rids[0] != head.lower() or set(rids) != {head.lower()}))
+        return None if bad else head
+    if rids and (rids[0] != ref.lower() or set(rids) != {ref.lower()}):
+        return None
+    return ref if ref == ev_rid else None
+
+
 def _collect_rec_ev_ids(evs: Sequence[EvidenceItem], exp: str | None) -> set[str] | None:
     seen: set[str] = set()
     for ev in evs:
         p = ev.evidence_id.split("_")
         if ev.agent != "receipt" or len(p) < 3 or p[0] != "EV" or p[1] != "REC" or not p[2]:
             return None
-        seen.add(p[2])
-        ref = ev.source_ref.strip()
-        if ref.startswith("receipt:"):
-            ref_id = ref.split(":", 1)[1].split("#", 1)[0].strip()
-            if not ref_id:
-                return None
-            seen.add(ref_id)
-        elif exp is not None and exp not in ref:
+        ref_id = _parse_rec_source_ref(ev.source_ref.strip(), p[2], len(p) >= 4 and bool(p[3]))
+        if ref_id is None or (exp is not None and ref_id != exp):
             return None
+        seen.update((p[2], ref_id))
     return seen
 
 
@@ -124,8 +134,11 @@ def _match_operand_evidence(
         ev for ev in receipt_result.evidence
         if ev.run_id == run_id and ev.agent == "receipt"
         and isinstance(ev.value, Decimal) and ev.value.is_finite() and ev.value == rec_total
-        and len(p := ev.evidence_id.split("_")) >= 4 and p[0] == "EV" and p[1] == "REC"
-        and p[-1] == "total" and (rec_rid is None or p[2] == rec_rid)
+        and (
+            ev.evidence_id == f"EV_REC_{rec_rid}_total" if rec_rid is not None
+            else (len(p := ev.evidence_id.split("_")) == 4 and p[:2] == ["EV", "REC"]
+                  and bool(p[2]) and p[3] == "total")
+        )
     ]  # fmt: skip
     bi_num = [
         ev for ev in bi_evs
@@ -138,12 +151,10 @@ def _match_operand_evidence(
 
 def _receipt_currency(receipt_result: ToolResult) -> str | None:
     for ev in receipt_result.evidence:
-        parts = ev.evidence_id.split("_")
-        if parts[-1] == "currency" and isinstance(ev.value, str) and ev.value.strip():
+        if ev.evidence_id.endswith("_currency") and isinstance(ev.value, str) and ev.value.strip():
             return ev.value.strip().upper()
     for ev in receipt_result.evidence:
-        parts = ev.evidence_id.split("_")
-        if parts[-1] == "total" and isinstance(ev.unit, str) and ev.unit.strip():
+        if ev.evidence_id.endswith("_total") and isinstance(ev.unit, str) and ev.unit.strip():
             return ev.unit.strip().upper()
     raw = receipt_result.data.get("currency") if isinstance(receipt_result.data, Mapping) else None
     return raw.strip().upper() if isinstance(raw, str) and raw.strip() else None
@@ -159,9 +170,7 @@ def _bi_currency(bi_evs: Sequence[EvidenceItem], scope: Mapping[str, Any] | None
 
 def _channel_filter_values(scope: Mapping[str, Any] | None) -> set[str]:
     filters = scope.get("filters") if isinstance(scope, Mapping) else None
-    if not isinstance(filters, Mapping):
-        return set()
-    raw_ch = filters.get("Channel")
+    raw_ch = filters.get("Channel") if isinstance(filters, Mapping) else None
     if isinstance(raw_ch, str):
         return {raw_ch.strip()} if raw_ch.strip() else set()
     if isinstance(raw_ch, Sequence) and not isinstance(raw_ch, bytes):
@@ -199,32 +208,41 @@ def _has_mismatch_fields(res: ToolResult) -> bool:
     )  # fmt: skip
 
 
+def _bi_data_rev(bi_result: ToolResult) -> Decimal | None:
+    d = bi_result.data if isinstance(bi_result.data, Mapping) else {}
+    inner = d["data"] if isinstance(d.get("data"), Mapping) else d
+    for k in ("amount_minor", "value"):
+        val, bad = _cm._parse_optional_decimal(inner.get(k))
+        if not bad and val is not None:
+            return val
+    return None
+
+
 def _validate_ratio_inputs(
     run_id: str, receipt_result: ToolResult, bi_result: ToolResult,
     *, payment_method_override: str | None = None,
 ) -> tuple[_RatioInputs | None, RuleOutcome | None]:  # fmt: skip
     rec_fields = _extract_receipt_fields(receipt_result)
     seg_rev, bi_evs = _cm._extract_bi_revenue(bi_result)
+    data_rev = seg_rev if seg_rev is not None else _bi_data_rev(bi_result)
+    f_bi = _cm._has_warning(bi_result, "FOREIGN_RUN_EVIDENCE_STRIPPED")
     err_rc: str | None = None
     if receipt_result.status == "review" or _has_mismatch_fields(receipt_result):
         err_rc = "receipt_requires_review"
     elif receipt_result.status != "ok" or rec_fields.total is None or rec_fields.total < 0:
         err_rc = "receipt_unavailable"
+    elif (bi_result.status == "ok" or f_bi) and not bi_evs and (data_rev or Decimal(0)) > 0:
+        err_rc = "missing_operand_evidence"
     elif bi_result.status != "ok" or seg_rev is None or seg_rev <= 0 or not bi_evs:
         err_rc = "bi_revenue_insufficient"
     if err_rc is not None:
         return None, _cm._abstain_outcome(_R_RATIO, err_rc)
     assert rec_fields.total is not None and seg_rev is not None
     eff_pm = _cm._normalize_payment_method(payment_method_override) or rec_fields.payment_method
-    if (
-        compat := _check_ratio_compatibility(
-            receipt_result,
-            bi_result,
-            bi_evs,
-            issued_date=rec_fields.issued_date,
-            payment_method=eff_pm,
-        )  # fmt: skip
-    ) is not None:
+    compat = _check_ratio_compatibility(
+        receipt_result, bi_result, bi_evs, issued_date=rec_fields.issued_date, payment_method=eff_pm
+    )
+    if compat is not None:
         return None, compat
     matched = _match_operand_evidence(
         run_id, receipt_result, rec_fields.receipt_id, rec_fields.total, bi_evs, seg_rev

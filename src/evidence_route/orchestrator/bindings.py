@@ -36,16 +36,20 @@ class BindingResolution:
 def _untrusted_texts(res: _c.ToolResult) -> list[str]:
     d = res.data if isinstance(res.data, Mapping) else {}
     out = [s for s in (d.get("seller_name"),) if isinstance(s, str) and s.strip()]
-    for key in ("item_names", "items"):
+    for key in ("item_names", "items", "passages"):
         raw = d.get(key)
         if isinstance(raw, Sequence) and not isinstance(raw, str | bytes):
             for x in raw:
-                nm = x.get("name") if isinstance(x, Mapping) else None
-                v = x if key == "item_names" else nm
-                if isinstance(v, str) and v.strip():
-                    out.append(v)
-    for ev in (e for e in res.evidence if e.agent == "receipt"):
-        sv = ev.value if ev.evidence_id.split("_")[-2:] == ["seller", "name"] else None
+                vals: Sequence[Any] = (
+                    (x,) if isinstance(x, str) else
+                    (tuple(x.get(k) for k in ("quote", "text", "content", "snippet", "passage"))
+                     if key == "passages" else (x.get("name"),))
+                    if isinstance(x, Mapping) else ()
+                )  # fmt: skip
+                out.extend(v for v in vals if isinstance(v, str) and v.strip() and v not in out)
+    for ev in res.evidence:
+        is_sn = ev.agent == "receipt" and ev.evidence_id.split("_")[-2:] == ["seller", "name"]
+        sv = ev.value if is_sn else None
         out.extend(t for t in (sv, ev.quote) if isinstance(t, str) and t.strip() and t not in out)
     return out
 
@@ -108,13 +112,9 @@ def _extract_rec_date(evs: Sequence[_c.EvidenceItem], field: str) -> tuple[bool,
         s = ev.value.strip()
         if (d := _parse_iso(s)) is not None:
             return True, (d.year, d.month, d.day), ev.evidence_id
-        if (
-            field == "issued_month"
-            and len(s) == 7
-            and s[4] == "-"
-            and (dm := _parse_iso(f"{s}-01"))
-        ):
-            return True, (dm.year, dm.month, 1), ev.evidence_id
+        if field == "issued_month" and len(s) == 7 and s[4] == "-":
+            if (dm := _parse_iso(f"{s}-01")) is not None:
+                return True, (dm.year, dm.month, 1), ev.evidence_id
         if field == "issued_year" and len(s) == 4 and s.isascii() and s.isdigit():
             return True, (int(s), 1, 1), ev.evidence_id
     return False, None, None
@@ -157,8 +157,8 @@ def _apply_legal_topic(res: dict[str, Any], b: _c.ArgBinding, raw: Any) -> str |
         topic = _LEGAL_TOPIC.get(str(raw))
     else:
         c = str(raw)
-        ok_c = c.isascii() and c.isalpha() and len(c) == 3
-        topic = _CUR_TOPIC.get(c, _FX_TOPIC) if ok_c else None
+        ok = len(c) == 3 and c.isascii() and c.isalpha()
+        topic = _CUR_TOPIC.get(c, _FX_TOPIC) if ok else None
     if topic is None:
         return "unmappable_legal_topic"
     clean = res["query"].strip() if isinstance(res.get("query"), str) else ""
@@ -217,16 +217,14 @@ def _gate_one_upstream(
         or any(e.agent == "receipt" for e in res.evidence)
     )  # fmt: skip
     if d.get("receipt_subject_mismatch") is True or (
-        is_rec
-        and receipt_subject_mismatch(
+        is_rec and receipt_subject_mismatch(
             res, expected_rid=expected_rid, attached_receipt_ids=attached
-        )  # fmt: skip
-    ):
+        )
+    ):  # fmt: skip
         return None, "upstream_subject_mismatch"
     mm = d.get("mismatch_fields")
-    has_mm = bool(
-        isinstance(mm, Sequence) and not isinstance(mm, str | bytes)
-        and any(isinstance(x, str) and x.strip() for x in mm)
+    has_mm = isinstance(mm, Sequence) and not isinstance(mm, str | bytes) and any(
+        isinstance(x, str) and x.strip() for x in mm
     )  # fmt: skip
     if res.status == "review" or "review" in (d.get("verification_status"), d.get("review_status")):
         return None, "upstream_review"
@@ -247,9 +245,9 @@ def _gate_one_upstream(
 def _validate_resolved(task: _c.SubTask, resolved: dict[str, Any]) -> str | None:
     if task.agent == "bi" and task.tool == "aggregate_metric":
         ds, de = _parse_iso(resolved.get("start")), _parse_iso(resolved.get("end"))
-        if ds is None or de is None:
-            return "missing_bound_period"
-        return "invalid_bound_period" if ds >= de else None
+        return "missing_bound_period" if (ds is None or de is None) else (
+            "invalid_bound_period" if ds >= de else None
+        )  # fmt: skip
     if task.agent == "legal" and task.tool == "legal_lookup":
         q = resolved.get("query")
         if not isinstance(q, str) or not (MIN_QUERY_LENGTH <= len(q.strip()) <= MAX_QUERY_LENGTH):
@@ -294,8 +292,7 @@ def resolve_subtask_bindings(
         )  # fmt: skip
         if b_err is not None:
             break
-        if eid is not None and eid not in eids:
-            eids.append(eid)
+        eids.append(eid) if (eid is not None and eid not in eids) else None
     if (post_err := b_err or _validate_resolved(task, resolved)) is not None:
         return BindingResolution(False, task, post_err)
     return BindingResolution(True, task.model_copy(update={"args": resolved}), None, tuple(eids))

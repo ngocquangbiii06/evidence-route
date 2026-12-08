@@ -6,17 +6,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import assert_never
 
+from evidence_route import bi as _bi
 from evidence_route import contracts as _c
 from evidence_route import rules as _r
-from evidence_route.bi import RatioBindingResult, bind_ratio_denominator
 from evidence_route.orchestrator import result_select as _rs
 from evidence_route.orchestrator.bindings import is_result_tainted, receipt_subject_mismatch
 from evidence_route.planning import ExtractedPremises, query_asks_exact_excess
+from evidence_route.planning import bi_plan as _bp
 from evidence_route.rules import common as _rcm
 from evidence_route.rules import dpl_penalty as _rdp
 from evidence_route.rules import ewallet as _rew
 from evidence_route.rules import receipt_helpers as _rrh
 from evidence_route.rules import receipt_ratio as _rrr
+from evidence_route.shared.text_norm import fold_ascii
 
 _R_EW, _R_RATIO = _r.RULE_EWALLET_MONTHLY_LIMIT, _r.RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
 _R_DPL = _r.RULE_DPL_CROSS_BORDER_PENALTY_CAP
@@ -31,7 +33,7 @@ class _RulePass:
     extra_missing: list[str] = field(default_factory=list)
     resolved_missing: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
-    ratio_binding: RatioBindingResult | None = None
+    ratio_binding: _bi.RatioBindingResult | None = None
     inferred_rule_id: str | None = None
 
 
@@ -114,10 +116,8 @@ def evaluate_receipt_review_gate(
 def _step_legal(step: _c.RuleStep, ec: _EvalCtx) -> _c.ToolResult | None:
     sid = step.inputs.get("legal")
     res = ec.inv.scoped_by_id.get(sid) if sid else None
-    if res is None or res.status != "ok":
-        return res
     ml = ec.inv.merged_legal
-    if ml is not None and ml.status == "ok":
+    if res is not None and res.status == "ok" and ml is not None and ml.status == "ok":
         return _rs._merge_legal_results((res, ml), run_id=ec.run_id)
     return res
 
@@ -138,9 +138,8 @@ def _eval_dpl(
     rp: _RulePass, ec: _EvalCtx, bi: _c.ToolResult | None, leg: _c.ToolResult | None,
     sid: str | None = None,
 ) -> None:  # fmt: skip
-    rp.rule_needs.extend(
-        _rdp.classify_dpl_premise_needs(bi_result=bi, premises=ec.premises, step_id=sid)
-    )
+    needs = _rdp.classify_dpl_premise_needs(bi_result=bi, premises=ec.premises, step_id=sid)
+    rp.rule_needs.extend(needs)
     if bi is not None:
         rp.outcomes.append(_r.evaluate_dpl_cross_border_penalty_cap(
             run_id=ec.run_id, bi_result=bi, legal_result=leg, premises=ec.premises,
@@ -181,15 +180,31 @@ def _handle_skipped_ratio_bi(
             reason_code="missing_ewallet_premises", missing_premises=["payment_method"],
         ))  # fmt: skip
         return
-    sec = (
-        sr == "upstream_tainted" or sr == "upstream_review"
-        or sr == "upstream_mismatch" or sr == "upstream_subject_mismatch"
-    )  # fmt: skip
-    if miss_p and not sec:
+    if miss_p and sr.split("_")[-1] not in ("tainted", "review", "mismatch"):
         rp.rule_needs.append(p_need)
         return
     rc = "ratio_channel_mismatch" if sr == "unmappable_bi_channel" else "upstream_binding_failed"
     rp.outcomes.append(_abstain(_R_RATIO, rc))
+
+
+def _ratio_scope_err(
+    ec: _EvalCtx, rec: _c.ToolResult, bi: _c.ToolResult, *, ch_b: bool
+) -> str | None:
+    rs = _bi.extract_ratio_denominator_spec(ec.cleaned)
+    r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or ec.cleaned
+    need_ch = bool(
+        rs is not None and rs.has_ratio_clause
+        and _bp._explicit_same_ch(fold_ascii(r_txt), rs.filters)
+    )  # fmt: skip
+    if need_ch:
+        pm = (
+            _rcm._normalize_payment_method(ec.premises.payment_method_override)
+            or _rrh._extract_receipt_fields(rec).payment_method
+        )
+        exp_ch = _rrr._PM_TO_BI_CHANNEL.get(pm) if pm else None
+        if exp_ch is None or _rrr._channel_filter_values(_rcm._extract_bi_scope(bi)) != {exp_ch}:
+            return "ratio_channel_mismatch"
+    return _rrr.check_ratio_bi_scope_match(ec.cleaned, bi, channel_bound=ch_b or need_ch)
 
 
 def _run_ratio_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
@@ -201,25 +216,21 @@ def _run_ratio_step(rp: _RulePass, step: _c.RuleStep, ec: _EvalCtx) -> None:
               else ("tainted_input" if _has_live_taint(rec, bi) else None))
     )  # fmt: skip
     if err is not None:
-        rp.outcomes.append(_abstain(_R_RATIO, err))
-        return
+        return rp.outcomes.append(_abstain(_R_RATIO, err))
     assert rec is not None and bi is not None
     miss_p, sid = "bi_denominator_period" in ec.premises.missing_premise_keys, step.step_id
     p_need = _c.PremiseNeed(key="bi_denominator_period", rule_id=_R_RATIO, step_id=sid)
     if (sr := _skip_reason(bi)) is not None:
-        _handle_skipped_ratio_bi(rp, sr, sid, miss_p, p_need)
-        return
+        return _handle_skipped_ratio_bi(rp, sr, sid, miss_p, p_need)
     if miss_p and not _mismatch_fields(rec):
         if not _bi_bound_covers_receipt(step, rec, bi, ec.plan):
-            rp.rule_needs.append(p_need)
-            return
+            return rp.rule_needs.append(p_need)
         rp.resolved_missing.append("bi_denominator_period")
     bi_sid = step.inputs.get("bi", "")
     bt = next((t for t in ec.plan.subtasks if t.subtask_id == bi_sid), None) if ec.plan else None
     ch_b = bt is not None and any(b.target_arg == "filters.Channel" for b in bt.bindings)
-    if scope_err := _rrr.check_ratio_bi_scope_match(ec.cleaned, bi, channel_bound=ch_b):
-        rp.outcomes.append(_abstain(_R_RATIO, scope_err))
-        return
+    if scope_err := _ratio_scope_err(ec, rec, bi, ch_b=ch_b):
+        return rp.outcomes.append(_abstain(_R_RATIO, scope_err))
     _eval_ratio(rp, ec, rec, bi)
 
 
@@ -265,15 +276,16 @@ def _evaluate_legacy_ratio(
     annual: _c.ToolResult | None, hint: str | None,
 ) -> None:  # fmt: skip
     if any(receipt_subject_mismatch(r) for r in recs):
-        rp.outcomes.append(_abstain(_R_RATIO, "receipt_subject_mismatch"))
-        return
+        return rp.outcomes.append(_abstain(_R_RATIO, "receipt_subject_mismatch"))
     if _has_live_taint(*recs, *(b for _, _, b in ec.inv.bi_invocations)):
-        rp.outcomes.append(_abstain(_R_RATIO, "tainted_input"))
-        return
-    rp.ratio_binding = (rb := bind_ratio_denominator(ec.cleaned, ec.inv.bi_invocations))
+        return rp.outcomes.append(_abstain(_R_RATIO, "tainted_input"))
+    rp.ratio_binding = (rb := _bi.bind_ratio_denominator(ec.cleaned, ec.inv.bi_invocations))
     if rb.status == "bound" and rb.selected_bi_result is not None:
         for r in recs:
-            _eval_ratio(rp, ec, r, rb.selected_bi_result)
+            if scope_err := _ratio_scope_err(ec, r, rb.selected_bi_result, ch_b=False):
+                rp.outcomes.append(_abstain(_R_RATIO, scope_err))
+            else:
+                _eval_ratio(rp, ec, r, rb.selected_bi_result)
     elif rb.status == "missing_period" or rb.status == "ambiguous":
         rp.extra_missing.extend(k for k in rb.missing_premises if k not in rp.extra_missing)
         if rb.clarification_question:
@@ -297,8 +309,7 @@ def _evaluate_legacy(rp: _RulePass, ec: _EvalCtx, hint: str | None, cues: _rs._Q
         _rs._select_annual_bi_result(
             inv.bi_invocations, violation_year=ec.premises.violation_year,
             bi_segment_filter=ec.premises.bi_segment_filter, has_ratio=wants_r,
-        )  # fmt: skip
-        if wants_p else None
+        ) if wants_p else None
     )  # fmt: skip
     if wants_ew and recs:
         if any(receipt_subject_mismatch(r) for r in recs):
@@ -333,18 +344,17 @@ def evaluate_domain_rules(
     if query_scope == "general_rule":
         return rp
     ec = _EvalCtx(run_id, query, cleaned, premises, ctx, plan)
-    if plan is not None and plan.rule_steps:
-        ew_steps = [s for s in plan.rule_steps if s.rule_id == _R_EW]
-        ew_done = False
-        for step in plan.rule_steps:
-            if step.rule_id == _R_EW:
-                if not ew_done:
-                    ew_done = True
-                    _run_ew_steps(rp, ew_steps, ec)
-            else:
-                _run_one_step(rp, step, ec)
+    if not (plan is not None and plan.rule_steps):
+        _evaluate_legacy(rp, ec, plan.rule_id if plan is not None else None, cues)
         return rp
-    _evaluate_legacy(rp, ec, plan.rule_id if plan is not None else None, cues)
+    ew_steps, ew_done = [s for s in plan.rule_steps if s.rule_id == _R_EW], False
+    for step in plan.rule_steps:
+        if step.rule_id == _R_EW:
+            if not ew_done:
+                ew_done = True
+                _run_ew_steps(rp, ew_steps, ec)
+        else:
+            _run_one_step(rp, step, ec)
     return rp
 
 
