@@ -50,9 +50,7 @@ def _ok_input(**overrides: Any) -> PolicyInput:
     return PolicyInput(**payload)
 
 
-# ---------------------------------------------------------------------------
 # Priority 1: Guard block / output leak
-# ---------------------------------------------------------------------------
 
 
 def test_step1_guard_block_with_custom_and_default_reason() -> None:
@@ -132,9 +130,7 @@ def test_step1_guard_restrict_without_leak_allows_normal_evaluation() -> None:
     assert decision == PolicyDecision(action="answer", reason_code="verified")
 
 
-# ---------------------------------------------------------------------------
 # Priority 2: Out-of-scope / explicit refusal
-# ---------------------------------------------------------------------------
 
 
 def test_step2_scope_out_of_bounds_abstains_with_reason_and_beats_lower_steps() -> None:
@@ -154,9 +150,7 @@ def test_step2_blank_scope_reason_is_ignored() -> None:
     assert decision == PolicyDecision(action="answer", reason_code="verified")
 
 
-# ---------------------------------------------------------------------------
 # Priority 3: Unattached receipt (generic clarify vs explicit abstain)
-# ---------------------------------------------------------------------------
 
 
 def test_step3_unattached_generic_receipt_clarifies() -> None:
@@ -193,9 +187,7 @@ def test_step3_explicit_unattached_receipt_abstains_even_with_other_attached_or_
     assert decision == PolicyDecision(action="abstain", reason_code="unattached_receipt_requested")
 
 
-# ---------------------------------------------------------------------------
 # Priority 4: Budget exceeded before evidence
-# ---------------------------------------------------------------------------
 
 
 def test_step4_budget_exceeded_without_verified_claims_abstains() -> None:
@@ -238,9 +230,7 @@ def test_step4_budget_exceeded_with_verified_claims_falls_through() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Priority 5: Receipt review status (NEVER upgrades review -> answer)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -371,9 +361,7 @@ def test_receipt_review_never_upgrades_to_answer_for_s_or_m() -> None:
                     assert decision.action != "answer"
 
 
-# ---------------------------------------------------------------------------
 # Priority 6: Rule abstention
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("rule_status", ["error", "insufficient"])
@@ -393,9 +381,7 @@ def test_step6_rule_error_or_insufficient_abstains_before_step7(
     assert decision == PolicyDecision(action="abstain", reason_code="rule_abstained")
 
 
-# ---------------------------------------------------------------------------
 # Priority 7: Missing premises / rule review
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -523,16 +509,32 @@ def test_step7_multiple_premises_numbered_and_deduplicated() -> None:
         ["payment_method", "is_merchant_exempt", "monthly_prior_spend_vnd", "payment_method"],
         attached_receipt_ids=("r0001",),
     )
-    assert "(1)" in question
-    assert "(2)" in question
-    assert "(3)" in question
-    assert "(4)" not in question
-    assert "r0001" in question
+    assert "(1)" in question and "(2)" in question and "(3)" in question and "(4)" not in question
+    assert "r0001" in question and question.endswith("?")
 
 
-# ---------------------------------------------------------------------------
+def test_step7_optional_only_answers_and_mixed_asks_mandatory_only() -> None:
+    ans = decide_policy(
+        _ok_input(
+            rule_status="ok",
+            missing_premises=("is_essential_service",),
+            optional_missing_keys=("is_essential_service",),
+        )
+    )
+    assert ans == PolicyDecision(action="answer", reason_code="verified")
+    mix = decide_policy(
+        _ok_input(
+            rule_status="review",
+            missing_premises=("is_merchant_exempt", "monthly_prior_spend_vnd"),
+            mandatory_missing_keys=("is_merchant_exempt",),
+            optional_missing_keys=("monthly_prior_spend_vnd",),
+        )
+    )
+    assert mix.action == "clarify" and mix.clarification_question is not None
+    assert mix.clarification_question.endswith("?") and "(2)" not in mix.clarification_question
+
+
 # Priority 8 & 9: Planned specialists gate (M/K vs S) & verified claims
-# ---------------------------------------------------------------------------
 
 
 def test_step8_empty_planned_agents_abstains_out_of_scope_or_no_agent() -> None:
@@ -615,9 +617,7 @@ def test_step8_skipped_for_single_agent_s_and_step9_checks_verified_claims() -> 
     )
 
 
-# ---------------------------------------------------------------------------
 # Builder safety, fallback, purity, and grader rubric verification
-# ---------------------------------------------------------------------------
 
 
 def test_build_clarification_question_fallbacks_and_untrusted_receipt_id_filtering() -> None:

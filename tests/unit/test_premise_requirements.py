@@ -347,3 +347,151 @@ def test_ewallet_100m_boundary_and_dpl_premise_needs() -> None:
         ("prior_year_2026_revenue_vnd", "mandatory")
     ]
     assert classify_dpl_premise_needs(bi_result=bi_2025, premises={"violation_year": 2026}) == ()
+
+
+def _dec(**overrides: Any) -> Any:
+    from evidence_route.contracts import PolicyInput
+    from evidence_route.policy import decide_policy
+
+    base: dict[str, Any] = {
+        "planned_agents": frozenset({"legal"}),
+        "executed_tool_statuses": {"legal": ("ok",)},
+        "has_verified_claims": True,
+    }
+    base.update(overrides)
+    return decide_policy(PolicyInput(**base))
+
+
+def test_policy_optional_only_and_general_rule_answer_without_over_clarify() -> None:
+    from evidence_route.contracts import PolicyDecision
+
+    ok = PolicyDecision(action="answer", reason_code="verified")
+    opt_keys = ("monthly_prior_spend_vnd", "is_essential_service")
+    gen_keys = ("is_merchant_exempt", "monthly_prior_spend_vnd")
+    assert (
+        _dec(
+            rule_id="ewallet_monthly_limit",
+            rule_status="ok",
+            missing_premises=opt_keys,
+            optional_missing_keys=opt_keys,
+        )
+        == ok
+    )
+    assert (
+        _dec(query_scope="general_rule", missing_premises=gen_keys, optional_missing_keys=gen_keys)
+        == ok
+    )
+    assert (
+        _dec(query_scope="general_rule", missing_premises=("is_merchant_exempt", "violation_year"))
+        == ok
+    )
+    ambig = _dec(query_scope="general_rule", missing_premises=("legal_notice_obligation",))
+    assert ambig.action == "clarify" and (ambig.clarification_question or "").endswith("?")
+
+
+def test_policy_mixed_mandatory_optional_fail_closed_and_aliases() -> None:
+    from evidence_route.policy import (
+        DEFAULT_CLARIFICATION_FALLBACK,
+        build_clarification_question,
+        canonicalize_premise_key,
+    )
+
+    opt2 = ("monthly_prior_spend_vnd", "is_essential_service")
+    mixed = _dec(
+        attached_receipt_ids=("r0005",),
+        rule_id="ewallet_monthly_limit",
+        rule_status="review",
+        missing_premises=("is_merchant_exempt", *opt2),
+        mandatory_missing_keys=("is_merchant_exempt",),
+        optional_missing_keys=opt2,
+    )
+    q = mixed.clarification_question or ""
+    assert mixed.action == "clarify" and mixed.reason_code == "missing_ewallet_premises"
+    assert (
+        q.endswith("?") and "đvcntt" in q.lower() and "(2)" not in q and "trước đó" not in q.lower()
+    )
+
+    bi_fc = _dec(
+        planned_agents=frozenset({"bi"}),
+        executed_tool_statuses={"bi": ("ok",)},
+        query_scope="general_rule",
+        missing_premises=("bi_period_year",),
+        optional_missing_keys=("bi_period_year",),
+    )
+    assert bi_fc.action == "clarify" and bi_fc.reason_code == "missing_bi_premises"
+    assert (bi_fc.clarification_question or "").endswith("?")
+
+    mm_fc = _dec(
+        planned_agents=frozenset({"receipt"}),
+        executed_tool_statuses={"receipt": ("ok",)},
+        attached_receipt_ids=("r0019",),
+        mismatch_fields=("total",),
+    )
+    assert mm_fc.action == "clarify" and mm_fc.reason_code == "receipt_field_mismatch_review"
+    assert (mm_fc.clarification_question or "").endswith("?")
+
+    for raw, exp in (
+        ("merchant_contract_exemption", "is_merchant_exempt"),
+        ("prior_monthly_spend_vnd", "monthly_prior_spend_vnd"),
+        ("essential_service", "is_essential_service"),
+    ):
+        assert canonicalize_premise_key(raw) == exp
+    dedup = build_clarification_question(["merchant_contract_exemption", "is_merchant_exempt"])
+    assert "(2)" not in dedup and dedup.endswith("?")
+    cap = _dec(
+        missing_premises=("provider_essential_cap",),
+        mandatory_missing_keys=("provider_essential_cap",),
+    )
+    cq = cap.clarification_question or ""
+    assert cap.action == "clarify" and cap.reason_code == "missing_ewallet_premises"
+    assert cq.endswith("?") and "điều 26 khoản 3" in cq.lower()
+    assert DEFAULT_CLARIFICATION_FALLBACK.endswith("?")
+
+
+def test_p2_end_to_end_planning_rules_policy_flow() -> None:
+    from evidence_route.contracts import PolicyDecision
+    from evidence_route.planning import extract_premises, resolve_premise_requirements
+    from evidence_route.rules.ewallet import (
+        classify_ewallet_premise_needs,
+        evaluate_ewallet_monthly_limit,
+    )
+
+    q_check = "Hóa đơn r0101 thanh toán ví điện tử, không phải ĐVCNTT, có vượt hạn mức tháng không?"
+    q_exact = "Hóa đơn r0101 thanh toán ví điện tử, không phải ĐVCNTT, vượt hạn mức bao nhiêu tiền?"
+    rec_big, legal = _mk_rec("r0101", total=350_000_000), _mk_legal()
+    for query, expect in ((q_check, "answer"), (q_exact, "clarify")):
+        prem = extract_premises(query, attached_receipt_ids=("r0101",))
+        exact = query_asks_exact_excess(query)
+        out = evaluate_ewallet_monthly_limit(
+            run_id="r",
+            receipt_result=rec_big,
+            legal_result=legal,
+            premises=prem,
+            needs_exact_excess=exact,
+        )
+        needs = classify_ewallet_premise_needs(
+            receipt_result=rec_big, premises=prem, needs_exact_excess=exact
+        )
+        missing = tuple(dict.fromkeys((*prem.missing_premise_keys, *(n.key for n in needs))))
+        scope, man, opt = resolve_premise_requirements(
+            query,
+            premises=prem,
+            attached_receipt_ids=("r0101",),
+            missing_premises=missing,
+            rule_needs=needs,
+        )
+        dec = _dec(
+            attached_receipt_ids=("r0101",),
+            rule_id="ewallet_monthly_limit",
+            rule_status="ok" if out.status == "ok" else "review",
+            missing_premises=missing,
+            mandatory_missing_keys=man,
+            optional_missing_keys=opt,
+            query_scope=scope,
+        )
+        assert dec.action == expect
+        if expect == "answer":
+            assert dec == PolicyDecision(action="answer", reason_code="verified")
+        else:
+            q = dec.clarification_question or ""
+            assert q.endswith("?") and "(1)" in q and "(2)" in q
