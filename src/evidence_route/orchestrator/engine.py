@@ -20,6 +20,11 @@ from evidence_route.contracts import (
     ToolResult,
 )
 from evidence_route.llm import ReplayLLMClient
+from evidence_route.orchestrator.bindings import (
+    build_skipped_tool_result,
+    is_result_tainted,
+    resolve_subtask_bindings,
+)
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.result_select import _topological_waves
 from evidence_route.orchestrator.runtime import (
@@ -174,41 +179,52 @@ class OrchestratorEngine:
         )
         out_map[task.subtask_id] = (res, started, session.collector.current_ms() - started)
 
-    async def _execute_delegate_wave(
-        self,
-        wave: Sequence[SubTask],
-        *,
-        session: RunSession,
-        sanitized_query: str,
-        attached_receipt_ids: Sequence[str],
-        guard_verdict: GuardVerdict,
-        tainted_snippets: list[str],
-        subtask_results: dict[str, ToolResult],
-        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]],
-    ) -> GuardVerdict:
-        collector = session.collector
-        allowed_tasks: list[SubTask] = []
-        blocked_results: dict[str, tuple[ToolResult, int, int, str]] = {}
+    def _prepare_wave(
+        self, wave: Sequence[SubTask], session: RunSession, attached: Sequence[str],
+        verdict: GuardVerdict, tainted_snips: list[str], results: Mapping[str, ToolResult],
+        tainted_ids: set[str], skipped_ids: set[str],
+    ) -> tuple[
+        list[SubTask], dict[str, SubTask], dict[str, tuple[ToolResult, int, int, str]], GuardVerdict
+    ]:  # fmt: skip
+        col = session.collector
+        allowed_tasks, rmap = list[SubTask](), dict[str, SubTask]()
+        blocked: dict[str, tuple[ToolResult, int, int, str]] = {}
         for task in wave:
-            start = collector.current_ms()
-            allowed, reason, guard_verdict = check_tool_dispatch(
-                guard_verdict,
-                tool=task.tool,
-                args=task.args,
-                attached_receipt_ids=attached_receipt_ids,
-                tainted_snippets=tainted_snippets,
-            )
-            if not allowed:
+            start = col.current_ms()
+            res = resolve_subtask_bindings(
+                task, subtask_results=results, run_id=session.run_id,
+                tainted_subtasks=tainted_ids, skipped_subtasks=skipped_ids,
+            )  # fmt: skip
+            rt = res.task
+            rmap[task.subtask_id] = rt
+            if not res.ok:
+                skipped_ids.add(task.subtask_id)
+                s_res, s_stat = build_skipped_tool_result(res.skip_reason)
+                blocked[task.subtask_id] = (s_res, start, col.current_ms() - start, s_stat)
+                continue
+            ok, reason, verdict = check_tool_dispatch(
+                verdict, tool=rt.tool, args=rt.args,
+                attached_receipt_ids=attached, tainted_snippets=tainted_snips,
+            )  # fmt: skip
+            if not ok:
+                skipped_ids.add(task.subtask_id)
                 b_res, b_stat = build_blocked_tool_result(reason)
-                blocked_results[task.subtask_id] = (
-                    b_res,
-                    start,
-                    collector.current_ms() - start,
-                    b_stat,
-                )
+                blocked[task.subtask_id] = (b_res, start, col.current_ms() - start, b_stat)
             else:
-                allowed_tasks.append(task)
+                allowed_tasks.append(rt)
+        return allowed_tasks, rmap, blocked, verdict
 
+    async def _execute_delegate_wave(
+        self, wave: Sequence[SubTask], *, session: RunSession, sanitized_query: str,
+        attached_receipt_ids: Sequence[str], guard_verdict: GuardVerdict,
+        tainted_snippets: list[str], subtask_results: dict[str, ToolResult],
+        tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]],
+        tainted_subtasks: set[str], skipped_subtasks: set[str],
+    ) -> GuardVerdict:  # fmt: skip
+        allowed_tasks, rmap, blocked, guard_verdict = self._prepare_wave(
+            wave, session, attached_receipt_ids, guard_verdict,
+            tainted_snippets, subtask_results, tainted_subtasks, skipped_subtasks,
+        )  # fmt: skip
         wave_results: dict[str, tuple[ToolResult, int, int]] = {}
         if allowed_tasks:
             async with anyio.create_task_group() as tg:
@@ -216,31 +232,28 @@ class OrchestratorEngine:
                     tg.start_soon(
                         self._call_subtask, task, session, attached_receipt_ids, wave_results
                     )
-
         for task in wave:
-            if task.subtask_id in blocked_results:
-                res, started, latency, status = blocked_results[task.subtask_id]
+            rt = rmap[task.subtask_id]
+            if task.subtask_id in blocked:
+                res, started, latency, status = blocked[task.subtask_id]
             else:
                 res, started, latency = wave_results[task.subtask_id]
                 status = format_tool_trace_status(res)
-                if task.agent == "receipt":
+                if rt.agent == "receipt":
+                    pv, ps = guard_verdict, len(tainted_snippets)
                     guard_verdict = scan_receipt_result_for_taint(
-                        res,
-                        verdict=guard_verdict,
-                        sanitized_query=sanitized_query,
+                        res, verdict=guard_verdict, sanitized_query=sanitized_query,
                         attached_receipt_ids=attached_receipt_ids,
                         tainted_snippets=tainted_snippets,
-                    )
-            subtask_results[task.subtask_id] = res
-            tool_invocations.append((task.agent, task.tool, task.args, res))
-            collector.record(
-                agent=task.agent,
-                tool=task.tool,
-                started_ms=started,
-                latency_ms=latency,
-                status=status,
-                evidence_ids=[ev.evidence_id for ev in res.evidence],
-            )
+                    )  # fmt: skip
+                    if is_result_tainted(res) or guard_verdict != pv or len(tainted_snippets) > ps:
+                        tainted_subtasks.add(rt.subtask_id)
+            subtask_results[rt.subtask_id] = res
+            tool_invocations.append((rt.agent, rt.tool, rt.args, res))
+            session.collector.record(
+                agent=rt.agent, tool=rt.tool, started_ms=started, latency_ms=latency,
+                status=status, evidence_ids=[ev.evidence_id for ev in res.evidence],
+            )  # fmt: skip
         return guard_verdict
 
     async def _delegate_plan(
@@ -260,8 +273,8 @@ class OrchestratorEngine:
     ]:
         subtask_results: dict[str, ToolResult] = {}
         tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = []
-        budget_exceeded = False
-        tool_steps_used = 0
+        tainted_subtasks, skipped_subtasks = set[str](), set[str]()
+        budget_exceeded, tool_steps_used = False, 0
         for wave in _topological_waves(plan) if plan.subtasks else []:
             used = session.collector.step_count if self._explicit_max_steps else tool_steps_used
             if used + len(wave) > self.max_steps:
@@ -277,6 +290,8 @@ class OrchestratorEngine:
                 tainted_snippets=tainted_snippets,
                 subtask_results=subtask_results,
                 tool_invocations=tool_invocations,
+                tainted_subtasks=tainted_subtasks,
+                skipped_subtasks=skipped_subtasks,
             )
             tool_steps_used += len(wave)
         return subtask_results, tool_invocations, guard_verdict, budget_exceeded
