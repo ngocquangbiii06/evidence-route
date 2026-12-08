@@ -62,15 +62,16 @@ def _precheck_candidate_claims(
     return resp, ev, (resp.status == "answered" and bool(resp.claims)), active_verdict
 
 
-_HARD_ABSTAIN = frozenset({"review", "mismatch", "binding", "tainted", "guard", "blocked", "leak"})
+_HARD_ABSTAIN = frozenset({
+    "review", "mismatch", "binding", "tainted", "guard", "blocked", "leak", "operand",
+})  # fmt: skip
 
 
 def _resolve_rule_status(
     rule_outcomes: Sequence[_r.RuleOutcome], *, ratio_needs_clarify: bool,
     mandatory_missing: Sequence[str] = (), hard_guard_or_mismatch: bool = False,
 ) -> _c.ToolStatus | None:  # fmt: skip
-    abstained = [o for o in rule_outcomes if o.status == "abstained"]
-    if abstained:
+    if abstained := [o for o in rule_outcomes if o.status == "abstained"]:
         hard = hard_guard_or_mismatch or any(
             set(o.reason_code.split("_")) & _HARD_ABSTAIN for o in abstained
         )
@@ -94,15 +95,12 @@ def _build_policy_input(
         or next((o.rule_id for o in rp.outcomes if o.rule_id), None)
         or (_r.RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO if ratio_clarify else None)
     )  # fmt: skip
-    raw_missing = (
+    raw_m = (
         *(k for k in premises.missing_premise_keys if k not in rp.resolved_missing),
-        *(key for o in rp.outcomes for key in o.missing_premises),
-        *(need.key for need in rp.rule_needs),
+        *(k for o in rp.outcomes for k in o.missing_premises), *(n.key for n in rp.rule_needs),
         *rp.extra_missing,
-    )
-    merged = tuple(
-        dict.fromkeys(r.strip() for r in raw_missing if isinstance(r, str) and r.strip())
-    )
+    )  # fmt: skip
+    merged = tuple(dict.fromkeys(r.strip() for r in raw_m if isinstance(r, str) and r.strip()))
     attached = tuple(r.strip() for r in attached_receipt_ids if isinstance(r, str) and r.strip())
     scope, man_keys, opt_keys = _pl.resolve_premise_requirements(
         query, premises=premises, attached_receipt_ids=attached,
@@ -120,11 +118,11 @@ def _build_policy_input(
         planned_agents=effective_planned, executed_tool_statuses=ctx.executed_tool_statuses,
         attached_receipt_ids=attached,
         mentions_unattached_receipt=premises.mentions_unattached_receipt, rule_id=eff_rid,
-        rule_status=rule_st,
-        missing_premises=merged, mandatory_missing_keys=man_keys, optional_missing_keys=opt_keys,
-        query_scope=scope, mismatch_fields=tuple(rp.mismatch_fields),
-        scope_out_of_bounds_reason=effective_scope_oob, guard_verdict=active_verdict,
-        has_verified_claims=bool(has_verified_claims), budget_exceeded_reason=budget_reason,
+        rule_status=rule_st, missing_premises=merged, mandatory_missing_keys=man_keys,
+        optional_missing_keys=opt_keys, query_scope=scope,
+        mismatch_fields=tuple(rp.mismatch_fields), scope_out_of_bounds_reason=effective_scope_oob,
+        guard_verdict=active_verdict, has_verified_claims=bool(has_verified_claims),
+        budget_exceeded_reason=budget_reason,
     )  # fmt: skip
 
 
@@ -158,26 +156,20 @@ def _apply_policy_and_post_guard(
 
 
 def evaluate_rules_and_verify(
-    *,
-    run_id: str,
-    trace_id: str,
-    query: str,
-    premises: _pl.ExtractedPremises,
-    subtask_results: Mapping[str, _c.ToolResult],
-    plan: _c.ExecutionPlan | None = None,
+    *, run_id: str, trace_id: str, query: str, premises: _pl.ExtractedPremises,
+    subtask_results: Mapping[str, _c.ToolResult], plan: _c.ExecutionPlan | None = None,
     tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], _c.ToolResult]] | None = None,
     planned_agents: frozenset[_c.SpecialistAgentName] | None = None,
-    attached_receipt_ids: Sequence[str] = (),
-    guard_verdict: _c.GuardVerdict | None = None,
-    budget_exceeded_reason: str | None = None,
-    raw_assistant_texts: Sequence[str] = (),
+    attached_receipt_ids: Sequence[str] = (), guard_verdict: _c.GuardVerdict | None = None,
+    budget_exceeded_reason: str | None = None, raw_assistant_texts: Sequence[str] = (),
     canary_tokens: Sequence[str] = (),
-) -> tuple[_c.FinalResponse, list[_c.EvidenceItem], list[_r.RuleOutcome]]:
+) -> tuple[_c.FinalResponse, list[_c.EvidenceItem], list[_r.RuleOutcome]]:  # fmt: skip
     """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
     cleaned = sanitize_untrusted_query(query)
     ctx = _rs._prepare_invocations(
-        run_id=run_id, subtask_results=subtask_results, plan=plan, tool_invocations=tool_invocations
-    )
+        run_id=run_id, subtask_results=subtask_results, plan=plan,
+        tool_invocations=tool_invocations, attached_receipt_ids=attached_receipt_ids,
+    )  # fmt: skip
     eff_planned: frozenset[_c.SpecialistAgentName] | None = (
         planned_agents if planned_agents is not None
         else (frozenset(t.agent for t in plan.subtasks) if plan and plan.subtasks else None)
@@ -187,11 +179,8 @@ def evaluate_rules_and_verify(
         else (plan.rule_id if plan is not None else None)
     )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
-    budget_reason = (
-        budget_exceeded_reason.strip()
-        if isinstance(budget_exceeded_reason, str) and budget_exceeded_reason.strip()
-        else None
-    )
+    br = budget_exceeded_reason.strip() if isinstance(budget_exceeded_reason, str) else ""
+    budget_reason = br or None
     eff_scope_oob = (
         "cannot_certify_review_receipt" if premises.certify_receipt_ask and ctx.has_receipt_review
         else premises.scope_out_of_bounds_reason
@@ -209,10 +198,10 @@ def evaluate_rules_and_verify(
         )
     else:
         rp = _steps._RulePass()
-
-    for outcome in rp.outcomes:
-        if outcome.status == "needs_clarification" and outcome.clarification_question:
-            rp.questions.append(outcome.clarification_question)
+    rp.questions.extend(
+        o.clarification_question for o in rp.outcomes
+        if o.status == "needs_clarification" and o.clarification_question
+    )  # fmt: skip
     evidence_pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
     eligible = budget_reason is None and not ctx.has_receipt_review and eff_scope_oob is None
     cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
