@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from evidence_route.contracts import PolicyInput, PremiseNeed
@@ -174,3 +176,174 @@ def test_resolve_premise_requirements_general_vs_specific_roundtrip() -> None:
     assert scope_d == "specific_transaction"
     assert man_d == ("violation_year", "entity_scope")
     assert opt_d == ()
+
+
+def _ev(
+    eid: str,
+    agent: str,
+    tool: str,
+    ref: str,
+    val: Any,
+    unit: str | None = None,
+    quote: str | None = None,
+) -> Any:
+    from evidence_route.contracts import EvidenceItem
+
+    return EvidenceItem(
+        evidence_id=eid,
+        run_id="r",
+        agent=agent,  # type: ignore[arg-type]
+        tool=tool,
+        source_ref=ref,
+        source_version="v1",
+        value=val,
+        unit=unit,
+        quote=quote,
+    )
+
+
+def _mk_rec(
+    rid: str = "r0099",
+    total: int = 120_000_000,
+    pm: str | None = "e_wallet",
+    seller: str = "Công ty TNHH Dịch vụ Tổng hợp",
+    status: str = "ok",
+    warnings: list[str] | None = None,
+) -> Any:
+    from decimal import Decimal
+
+    from evidence_route.contracts import ToolResult
+
+    tot = Decimal(total) if total >= 0 else None
+    ev = [
+        _ev(f"EV_REC_{rid}_total", "receipt", "receipt_get", f"receipt:{rid}", tot, "VND"),
+        _ev(f"EV_REC_{rid}_pm", "receipt", "receipt_get", f"receipt:{rid}", pm),
+        _ev(f"EV_REC_{rid}_date", "receipt", "receipt_get", f"receipt:{rid}", "2026-02-10", "date"),
+        _ev(f"EV_REC_{rid}_seller", "receipt", "receipt_get", f"receipt:{rid}", seller),
+    ]
+    data = {
+        "receipt_id": rid,
+        "total": total if total >= 0 else None,
+        "payment_method": pm,
+        "issued_date": "2026-02-10",
+        "seller_name": seller,
+        "item_names": ["Thanh toán hợp đồng"],
+    }
+    return ToolResult(status=status, evidence=ev, data=data, warnings=warnings or [])  # type: ignore[arg-type]
+
+
+def _mk_legal() -> Any:
+    from evidence_route.contracts import ToolResult
+
+    refs = ("V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3")
+    ev = [
+        _ev(f"EV_RAG_test_{i}", "legal", "legal_lookup", r, r, quote=r)
+        for i, r in enumerate(refs, 1)
+    ]
+    return ToolResult(status="ok", evidence=ev, data={"corpus": "legal"}, warnings=[])
+
+
+def _mk_bi(start: str, end: str, tool: str = "aggregate_metric") -> Any:
+    from decimal import Decimal
+
+    from evidence_route.contracts import ToolResult
+
+    q = f"coverage=[2025-01-01, 2026-04-01) period=[{start}, {end})"
+    ev = [_ev("EV_BI_test_rev", "bi", tool, "bi:Revenue", Decimal("84000000000"), "VND", q)]
+    data = {"scope": {"start": start, "end": end}, "coverage": {"end": "2026-04-01"}}
+    return ToolResult(status="ok", evidence=ev, data=data)
+
+
+def test_ewallet_exemptions_review_and_dominance() -> None:
+    from evidence_route.rules.ewallet import (
+        classify_ewallet_premise_needs as cls_ew,
+    )
+    from evidence_route.rules.ewallet import (
+        evaluate_ewallet_monthly_limit as eval_ew,
+    )
+
+    bank = cls_ew(receipt_result=_mk_rec(pm="bank_transfer"), step_id="s1")
+    assert bank and all(n.requirement == "optional" and n.step_id == "s1" for n in bank)
+    ex = cls_ew(receipt_result=_mk_rec(), premises={"is_merchant_exempt": True})
+    assert {n.key: n.requirement for n in ex} == {
+        "monthly_prior_spend_vnd": "optional",
+        "is_essential_service": "optional",
+    }
+    rev = cls_ew(receipt_result=_mk_rec(total=-1, status="review", warnings=["total_missing"]))
+    assert [(n.key, n.requirement) for n in rev] == [("receipt_total", "mandatory")]
+
+    legal, big, p_no = (
+        _mk_legal(),
+        _mk_rec("r0101", total=350_000_000),
+        {"is_merchant_exempt": False},
+    )
+    assert {n.key: n.requirement for n in cls_ew(receipt_result=big, premises=p_no)} == {
+        "monthly_prior_spend_vnd": "optional",
+        "is_essential_service": "optional",
+    }
+    big_out = eval_ew(run_id="r", receipt_result=big, legal_result=legal, premises=p_no)
+    assert big_out.status == "ok" and big_out.reason_code == "exceeds_limit"
+    assert not any("monthly_prior_spend_vnd" in (e.quote or "") for e in big_out.calc_evidence)
+    big_ex = eval_ew(
+        run_id="r", receipt_result=big, legal_result=legal, premises=p_no, needs_exact_excess=True
+    )
+    assert big_ex.status == "needs_clarification"
+    assert set(big_ex.missing_premises) == {"monthly_prior_spend_vnd", "is_essential_service"}
+
+    reg = _mk_rec("r0102", total=120_000_000, seller="Công ty TNHH Thiết bị Văn phòng ABC")
+    assert (
+        eval_ew(run_id="r", receipt_result=reg, legal_result=legal, premises=p_no).reason_code
+        == "exceeds_limit"
+    )
+    reg_ex = eval_ew(
+        run_id="r", receipt_result=reg, legal_result=legal, premises=p_no, needs_exact_excess=True
+    )
+    assert reg_ex.status == "needs_clarification" and reg_ex.missing_premises == [
+        "monthly_prior_spend_vnd"
+    ]
+
+
+def test_ewallet_100m_boundary_and_dpl_premise_needs() -> None:
+    from evidence_route.rules.dpl_penalty import classify_dpl_premise_needs
+    from evidence_route.rules.ewallet import (
+        classify_ewallet_premise_needs as cls_ew,
+    )
+    from evidence_route.rules.ewallet import (
+        evaluate_ewallet_monthly_limit as eval_ew,
+    )
+
+    legal, r65 = _mk_legal(), _mk_rec("r0103", total=65_000_000)
+    p100 = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_000}
+    assert {n.key: n.requirement for n in cls_ew(receipt_result=r65, premises=p100)} == {
+        "is_essential_service": "optional"
+    }
+    assert (
+        eval_ew(run_id="r", receipt_result=r65, legal_result=legal, premises=p100).reason_code
+        == "within_limit"
+    )
+    p_over = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_001}
+    over = eval_ew(run_id="r", receipt_result=r65, legal_result=legal, premises=p_over)
+    assert over.status == "needs_clarification" and over.missing_premises == [
+        "is_essential_service"
+    ]
+
+    s_out = eval_ew(
+        run_id="r",
+        receipt_result=_mk_rec("r0104", total=30_000_000),
+        legal_result=legal,
+        premises={"monthly_prior_spend_vnd": 50_000_000},
+    )
+    assert s_out.status == "ok" and s_out.reason_code == "within_limit"
+
+    bi_desc = _mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset")
+    bi_2025 = _mk_bi("2025-01-01", "2026-01-01")
+    dpl_m = classify_dpl_premise_needs(bi_result=bi_desc, premises=None, step_id="rs_dpl")
+    assert [(n.key, n.requirement, n.step_id) for n in dpl_m] == [
+        ("violation_year", "mandatory", "rs_dpl"),
+        ("entity_scope", "mandatory", "rs_dpl"),
+    ]
+    dpl_27 = classify_dpl_premise_needs(bi_result=bi_2025, premises={"violation_year": 2027})
+    assert [(n.key, n.requirement) for n in dpl_27] == [
+        ("prior_year_2026_revenue_vnd", "mandatory")
+    ]
+    assert classify_dpl_premise_needs(bi_result=bi_2025, premises={"violation_year": 2026}) == ()
