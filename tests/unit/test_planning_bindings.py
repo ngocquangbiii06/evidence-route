@@ -51,24 +51,13 @@ def _db(t: str, src: str, fld: str, tr: str = "identity") -> dict[str, Any]:
 
 
 def _dst(
-    sid: str,
-    agent: str,
-    tool: str,
-    args: dict[str, Any],
-    *,
-    deps: list[str] | None = None,
-    binds: list[dict[str, Any]] | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
+    sid: str, agent: str, tool: str, args: dict[str, Any], *,
+    deps: list[str] | None = None, binds: list[dict[str, Any]] | None = None, **extra: Any,
+) -> dict[str, Any]:  # fmt: skip
     return {
-        "subtask_id": sid,
-        "agent": agent,
-        "tool": tool,
-        "args": args,
-        "depends_on": deps or [],
-        "bindings": binds or [],
-        **extra,
-    }
+        "subtask_id": sid, "agent": agent, "tool": tool, "args": args,
+        "depends_on": deps or [], "bindings": binds or [], **extra,
+    }  # fmt: skip
 
 
 def _drs(sid: str, rid: str, inputs: dict[str, str]) -> dict[str, Any]:
@@ -76,12 +65,9 @@ def _drs(sid: str, rid: str, inputs: dict[str, str]) -> dict[str, Any]:
 
 
 def _agg(
-    sid: str,
-    *,
-    deps: list[str] | None = None,
-    binds: list[dict[str, Any]] | None = None,
+    sid: str, *, deps: list[str] | None = None, binds: list[dict[str, Any]] | None = None,
     **kw: Any,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # fmt: skip
     return _dst(sid, "bi", "aggregate_metric", {**_REV, **kw}, deps=deps, binds=binds)
 
 
@@ -90,11 +76,9 @@ def _btuples(st: SubTask) -> list[tuple[str, str, str, str]]:
 
 
 def _run(
-    q: str,
-    agents: Sequence[SpecialistAgentName],
-    att: Sequence[str] = (),
+    q: str, agents: Sequence[SpecialistAgentName], att: Sequence[str] = (),
     client: _ScriptedLLMClient | None = None,
-) -> ExecutionPlan:
+) -> ExecutionPlan:  # fmt: skip
     return asyncio.run(
         Decomposer(llm_client=client).decompose(q, agents, attached_receipt_ids=att)
     ).plan
@@ -328,6 +312,22 @@ def test_sanitizer_rejects_cross_receipt_rule_steps_and_empty_garbage_draft() ->
         and plan.subtasks[0].args["start"] == "2025-01-01"
     )
 
+    # P2-2: Incomplete RuleSteps missing required slots are dropped so fallback restores them.
+    inc_draft = {
+        "intent": "incomplete_slots",
+        "subtasks": [
+            _dst("r1", "receipt", "receipt_get", {"receipt_id": "r0001"}),
+            _agg("b1", binds=[_db("period_bounds", "r1", "issued_date", "month_bounds")]),
+        ],
+        "rule_steps": [_drs("bad_ratio", "receipt_to_segment_revenue_ratio", {"receipt": "r1"})],
+    }
+    p_inc = _run(
+        "Hóa đơn r0001 chiếm bao nhiêu % doanh thu cùng kênh trong tháng phát hành?",
+        ["receipt", "bi"], ["r0001"], _ScriptedLLMClient(_resp(inc_draft)),
+    )  # fmt: skip
+    assert len(p_inc.rule_steps) == 1
+    assert dict(p_inc.rule_steps[0].inputs) == {"receipt": "r1", "bi": "b1"}
+
 
 def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> None:
     p1 = _run(
@@ -342,14 +342,17 @@ def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> Non
         ("period_bounds", "rec_1", "issued_date", "month_bounds"),
         ("filters.Channel", "rec_1", "payment_method", "to_bi_channel"),
     ]
+    # P1-2: Without explicit or receipt-relative period, emit describe_dataset (do not fabricate).
+    q_np = "Hóa đơn r0001 chiếm bao nhiêu % doanh thu cùng kênh?"
+    bi_np = [st for st in _run(q_np, ["receipt", "bi"], ["r0001"]).subtasks if st.agent == "bi"]
+    assert len(bi_np) == 1 and bi_np[0].tool == "describe_dataset" and bi_np[0].bindings == ()
 
     p2 = _run(
         "Hóa đơn r0001 chiếm bao nhiêu % doanh thu cùng kênh trong tháng phát hành và "
         "nếu vi phạm chuyển dữ liệu cá nhân xuyên biên giới thì mức phạt tối đa theo "
         "doanh thu năm trước là bao nhiêu?",
-        ["receipt", "bi", "legal"],
-        ["r0001"],
-    )
+        ["receipt", "bi", "legal"], ["r0001"],
+    )  # fmt: skip
     bi2 = [st for st in p2.subtasks if st.agent == "bi"]
     assert len(bi2) == 2 and all("start" not in st.args and "end" not in st.args for st in bi2)
     assert _btuples(bi2[0]) == [
@@ -359,15 +362,12 @@ def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> Non
     assert _btuples(bi2[1]) == [
         ("period_bounds", "rec_1", "issued_date", "prior_calendar_year_bounds")
     ]
-
     p3 = _run(
         "Hóa đơn r0001 chiếm bao nhiêu % tổng doanh thu toàn công ty trong tháng phát hành?",
-        ["receipt", "bi"],
-        ["r0001"],
-    )
+        ["receipt", "bi"], ["r0001"],
+    )  # fmt: skip
     bi3 = [st for st in p3.subtasks if st.agent == "bi"]
     assert _btuples(bi3[0]) == [("period_bounds", "rec_1", "issued_date", "month_bounds")]
-
     p4 = _run("Doanh thu quý 1 là bao nhiêu?", ["bi"])
     assert [st.tool for st in p4.subtasks] == ["describe_dataset"] and p4.subtasks[0].bindings == ()
 

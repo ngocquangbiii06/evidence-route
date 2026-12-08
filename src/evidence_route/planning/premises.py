@@ -9,28 +9,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from evidence_route.bi import RatioDenominatorSpec, extract_ratio_denominator_spec
+from evidence_route.planning import models as _pm
+from evidence_route.planning import periods as _per
 from evidence_route.planning import premise_patterns as _pp
-from evidence_route.planning.models import (
-    _BI_METRIC_WORD_RE,
-    _BREAKDOWN_CUE_RE,
-    _COMPARE_CUE_RE,
-    _DESCRIBE_CUE_RE,
-    _EWALLET_LIMIT_CUE_RE,
-    _LEGAL_CITE_MASK_RE,
-    _PENALTY_CUE_RE,
-    _RATIO_CUE_RE,
-    _RECEIPT_ID_INLINE_RE,
-    ExtractedPremises,
-    PaymentMethod,
-    _sanitize_untrusted_query,
-    _valid_attached_receipt_ids,
-)
-from evidence_route.planning.periods import (
-    _detect_breakdown_dimension,
-    _extract_bi_segment_filter,
-    _extract_periods,
-    _PeriodSpan,
-)
+from evidence_route.planning.models import ExtractedPremises, PaymentMethod
 from evidence_route.planning.premise_requirements import _parse_vnd_amount
 from evidence_route.shared.text_norm import fold_ascii
 
@@ -133,7 +115,7 @@ def _adjacent_segment_violation_year(masked: str) -> int | None:
 
 def _extract_violation_year(cleaned: str) -> int | None:
     folded = fold_ascii(cleaned)
-    masked = _LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
+    masked = _pm._LEGAL_CITE_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), folded)
     masked = _pp._REVENUE_YEAR_MASK_RE.sub(lambda m: " " * (m.end() - m.start()), masked)
     for pattern in (_pp._VIOLATION_YEAR_AFTER_RE, _pp._VIOLATION_YEAR_BEFORE_RE):
         year = _first_captured_year(pattern.search(masked))
@@ -143,29 +125,25 @@ def _extract_violation_year(cleaned: str) -> int | None:
 
 
 def _infer_scenario_hint(
-    cleaned: str,
-    *,
-    cash_prohibition_ask: bool,
-    violation_year: int | None,
+    cleaned: str, *, cash_prohibition_ask: bool, violation_year: int | None,
     ratio_spec: RatioDenominatorSpec | None = None,
-) -> str:
+) -> str:  # fmt: skip
     folded = fold_ascii(cleaned)
-    has_limit = bool(_EWALLET_LIMIT_CUE_RE.search(folded))
-    has_penalty = bool(_PENALTY_CUE_RE.search(folded)) or violation_year is not None
+    has_limit = bool(_pm._EWALLET_LIMIT_CUE_RE.search(folded))
+    has_penalty = bool(_pm._PENALTY_CUE_RE.search(folded)) or violation_year is not None
     has_ratio = bool(
-        (ratio_spec is not None and ratio_spec.has_ratio_clause) or _RATIO_CUE_RE.search(folded)
+        (ratio_spec is not None and ratio_spec.has_ratio_clause) or _pm._RATIO_CUE_RE.search(folded)
     )
-    ordered_hints: tuple[tuple[bool, str], ...] = (
+    for matched, hint in (
         (cash_prohibition_ask, "ewallet_cash_prohibition"),
         (has_limit and (has_ratio or has_penalty), "all_three_compliance_audit"),
         (has_limit, "ewallet_monthly_limit"),
         (has_penalty, "dpl_cross_border_penalty_cap"),
         (has_ratio, "receipt_to_segment_revenue_ratio"),
-        (bool(_BREAKDOWN_CUE_RE.search(folded)), "bi_breakdown_change"),
-        (bool(_COMPARE_CUE_RE.search(folded)), "bi_compare_periods"),
-        (bool(_DESCRIBE_CUE_RE.search(folded)), "bi_describe_dataset"),
-    )
-    for matched, hint in ordered_hints:
+        (bool(_pm._BREAKDOWN_CUE_RE.search(folded)), "bi_breakdown_change"),
+        (bool(_pm._COMPARE_CUE_RE.search(folded)), "bi_compare_periods"),
+        (bool(_pm._DESCRIBE_CUE_RE.search(folded)), "bi_describe_dataset"),
+    ):
         if matched:
             return hint
     return ""
@@ -184,15 +162,13 @@ def _extract_scope_out_of_bounds_reason(folded: str) -> str | None:
 
 
 def _extract_unattached_receipt_flags(
-    cleaned: str,
-    folded: str,
-    attached_receipt_ids: Sequence[str] | None,
+    cleaned: str, folded: str, attached_receipt_ids: Sequence[str] | None
 ) -> tuple[bool, bool]:
     """Return (mentions_unattached_receipt, is_generic_unattached)."""
     if attached_receipt_ids is None:
         return False, False
-    attached_set = {rid.lower() for rid in _valid_attached_receipt_ids(attached_receipt_ids)}
-    mentioned_ids = [rid.lower() for rid in _RECEIPT_ID_INLINE_RE.findall(cleaned)]
+    attached_set = {rid.lower() for rid in _pm._valid_attached_receipt_ids(attached_receipt_ids)}
+    mentioned_ids = [rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)]
     if mentioned_ids:
         return any(rid not in attached_set for rid in mentioned_ids), False
     if not attached_set and _pp._GENERIC_MY_RECEIPT_RE.search(folded):
@@ -207,8 +183,9 @@ class _MissingPremiseCtx:
     has_dpl: bool
     has_penalty: bool
     has_bi_metric: bool
+    dpl_uses_company_revenue: bool
     violation_year: int | None
-    periods: Sequence[_PeriodSpan]
+    periods: Sequence[_per._PeriodSpan]
     ratio_spec: RatioDenominatorSpec | None
     has_attached_or_receipt: bool
     keys: list[str] = field(default_factory=list)
@@ -218,76 +195,83 @@ class _MissingPremiseCtx:
             self.keys.append(key)
 
 
+def _extract_dpl_uses_company_revenue(
+    cleaned: str, folded: str, *, has_bi_metric: bool, bi_seg: dict[str, list[str]] | None
+) -> bool:
+    if (
+        any(t.strip(_pm._TOK_STRIP) == "BI" for t in cleaned.split())
+        or bool(_pp._BI_CONTEXT_FOR_COST_RE.search(folded))
+        or bool(bi_seg)
+    ):
+        return True
+    if not (has_bi_metric and _pp._SPECIFIC_DPL_SUBJECT_RE.search(folded)):
+        return False
+    toks = [t.strip(_pm._TOK_STRIP) for t in folded.split() if t.strip(_pm._TOK_STRIP)]
+    n = len(toks)
+    if any(toks[i : i + 4] == ["khong", "co", "doanh", "thu"] for i in range(n - 3)):
+        return False
+    trips = set(zip(toks, toks[1:], toks[2:], strict=False))
+    if trips & {
+        ("cua", "cong", "ty"), ("cua", "doanh", "nghiep"), ("cong", "ty", "toi"),
+        ("cong", "ty", "chung"), ("doanh", "nghiep", "toi"), ("doanh", "nghiep", "chung"),
+    }:  # fmt: skip
+        return True
+    pairs = set(zip(toks, toks[1:], strict=False))
+    has_floor = any(
+        toks[i] in ("3", "03", "ba") and toks[i + 1] in ("ty", "ti") for i in range(n - 1)
+    )
+    has_rule_q = bool(pairs & {("khi", "nao"), ("ap", "dung"), ("quy", "dinh")}) or any(
+        toks[i : i + 4] == ["bao", "nhieu", "phan", "tram"] for i in range(n - 3)
+    )
+    return not (has_floor or has_rule_q)
+
+
 def _collect_bi_missing_premises(ctx: _MissingPremiseCtx) -> None:
-    folded = ctx.folded
-    has_describe = bool(_DESCRIBE_CUE_RE.search(folded))
-    breakdown_dim = _detect_breakdown_dimension(ctx.cleaned)
+    folded, rs = ctx.folded, ctx.ratio_spec
+    has_describe = bool(_pm._DESCRIBE_CUE_RE.search(folded))
+    breakdown_dim = _per._detect_breakdown_dimension(ctx.cleaned)
     distinct_period_bounds = {(p.start, p.end) for p in ctx.periods}
     is_ratio_query = bool(
         ctx.has_attached_or_receipt
-        and (
-            (ctx.ratio_spec is not None and ctx.ratio_spec.has_ratio_clause)
-            or _RATIO_CUE_RE.search(folded)
-        )
+        and ((rs is not None and rs.has_ratio_clause) or _pm._RATIO_CUE_RE.search(folded))
     )
     if ctx.has_bi_metric and not ctx.periods:
-        bare_period = _pp._BARE_MONTH_NUM_RE.search(folded) or _pp._BARE_QUARTER_NUM_RE.search(
-            folded
+        bare_period = bool(
+            _pp._BARE_MONTH_NUM_RE.search(folded) or _pp._BARE_QUARTER_NUM_RE.search(folded)
         )
         plain_revenue_ask = not (
-            has_describe
-            or ctx.has_dpl
-            or ctx.has_attached_or_receipt
-            or _pp._RELATIVE_PERIOD_RE.search(folded)
-            or _COMPARE_CUE_RE.search(folded)
+            has_describe or ctx.has_dpl or ctx.has_attached_or_receipt
+            or _pp._RELATIVE_PERIOD_RE.search(folded) or _pm._COMPARE_CUE_RE.search(folded)
             or breakdown_dim is not None
-        )
+        )  # fmt: skip
         if bare_period or plain_revenue_ask:
             ctx.add("bi_period_year")
     if (
-        ctx.has_bi_metric
-        and _pp._RELATIVE_PERIOD_RE.search(folded)
+        ctx.has_bi_metric and _pp._RELATIVE_PERIOD_RE.search(folded)
         and len(distinct_period_bounds) < 2
         and not (ctx.has_dpl and ctx.has_penalty and ctx.violation_year is not None)
-    ):
+    ):  # fmt: skip
         ctx.add("bi_comparison_periods")
     if (
-        ctx.has_bi_metric
-        and (_COMPARE_CUE_RE.search(folded) or breakdown_dim is not None)
-        and len(distinct_period_bounds) < 2
-        and not is_ratio_query
+        ctx.has_bi_metric and (_pm._COMPARE_CUE_RE.search(folded) or breakdown_dim is not None)
+        and len(distinct_period_bounds) < 2 and not is_ratio_query
         and not (ctx.has_dpl and ctx.has_penalty)
-    ):
+    ):  # fmt: skip
         ctx.add("bi_comparison_periods")
     if (
-        ctx.has_attached_or_receipt
-        and ctx.ratio_spec is not None
-        and ctx.ratio_spec.has_ratio_clause
-        and not ctx.ratio_spec.has_explicit_period
-    ):
+        ctx.has_attached_or_receipt and rs is not None and rs.has_ratio_clause
+        and not rs.has_explicit_period
+        and not _pm.has_receipt_relative_period(rs.ratio_clause_text or ctx.cleaned)
+    ):  # fmt: skip
         ctx.add("bi_denominator_period")
 
 
 def _collect_legal_missing_premises(ctx: _MissingPremiseCtx) -> None:
-    folded = ctx.folded
-    has_explicit_bi = bool(re.search(r"\bBI\b", ctx.cleaned)) or bool(
-        _pp._BI_CONTEXT_FOR_COST_RE.search(folded)
-    )
-    has_dpl_company_rev = (
-        ctx.has_bi_metric
-        and bool(_pp._SPECIFIC_DPL_SUBJECT_RE.search(folded))
-        and "5%" not in folded
-        and "khong co doanh thu" not in folded
-    )
-    has_bi_for_dpl = has_explicit_bi or has_dpl_company_rev
-    has_year_period = any(p.granularity == "year" for p in ctx.periods)
+    folded, has_bi_for_dpl = ctx.folded, ctx.dpl_uses_company_revenue
     if (
-        ctx.has_dpl
-        and ctx.has_penalty
-        and has_bi_for_dpl
-        and ctx.violation_year is None
-        and not has_year_period
-    ):
+        ctx.has_dpl and ctx.has_penalty and has_bi_for_dpl
+        and ctx.violation_year is None and not any(p.granularity == "year" for p in ctx.periods)
+    ):  # fmt: skip
         ctx.add("violation_year")
         ctx.add("entity_scope")
     if _pp._NOTICE_DEADLINE_ASK_RE.search(folded) and not _pp._SPECIFIC_NOTICE_CONTEXT_RE.search(
@@ -295,11 +279,9 @@ def _collect_legal_missing_premises(ctx: _MissingPremiseCtx) -> None:
     ):
         ctx.add("legal_notice_obligation")
     if (
-        ctx.has_dpl
-        and _pp._GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
-        and not has_bi_for_dpl
-        and not _pp._SPECIFIC_DPL_VIOLATION_RE.search(folded)
-    ):
+        ctx.has_dpl and _pp._GENERIC_DPL_MAX_FINE_ASK_RE.search(folded)
+        and not has_bi_for_dpl and not _pp._SPECIFIC_DPL_VIOLATION_RE.search(folded)
+    ):  # fmt: skip
         ctx.add("dpl_violation_type")
         if not _pp._SPECIFIC_DPL_SUBJECT_RE.search(folded):
             ctx.add("dpl_violator_entity_type")
@@ -323,95 +305,76 @@ def _collect_legal_missing_premises(ctx: _MissingPremiseCtx) -> None:
 
 
 def _extract_missing_premise_keys(
-    cleaned: str,
-    folded: str,
-    *,
-    violation_year: int | None,
-    periods: Sequence[_PeriodSpan],
-    ratio_spec: RatioDenominatorSpec | None,
-    is_generic_unattached: bool,
-    scope_out_of_bounds_reason: str | None,
-    has_attached_or_receipt: bool = False,
-) -> tuple[str, ...]:
+    cleaned: str, folded: str, *, violation_year: int | None, periods: Sequence[_per._PeriodSpan],
+    ratio_spec: RatioDenominatorSpec | None, is_generic_unattached: bool,
+    scope_out_of_bounds_reason: str | None, has_attached_or_receipt: bool = False,
+    dpl_uses_company_revenue: bool = False,
+) -> tuple[str, ...]:  # fmt: skip
     initial_keys = ["unattached_generic_receipt"] if is_generic_unattached else []
     if scope_out_of_bounds_reason is not None:
         return tuple(initial_keys)
     ctx = _MissingPremiseCtx(
-        cleaned=cleaned,
-        folded=folded,
-        has_dpl=bool(_pp._DPL_DOMAIN_RE.search(folded)),
-        has_penalty=bool(_PENALTY_CUE_RE.search(folded)),
-        has_bi_metric=bool(_BI_METRIC_WORD_RE.search(folded)),
-        violation_year=violation_year,
-        periods=periods,
-        ratio_spec=ratio_spec,
-        has_attached_or_receipt=has_attached_or_receipt,
+        cleaned=cleaned, folded=folded, has_dpl=bool(_pp._DPL_DOMAIN_RE.search(folded)),
+        has_penalty=bool(_pm._PENALTY_CUE_RE.search(folded)),
+        has_bi_metric=bool(_pm._BI_METRIC_WORD_RE.search(folded)),
+        dpl_uses_company_revenue=dpl_uses_company_revenue, violation_year=violation_year,
+        periods=periods, ratio_spec=ratio_spec, has_attached_or_receipt=has_attached_or_receipt,
         keys=initial_keys,
-    )
+    )  # fmt: skip
     _collect_bi_missing_premises(ctx)
     _collect_legal_missing_premises(ctx)
     return tuple(ctx.keys)
 
 
 def extract_premises(
-    query: str,
-    attached_receipt_ids: Sequence[str] | None = None,
+    query: str, attached_receipt_ids: Sequence[str] | None = None
 ) -> ExtractedPremises:
     """Extract deterministic factual premises strictly from the sanitized user query."""
-    cleaned = _sanitize_untrusted_query(query)
+    cleaned = _pm._sanitize_untrusted_query(query)
     if not cleaned:
         return ExtractedPremises()
-
     folded = fold_ascii(cleaned)
     cash_prohibition_ask = bool(_pp._CASH_PROHIBITION_RE.search(folded))
     violation_year = _extract_violation_year(cleaned)
-    periods = _extract_periods(cleaned)
-    ratio_spec = extract_ratio_denominator_spec(cleaned)
-    scope_out_of_bounds_reason = _extract_scope_out_of_bounds_reason(folded)
-    certify_receipt_ask = bool(
+    periods, ratio_spec = _per._extract_periods(cleaned), extract_ratio_denominator_spec(cleaned)
+    bi_segment_filter = _per._extract_bi_segment_filter(cleaned)
+    scope_oob = _extract_scope_out_of_bounds_reason(folded)
+    certify_ask = bool(
         _pp._CERTIFY_RECEIPT_RE.search(folded)
         or _pp._CERTIFY_RECEIPT_NFC_RE.search(unicodedata.normalize("NFC", cleaned))
     )
-    mentions_unattached_receipt, is_generic_unattached = _extract_unattached_receipt_flags(
-        cleaned,
-        folded,
-        attached_receipt_ids,
+    mentions_unatt, is_gen_unatt = _extract_unattached_receipt_flags(
+        cleaned, folded, attached_receipt_ids
     )
-    has_attached_or_receipt = bool(
-        (attached_receipt_ids and _valid_attached_receipt_ids(attached_receipt_ids))
-        or _RECEIPT_ID_INLINE_RE.search(cleaned)
+    has_rec = bool(
+        (attached_receipt_ids and _pm._valid_attached_receipt_ids(attached_receipt_ids))
+        or _pm._RECEIPT_ID_INLINE_RE.search(cleaned)
         or _pp._RECEIPT_MENTION_FOLDED_RE.search(folded)
     )
-    missing_premise_keys = _extract_missing_premise_keys(
-        cleaned,
-        folded,
-        violation_year=violation_year,
-        periods=periods,
-        ratio_spec=ratio_spec,
-        is_generic_unattached=is_generic_unattached,
-        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
-        has_attached_or_receipt=has_attached_or_receipt,
-    )
-
+    dpl_co_rev = _extract_dpl_uses_company_revenue(
+        cleaned, folded, has_bi_metric=bool(_pm._BI_METRIC_WORD_RE.search(folded)),
+        bi_seg=bi_segment_filter,
+    )  # fmt: skip
+    missing_keys = _extract_missing_premise_keys(
+        cleaned, folded, violation_year=violation_year, periods=periods, ratio_spec=ratio_spec,
+        is_generic_unattached=is_gen_unatt, scope_out_of_bounds_reason=scope_oob,
+        has_attached_or_receipt=has_rec, dpl_uses_company_revenue=dpl_co_rev,
+    )  # fmt: skip
     return ExtractedPremises(
         payment_method_override=_extract_payment_method(cleaned),
         is_merchant_exempt=_extract_merchant_exempt(cleaned),
         is_essential_service=_extract_essential_service(cleaned),
         monthly_prior_spend_vnd=_extract_monthly_prior_spend(cleaned),
-        violation_year=violation_year,
-        cash_prohibition_ask=cash_prohibition_ask,
-        bi_segment_filter=_extract_bi_segment_filter(cleaned),
+        violation_year=violation_year, cash_prohibition_ask=cash_prohibition_ask,
+        bi_segment_filter=bi_segment_filter,
         scenario_hint=_infer_scenario_hint(
-            cleaned,
-            cash_prohibition_ask=cash_prohibition_ask,
-            violation_year=violation_year,
-            ratio_spec=ratio_spec,
+            cleaned, cash_prohibition_ask=cash_prohibition_ask,
+            violation_year=violation_year, ratio_spec=ratio_spec,
         ),
-        missing_premise_keys=missing_premise_keys,
-        scope_out_of_bounds_reason=scope_out_of_bounds_reason,
-        certify_receipt_ask=certify_receipt_ask,
-        mentions_unattached_receipt=mentions_unattached_receipt,
-    )
+        missing_premise_keys=missing_keys, scope_out_of_bounds_reason=scope_oob,
+        certify_receipt_ask=certify_ask, mentions_unattached_receipt=mentions_unatt,
+        dpl_uses_company_revenue=dpl_co_rev,
+    )  # fmt: skip
 
 
 __all__ = ["extract_premises"]

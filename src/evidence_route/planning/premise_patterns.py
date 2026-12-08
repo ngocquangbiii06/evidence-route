@@ -123,7 +123,7 @@ _PRIOR_SPEND_AMOUNT_RE = re.compile(
     r"(?:\s+(?:truoc\s+do|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|vi(?:\s+dien\s+tu)?|"
     r"tong\s+cong|luy\s+ke|het|khoang|tai\s+cung\s+to\s+chuc(?:\s+vi)?))*"
     r"(?:\s+(?:trong|tu\s+dau)\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?)?"
-    r"(?:\s+(?:qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|het|dat|la)|\s*[:=])?\s*"
+    r"(?:\s+(?:qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|het|dat|du|la)|\s*[:=])?\s*"
     r"|"
     r"luy\s+ke(?:\s+(?:truoc\s+do|tu\s+dau\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?|"
     r"trong\s+thang(?:\s+0?\d{1,2}(?:/\d{4})?)?|qua\s+(?:cung\s+)?vi(?:\s+dien\s+tu)?|"

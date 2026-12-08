@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 
 from evidence_route.contracts import PremiseNeed, QueryScope, SpecialistAgentName
+from evidence_route.legal.validation import is_personal_case_query
 from evidence_route.planning import models as _m
 from evidence_route.planning import premise_patterns as _pp
 from evidence_route.planning.periods import _extract_bi_segment_filter, _extract_periods
@@ -27,6 +29,19 @@ _PERSONAL_TX = frozenset(
 )
 _STRIP = ".,;:?!()[]{}\"'/-"
 _BI_CUES = (_m._BREAKDOWN_CUE_RE, _m._COMPARE_CUE_RE, _m._DESCRIBE_CUE_RE, _m._RATIO_CUE_RE)
+_POLITE_PREV = frozenset({"cho", "giup"})
+_POLITE_NEXT = frozenset({"biet", "hoi", "xem", "tra", "tim", "giai", "tom", "neu"})
+_SPEND_VERBS = frozenset("chi tieu dung thanh chuyen giao tra nap rut mua".split())
+_FP_NEXT = _SPEND_VERBS | frozenset("su vua dang se co bi la phai muon can".split())
+_EN_FP_NEXT = frozenset("paid spent used have am was made want exceed bought transferred".split())
+_TX_DEICTIC = frozenset("nay do kia vua hom sang chieu toi ngay tiep sau truoc moi".split())
+_DOC_DEICTIC = frozenset("nay do kia vua hom".split())
+_KHOAN_DEICTIC = frozenset("nay do kia chi thanh".split())
+_TX_AMT_WORDS = _SPEND_VERBS | frozenset("doanh revenue dat du het spent paid used tong".split())
+_CAP_WORDS = frozenset("han muc tran phat cap floor".split())
+_REL_TX_PAIRS = frozenset({("thang", "nay"), ("hom", "qua"), ("hom", "nay"), ("tuan", "nay")})
+_DOC_PAIRS = frozenset({("hoa", "don"), ("bien", "lai"), ("chung", "tu")})
+_OWN_TOI_PREV = frozenset("chung cua ty nghiep nhanh vi khoan".split())
 
 
 def _is_always_blocking(key: str) -> bool:
@@ -59,7 +74,7 @@ def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
     return val.to_integral_value() if val == val.to_integral_value() else val
 
 
-def _has_non_statutory_vnd_amount(folded: str) -> bool:
+def _has_transaction_vnd_amount(folded: str) -> bool:
     toks = [t.strip(_STRIP) for t in folded.split() if t.strip(_STRIP)]
     for i, tok in enumerate(toks):
         idx = next((j for j, c in enumerate(tok) if not (c.isdigit() or c in ".,")), len(tok))
@@ -67,8 +82,54 @@ def _has_non_statutory_vnd_amount(folded: str) -> bool:
         if i + 1 < len(toks):
             cands.append((tok, toks[i + 1]))
         for n, u in cands:
-            if (v := _parse_vnd_amount(n, u)) is not None and v not in _STATUTORY_VND:
+            if (v := _parse_vnd_amount(n, u)) is None:
+                continue
+            if v not in _STATUTORY_VND:
                 return True
+            prev = set(toks[max(0, i - 6) : i])
+            near = set(toks[max(0, i - 3) : i])
+            if (prev & _TX_AMT_WORDS) and not (near & _CAP_WORDS):
+                return True
+    return False
+
+
+def _has_first_person(raws: Sequence[str], toks: Sequence[str]) -> bool:
+    n = len(toks)
+    for i, (raw, tok) in enumerate(zip(raws, toks, strict=True)):
+        prev, nxt = (toks[i - 1] if i > 0 else ""), (toks[i + 1] if i + 1 < n else "")
+        if (raw == "tôi" or raw == "mình") and not (prev in _POLITE_PREV and nxt in _POLITE_NEXT):
+            return True
+        if tok in ("toi", "minh") and prev in _OWN_TOI_PREV:
+            return True
+        if tok in ("toi", "minh") and raw != "tối" and raw != "tới" and raw != "tội":
+            da = nxt == "da" and i + 2 < n and raws[i + 1] != "đa"
+            if nxt in _FP_NEXT or (da and toks[i + 2] in _SPEND_VERBS):
+                return True
+        if tok in ("my", "our", "myself") or (tok in ("i", "we") and nxt in _EN_FP_NEXT):
+            return True
+    return False
+
+
+def _has_personal_or_deictic_tx(cleaned: str, folded: str) -> bool:
+    if is_personal_case_query(cleaned):
+        return True
+    raws = [t.strip(_STRIP) for t in unicodedata.normalize("NFC", cleaned).lower().split()]
+    pairs = [(r, fold_ascii(r)) for r in raws if r]
+    if not pairs:
+        return False
+    r_list, toks = [p[0] for p in pairs], [p[1] for p in pairs]
+    if _has_first_person(r_list, toks) or (set(zip(toks, toks[1:], strict=False)) & _REL_TX_PAIRS):
+        return True
+    n = len(toks)
+    for i, tok in enumerate(toks):
+        nxt, nxt2 = (toks[i + 1] if i + 1 < n else ""), (toks[i + 2] if i + 2 < n else "")
+        if (
+            (tok == "khoan" and nxt in _KHOAN_DEICTIC)
+            or (tok in ("da", "vua") and r_list[i] != "đa" and nxt in _SPEND_VERBS)
+            or ((tok, nxt) == ("giao", "dich") and nxt2 in _TX_DEICTIC)
+            or ((tok, nxt) in _DOC_PAIRS and nxt2 in _DOC_DEICTIC)
+        ):
+            return True
     return False
 
 
@@ -81,7 +142,7 @@ def query_asks_exact_excess(query: str) -> bool:
 def _has_tx_premises(cleaned: str, folded: str, p: _m.ExtractedPremises | None) -> bool:
     if p is not None:
         return bool(
-            p.mentions_unattached_receipt or p.certify_receipt_ask
+            p.mentions_unattached_receipt or p.certify_receipt_ask or p.dpl_uses_company_revenue
             or p.monthly_prior_spend_vnd is not None or p.violation_year is not None
             or p.bi_segment_filter or p.missing_premise_keys
         )  # fmt: skip
@@ -92,12 +153,10 @@ def _has_tx_premises(cleaned: str, folded: str, p: _m.ExtractedPremises | None) 
 
 
 def classify_query_scope(
-    query: str,
-    *,
-    premises: _m.ExtractedPremises | None = None,
+    query: str, *, premises: _m.ExtractedPremises | None = None,
     attached_receipt_ids: Sequence[str] = (),
     planned_agents: frozenset[SpecialistAgentName] | None = None,
-) -> QueryScope:
+) -> QueryScope:  # fmt: skip
     """Classify whether a query asks a general statutory rule or a specific case/BI ruling."""
     if _m._valid_attached_receipt_ids(attached_receipt_ids) or (
         planned_agents is not None and ("receipt" in planned_agents or "bi" in planned_agents)
@@ -112,18 +171,17 @@ def classify_query_scope(
     )
     specific = (
         _m._RECEIPT_ID_INLINE_RE.search(cleaned) or _has_tx_premises(cleaned, folded, premises)
-        or has_bi or _extract_periods(cleaned) or _has_non_statutory_vnd_amount(folded)
+        or _has_personal_or_deictic_tx(cleaned, folded) or has_bi or _extract_periods(cleaned)
+        or _has_transaction_vnd_amount(folded)
         or (_m._BI_METRIC_WORD_RE.search(folded) and not _pp._DPL_DOMAIN_RE.search(folded))
     )  # fmt: skip
     return "specific_transaction" if specific else "general_rule"
 
 
 def merge_premise_needs(
-    missing_premises: Sequence[str],
-    needs: Sequence[PremiseNeed],
-    *,
+    missing_premises: Sequence[str], needs: Sequence[PremiseNeed], *,
     query_scope: QueryScope = "specific_transaction",
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[str, ...], tuple[str, ...]]:  # fmt: skip
     """Merge multi-step PremiseNeed lists into PolicyInput-valid (mandatory, optional) tuples."""
     cleaned = tuple(dict.fromkeys(k.strip() for k in missing_premises if k.strip()))
     if not cleaned:
@@ -148,14 +206,11 @@ def merge_premise_needs(
 
 
 def resolve_premise_requirements(
-    query: str,
-    *,
-    premises: _m.ExtractedPremises | None = None,
+    query: str, *, premises: _m.ExtractedPremises | None = None,
     attached_receipt_ids: Sequence[str] = (),
     planned_agents: frozenset[SpecialistAgentName] | None = None,
-    missing_premises: Sequence[str] | None = None,
-    rule_needs: Sequence[PremiseNeed] = (),
-) -> tuple[QueryScope, tuple[str, ...], tuple[str, ...]]:
+    missing_premises: Sequence[str] | None = None, rule_needs: Sequence[PremiseNeed] = (),
+) -> tuple[QueryScope, tuple[str, ...], tuple[str, ...]]:  # fmt: skip
     """Resolve (query_scope, mandatory_missing_keys, optional_missing_keys) for PolicyInput."""
     scope = classify_query_scope(
         query, premises=premises, attached_receipt_ids=attached_receipt_ids,

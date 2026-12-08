@@ -74,14 +74,21 @@ def _check_dpl_2027_incomplete(
     assert parsed.violation_year is not None
     prior_yr = parsed.violation_year - 1
     display_end = dataset_coverage_end or DEFAULT_BI_COVERAGE_END
+    if parsed.violation_year == 2027:
+        tail = " hoặc xác nhận đánh giá theo năm vi phạm là năm 2026 (sử dụng doanh thu năm 2025)."
+    else:
+        cov_start = _extract_bi_coverage_start(bi_result) or DEFAULT_BI_COVERAGE_START
+        tail = (
+            f" (phạm vi dữ liệu BI hiện có chỉ phủ từ {cov_start} đến trước {display_end}, "
+            "tức giai đoạn 2025–2026)."
+        )
     return _dpl_clarify(
         "incomplete_prior_year_revenue",
         (
             f"{_DPL_CAP_PREFIX}là 5% doanh thu của năm trước liền kề (tối thiểu 3 tỷ đồng). "
             f"Tuy nhiên, dữ liệu BI hiện chỉ phủ đến trước {display_end} nên chưa có đủ doanh thu "
             f"trọn năm {prior_yr} cho vi phạm năm {parsed.violation_year}. Vui lòng bổ sung doanh "
-            f"thu cả năm {prior_yr} hoặc xác nhận đánh giá theo năm vi phạm là năm 2026 "
-            "(sử dụng doanh thu năm 2025)."
+            f"thu cả năm {prior_yr}{tail}"
         ),
         [f"prior_year_{prior_yr}_revenue_vnd"],
     )
@@ -254,7 +261,10 @@ def classify_dpl_premise_needs(
         keys = issue.missing_premises if issue is not None else []
     elif parsed.violation_year is None:
         keys = ["violation_year", "entity_scope"]
-    elif parsed.violation_year - 1 < 2025 or parsed.violation_year >= 2027:
+    elif (
+        parsed.violation_year - 1 < int(DEFAULT_BI_COVERAGE_START[:4])
+        or f"{parsed.violation_year:04d}-01-01" > DEFAULT_BI_COVERAGE_END
+    ):
         keys = [f"prior_year_{parsed.violation_year - 1}_revenue_vnd"]
     else:
         keys = []
