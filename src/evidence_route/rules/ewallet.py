@@ -10,31 +10,17 @@ from typing import Any
 from pydantic import BaseModel
 
 from evidence_route.contracts import EvidenceItem, PremiseNeed, PremiseRequirementKind, ToolResult
-from evidence_route.rules.common import (
-    _PAYMENT_METHOD_LABELS,
-    RULE_EWALLET_MONTHLY_LIMIT,
-    RuleOutcome,
-    _abstain_outcome,
-    _clean_decimal,
-    _format_decimal_plain,
-    _format_month_from_iso,
-    _format_vnd,
-    _has_warning,
-    _make_calc_evidence,
-    _make_derived_claim,
-    _parse_iso_ymd,
-    _parse_premises,
-    _ParsedPremises,
-    _select_legal_evidence,
-    _validate_run_id,
-)
-from evidence_route.rules.receipt_helpers import (
-    _extract_receipt_fields,
-    _infer_essential_service_from_receipt,
-    _ReceiptFields,
-    _select_receipt_premise_eids,
-    build_receipt_review_outcome,
-)
+from evidence_route.rules import common as _cm
+from evidence_route.rules import receipt_helpers as _rh
+from evidence_route.rules.common import RULE_EWALLET_MONTHLY_LIMIT, RuleOutcome, _ParsedPremises
+from evidence_route.rules.receipt_helpers import _ReceiptFields
+
+_abstain_outcome, _clean_decimal = _cm._abstain_outcome, _cm._clean_decimal
+_format_vnd, _format_month_from_iso = _cm._format_vnd, _cm._format_month_from_iso
+_parse_premises = _cm._parse_premises
+_extract_receipt_fields = _rh._extract_receipt_fields
+_infer_essential_service_from_receipt = _rh._infer_essential_service_from_receipt
+_select_receipt_premise_eids = _rh._select_receipt_premise_eids
 
 STANDARD_EWALLET_MONTHLY_CAP_VND = Decimal("100000000")
 ESSENTIAL_EWALLET_MONTHLY_CAP_VND = Decimal("300000000")
@@ -98,8 +84,14 @@ def _ewallet_ev(
     run_id: str, key: str, dig: str, ref: str, val: Decimal | str | None, quote: str,
     *, unit: str | None = None,
 ) -> EvidenceItem:  # fmt: skip
-    return _make_calc_evidence(
+    return _cm._make_calc_evidence(
         run_id, "ewallet", key, dig, _EWALLET_TOOL, ref, val, quote, unit=unit
+    )
+
+
+def _sel_v76(leg: ToolResult, run_id: str, clauses: tuple[str, ...] = ()) -> list[EvidenceItem]:
+    return _cm._select_statute_evidence(
+        leg, run_id, doc_prefix="V76", article="26", clauses=clauses
     )
 
 
@@ -107,15 +99,17 @@ def _validate_ewallet_inputs(
     *, run_id: str, receipt_result: ToolResult, legal_result: ToolResult | None,
     premises: Mapping[str, Any] | BaseModel | None,
 ) -> tuple[_EwalletContext | None, RuleOutcome | None]:  # fmt: skip
-    _validate_run_id(run_id)
+    _cm._validate_run_id(run_id)
     p = _parse_premises(premises)
-    if rev := build_receipt_review_outcome(receipt_result, rule_id=RULE_EWALLET_MONTHLY_LIMIT):
+    if rev := _rh.build_receipt_review_outcome(receipt_result, rule_id=_R_EW):
         return None, rev
     rf = _extract_receipt_fields(receipt_result)
     if receipt_result.status != "ok" or rf.total is None or rf.total < 0:
-        return None, _abstain_outcome(RULE_EWALLET_MONTHLY_LIMIT, "receipt_unavailable")
+        return None, _abstain_outcome(_R_EW, "receipt_unavailable")
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
-        return None, _abstain_outcome(RULE_EWALLET_MONTHLY_LIMIT, "legal_evidence_missing")
+        return None, _abstain_outcome(_R_EW, "legal_evidence_missing")
+    if not _sel_v76(legal_result, run_id):
+        return None, _abstain_outcome(_R_EW, "legal_statute_mismatch")
     m_str = _format_month_from_iso(rf.issued_date)
     method = p.payment_method_override or rf.payment_method
     ess = p.is_essential_service
@@ -161,7 +155,7 @@ def _build_exempt_ewallet_outcome(
     verdict: str = "within_limit", clause_ref: str = "V76 Điều 26 khoản 1",
     clauses: tuple[str, ...] = ("1",), extra_calc: Sequence[EvidenceItem] = (),
 ) -> RuleOutcome:  # fmt: skip
-    leg = _select_legal_evidence(ctx.legal_result, doc_prefix="V76", article="26", clauses=clauses)
+    leg = _sel_v76(ctx.legal_result, ctx.run_id, clauses)
     pq = "; ".join(f"{n}={v} [{s}]" for n, v, s in premises)
     calc = [
         *extra_calc,
@@ -169,9 +163,9 @@ def _build_exempt_ewallet_outcome(
         _ewallet_ev(ctx.run_id, "premises", digest_input, clause_ref, None, pq),
     ]
     eids = [*(e.evidence_id for e in calc), *ctx.rec_eids, *(e.evidence_id for e in leg)]
-    cl = _make_derived_claim(_R_EW, claim_text, eids, deduplicate=bool(extra_calc))
+    cl = _cm._make_derived_claim(_R_EW, claim_text, eids, deduplicate=bool(extra_calc))
     return RuleOutcome(
-        status="ok", rule_id=RULE_EWALLET_MONTHLY_LIMIT, reason_code=reason_code,
+        status="ok", rule_id=_R_EW, reason_code=reason_code,
         calc_evidence=calc, derived_claims=[cl],
     )  # fmt: skip
 
@@ -190,7 +184,7 @@ def _build_exemption_outcome(ctx: _EwalletContext, *, merchant: bool) -> RuleOut
         )
     else:
         m = str(ctx.effective_method)
-        lbl = _PAYMENT_METHOD_LABELS.get(m, m)
+        lbl = _cm._PAYMENT_METHOD_LABELS.get(m, m)
         dig, rc = f"{ctx.run_id}:{ctx.rid_text}:non_ewallet:{m}", "non_ewallet_payment_exempt"
         vq, prems = f"payment_method={m} exempt from personal e-wallet cap", [ctx.method_premise]
         text = (
@@ -241,7 +235,9 @@ def _ewallet_premises(
     if ctx.parsed.is_merchant_exempt is False:
         prems.append(("merchant_contract_exempt", "false", "user_stated"))
     if prior_spend is not None:
-        prems.append(("monthly_prior_spend_vnd", _format_decimal_plain(prior_spend), "user_stated"))
+        prems.append(
+            ("monthly_prior_spend_vnd", _cm._format_decimal_plain(prior_spend), "user_stated")
+        )
     if is_essential is not None:
         src = "user_stated" if ctx.parsed.is_essential_service is not None else "receipt_inferred"
         prems.append(("essential_service", "true" if is_essential else "false", src))
@@ -345,7 +341,7 @@ def classify_ewallet_premise_needs(
     eff_t, eff_m, ess = amount_vnd, p.payment_method_override, p.is_essential_service
     if receipt_result is not None:
         if receipt_result.status == "review":
-            mt = _has_warning(receipt_result, "total_missing")
+            mt = _cm._has_warning(receipt_result, "total_missing")
             return (_need("receipt_total", False, step_id),) if mt else ()
         rec = _extract_receipt_fields(receipt_result)
         eff_t = rec.total if amount_vnd is None else amount_vnd
@@ -422,16 +418,20 @@ def _group_month_bucket(
     if eff != "e_wallet" or rf.total is None or rf.total < 0 or not rf.issued_date:
         return None
     s = rf.issued_date.strip()
-    ymd = _parse_iso_ymd(f"{s}-01" if len(s) == 7 else s)
+    ymd = _cm._parse_iso_ymd(f"{s}-01" if len(s) == 7 else s)
     return (f"{ymd[0]:04d}-{ymd[1]:02d}", rf) if ymd is not None else None
 
 
 def _eval_ewallet_group(
     run_id: str, grp: list[_GroupItem], p: _ParsedPremises, exact: bool
 ) -> tuple[RuleOutcome, tuple[PremiseNeed, ...]]:
-    leg = next((lg for _, _, lg, _ in grp if lg and lg.status == "ok" and lg.evidence), None)
-    if leg is None:
+    grp = sorted(grp, key=lambda g: (g[3].receipt_id or "", g[3].issued_date or ""))
+    ok_legs = [lg for _, _, lg, _ in grp if lg and lg.status == "ok" and lg.evidence]
+    if not ok_legs:
         return _abstain_outcome(_R_EW, "legal_evidence_missing"), ()
+    leg = next((lg for lg in ok_legs if _sel_v76(lg, run_id)), None)
+    if leg is None:
+        return _abstain_outcome(_R_EW, "legal_statute_mismatch"), ()
     tot = _clean_decimal(sum((f.total for _, _, _, f in grp if f.total is not None), Decimal()))
     ess = p.is_essential_service
     if ess is None:
@@ -465,7 +465,7 @@ def evaluate_ewallet_monthly_batch(
     premises: Mapping[str, Any] | BaseModel | None = None, needs_exact_excess: bool = False,
 ) -> tuple[list[RuleOutcome], list[PremiseNeed]]:  # fmt: skip
     """Evaluate e-wallet steps, aggregating >=2 non-exempt same-month receipts into one verdict."""
-    _validate_run_id(run_id)
+    _cm._validate_run_id(run_id)
     parsed, groups, order = _parse_premises(premises), dict[str, list[_GroupItem]](), list[Any]()
     pr, ex = premises, needs_exact_excess
     for sid, rec, leg in items:

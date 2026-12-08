@@ -24,9 +24,9 @@ from evidence_route.rules.common import (
     _make_derived_claim,
     _parse_premises,
     _ParsedPremises,
-    _select_legal_evidence,
+    _select_statute_evidence,
     _validate_run_id,
-)
+)  # fmt: skip
 
 DPL_REVENUE_RATE = Decimal("0.05")
 DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
@@ -178,82 +178,54 @@ def _check_dpl_bi_coverage(bi_result: ToolResult, parsed: _ParsedPremises) -> Ru
 
 
 def _build_dpl_penalty_outcome(
-    *,
-    run_id: str,
-    prior_year_revenue: Decimal,
-    bi_evs: list[EvidenceItem],
-    legal_result: ToolResult,
-) -> RuleOutcome:
+    *, run_id: str, prior_year_revenue: Decimal,
+    bi_evs: list[EvidenceItem], legal_evs: list[EvidenceItem],
+) -> RuleOutcome:  # fmt: skip
     five_pct = _clean_decimal(prior_year_revenue * DPL_REVENUE_RATE)
     floor = DPL_STATUTORY_FLOOR_VND
     cap = max(five_pct, floor)
     floor_applied = five_pct < floor
 
-    legal_evs = _select_legal_evidence(
-        legal_result, doc_prefix="L91", article="8", clauses=("4", "5")
-    )
     digest_base = f"{run_id}:{prior_year_revenue}:{five_pct}:{cap}"
     tool_name = "rules.dpl_cross_border_penalty_cap"
     five_pct_ev = _make_calc_evidence(
-        run_id,
-        "dpl",
-        "five_pct",
-        digest_base,
-        tool_name,
-        "L91 Điều 8 khoản 4",
-        five_pct,
-        f"five_pct_revenue_vnd = 5% * {prior_year_revenue} = {five_pct} VND",
-        unit="VND",
-    )
+        run_id, "dpl", "five_pct", digest_base, tool_name, "L91 Điều 8 khoản 4",
+        five_pct, f"five_pct_revenue_vnd = 5% * {prior_year_revenue} = {five_pct} VND", unit="VND",
+    )  # fmt: skip
     cap_ev = _make_calc_evidence(
-        run_id,
-        "dpl",
-        "cap",
-        digest_base,
-        tool_name,
-        "L91 Điều 8 khoản 4-5",
-        cap,
-        f"max_penalty_cap_vnd = max({five_pct}, {floor}) = {cap} VND",
-        unit="VND",
-    )
+        run_id, "dpl", "cap", digest_base, tool_name, "L91 Điều 8 khoản 4-5",
+        cap, f"max_penalty_cap_vnd = max({five_pct}, {floor}) = {cap} VND", unit="VND",
+    )  # fmt: skip
 
     rev_fmt, five_pct_fmt = _format_vnd(prior_year_revenue), _format_vnd(five_pct)
     floor_fmt, cap_fmt = _format_vnd(floor), _format_vnd(cap)
     cmp_phrase = (
-        f"thấp hơn mức sàn tối thiểu {floor_fmt}"
-        if floor_applied
+        f"thấp hơn mức sàn tối thiểu {floor_fmt}" if floor_applied
         else f"cao hơn hoặc bằng mức sàn {floor_fmt}"
-    )
+    )  # fmt: skip
     claim_text = (
         f"Căn cứ doanh thu năm trước liền kề là {rev_fmt}, mức 5% doanh thu bằng "
         f"{five_pct_fmt}, {cmp_phrase} theo L91 Điều 8 khoản 5; "
         f"do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là {cap_fmt}."
     )
     claim = _make_derived_claim(
-        RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-        claim_text,
+        RULE_DPL_CROSS_BORDER_PENALTY_CAP, claim_text,
         [
-            five_pct_ev.evidence_id,
-            cap_ev.evidence_id,
-            *(ev.evidence_id for ev in bi_evs),
-            *(ev.evidence_id for ev in legal_evs),
+            five_pct_ev.evidence_id, cap_ev.evidence_id,
+            *(ev.evidence_id for ev in bi_evs), *(ev.evidence_id for ev in legal_evs),
         ],
-    )
+    )  # fmt: skip
     return RuleOutcome(
-        status="ok",
-        rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
+        status="ok", rule_id=RULE_DPL_CROSS_BORDER_PENALTY_CAP,
         reason_code="statutory_floor_applied" if floor_applied else "five_pct_cap_applied",
-        calc_evidence=[five_pct_ev, cap_ev],
-        derived_claims=[claim],
-    )
+        calc_evidence=[five_pct_ev, cap_ev], derived_claims=[claim],
+    )  # fmt: skip
 
 
 def classify_dpl_premise_needs(
-    *,
-    bi_result: ToolResult | None = None,
-    premises: Mapping[str, Any] | BaseModel | None = None,
-    step_id: str | None = None,
-) -> tuple[PremiseNeed, ...]:
+    *, bi_result: ToolResult | None = None,
+    premises: Mapping[str, Any] | BaseModel | None = None, step_id: str | None = None,
+) -> tuple[PremiseNeed, ...]:  # fmt: skip
     """Classify mandatory PremiseNeed entries for L91 Điều 8 khoản 4-5 penalty cap."""
     parsed = _parse_premises(premises)
     if bi_result is not None:
@@ -275,12 +247,9 @@ def classify_dpl_premise_needs(
 
 
 def evaluate_dpl_cross_border_penalty_cap(
-    *,
-    run_id: str,
-    bi_result: ToolResult,
-    legal_result: ToolResult | None,
+    *, run_id: str, bi_result: ToolResult, legal_result: ToolResult | None,
     premises: Mapping[str, Any] | BaseModel | None = None,
-) -> RuleOutcome:
+) -> RuleOutcome:  # fmt: skip
     """Deterministically compute max cross-border DPL penalty cap under L91 Điều 8 khoản 4-5."""
     _validate_run_id(run_id)
     parsed = _parse_premises(premises)
@@ -289,14 +258,16 @@ def evaluate_dpl_cross_border_penalty_cap(
 
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
         return _abstain_outcome(RULE_DPL_CROSS_BORDER_PENALTY_CAP, "legal_evidence_missing")
+    legal_evs = _select_statute_evidence(
+        legal_result, run_id, doc_prefix="L91", article="8", clauses=("4", "5")
+    )
+    if not legal_evs:
+        return _abstain_outcome(RULE_DPL_CROSS_BORDER_PENALTY_CAP, "legal_statute_mismatch")
 
     prior_year_revenue, bi_evs = _extract_bi_revenue(bi_result)
     if prior_year_revenue is None or prior_year_revenue < 0 or not bi_evs:
         return _abstain_outcome(RULE_DPL_CROSS_BORDER_PENALTY_CAP, "bi_revenue_unavailable")
 
     return _build_dpl_penalty_outcome(
-        run_id=run_id,
-        prior_year_revenue=prior_year_revenue,
-        bi_evs=bi_evs,
-        legal_result=legal_result,
+        run_id=run_id, prior_year_revenue=prior_year_revenue, bi_evs=bi_evs, legal_evs=legal_evs
     )

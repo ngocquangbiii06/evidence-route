@@ -27,26 +27,16 @@ _COVERAGE_QUOTE_RE = re.compile(r"coverage=\[([^,\]]+),\s*(\d{4}-\d{2}-\d{2})\)"
 _INVALID_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 _PAYMENT_METHOD_ALIASES: dict[str, str] = {
-    "e_wallet": "e_wallet",
-    "ewallet": "e_wallet",
-    "e-wallet": "e_wallet",
-    "vi dien tu": "e_wallet",
-    "bank_transfer": "bank_transfer",
-    "bank transfer": "bank_transfer",
-    "chuyen khoan": "bank_transfer",
-    "cash": "cash",
-    "tien mat": "cash",
-    "card": "card",
-    "the": "card",
-    "the ngan hang": "card",
-}
+    "e_wallet": "e_wallet", "ewallet": "e_wallet", "e-wallet": "e_wallet",
+    "vi dien tu": "e_wallet", "bank_transfer": "bank_transfer", "bank transfer": "bank_transfer",
+    "chuyen khoan": "bank_transfer", "cash": "cash", "tien mat": "cash",
+    "card": "card", "the": "card", "the ngan hang": "card",
+}  # fmt: skip
 
 _PAYMENT_METHOD_LABELS: dict[str, str] = {
-    "e_wallet": "ví điện tử (e_wallet)",
-    "bank_transfer": "chuyển khoản (bank_transfer)",
-    "cash": "tiền mặt (cash)",
-    "card": "thẻ (card)",
-}
+    "e_wallet": "ví điện tử (e_wallet)", "bank_transfer": "chuyển khoản (bank_transfer)",
+    "cash": "tiền mặt (cash)", "card": "thẻ (card)",
+}  # fmt: skip
 
 
 class RuleOutcome(ContractModel):
@@ -239,49 +229,25 @@ def _abstain_outcome(rule_id: str | None, reason_code: str) -> RuleOutcome:
 
 
 def _make_calc_evidence(
-    run_id: str,
-    rule_tag: str,
-    metric_key: str,
-    digest_input: str,
-    tool_name: str,
-    source_ref: str,
-    value: Decimal | str | None,
-    quote: str,
-    *,
-    unit: str | None = None,
-) -> EvidenceItem:
+    run_id: str, rule_tag: str, metric_key: str, digest_input: str, tool_name: str,
+    source_ref: str, value: Decimal | str | None, quote: str, *, unit: str | None = None,
+) -> EvidenceItem:  # fmt: skip
     return EvidenceItem(
-        evidence_id=_make_calc_evidence_id(rule_tag, metric_key, digest_input),
-        run_id=run_id,
-        agent="rules",
-        tool=tool_name,
-        source_ref=source_ref,
-        source_version=RULES_SOURCE_VERSION,
-        value=value,
-        unit=unit,
-        quote=quote,
-    )
+        evidence_id=_make_calc_evidence_id(rule_tag, metric_key, digest_input), run_id=run_id,
+        agent="rules", tool=tool_name, source_ref=source_ref, source_version=RULES_SOURCE_VERSION,
+        value=value, unit=unit, quote=quote,
+    )  # fmt: skip
 
 
 def _make_derived_claim(
-    rule_id: str,
-    text: str,
-    evidence_ids: Sequence[str],
-    *,
-    deduplicate: bool = True,
-    scope_key: str | None = None,
-) -> Claim:
+    rule_id: str, text: str, evidence_ids: Sequence[str],
+    *, deduplicate: bool = True, scope_key: str | None = None,
+) -> Claim:  # fmt: skip
     eids = list(dict.fromkeys(evidence_ids)) if deduplicate else list(evidence_ids)
     digest_src = scope_key if scope_key else "|".join(eids)
     suffix = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:8] if digest_src else ""
     claim_id = f"claim_{rule_id}_{suffix}" if suffix else f"claim_{rule_id}"
-    return Claim(
-        claim_id=claim_id,
-        kind="derived",
-        text=text,
-        evidence_ids=eids,
-        rule_id=rule_id,
-    )
+    return Claim(claim_id=claim_id, kind="derived", text=text, evidence_ids=eids, rule_id=rule_id)
 
 
 _DOC_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
@@ -291,26 +257,42 @@ _DOC_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _select_legal_evidence(
-    legal_result: ToolResult,
-    *,
-    doc_prefix: str,
-    article: str,
-    clauses: Sequence[str] = (),
-    fallback_all: bool = True,
-) -> list[EvidenceItem]:
+    legal_result: ToolResult, *, doc_prefix: str, article: str,
+    clauses: Sequence[str] = (), fallback_all: bool = True, fallback_doc: bool = False,
+) -> list[EvidenceItem]:  # fmt: skip
     doc_low = doc_prefix.lower()
     aliases = _DOC_PREFIX_ALIASES.get(doc_low, (doc_low,))
     art_pat = rf"\bdieu\s+{re.escape(article)}\b"
-    matched: list[EvidenceItem] = []
+    matched, same_doc = list[EvidenceItem](), list[EvidenceItem]()
     for ev in legal_result.evidence:
         ref_folded = _strip_diacritics(ev.source_ref)
-        if not any(a in ref_folded for a in aliases) or not re.search(art_pat, ref_folded):
+        if not any(a in ref_folded for a in aliases):
+            continue
+        same_doc.append(ev)
+        if not re.search(art_pat, ref_folded):
             continue
         if not clauses or any(
             re.search(rf"\bkhoan\s+{re.escape(c)}\b", ref_folded) for c in clauses
         ):
             matched.append(ev)
-    return matched if matched else (list(legal_result.evidence) if fallback_all else [])
+    if matched:
+        return matched
+    if fallback_doc:
+        return same_doc
+    return list(legal_result.evidence) if fallback_all else []
+
+
+def _select_statute_evidence(
+    legal_result: ToolResult | None, run_id: str, *,
+    doc_prefix: str, article: str, clauses: Sequence[str] = (),
+) -> list[EvidenceItem]:  # fmt: skip
+    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
+        return []
+    evs = _select_legal_evidence(
+        legal_result, doc_prefix=doc_prefix, article=article, clauses=clauses,
+        fallback_all=False, fallback_doc=True,
+    )  # fmt: skip
+    return [ev for ev in evs if ev.run_id == run_id]
 
 
 def _extract_bi_coverage_bound(
