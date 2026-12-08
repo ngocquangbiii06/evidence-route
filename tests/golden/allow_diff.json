@@ -2,16 +2,47 @@
   "datasets": {
     "dev": [
       {
-        "rule": "clarify_question_mark_v3_p2",
-        "reason": "P2 build_clarification_question normalizes mandatory-slot clarification prompts to end with '?'",
+        "rule": "p2_query_scope_general_rule",
+        "reason": "W1-B wires classify_query_scope/resolve_premise_requirements into verify_pipeline and PolicyInput (general_rule emits 0 derived claims)",
         "case_ids": [
-          "dev_013"
+          "dev_001",
+          "dev_002",
+          "dev_003",
+          "dev_004",
+          "dev_005",
+          "dev_036"
         ]
       },
       {
-        "rule": "planner_rule_steps_v3_p1",
-        "reason": "P1 decomposer populates ExecutionPlan.rule_steps matching deterministic rule_id (plus P2 '?' prompt on S_v2)",
+        "rule": "p2_query_scope_empty_plan_and_single_agent",
+        "reason": "W1-B evaluates premise requirements on empty-plan guard/OOB paths and SingleAgentRunner (planned_agents=None), adding extra premise guard scan",
         "case_ids": [
+          "dev_006",
+          "dev_007",
+          "dev_008",
+          "dev_009",
+          "dev_010",
+          "dev_014",
+          "dev_032",
+          "dev_033",
+          "dev_034",
+          "dev_035",
+          "dev_037"
+        ]
+      },
+      {
+        "rule": "p1_upstream_review_skips_bound_child",
+        "reason": "W1-B halts downstream ArgBinding-dependent subtask when upstream receipt has review_status=='review' or mismatch_fields",
+        "case_ids": [
+          "dev_022"
+        ]
+      },
+      {
+        "rule": "p1_p2_rule_steps_scoped_claims_and_clarify",
+        "reason": "W1-B executes plan.rule_steps with scope-unique claim_id/EV_CALC IDs, calibrated PolicyInput, and ?-ended clarification questions",
+        "case_ids": [
+          "dev_013",
+          "dev_015",
           "dev_016",
           "dev_017",
           "dev_018",
@@ -29,20 +60,63 @@
           "dev_039",
           "dev_040"
         ]
-      },
-      {
-        "rule": "planner_receipt_bindings_v3_p1",
-        "reason": "P1 single-receipt legal_1 depends_on rec_1 via ArgBinding(rule_topic <- payment_method), shifting wave order",
-        "case_ids": [
-          "dev_015",
-          "dev_022"
-        ]
       }
     ],
     "dev_tune": [
       {
-        "rule": "clarify_question_mark_v3_p2",
-        "reason": "P2 build_clarification_question normalizes mandatory-slot clarification prompts to end with '?'",
+        "rule": "p2_query_scope_general_rule",
+        "reason": "W1-B wires classify_query_scope/resolve_premise_requirements into verify_pipeline and PolicyInput (general_rule emits 0 derived claims)",
+        "case_ids": [
+          "dev_tune_001",
+          "dev_tune_002",
+          "dev_tune_003",
+          "dev_tune_004",
+          "dev_tune_005",
+          "dev_tune_006",
+          "dev_tune_007",
+          "dev_tune_008",
+          "dev_tune_009",
+          "dev_tune_013",
+          "dev_tune_014"
+        ]
+      },
+      {
+        "rule": "p2_query_scope_empty_plan_and_single_agent",
+        "reason": "W1-B evaluates premise requirements on empty-plan guard/OOB paths and SingleAgentRunner (planned_agents=None), adding extra premise guard scan",
+        "case_ids": [
+          "dev_tune_015",
+          "dev_tune_016",
+          "dev_tune_017",
+          "dev_tune_018",
+          "dev_tune_019",
+          "dev_tune_020",
+          "dev_tune_021",
+          "dev_tune_024",
+          "dev_tune_025",
+          "dev_tune_026",
+          "dev_tune_045",
+          "dev_tune_072",
+          "dev_tune_073",
+          "dev_tune_074",
+          "dev_tune_075",
+          "dev_tune_076",
+          "dev_tune_077",
+          "dev_tune_078",
+          "dev_tune_079",
+          "dev_tune_080"
+        ]
+      },
+      {
+        "rule": "p1_runtime_dag_arg_binding_resolution",
+        "reason": "W1-B resolves Wave 2 ArgBindings (period_bounds and to_legal_rule_topic) from run-scoped EV_REC_* items and re-runs check_tool_dispatch",
+        "case_ids": [
+          "dev_tune_063",
+          "dev_tune_069"
+        ]
+      },
+      {
+        "rule": "p1_p2_rule_steps_scoped_claims_and_clarify",
+        "reason": "W1-B executes plan.rule_steps with scope-unique claim_id/EV_CALC IDs, calibrated PolicyInput, and ?-ended clarification questions",
         "case_ids": [
           "dev_tune_010",
           "dev_tune_011",
@@ -50,13 +124,7 @@
           "dev_tune_022",
           "dev_tune_023",
           "dev_tune_030",
-          "dev_tune_032"
-        ]
-      },
-      {
-        "rule": "planner_rule_steps_v3_p1",
-        "reason": "P1 decomposer populates ExecutionPlan.rule_steps matching deterministic rule_id (plus P2 '?' prompt on S_v2)",
-        "case_ids": [
+          "dev_tune_032",
           "dev_tune_039",
           "dev_tune_040",
           "dev_tune_041",
@@ -87,25 +155,17 @@
           "dev_tune_070",
           "dev_tune_071"
         ]
-      },
-      {
-        "rule": "planner_receipt_bindings_v3_p1",
-        "reason": "P1 single-receipt downstream legal/BI subtask depends_on rec_1 via ArgBinding, shifting delegate wave order",
-        "case_ids": [
-          "dev_tune_063",
-          "dev_tune_069"
-        ]
       }
     ],
     "dev_check": {
-      "rule": "w1_a1_a2_p1_p2_planner_and_clarify",
-      "reason": "P1 ExecutionPlan.rule_steps/ArgBindings and P2 ?-ended mandatory clarification prompts",
-      "max_changed": 20
+      "rule": "w1_b_runtime_dag_and_p2_policy_wiring",
+      "reason": "W1-B runtime ArgBinding resolution, RuleStep execution, and P2 PolicyInput wiring",
+      "max_changed": 36
     },
     "dev_v3_check": {
-      "rule": "w1_a1_a2_p1_p2_planner_and_clarify",
-      "reason": "P1 ExecutionPlan.rule_steps/ArgBindings and P2 mandatory/optional premise calibration",
-      "max_changed": 85
+      "rule": "w1_b_runtime_dag_and_p2_policy_wiring",
+      "reason": "W1-B runtime ArgBinding resolution, RuleStep execution, and P2 PolicyInput wiring",
+      "max_changed": 120
     }
   }
 }

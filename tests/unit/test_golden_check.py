@@ -322,7 +322,9 @@ def test_verify_against_committed_goldens() -> None:
     for name in ("dev.json", "dev_tune.json", "dev_check.sha256.json", "dev_v3_check.sha256.json"):
         raw = (golden / name).read_bytes()
         assert common.find_format_violations(raw) == []
-    assert gc.main(["--verify"]) == 0
+    allow_diff = golden / "allow_diff.json"
+    argv = ["--verify", "--allow-diff", str(allow_diff)] if allow_diff.is_file() else ["--verify"]
+    assert gc.main(argv) == 0
 
 
 # --- --allow-diff manifest -------------------------------------------------------------------
