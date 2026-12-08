@@ -1,7 +1,7 @@
-"""G2 replay-only equivalence harness for M_v2/S_v2/K_v2 (zero network, zero API keys).
+"""G2-v3 replay-only equivalence harness for M_v3/S_v3/K_v3 (zero network, zero API keys).
 
 Re-runs every ``dev_tune`` case x variant against a recorded replay directory
-(``tmp/w2_live_dev_tune/replay_r2/rep_1`` or ``EVIDENCE_ROUTE_G2_REPLAY_DIR``) with
+(``tmp/w1_live_g2_v3/rep_1`` or ``EVIDENCE_ROUTE_G2_REPLAY_DIR``) with
 ``ReplayLLMClient(replay_only=True)`` and the same case-isolated cache scoping used by
 ``eval.runner._CaseIsolatedReplayStore``.
 
@@ -9,7 +9,7 @@ The ReplayStore layer is intercepted *before* any caller can catch a replay miss
 ``decomposer`` and ``single_agent`` swallow replay-miss errors and silently fall back to
 deterministic execution, so counters above the store would under-report. Every ``get_llm`` lookup
 is recorded as ``(scoped_key, logical_key, hit)`` in call order and compared with
-``tests/golden/g2_manifest.json`` (hashes and ordered lookup keys only, no raw text).
+``tests/golden/g2_v3_manifest.json`` (hashes and ordered lookup keys only, no raw text).
 
 Known boundary (T19): a replay cache hit happens before ``AnthropicLLMClient`` builds the outbound
 HTTP payload (``anthropic_llm.py:239,333``), so tasks touching ``anthropic_llm`` must additionally
@@ -46,13 +46,13 @@ from _golden_common import (
 MODEL = "claude-haiku-5-5"
 EFFORT = "low"
 MAX_TOKENS = 8000
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 DATA_VERSION = "v2"
 DATASET = "dev_tune"
-G2_VARIANTS: tuple[str, ...] = ("M_v2", "S_v2", "K_v2")
+G2_VARIANTS: tuple[str, ...] = ("M_v3", "S_v3", "K_v3")
 ENV_REPLAY_DIR = "EVIDENCE_ROUTE_G2_REPLAY_DIR"
-DEFAULT_REPLAY_DIR = REPO_ROOT / "tmp" / "w2_live_dev_tune" / "replay_r2" / "rep_1"
-MANIFEST_PATH = REPO_ROOT / "tests" / "golden" / "g2_manifest.json"
+DEFAULT_REPLAY_DIR = REPO_ROOT / "tmp" / "w1_live_g2_v3" / "rep_1"
+MANIFEST_PATH = REPO_ROOT / "tests" / "golden" / "g2_v3_manifest.json"
 DATASET_PATH = REPO_ROOT / "eval" / "datasets" / f"{DATASET}.jsonl"
 
 RunnerFactory = Callable[[str, Any, Any], Any]
@@ -361,7 +361,7 @@ def _write(manifest_path: Path, replay_dir: Path, collected: Collected) -> int:
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="G2 replay-only harness for M_v2/S_v2/K_v2.")
+    parser = argparse.ArgumentParser(description="G2-v3 replay-only harness for M_v3/S_v3/K_v3.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="Record the manifest (needs 0 misses).")
     mode.add_argument("--verify", action="store_true", help="Compare replay runs to the manifest.")

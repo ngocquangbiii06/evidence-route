@@ -1128,16 +1128,16 @@ def test_single_agent_live_openai_compat_preserves_assistant_tool_calls_and_cach
 
 
 def test_v2_default_prompt_data_and_replay_versions(tmp_path: Path) -> None:
-    assert DEFAULT_PROMPT_VERSION == "v2"
+    assert DEFAULT_PROMPT_VERSION == "v3"
     assert DEFAULT_DATA_VERSION == "v2"
     assert DEFAULT_REPLAY_VERSION == "v2"
 
     store = ReplayStore(tmp_path / "replay")
     replay_client = ReplayLLMClient(replay_store=store)
     live_client = OpenAICompatLLMClient(api_key="sk-test-v2-defaults", replay_store=store)
-    assert replay_client.prompt_version == "v2"
+    assert replay_client.prompt_version == "v3"
     assert replay_client.data_version == "v2"
-    assert live_client.prompt_version == "v2"
+    assert live_client.prompt_version == "v3"
     assert live_client.data_version == "v2"
 
     pool_default = MCPToolPool()

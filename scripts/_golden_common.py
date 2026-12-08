@@ -330,9 +330,9 @@ def build_runner(variant: str, pool: Any, llm: Any) -> Any:
     from evidence_route.orchestrator.engine import OrchestratorEngine
     from evidence_route.orchestrator.single_agent import SingleAgentRunner
 
-    if variant in ("M_v2", "K_v2"):
-        return OrchestratorEngine(pool, variant="M" if variant == "M_v2" else "K", llm_client=llm)
-    if variant == "S_v2":
+    if variant in ("M_v2", "K_v2", "M_v3", "K_v3"):
+        return OrchestratorEngine(pool, variant="M" if variant[0] == "M" else "K", llm_client=llm)
+    if variant in ("S_v2", "S_v3"):
         return SingleAgentRunner(pool, llm_client=llm)
     raise ValueError(f"Unsupported variant {variant!r}.")
 

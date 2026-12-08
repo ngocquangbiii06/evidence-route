@@ -1,4 +1,4 @@
-"""Unit tests for the G2 replay-only equivalence harness (scripts/replay_check.py)."""
+"""Unit tests for the G2-v3 replay-only equivalence harness (scripts/replay_check.py)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
-_REAL_REPLAY = _ROOT / "tmp" / "w2_live_dev_tune" / "replay_r2" / "rep_1"
+_REAL_REPLAY = _ROOT / "tmp" / "w1_live_g2_v3" / "rep_1"
+_REAL_MANIFEST = _ROOT / "tests" / "golden" / "g2_v3_manifest.json"
 
 
 def _load(name: str) -> Any:
@@ -122,9 +123,9 @@ def test_roundtrip_is_clean_and_manifest_holds_no_raw_text(recorded: tuple[Path,
         "replay_inventory",
         "cases",
     }
-    assert manifest["variants"] == ["M_v2", "S_v2", "K_v2"]
-    assert manifest["cases"]["M_v2"]["c2"]["lookup_keys"] == []
-    assert len(manifest["cases"]["K_v2"]["c1"]["lookup_keys"]) == 2
+    assert manifest["variants"] == ["M_v3", "S_v3", "K_v3"]
+    assert manifest["cases"]["M_v3"]["c2"]["lookup_keys"] == []
+    assert len(manifest["cases"]["K_v3"]["c1"]["lookup_keys"]) == 2
     assert "prompt" not in raw.decode() and "SECRET_QUERY_TEXT" not in raw.decode()
 
 
@@ -132,10 +133,10 @@ def test_negative_control_missing_record_caught_despite_fallback(
     recorded: tuple[Path, Path],
 ) -> None:
     replay_dir, manifest_path = recorded
-    victim = sorted((replay_dir / "M_v2" / "llm").glob("*.json"))[0]
+    victim = sorted((replay_dir / "M_v3" / "llm").glob("*.json"))[0]
     victim.unlink()
     collected = _collect(replay_dir)
-    assert sum(o.misses for o in collected.cases["M_v2"].values()) == 1
+    assert sum(o.misses for o in collected.cases["M_v3"].values()) == 1
     problems = rc.verify_manifest(replay_dir, manifest_path, collected)
     assert any("replay miss" in line for line in problems)
     assert not any("output_sha256" in line for line in problems)
@@ -146,41 +147,41 @@ def test_negative_control_dropped_final_call_caught(recorded: tuple[Path, Path])
     collected = _collect(replay_dir, drop_last=True)
     assert all(o.misses == 0 for v in collected.cases.values() for o in v.values())
     problems = rc.verify_manifest(replay_dir, manifest_path, collected)
-    assert any("M_v2 c1: lookup_keys differ" in line for line in problems)
-    assert any("S_v2 c3: lookup_keys differ" in line for line in problems)
+    assert any("M_v3 c1: lookup_keys differ" in line for line in problems)
+    assert any("S_v3 c3: lookup_keys differ" in line for line in problems)
     assert not any("replay miss" in line or "output_sha256" in line for line in problems)
 
 
 def test_zero_call_case_gaining_a_call_is_caught(recorded: tuple[Path, Path]) -> None:
     replay_dir, manifest_path = recorded
     problems = _problems(replay_dir, manifest_path, extra_call=True)
-    assert any("K_v2 c2: lookup_keys differ" in line for line in problems)
-    assert any("K_v2 c2: replay miss" in line for line in problems)
+    assert any("K_v3 c2: lookup_keys differ" in line for line in problems)
+    assert any("K_v3 c2: replay miss" in line for line in problems)
 
 
 def test_tampered_replay_file_fails_inventory(recorded: tuple[Path, Path]) -> None:
     replay_dir, manifest_path = recorded
-    victim = sorted((replay_dir / "S_v2" / "llm").glob("*.json"))[0]
+    victim = sorted((replay_dir / "S_v3" / "llm").glob("*.json"))[0]
     victim.write_bytes(victim.read_bytes() + b" ")
     problems = _problems(replay_dir, manifest_path)
-    assert any(line.startswith("S_v2: inventory changed") for line in problems)
+    assert any(line.startswith("S_v3: inventory changed") for line in problems)
 
 
 def test_extra_replay_file_fails_inventory(recorded: tuple[Path, Path]) -> None:
     replay_dir, manifest_path = recorded
-    (replay_dir / "K_v2" / "llm" / "extra.json").write_text("{}", encoding="utf-8")
+    (replay_dir / "K_v3" / "llm" / "extra.json").write_text("{}", encoding="utf-8")
     assert any(
-        "K_v2: inventory unexpected" in line for line in _problems(replay_dir, manifest_path)
+        "K_v3: inventory unexpected" in line for line in _problems(replay_dir, manifest_path)
     )
 
 
 def test_output_digest_drift_is_caught(recorded: tuple[Path, Path]) -> None:
     replay_dir, manifest_path = recorded
     manifest = json.loads(manifest_path.read_bytes())
-    manifest["cases"]["M_v2"]["c1"]["output_sha256"] = "0" * 64
+    manifest["cases"]["M_v3"]["c1"]["output_sha256"] = "0" * 64
     common.write_golden_bytes(manifest_path, manifest)
     problems = _problems(replay_dir, manifest_path)
-    assert problems == ["M_v2 c1: output_sha256 differs"]
+    assert problems == ["M_v3 c1: output_sha256 differs"]
 
 
 def test_missing_replay_dir_fails_cli_nonzero(tmp_path: Path) -> None:
@@ -195,8 +196,8 @@ def test_missing_replay_dir_fails_cli_nonzero(tmp_path: Path) -> None:
 
 def test_missing_variant_llm_dir_fails(recorded: tuple[Path, Path]) -> None:
     replay_dir, _ = recorded
-    (replay_dir / "K_v2" / "llm").rename(replay_dir / "K_v2" / "gone")
-    assert rc.missing_dir_problems(replay_dir) == ["K_v2: llm dir missing"]
+    (replay_dir / "K_v3" / "llm").rename(replay_dir / "K_v3" / "gone")
+    assert rc.missing_dir_problems(replay_dir) == ["K_v3: llm dir missing"]
 
 
 def test_write_refuses_when_any_lookup_missed(tmp_path: Path) -> None:
@@ -247,14 +248,14 @@ def test_scoped_key_matches_eval_runner_recorder(tmp_path: Path) -> None:
     assert [item.logical_key for item in mine.lookups] == list(logical)
 
 
-@pytest.mark.skipif(not _REAL_REPLAY.is_dir(), reason="local replay_r2/rep_1 not present")
+@pytest.mark.skipif(
+    not (_REAL_REPLAY.is_dir() and _REAL_MANIFEST.is_file()),
+    reason="local w1_live_g2_v3/rep_1 or g2_v3_manifest.json not present (W1-C2)",
+)
 def test_real_replay_inventory_matches_committed_manifest() -> None:
-    manifest = json.loads((_ROOT / "tests" / "golden" / "g2_manifest.json").read_bytes())
+    manifest = json.loads(_REAL_MANIFEST.read_bytes())
     inventory = rc.inventory(_REAL_REPLAY)
-    assert {v: len(files) for v, files in inventory.items()} == {
-        "M_v2": 152,
-        "S_v2": 163,
-        "K_v2": 71,
-    }
+    assert set(inventory) == {"M_v3", "S_v3", "K_v3"}
+    assert all(inventory.values())
     assert inventory == manifest["replay_inventory"]
     assert all(len(manifest["cases"][v]) == 80 for v in rc.G2_VARIANTS)
