@@ -62,8 +62,8 @@ _QUESTION_TAIL_RE = re.compile(r"\b(?:khong|chua)\s*$")
 # Merchant exemption patterns (V76 Điều 26 khoản 1, matched on folded ASCII).
 _MERCHANT_NOT_EXEMPT_RE = re.compile(
     r"khong\s+(?:phai(?:\s+la)?|"
-    r"ky\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
-    r"co\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
+    r"(?:ky|co)\s+(?:hop\s+dong|thoa\s+thuan)"
+    r"(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
     r"thuoc\s+dien)\s+"
     r"(?:merchant\s*/\s*)?(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt|merchant)|"
     r"chua\s+(?:ky|co)\s+(?:hop\s+dong|thoa\s+thuan)(?:\s+lam)?\s+"
@@ -74,12 +74,14 @@ _MERCHANT_NOT_EXEMPT_RE = re.compile(
     r"(?:merchant|dvcntt)\b|\bnon[\-\s]?merchant\b"
 )
 _MERCHANT_EXEMPT_RE = re.compile(
-    r"(?:la|da\s+ky\s+(?:hop\s+dong|thoa\s+thuan)"
-    r"(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
-    r"co\s+(?:ky\s+)?(?:hop\s+dong|thoa\s+thuan)"
+    r"(?:la|(?:da\s+ky|co(?:\s+ky)?)\s+(?:hop\s+dong|thoa\s+thuan)"
     r"(?:\s+hoac\s+(?:hop\s+dong|thoa\s+thuan))?(?:\s+lam)?|"
     r"thuoc\s+dien)\s+(?:don\s+vi\s+chap\s+nhan\s+thanh\s+toan|dvcntt)|"
     r"\b(?:is\s+an?\s+|contracted\s+|acquiring\s+)merchant\b"
+)
+_EXACT_EXCESS_ASK_RE = re.compile(
+    r"(?:vuot(?:\s+qua)?|chenh\s+lech)[^.;?!]{0,40}?bao\s+nhieu|"
+    r"\b(?:how\s+much[^.;?!]{0,25}?exceed|exact\s+excess)\b"
 )
 
 # Essential service patterns (V76 Điều 26 khoản 3) vs commercial goods (folded ASCII).

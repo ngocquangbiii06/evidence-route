@@ -9,13 +9,16 @@ from evidence_route.planning.models import (
     ExtractedPremises,
     PaymentMethod,
 )
+from evidence_route.planning.premise_requirements import (
+    classify_query_scope,
+    merge_premise_needs,
+    query_asks_exact_excess,
+    resolve_premise_requirements,
+)
 from evidence_route.planning.premises import extract_premises
 
 __all__ = [
-    "BIDimension",
-    "Decomposer",
-    "DecompositionResult",
-    "ExtractedPremises",
-    "PaymentMethod",
-    "extract_premises",
-]
+    "BIDimension", "Decomposer", "DecompositionResult", "ExtractedPremises", "PaymentMethod",
+    "classify_query_scope", "extract_premises", "merge_premise_needs",
+    "query_asks_exact_excess", "resolve_premise_requirements",
+]  # fmt: skip

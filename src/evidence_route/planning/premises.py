@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from evidence_route.bi import RatioDenominatorSpec, extract_ratio_denominator_spec
 from evidence_route.planning import premise_patterns as _pp
@@ -31,45 +31,12 @@ from evidence_route.planning.periods import (
     _extract_periods,
     _PeriodSpan,
 )
+from evidence_route.planning.premise_requirements import _parse_vnd_amount
 from evidence_route.shared.text_norm import fold_ascii
 
 _PREV_SEG_NON_VIOLATION_RE = re.compile(
     r"\b(?:doanh\s+thu|revenue|r[0-9]{4}|hoa\s+don|bien\s+lai|da\s+chi|prior\s+spend)\b"
 )
-
-
-def _resolve_vnd_unit_scale(unit_str: str) -> tuple[Decimal, bool]:
-    unit = " ".join(fold_ascii(unit_str).strip().split())
-    if unit.startswith(("ty", "ti")):
-        return Decimal("1000000000"), True
-    if unit.startswith("trieu") or unit == "tr":
-        return Decimal("1000000"), True
-    if unit.startswith(("nghin", "ngan")) or unit == "k":
-        return Decimal("1000"), True
-    return Decimal("1"), False
-
-
-def _normalize_vnd_digits(num_str: str, *, is_scaled: bool) -> str:
-    cleaned_num = num_str.strip()
-    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", cleaned_num):
-        return cleaned_num.replace(".", "")
-    if not is_scaled and re.fullmatch(r"\d{1,3}(?:,\d{3})+", cleaned_num):
-        return cleaned_num.replace(",", "")
-    return cleaned_num.replace(",", ".")
-
-
-def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
-    multiplier, is_scaled = _resolve_vnd_unit_scale(unit_str)
-    normalized = _normalize_vnd_digits(num_str, is_scaled=is_scaled)
-    try:
-        value = Decimal(normalized) * multiplier
-    except InvalidOperation:
-        return None
-    if not value.is_finite() or value < 0:
-        return None
-    if value == value.to_integral_value():
-        return value.to_integral_value()
-    return value
 
 
 def _is_uncertain_method_mention(folded: str, match: re.Match[str]) -> bool:
@@ -303,9 +270,16 @@ def _collect_bi_missing_premises(ctx: _MissingPremiseCtx) -> None:
 
 def _collect_legal_missing_premises(ctx: _MissingPremiseCtx) -> None:
     folded = ctx.folded
-    has_bi_for_dpl = (
-        ctx.has_bi_metric or bool(re.search(r"\bBI\b", ctx.cleaned)) or ("bo du lieu" in folded)
+    has_explicit_bi = bool(re.search(r"\bBI\b", ctx.cleaned)) or bool(
+        _pp._BI_CONTEXT_FOR_COST_RE.search(folded)
     )
+    has_dpl_company_rev = (
+        ctx.has_bi_metric
+        and bool(_pp._SPECIFIC_DPL_SUBJECT_RE.search(folded))
+        and "5%" not in folded
+        and "khong co doanh thu" not in folded
+    )
+    has_bi_for_dpl = has_explicit_bi or has_dpl_company_rev
     has_year_period = any(p.granularity == "year" for p in ctx.periods)
     if (
         ctx.has_dpl
