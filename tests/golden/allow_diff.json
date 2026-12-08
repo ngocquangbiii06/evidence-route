@@ -5,10 +5,37 @@
         "rule": "clarify_question_mark_v3_p2",
         "reason": "P2 build_clarification_question normalizes mandatory-slot clarification prompts to end with '?'",
         "case_ids": [
-          "dev_013",
-          "dev_015",
+          "dev_013"
+        ]
+      },
+      {
+        "rule": "planner_rule_steps_v3_p1",
+        "reason": "P1 decomposer populates ExecutionPlan.rule_steps matching deterministic rule_id (plus P2 '?' prompt on S_v2)",
+        "case_ids": [
+          "dev_016",
+          "dev_017",
           "dev_018",
-          "dev_026"
+          "dev_019",
+          "dev_020",
+          "dev_023",
+          "dev_024",
+          "dev_025",
+          "dev_026",
+          "dev_027",
+          "dev_028",
+          "dev_029",
+          "dev_030",
+          "dev_031",
+          "dev_039",
+          "dev_040"
+        ]
+      },
+      {
+        "rule": "planner_receipt_bindings_v3_p1",
+        "reason": "P1 single-receipt legal_1 depends_on rec_1 via ArgBinding(rule_topic <- payment_method), shifting wave order",
+        "case_ids": [
+          "dev_015",
+          "dev_022"
         ]
       }
     ],
@@ -23,25 +50,62 @@
           "dev_tune_022",
           "dev_tune_023",
           "dev_tune_030",
-          "dev_tune_032",
+          "dev_tune_032"
+        ]
+      },
+      {
+        "rule": "planner_rule_steps_v3_p1",
+        "reason": "P1 decomposer populates ExecutionPlan.rule_steps matching deterministic rule_id (plus P2 '?' prompt on S_v2)",
+        "case_ids": [
+          "dev_tune_039",
+          "dev_tune_040",
           "dev_tune_041",
+          "dev_tune_042",
+          "dev_tune_043",
           "dev_tune_044",
+          "dev_tune_046",
+          "dev_tune_047",
+          "dev_tune_049",
+          "dev_tune_050",
+          "dev_tune_051",
+          "dev_tune_052",
           "dev_tune_053",
           "dev_tune_054",
+          "dev_tune_055",
+          "dev_tune_056",
+          "dev_tune_057",
+          "dev_tune_058",
+          "dev_tune_059",
+          "dev_tune_060",
+          "dev_tune_061",
+          "dev_tune_062",
+          "dev_tune_064",
+          "dev_tune_065",
+          "dev_tune_066",
+          "dev_tune_067",
+          "dev_tune_068",
+          "dev_tune_070",
+          "dev_tune_071"
+        ]
+      },
+      {
+        "rule": "planner_receipt_bindings_v3_p1",
+        "reason": "P1 single-receipt downstream legal/BI subtask depends_on rec_1 via ArgBinding, shifting delegate wave order",
+        "case_ids": [
           "dev_tune_063",
           "dev_tune_069"
         ]
       }
     ],
     "dev_check": {
-      "rule": "clarify_question_mark_v3_p2",
-      "reason": "P2 calibrated mandatory-slot clarification question formatting",
-      "max_changed": 7
+      "rule": "w1_a1_a2_p1_p2_planner_and_clarify",
+      "reason": "P1 ExecutionPlan.rule_steps/ArgBindings and P2 ?-ended mandatory clarification prompts",
+      "max_changed": 20
     },
     "dev_v3_check": {
-      "rule": "clarify_mandatory_premise_v3_p2",
-      "reason": "P2 mandatory/optional premise classification and ?-ended clarification prompts",
-      "max_changed": 62
+      "rule": "w1_a1_a2_p1_p2_planner_and_clarify",
+      "reason": "P1 ExecutionPlan.rule_steps/ArgBindings and P2 mandatory/optional premise calibration",
+      "max_changed": 85
     }
   }
 }
