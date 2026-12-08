@@ -3,47 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
 from evidence_route import rules as _r
-from evidence_route.bi import (
-    RatioBindingResult,
-    bind_ratio_denominator,
-)
-from evidence_route.contracts import ToolResult
 from evidence_route.orchestrator import result_select as _rs
-from evidence_route.orchestrator.result_select import (
-    _InvocationContext,
-    _QueryCues,
-    _requests_ewallet_limit_verdict,
-    _select_annual_bi_result,
-    _select_segment_bi_result,
-)
+from evidence_route.orchestrator import rule_steps as _steps
 from evidence_route.orchestrator.verifier import _abstained_response, verify_and_finalize
-from evidence_route.planning import ExtractedPremises
 from evidence_route.policy import decide_policy
 from evidence_route.routing import sanitize_untrusted_query
-from evidence_route.rules import (
-    RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-    RULE_EWALLET_MONTHLY_LIMIT,
-    RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
-    RuleOutcome,
-    build_receipt_review_outcome,
-    evaluate_dpl_cross_border_penalty_cap,
-    evaluate_ewallet_monthly_limit,
-    evaluate_receipt_to_segment_revenue_ratio,
-)
 from evidence_route.security import check_output_safety
 from evidence_route.shared.text_norm import fold_ascii
-
-_KNOWN_RULE_IDS = (
-    RULE_EWALLET_MONTHLY_LIMIT,
-    RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO,
-    RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-)
 
 
 def _collect_evidence_pool(
@@ -56,157 +27,6 @@ def _collect_evidence_pool(
                 seen.add(ev.evidence_id)
                 pool.append(ev)
     return pool
-
-
-@dataclass
-class _RulePass:
-    outcomes: list[RuleOutcome] = field(default_factory=list)
-    mismatch_fields: list[str] = field(default_factory=list)
-    extra_missing: list[str] = field(default_factory=list)
-    questions: list[str] = field(default_factory=list)
-    ratio_binding: RatioBindingResult | None = None
-    inferred_rule_id: str | None = None
-
-
-def _infer_review_rule_id(
-    ctx: _InvocationContext,
-    rule_id_hint: str | None,
-    cleaned: str,
-    premises: ExtractedPremises,
-    cues: _QueryCues,
-) -> str | None:
-    if rule_id_hint in _KNOWN_RULE_IDS:
-        return rule_id_hint
-    if (
-        ctx.merged_legal is not None
-        and not premises.cash_prohibition_ask
-        and cues.has_ewallet
-        and _requests_ewallet_limit_verdict(cleaned, premises)
-    ):
-        return RULE_EWALLET_MONTHLY_LIMIT
-    if ctx.bi_invocations and cues.has_ratio:
-        return RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO
-    if ctx.bi_invocations and ctx.merged_legal is not None and cues.has_penalty:
-        return RULE_DPL_CROSS_BORDER_PENALTY_CAP
-    return None
-
-
-def _evaluate_receipt_review_gate(
-    ctx: _InvocationContext,
-    rule_id_hint: str | None,
-    cleaned: str,
-    premises: ExtractedPremises,
-    cues: _QueryCues,
-) -> _RulePass:
-    rp = _RulePass()
-    for rec_res in (r for r in ctx.receipt_results if r.status == "review"):
-        rule_id = _infer_review_rule_id(ctx, rule_id_hint, cleaned, premises, cues)
-        if rp.inferred_rule_id is None and rule_id is not None:
-            rp.inferred_rule_id = rule_id
-        outcome = build_receipt_review_outcome(rec_res, rule_id=rule_id)
-        if outcome is not None:
-            rp.outcomes.append(outcome)
-            if outcome.clarification_question:
-                rp.questions.append(outcome.clarification_question)
-        raw_mm = rec_res.data.get("mismatch_fields") if isinstance(rec_res.data, dict) else None
-        if isinstance(raw_mm, Sequence) and not isinstance(raw_mm, (str, bytes)):
-            for f in dict.fromkeys(x.strip() for x in raw_mm if isinstance(x, str) and x.strip()):
-                if f not in rp.mismatch_fields:
-                    rp.mismatch_fields.append(f)
-        if (
-            any(w.strip().lower() == "total_missing" for w in rec_res.warnings)
-            and "receipt_total" not in rp.extra_missing
-        ):
-            rp.extra_missing.append("receipt_total")
-    return rp
-
-
-def _apply_ratio_rule(
-    rp: _RulePass,
-    run_id: str,
-    cleaned: str,
-    receipt: ToolResult,
-    bi_invs: Sequence[tuple[str, Mapping[str, Any], ToolResult]],
-    rule_id_hint: str | None,
-    annual_bi: ToolResult | None,
-) -> None:
-    rb = bind_ratio_denominator(cleaned, bi_invs)
-    rp.ratio_binding = rb
-    if rb.status == "bound" and rb.selected_bi_result is not None:
-        rp.outcomes.append(
-            evaluate_receipt_to_segment_revenue_ratio(
-                run_id=run_id, receipt_result=receipt, bi_result=rb.selected_bi_result
-            )
-        )
-    elif rb.status in ("missing_period", "ambiguous"):
-        rp.extra_missing.extend(k for k in rb.missing_premises if k not in rp.extra_missing)
-        if rb.clarification_question:
-            rp.questions.append(rb.clarification_question)
-    elif rb.status == "not_applicable" and rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO:
-        seg_bi = _select_segment_bi_result(bi_invs, annual_result=annual_bi)
-        if seg_bi is not None:
-            rp.outcomes.append(
-                evaluate_receipt_to_segment_revenue_ratio(
-                    run_id=run_id, receipt_result=receipt, bi_result=seg_bi
-                )
-            )
-
-
-def _evaluate_domain_rules(
-    run_id: str,
-    cleaned: str,
-    premises: ExtractedPremises,
-    ctx: _InvocationContext,
-    rule_id_hint: str | None,
-    cues: _QueryCues,
-) -> _RulePass:
-    receipt = ctx.receipt_results[0] if ctx.receipt_results else None
-    wants_ewallet = bool(
-        receipt is not None
-        and ctx.merged_legal is not None
-        and not premises.cash_prohibition_ask
-        and (rule_id_hint == RULE_EWALLET_MONTHLY_LIMIT or cues.has_ewallet)
-        and _requests_ewallet_limit_verdict(cleaned, premises)
-    )
-    wants_ratio = bool(
-        receipt is not None
-        and ctx.bi_invocations
-        and (rule_id_hint == RULE_RECEIPT_TO_SEGMENT_REVENUE_RATIO or cues.has_ratio)
-    )
-    wants_penalty = bool(
-        ctx.bi_invocations
-        and ctx.merged_legal is not None
-        and (rule_id_hint == RULE_DPL_CROSS_BORDER_PENALTY_CAP or cues.has_penalty)
-    )
-    annual_bi = (
-        _select_annual_bi_result(
-            ctx.bi_invocations,
-            violation_year=premises.violation_year,
-            bi_segment_filter=premises.bi_segment_filter,
-            has_ratio=wants_ratio,
-        )
-        if wants_penalty
-        else None
-    )
-    rp = _RulePass()
-    if wants_ewallet and receipt is not None:
-        rp.outcomes.append(
-            evaluate_ewallet_monthly_limit(
-                run_id=run_id,
-                receipt_result=receipt,
-                legal_result=ctx.merged_legal,
-                premises=premises,
-            )
-        )
-    if wants_ratio and receipt is not None:
-        _apply_ratio_rule(rp, run_id, cleaned, receipt, ctx.bi_invocations, rule_id_hint, annual_bi)
-    if wants_penalty and annual_bi is not None:
-        rp.outcomes.append(
-            evaluate_dpl_cross_border_penalty_cap(
-                run_id=run_id, bi_result=annual_bi, legal_result=ctx.merged_legal, premises=premises
-            )
-        )
-    return rp
 
 
 def _precheck_candidate_claims(
@@ -253,16 +73,12 @@ def _resolve_rule_status(
 
 
 def _build_policy_input(
-    ctx: _rs._InvocationContext, rp: _RulePass, premises: _pl.ExtractedPremises,
-    plan: _c.ExecutionPlan | None, planned_agents: frozenset[_c.SpecialistAgentName] | None,
+    query: str, ctx: _rs._InvocationContext, rp: _steps._RulePass, premises: _pl.ExtractedPremises,
+    effective_planned: frozenset[_c.SpecialistAgentName] | None,
     attached_receipt_ids: Sequence[str], rule_id_hint: str | None,
     effective_scope_oob: str | None, active_verdict: _c.GuardVerdict,
     has_verified_claims: bool, budget_reason: str | None,
 ) -> _c.PolicyInput:  # fmt: skip
-    eff_planned: frozenset[_c.SpecialistAgentName] | None = (
-        planned_agents if planned_agents is not None
-        else (frozenset(t.agent for t in plan.subtasks) if plan and plan.subtasks else None)
-    )  # fmt: skip
     rb = rp.ratio_binding
     ratio_clarify = rb is not None and (rb.status == "missing_period" or rb.status == "ambiguous")
     eff_rid = (
@@ -273,18 +89,24 @@ def _build_policy_input(
     raw_missing = (
         *premises.missing_premise_keys,
         *(key for o in rp.outcomes for key in o.missing_premises),
+        *(need.key for need in rp.rule_needs),
         *rp.extra_missing,
     )
     merged = tuple(
         dict.fromkeys(r.strip() for r in raw_missing if isinstance(r, str) and r.strip())
     )
     attached = tuple(r.strip() for r in attached_receipt_ids if isinstance(r, str) and r.strip())
+    scope, man_keys, opt_keys = _pl.resolve_premise_requirements(
+        query, premises=premises, attached_receipt_ids=attached,
+        planned_agents=effective_planned, missing_premises=merged, rule_needs=rp.rule_needs,
+    )  # fmt: skip
     return _c.PolicyInput(
-        planned_agents=eff_planned, executed_tool_statuses=ctx.executed_tool_statuses,
+        planned_agents=effective_planned, executed_tool_statuses=ctx.executed_tool_statuses,
         attached_receipt_ids=attached,
         mentions_unattached_receipt=premises.mentions_unattached_receipt, rule_id=eff_rid,
         rule_status=_resolve_rule_status(rp.outcomes, ratio_needs_clarify=ratio_clarify),
-        missing_premises=merged, mismatch_fields=tuple(rp.mismatch_fields),
+        missing_premises=merged, mandatory_missing_keys=man_keys, optional_missing_keys=opt_keys,
+        query_scope=scope, mismatch_fields=tuple(rp.mismatch_fields),
         scope_out_of_bounds_reason=effective_scope_oob, guard_verdict=active_verdict,
         has_verified_claims=bool(has_verified_claims), budget_exceeded_reason=budget_reason,
     )  # fmt: skip
@@ -340,7 +162,14 @@ def evaluate_rules_and_verify(
     ctx = _rs._prepare_invocations(
         run_id=run_id, subtask_results=subtask_results, plan=plan, tool_invocations=tool_invocations
     )
-    rule_id_hint = plan.rule_id if plan is not None else None
+    eff_planned: frozenset[_c.SpecialistAgentName] | None = (
+        planned_agents if planned_agents is not None
+        else (frozenset(t.agent for t in plan.subtasks) if plan and plan.subtasks else None)
+    )  # fmt: skip
+    rule_id_hint = (
+        plan.rule_steps[0].rule_id if (plan and plan.rule_steps)
+        else (plan.rule_id if plan is not None else None)
+    )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
     budget_reason = (
         budget_exceeded_reason.strip()
@@ -352,13 +181,18 @@ def evaluate_rules_and_verify(
         else premises.scope_out_of_bounds_reason
     )  # fmt: skip
     cues = _rs._detect_query_cues(cleaned, fold_ascii(cleaned), premises)
-
+    q_scope = _pl.classify_query_scope(
+        query, premises=premises, attached_receipt_ids=attached_receipt_ids,
+        planned_agents=eff_planned,
+    )  # fmt: skip
     if ctx.has_receipt_review:
-        rp = _evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
+        rp = _steps.evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
     elif budget_reason is None and eff_scope_oob is None:
-        rp = _evaluate_domain_rules(run_id, cleaned, premises, ctx, rule_id_hint, cues)
+        rp = _steps.evaluate_domain_rules(
+            run_id, query, cleaned, premises, ctx, plan, cues, query_scope=q_scope
+        )
     else:
-        rp = _RulePass()
+        rp = _steps._RulePass()
 
     for outcome in rp.outcomes:
         if outcome.status == "needs_clarification" and outcome.clarification_question:
@@ -370,7 +204,7 @@ def evaluate_rules_and_verify(
     )
     default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
     policy_input = _build_policy_input(
-        ctx, rp, premises, plan, planned_agents, attached_receipt_ids, rule_id_hint,
+        query, ctx, rp, premises, eff_planned, attached_receipt_ids, rule_id_hint,
         eff_scope_oob, active_verdict, has_verified, budget_reason,
     )  # fmt: skip
     final_response, final_evidence = _apply_policy_and_post_guard(
