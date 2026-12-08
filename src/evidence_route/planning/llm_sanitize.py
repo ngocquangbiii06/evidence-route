@@ -7,7 +7,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, get_args
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -21,7 +21,6 @@ from evidence_route.shared.json_utils import parse_llm_json_model
 from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.tool_registry import BI_ALLOWED_TOOLS
 
-_VALID_RULE_IDS: frozenset[str] = frozenset(get_args(_df.KnownRuleId))
 _CMP_KEYS = frozenset({
     "metric_id", "previous_start", "previous_end", "current_start", "current_end", "filters",
 })  # fmt: skip
@@ -64,12 +63,10 @@ def _merge_bi_filter(filters: dict[str, list[str]], dim_key: Any, raw_vals: Any)
     for v in raw_vals if isinstance(raw_vals, list) else [raw_vals]:
         if not isinstance(v, str) or (m := vmap.get(v.strip().lower())) is None:
             return False
-        if m not in vals:
-            vals.append(m)
+        vals.append(m) if m not in vals else None
     if not vals or (dim in filters and set(filters[dim]) != set(vals)):
         return False
-    filters.setdefault(dim, vals)
-    return True
+    return bool(filters.setdefault(dim, vals))
 
 
 def _apply_bi_arg(
@@ -80,9 +77,8 @@ def _apply_bi_arg(
         ok = isinstance(val, dict) and all(_merge_bi_filter(flt, k, v) for k, v in val.items())
         return val is None or ok
     if name not in allowed:
-        return str(key).strip().lower() in _pm._VALID_BI_DIMENSIONS and _merge_bi_filter(
-            flt, key, val
-        )
+        k_low = str(key).strip().lower()
+        return k_low in _pm._VALID_BI_DIMENSIONS and _merge_bi_filter(flt, key, val)
     if name == "metric_id" and isinstance(val, str) and val.strip().lower() == "revenue":
         val = "Revenue"
     elif name == "dimension" and isinstance(val, str):
@@ -99,9 +95,8 @@ def _canonicalize_bi_args(tool: str, args: dict[str, Any]) -> dict[str, Any] | N
     if (allowed := _BI_ARG_KEYS.get(tool)) is None:
         return None
     out, flt = dict[str, Any](), dict[str, list[str]]()
-    if not all(_apply_bi_arg(out, flt, allowed, k, v) for k, v in args.items()):
-        return None
-    return {**out, "filters": flt} if flt else out
+    ok = all(_apply_bi_arg(out, flt, allowed, k, v) for k, v in args.items())
+    return ({**out, "filters": flt} if flt else out) if ok else None
 
 
 def _has_iso_dates(args: dict[str, Any], keys: tuple[str, ...]) -> bool:
@@ -126,15 +121,11 @@ def _is_valid_bi_args(
         if not (ok_v and isinstance(vs, list) and vs and set(vs) <= ok_v):
             return False
     if tool == "aggregate_metric":
-        return (_date_bound(bs, "start") or _has_iso_dates(args, ("start",))) and (
-            _date_bound(bs, "end") or _has_iso_dates(args, ("end",))
-        )
-    if tool in ("compare_periods", "breakdown_change"):
-        ks = ("previous_start", "previous_end", "current_start", "current_end")
-        return _has_iso_dates(args, ks) and (
-            tool != "breakdown_change" or args.get("dimension") in _pm._VALID_BI_VALUES
-        )
-    return False
+        return all(_date_bound(bs, k) or _has_iso_dates(args, (k,)) for k in ("start", "end"))
+    ks = ("previous_start", "previous_end", "current_start", "current_end")
+    return tool in ("compare_periods", "breakdown_change") and _has_iso_dates(args, ks) and (
+        tool != "breakdown_change" or args.get("dimension") in _pm._VALID_BI_VALUES
+    )  # fmt: skip
 
 
 def _alloc_unique_subtask_id(raw_id: str, used_ids: set[str]) -> str:
@@ -294,16 +285,14 @@ def _sanitize_bindings(
 
 def _rebuild_acyclic_depends_on(kept: list[_KeptDraft], id_map: dict[str, str]) -> list[_c.SubTask]:
     by_id = {st.subtask_id: st for st, _, _ in kept}
-    adj: dict[str, list[str]] = {sid: [] for sid in by_id}
-    tasks: list[_c.SubTask] = []
+    adj, tasks = {sid: list[str]() for sid in by_id}, list[_c.SubTask]()
     for st, raw_deps, raw_binds in kept:
-        deps: list[str] = []
-        for raw_dep in raw_deps:
-            dep = _resolve_id(raw_dep, id_map)
-            if dep and dep in by_id and dep != st.subtask_id and dep not in deps:
-                if not _dag_can_reach(adj, st.subtask_id, dep):
-                    adj[dep].append(st.subtask_id)
-                    deps.append(dep)
+        deps, sid = list[str](), st.subtask_id
+        for rd in raw_deps:
+            d = _resolve_id(rd, id_map)
+            if d in by_id and d != sid and d not in deps and not _dag_can_reach(adj, sid, d):
+                adj[d].append(sid)
+                deps.append(d)
         binds = _sanitize_bindings(st, raw_binds, by_id, id_map, adj, deps)
         tasks.append(
             st.model_copy(update={"depends_on": deps, "bindings": binds}) if (deps or binds) else st
@@ -318,9 +307,9 @@ def _fill_missing_agent_coverage(
     for fb in fallback.subtasks:
         if len(tasks) >= 8:
             break
-        if fb.agent in present and fb.agent not in state.rejected_agents:
-            continue
-        if fb.agent == "legal" and sum(1 for t in tasks if t.agent == "legal") >= 3:
+        if (fb.agent in present and fb.agent not in state.rejected_agents) or (
+            fb.agent == "legal" and sum(1 for t in tasks if t.agent == "legal") >= 3
+        ):
             continue
         state.append_if_new(tasks, fb)
 
@@ -338,20 +327,15 @@ def _restore_prior_year_dpl_bi(
     py, ps, pe = vy - 1, f"{vy - 1:04d}-01-01", f"{vy:04d}-01-01"
     if any(
         t.agent == "bi" and t.tool == "aggregate_metric"
-        and t.args.get("start") == ps and t.args.get("end") == pe
-        for t in tasks
+        and (t.args.get("start"), t.args.get("end")) == (ps, pe) for t in tasks
     ):  # fmt: skip
         return
-    for fb in fallback.subtasks:
+    for fb in (f for f in fallback.subtasks if f.agent == "bi"):
         if len(tasks) >= 8:
             break
-        if fb.agent != "bi":
-            continue
-        is_pa = fb.tool == "aggregate_metric" and (fb.args.get("start"), fb.args.get("end")) == (
-            ps,
-            pe,
-        )
-        if is_pa or (fb.tool == "describe_dataset" and not (2025 <= py < 2026)):
+        sp = (fb.args.get("start"), fb.args.get("end"))
+        is_agg = fb.tool == "aggregate_metric" and sp == (ps, pe)
+        if is_agg or (fb.tool == "describe_dataset" and not (2025 <= py < 2026)):
             state.append_if_new(tasks, fb)
 
 
@@ -389,6 +373,35 @@ def _sanitize_rule_steps(
     return tuple(out)
 
 
+def _attach_missing_ch_binds(
+    tasks: list[_c.SubTask], fb_bis: Sequence[_c.SubTask], cleaned: str
+) -> list[_c.SubTask]:
+    rs = _bp.extract_ratio_denominator_spec(cleaned)
+    r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or cleaned
+    fb_ch = [f for f in fb_bis if f.tool == "aggregate_metric" and _bp._has_ch_bind(f)]
+    if not (
+        fb_ch and rs and rs.has_ratio_clause
+        and _bp._explicit_same_ch(fold_ascii(r_txt), rs.filters)
+    ):  # fmt: skip
+        return tasks
+    recs = [t.subtask_id for t in tasks if t.agent == "receipt"]
+    by_id, out = {t.subtask_id: t for t in tasks}, list[_c.SubTask]()
+    adj = {s: [x.subtask_id for x in tasks if s in x.depends_on] for s in by_id}
+    for t in tasks:
+        if t.agent == "bi" and t.tool == "aggregate_metric" and not _bp._has_ch_bind(t):
+            db, sp = _bp._has_db(t), (t.args.get("start"), t.args.get("end"))
+            if any(_bp._same_bi_slot(f, db, sp) for f in fb_ch):
+                lin = sorted(_pm._subtask_receipt_lineage((t.subtask_id,), by_id))
+                src = lin[0] if len(lin) == 1 else (recs[0] if len(recs) == 1 else None)
+                if src and not _dag_can_reach(adj, t.subtask_id, src):
+                    b = _bp._b("filters.Channel", src, "payment_method", "to_bi_channel")
+                    deps = list(dict.fromkeys((*t.depends_on, src)))
+                    adj[src].append(t.subtask_id)
+                    t = t.model_copy(update={"depends_on": deps, "bindings": (*t.bindings, b)})
+        out.append(t)
+    return out
+
+
 def _sanitize_llm_plan(
     draft: _pm.DraftExecutionPlan | _c.ExecutionPlan, *, cleaned: str,
     agents: Sequence[_c.SpecialistAgentName], attached_receipt_ids: Sequence[str],
@@ -404,11 +417,11 @@ def _sanitize_llm_plan(
         e for t in draft.subtasks
         if t.agent in state.allowed_agents and (e := _sanitize_draft_subtask(t, state))
     ]  # fmt: skip
-    tasks = _rebuild_acyclic_depends_on(kept, state.id_map)
     fb_bis = [f for f in fallback.subtasks if f.agent == "bi"]
+    tasks = _rebuild_acyclic_depends_on(kept, state.id_map)
+    tasks = _attach_missing_ch_binds(tasks, fb_bis, cleaned)
     while drop := {
-        t.subtask_id for t in tasks
-        if t.agent == "bi" and (
+        t.subtask_id for t in tasks if t.agent == "bi" and (
             not _is_valid_bi_args(t.tool, t.args, t.bindings)
             or _bp._bi_drifted(t, fb_bis, cleaned, premises)
         )
@@ -429,8 +442,7 @@ def _sanitize_llm_plan(
     by_id = {st.subtask_id: st for st in tasks}
     allowed = frozenset(_bp._select_rule_ids(cleaned, agents, premises))
     steps = _sanitize_rule_steps(draft.rule_steps, by_id, state.id_map, allowed)
-    fb_rs = fallback.rule_steps
-    fb_s = _sanitize_rule_steps(fb_rs, by_id, state.fb_map, allowed) if fb_rs else ()
+    fb_s = _sanitize_rule_steps(fallback.rule_steps, by_id, state.fb_map, allowed)
     if not steps and fb_s:
         hit = [s for s in fb_s if s.rule_id == draft.rule_id]
         steps = (
@@ -438,8 +450,8 @@ def _sanitize_llm_plan(
             if draft.rule_id in allowed and hit else (() if draft.rule_id in allowed else fb_s)
         )  # fmt: skip
     elif steps and fb_s and "bi" in state.rejected_agents:
-        have = {s.rule_id for s in steps}
-        steps = (*steps, *(s for s in fb_s if s.rule_id not in have))
+        have = {(s.rule_id, s.inputs.get("receipt")) for s in steps}
+        steps = (*steps, *(s for s in fb_s if (s.rule_id, s.inputs.get("receipt")) not in have))
     rid = (
         draft.rule_id if draft.rule_id in allowed
         else (fallback.rule_id if fallback.rule_id in allowed else None)

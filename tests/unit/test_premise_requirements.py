@@ -30,6 +30,16 @@ from evidence_route.planning import (
         "Theo V76 Điều 25 khoản 5, tổ chức ví điện tử có được nhận tiền mặt nạp vào ví không?",
         "Theo V76 Điều 30 khoản 2, thời hạn gửi báo cáo ví nghi ngờ gian lận là ngày nào?",
         "Theo L91 Điều 8 khoản 5, mức phạt tối đa 3 tỷ đồng áp dụng cho hành vi nào?",
+        "Tài khoản cá nhân và khách hàng cá nhân dùng ví điện tử cá nhân chịu hạn mức nào?",
+        (
+            "Thanh toán điện, nước, học phí qua ví điện tử: nhóm giao dịch này có nằm trong "
+            "hạn mức 100 triệu/tháng không?"
+        ),
+        (
+            "Doanh nghiệp thu thập dữ liệu sinh trắc học của người lao động của mình có nghĩa vụ "
+            "gì theo L91?"
+        ),
+        "Hạn mức thanh toán qua ví điện tử cá nhân theo V76 áp dụng cho loại giao dịch này ra sao?",
     ],
 )
 def test_classify_query_scope_general_rule_queries(query: str) -> None:
@@ -45,6 +55,9 @@ def test_classify_query_scope_general_rule_queries(query: str) -> None:
         ("Hóa đơn r0001 có vượt hạn mức ví điện tử không?", ("r0001",), None),
         ("Hóa đơn r0003 thanh toán có vượt hạn mức không?", (), None),
         ("Hóa đơn của tôi có vượt hạn mức không?", (), None),
+        ("Hóa đơn của mình có vượt hạn mức ví điện tử không?", (), None),
+        ("Ví điện tử cá nhân của mình tháng này có vượt hạn mức không?", (), None),
+        ("This receipt exceeds the monthly e-wallet cap?", (), None),
         ("Tôi chi 120 triệu đồng qua ví điện tử cá nhân, có vượt hạn mức không?", (), None),
         ("Giao dịch 65tr bằng ví điện tử cá nhân có vượt trần V76 không?", (), None),
         (
@@ -133,29 +146,20 @@ def test_merge_premise_needs_mandatory_wins_and_preserves_policy_invariants() ->
 
 def test_merge_premise_needs_fail_closed_gates_and_general_rule_scope() -> None:
     always_blocking = (
-        "bi_period_year",
-        "bi_denominator_period",
-        "receipt_total",
-        "unattached_generic_receipt",
-    )
+        "bi_period_year", "bi_denominator_period", "receipt_total", "unattached_generic_receipt",
+    )  # fmt: skip
     all_missing = (*always_blocking, "payment_method", "monthly_prior_spend_vnd")
     try_demote = tuple(PremiseNeed(key=k, requirement="optional") for k in all_missing)
 
-    # Under specific_transaction, BI/receipt gates stay mandatory even if a need says optional.
     man_s, opt_s = merge_premise_needs(all_missing, try_demote, query_scope="specific_transaction")
-    assert man_s == always_blocking
-    assert opt_s == ("payment_method", "monthly_prior_spend_vnd")
+    assert man_s == always_blocking and opt_s == ("payment_method", "monthly_prior_spend_vnd")
 
-    # Under general_rule, personal tx keys become optional while BI/receipt keys remain blocking!
     man_g, opt_g = merge_premise_needs(all_missing, try_demote, query_scope="general_rule")
-    assert man_g == ()
-    assert opt_g == ("payment_method", "monthly_prior_spend_vnd")
+    assert man_g == () and opt_g == ("payment_method", "monthly_prior_spend_vnd")
     pol_g = PolicyInput(
-        missing_premises=all_missing,
-        mandatory_missing_keys=man_g,
-        optional_missing_keys=opt_g,
-        query_scope="general_rule",
-    )
+        missing_premises=all_missing, mandatory_missing_keys=man_g,
+        optional_missing_keys=opt_g, query_scope="general_rule",
+    )  # fmt: skip
     assert pol_g.blocking_missing_keys == always_blocking
 
 
@@ -377,23 +381,16 @@ def test_policy_optional_only_and_general_rule_answer_without_over_clarify() -> 
     ok = PolicyDecision(action="answer", reason_code="verified")
     opt_keys = ("monthly_prior_spend_vnd", "is_essential_service")
     gen_keys = ("is_merchant_exempt", "monthly_prior_spend_vnd")
-    assert (
-        _dec(
-            rule_id="ewallet_monthly_limit",
-            rule_status="ok",
-            missing_premises=opt_keys,
-            optional_missing_keys=opt_keys,
-        )
-        == ok
-    )
-    assert (
-        _dec(query_scope="general_rule", missing_premises=gen_keys, optional_missing_keys=gen_keys)
-        == ok
-    )
-    assert (
-        _dec(query_scope="general_rule", missing_premises=("is_merchant_exempt", "violation_year"))
-        == ok
-    )
+    assert _dec(
+        rule_id="ewallet_monthly_limit", rule_status="ok",
+        missing_premises=opt_keys, optional_missing_keys=opt_keys,
+    ) == ok  # fmt: skip
+    assert _dec(
+        query_scope="general_rule", missing_premises=gen_keys, optional_missing_keys=gen_keys
+    ) == ok  # fmt: skip
+    assert _dec(
+        query_scope="general_rule", missing_premises=("is_merchant_exempt", "violation_year")
+    ) == ok  # fmt: skip
     ambig = _dec(query_scope="general_rule", missing_premises=("legal_notice_obligation",))
     assert ambig.action == "clarify" and (ambig.clarification_question or "").endswith("?")
 
