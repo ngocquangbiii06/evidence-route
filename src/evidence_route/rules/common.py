@@ -264,11 +264,19 @@ def _make_calc_evidence(
 
 
 def _make_derived_claim(
-    rule_id: str, text: str, evidence_ids: Sequence[str], *, deduplicate: bool = True
+    rule_id: str,
+    text: str,
+    evidence_ids: Sequence[str],
+    *,
+    deduplicate: bool = True,
+    scope_key: str | None = None,
 ) -> Claim:
     eids = list(dict.fromkeys(evidence_ids)) if deduplicate else list(evidence_ids)
+    digest_src = scope_key if scope_key else "|".join(eids)
+    suffix = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:8] if digest_src else ""
+    claim_id = f"claim_{rule_id}_{suffix}" if suffix else f"claim_{rule_id}"
     return Claim(
-        claim_id=f"claim_{rule_id}",
+        claim_id=claim_id,
         kind="derived",
         text=text,
         evidence_ids=eids,

@@ -424,7 +424,8 @@ def build_grounded_response_claims(
                 )
 
     for outcome in rule_outcomes:
-        if outcome.status == "ok":
+        has_calc = any(ev.agent == "rules" and ev.value is not None for ev in outcome.calc_evidence)
+        if outcome.status == "ok" and not outcome.missing_premises and has_calc:
             raw_claims.extend(outcome.derived_claims)
 
     # Deduplicate identical claims and guarantee unique sequential claim_id values.
