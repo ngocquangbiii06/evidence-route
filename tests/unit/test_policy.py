@@ -321,19 +321,27 @@ def test_step5_receipt_review_mismatch_fields_clarifies(
     assert not contains_prompt_leak(decision.clarification_question)
 
 
-def test_step5_receipt_review_without_missing_total_or_mismatches_abstains() -> None:
-    decision = decide_policy(
+def test_step5_receipt_review_pure_receipt_clarifies_and_multi_agent_abstains() -> None:
+    pure = decide_policy(
         PolicyInput(
             planned_agents=frozenset({"receipt"}),
             executed_tool_statuses={"receipt": ("review",)},
             attached_receipt_ids=("r0009",),
-            rule_id=None,
-            missing_premises=(),
-            mismatch_fields=(),
             has_verified_claims=True,
         )
     )
-    assert decision == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
+    assert pure.action == "clarify" and pure.reason_code == "receipt_total_review"
+    q_low = (pure.clarification_question or "").lower()
+    assert q_low.endswith("?") and "r0009" in q_low and "review" in q_low and "tổng tiền" in q_low
+    multi = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt", "legal"}),
+            executed_tool_statuses={"receipt": ("review",), "legal": ("ok",)},
+            attached_receipt_ids=("r0009",),
+            has_verified_claims=True,
+        )
+    )
+    assert multi == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
 
 
 def test_receipt_review_never_upgrades_to_answer_for_s_or_m() -> None:
@@ -971,41 +979,27 @@ def test_clarification_questions_match_dev_and_dev_tune_rubrics(
 @pytest.mark.parametrize(
     ("premise", "expected_substrings"),
     [
-        (
-            "l91_child_age",
-            ("độ tuổi", "dưới 7 tuổi", "từ đủ 7 tuổi", "l91 điều 24 khoản 2"),
-        ),
-        (
-            "v76_license_procedure_type",
-            ("v76", "cấp mới", "cấp lại", "sửa đổi", "điều 41"),
-        ),
-        (
-            "enterprise_size_type",
-            ("doanh nghiệp nhỏ", "điều 33 khoản 2", "bộ phận/nhân sự"),
-        ),
-        (
-            "bi_period_year",
-            ("tháng/quý", "2025", "2026"),
-        ),
+        ("l91_child_age", ("độ tuổi", "dưới 7 tuổi", "từ đủ 7 tuổi", "l91 điều 24 khoản 2")),
+        ("v76_license_procedure_type", ("v76", "cấp mới", "cấp lại", "sửa đổi", "điều 41")),
+        ("enterprise_size_type", ("doanh nghiệp nhỏ", "điều 33 khoản 2", "bộ phận/nhân sự")),
+        ("bi_period_year", ("tháng/quý", "2025", "2026")),
     ],
 )
 def test_new_and_enriched_policy_clarification_clauses(
-    premise: str,
-    expected_substrings: tuple[str, ...],
+    premise: str, expected_substrings: tuple[str, ...]
 ) -> None:
-    expected_reason = (
-        "missing_bi_premises" if premise == "bi_period_year" else "missing_legal_premises"
-    )
+    is_bi = premise == "bi_period_year"
+    agent: SpecialistAgentName = "bi" if is_bi else "legal"
     decision = decide_policy(
         PolicyInput(
-            planned_agents=frozenset({"bi" if premise == "bi_period_year" else "legal"}),
-            executed_tool_statuses={("bi" if premise == "bi_period_year" else "legal"): ("ok",)},
+            planned_agents=frozenset({agent}),
+            executed_tool_statuses={agent: ("ok",)},
             missing_premises=(premise,),
             has_verified_claims=True,
-        )
+        )  # fmt: skip
     )
     assert decision.action == "clarify"
-    assert decision.reason_code == expected_reason
+    assert decision.reason_code == ("missing_bi_premises" if is_bi else "missing_legal_premises")
     assert decision.clarification_question is not None
     q_low = decision.clarification_question.lower()
     for snippet in expected_substrings:

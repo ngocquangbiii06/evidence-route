@@ -38,9 +38,17 @@ _LEGAL_PREMISE_KEYS = frozenset(
 )
 _UNATTACHED_RECEIPT_KEY = frozenset({"unattached_generic_receipt"})
 _RECEIPT_TOTAL_KEY = frozenset({"receipt_total"})
-_ALWAYS_BLOCKING_KEYS = _BI_PREMISE_KEYS | _UNATTACHED_RECEIPT_KEY | _RECEIPT_TOTAL_KEY
+_RECEIPT_TOTAL_REVIEW_KEY = frozenset({"receipt_total_review"})
+_ALWAYS_BLOCKING_KEYS = (
+    _BI_PREMISE_KEYS | _UNATTACHED_RECEIPT_KEY | _RECEIPT_TOTAL_KEY | _RECEIPT_TOTAL_REVIEW_KEY
+)
 _PERSONAL_TX_KEYS = (
     _EWALLET_PREMISE_KEYS | _DPL_PREMISE_KEYS | frozenset({"prior_year_revenue_vnd"})
+)
+_EARLY_REASON_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
+    (_UNATTACHED_RECEIPT_KEY, "missing_attached_receipt"),
+    (_RECEIPT_TOTAL_KEY, "receipt_total_missing_review"),
+    (_RECEIPT_TOTAL_REVIEW_KEY, "receipt_total_review"),
 )
 _PREMISE_REASON_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
     (_EWALLET_PREMISE_KEYS, "missing_ewallet_premises"),
@@ -76,10 +84,9 @@ def _derive_clarify_reason_code(
 
     canon_keys = _dedupe_canonical(missing_keys)
     key_set = set(canon_keys)
-    if key_set & _UNATTACHED_RECEIPT_KEY:
-        return "missing_attached_receipt"
-    if key_set & _RECEIPT_TOTAL_KEY:
-        return "receipt_total_missing_review"
+    for group_keys, reason_code in _EARLY_REASON_GROUPS:
+        if key_set & group_keys:
+            return reason_code
     if any(
         k == "prior_year_revenue_vnd" or _PRIOR_YEAR_REVENUE_RE.fullmatch(k) is not None
         for k in canon_keys
@@ -145,6 +152,12 @@ def _decide_early_gates(
     return None
 
 
+def _is_pure_receipt_only(policy_input: PolicyInput) -> bool:
+    if policy_input.planned_agents is not None:
+        return policy_input.planned_agents == frozenset({"receipt"})
+    return set(policy_input.executed_tool_statuses) == {"receipt"}
+
+
 def _decide_receipt_review(
     policy_input: PolicyInput,
     missing_set: set[str],
@@ -171,6 +184,13 @@ def _decide_receipt_review(
             (),
             mismatch_fields,
             default_question,
+        )
+    if _is_pure_receipt_only(policy_input):
+        return _clarify_decision(
+            policy_input,
+            "receipt_total_review",
+            ("receipt_total_review",),
+            default_question=default_question,
         )
     return PolicyDecision(action="abstain", reason_code="receipt_requires_review")
 

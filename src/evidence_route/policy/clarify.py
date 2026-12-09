@@ -19,6 +19,8 @@ _PREMISE_KEY_ALIASES: dict[str, str] = {
     "prior_monthly_spend_vnd": "monthly_prior_spend_vnd",
     "essential_service": "is_essential_service",
     "is_essential_service_category": "is_essential_service",
+    "ewallet_service_category": "is_essential_service",
+    "service_category": "is_essential_service",
 }
 
 _MISMATCH_FIELD_LABELS: dict[str, str] = {
@@ -53,6 +55,11 @@ _RECEIPT_PREMISE_TEMPLATES: dict[str, str] = {
         "tổng tiền, chiết khấu và VAT trên hóa đơn gốc (hoặc cung cấp ảnh rõ hơn) vì "
         "{receipt_label} đang ở trạng thái review (cảnh báo total_missing, thiếu tổng tiền) "
         "nên không thể tự suy đoán tổng cuối từ tạm tính"
+    ),
+    "receipt_total_review": (
+        "số tiền cần thanh toán trên hóa đơn gốc (hoặc gửi ảnh chứng từ rõ nét hơn) vì "
+        "{receipt_label} đang ở trạng thái review do số liệu cộng dòng và tổng tiền chưa "
+        "được xác minh khớp"
     ),
 }
 
