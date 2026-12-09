@@ -38,45 +38,54 @@ class _ScriptedLLMClient:
         return self._response
 
 
-def _resp(p: dict[str, Any] | None = None) -> _c.LLMResponse:
-    return _c.LLMResponse(parsed=p, usage=_c.LLMUsage(tokens_in=50, tokens_out=25), model="v3")
+_D, _Ag, _P = dict[str, Any], Sequence[_c.SpecialistAgentName], _c.ExecutionPlan
 
 
-def _db(t: str, src: str, fld: str, tr: str = "identity") -> dict[str, Any]:
-    return {"target_arg": t, "source_subtask_id": src, "source_field": fld, "transform": tr}
+class _F:
+    def db(self, t: str, src: str, fld: str, tr: str = "identity") -> _D:
+        return {"target_arg": t, "source_subtask_id": src, "source_field": fld, "transform": tr}
+
+    def dst(self, sid: str, agent: str, tool: str, args: _D, **kw: Any) -> _D:
+        deps, binds = kw.pop("deps", None) or [], kw.pop("binds", None) or []
+        base = {"subtask_id": sid, "agent": agent, "tool": tool, "args": args}
+        return {**base, "depends_on": deps, "bindings": binds, **kw}
+
+    def drs(self, sid: str, rid: str, inputs: dict[str, str]) -> _D:
+        return {"step_id": sid, "rule_id": rid, "inputs": inputs}
+
+    def agg(self, sid: str, *, deps: Any = None, binds: Any = None, **kw: Any) -> _D:
+        return self.dst(sid, "bi", "aggregate_metric", {**_REV, **kw}, deps=deps, binds=binds)
+
+    def btuples(self, st: _c.SubTask) -> list[tuple[str, str, str, str]]:
+        bs = st.bindings
+        return [(b.target_arg, b.source_subtask_id, b.source_field, b.transform) for b in bs]
+
+    def cli(self, payload: _D | None) -> _ScriptedLLMClient:
+        u = _c.LLMUsage(tokens_in=50, tokens_out=25)
+        return _ScriptedLLMClient(_c.LLMResponse(parsed=payload, usage=u, model="v3"))
+
+    def rec(self, sid: str, rid: str = "r0001") -> _D:
+        return self.dst(sid, "receipt", "receipt_get", {"receipt_id": rid})
+
+    def leg(self, sid: str, top_k: int = 5, binds: list[_D] | None = None) -> _D:
+        return self.dst(sid, "legal", "legal_lookup", {"query": _EW_Q, "top_k": top_k}, binds=binds)
+
+    def mb(self, src: str, tr: str = "month_bounds") -> _D:
+        return self.db("period_bounds", src, "issued_date", tr)
+
+    def run(self, q: str, ag: _Ag, att: Sequence[str] = (), cli: Any = None) -> _P:
+        return asyncio.run(Decomposer(cli).decompose(q, ag, attached_receipt_ids=att)).plan
+
+    def san(self, p: _D, q: str, ag: _Ag, att: Sequence[str] = (), fb: Any = None) -> _P:
+        d, pr, f = DraftExecutionPlan.model_validate(p), ExtractedPremises(), fb or _EMPTY_FB
+        return _sanitize_llm_plan(
+            d, cleaned=q, agents=ag, attached_receipt_ids=att, premises=pr, fallback=f
+        )
 
 
-def _dst(
-    sid: str, agent: str, tool: str, args: dict[str, Any], *,
-    deps: list[str] | None = None, binds: list[dict[str, Any]] | None = None, **extra: Any,
-) -> dict[str, Any]:  # fmt: skip
-    return {
-        "subtask_id": sid, "agent": agent, "tool": tool, "args": args,
-        "depends_on": deps or [], "bindings": binds or [], **extra,
-    }  # fmt: skip
-
-
-def _drs(sid: str, rid: str, inputs: dict[str, str]) -> dict[str, Any]:
-    return {"step_id": sid, "rule_id": rid, "inputs": inputs}
-
-
-def _agg(sid: str, *, deps: Any = None, binds: Any = None, **kw: Any) -> dict[str, Any]:
-    return _dst(sid, "bi", "aggregate_metric", {**_REV, **kw}, deps=deps, binds=binds)
-
-
-def _btuples(st: _c.SubTask) -> list[tuple[str, str, str, str]]:
-    return [(b.target_arg, b.source_subtask_id, b.source_field, b.transform) for b in st.bindings]
-
-
-def _cli(payload: dict[str, Any] | None) -> _ScriptedLLMClient:
-    return _ScriptedLLMClient(_resp(payload))
-
-
-def _run(
-    q: str, agents: Sequence[_c.SpecialistAgentName], att: Sequence[str] = (),
-    client: _ScriptedLLMClient | None = None,
-) -> _c.ExecutionPlan:  # fmt: skip
-    return asyncio.run(Decomposer(client).decompose(q, agents, attached_receipt_ids=att)).plan
+_f = _F()
+_db, _dst, _drs, _agg, _btuples = _f.db, _f.dst, _f.drs, _f.agg, _f.btuples
+_cli, _rec, _leg, _mb, _run, _san = _f.cli, _f.rec, _f.leg, _f.mb, _f.run, _f.san
 
 
 def test_draft_schema_salvages_loose_llm_plan_with_extra_fields_and_bad_binding() -> None:
@@ -119,28 +128,6 @@ _R_EW, _R_DPL = "ewallet_monthly_limit", "dpl_cross_border_penalty_cap"
 _R_RAT, _EW_Q = "receipt_to_segment_revenue_ratio", "V76 Điều 26 khoản 1 hạn mức ví điện tử cá nhân"
 
 
-def _rec(sid: str, rid: str = "r0001") -> dict[str, Any]:
-    return _dst(sid, "receipt", "receipt_get", {"receipt_id": rid})
-
-
-def _leg(sid: str, top_k: int = 5, binds: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    return _dst(sid, "legal", "legal_lookup", {"query": _EW_Q, "top_k": top_k}, binds=binds)
-
-
-def _mb(src: str, tr: str = "month_bounds") -> dict[str, Any]:
-    return _db("period_bounds", src, "issued_date", tr)
-
-
-def _san(
-    payload: dict[str, Any], q: str, agents: Sequence[_c.SpecialistAgentName],
-    att: Sequence[str] = (), fb: _c.ExecutionPlan = _EMPTY_FB,
-) -> _c.ExecutionPlan:  # fmt: skip
-    return _sanitize_llm_plan(
-        DraftExecutionPlan.model_validate(payload), cleaned=q, agents=agents,
-        attached_receipt_ids=att, premises=ExtractedPremises(), fallback=fb,
-    )  # fmt: skip
-
-
 def test_sanitizer_remaps_duplicate_ids_and_auto_wires_binding_deps() -> None:
     b_step = [
         _db("start", "step", "issued_month", "month_bounds"),
@@ -161,7 +148,7 @@ def test_sanitizer_remaps_duplicate_ids_and_auto_wires_binding_deps() -> None:
     }  # fmt: skip
     plan = _run(
         "Hóa đơn r0001 có vượt hạn mức ví điện tử không và doanh thu BI tháng đó?",
-        ["receipt", "legal", "bi"], ["r0001"], _ScriptedLLMClient(_resp(payload)),
+        ["receipt", "legal", "bi"], ["r0001"], _cli(payload),
     )  # fmt: skip
     by_id = {st.subtask_id: st for st in plan.subtasks}
     assert set(by_id) == {"step", "step_1", "bi_desc", "leg_1"}
@@ -222,9 +209,8 @@ def test_sanitizer_rejects_cross_receipt_rule_steps_and_empty_garbage_draft() ->
         "rule_steps": [_drs("bad_ratio", _R_RAT, {"receipt": "r1"})],
     }  # fmt: skip
     q_inc = "Hóa đơn r0001 chiếm bao nhiêu % doanh thu cùng kênh trong tháng phát hành?"
-    assert [dict(s.inputs) for s in _run(q_inc, _RB, _R1, _cli(inc)).rule_steps] == [
-        {"receipt": "r1", "bi": "b1"}
-    ]
+    exp_in = [{"receipt": "r1", "bi": "b1"}]
+    assert [dict(s.inputs) for s in _run(q_inc, _RB, _R1, _cli(inc)).rule_steps] == exp_in
 
 
 def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> None:
@@ -242,9 +228,8 @@ def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> Non
     )  # fmt: skip
     bi2 = [st for st in p2.subtasks if st.agent == "bi"]
     assert len(bi2) == 2 and all("start" not in st.args and "end" not in st.args for st in bi2)
-    assert _btuples(bi2[0]) == [_MB, _CH]
     p_yr = ("period_bounds", "rec_1", "issued_date", "prior_calendar_year_bounds")
-    assert _btuples(bi2[1]) == [p_yr]
+    assert _btuples(bi2[0]) == [_MB, _CH] and _btuples(bi2[1]) == [p_yr]
     q3 = "Hóa đơn r0001 chiếm bao nhiêu % tổng doanh thu toàn công ty trong tháng phát hành?"
     assert _btuples(next(st for st in _run(q3, _RB, _R1).subtasks if st.agent == "bi")) == [_MB]
     p4 = _run("Doanh thu quý 1 là bao nhiêu?", ["bi"])
@@ -317,9 +302,8 @@ def test_decomposer_binds_legal_rule_topic_and_prompt_guides_dataflow() -> None:
     assert next(st for st in _run(q_dpl, _A3, _R1).subtasks if st.agent == "legal").bindings == ()
     client = _cli(None)
     _run("Doanh thu năm 2025?", ["bi"], (), client)
-    prompt = client.calls[0]["messages"][0].content
-    for token in ("DraftExecutionPlan", "depends_on", "bindings", "rule_steps", "Never compute"):
-        assert token in prompt
+    toks = ("DraftExecutionPlan", "depends_on", "bindings", "rule_steps", "Never compute")
+    assert all(t in client.calls[0]["messages"][0].content for t in toks)
 
 
 def test_w2_relative_month_and_ewallet_limit_cue_generalization() -> None:
@@ -333,11 +317,9 @@ def test_w2_relative_month_and_ewallet_limit_cue_generalization() -> None:
         "đúng tháng 02/2026", "đã chi 35 triệu trong tháng qua ví",
     ):  # fmt: skip
         assert _rel_tr(neg) is None, neg
-    for q in (
-        "Phiếu r0001 có vượt giới hạn giao dịch ví cá nhân theo V76 không?",
-        "Does receipt r0001 exceed the e-wallet ceiling under V76?",
-    ):
-        assert _run(q, _RL, _R1).rule_id == _R_EW
+    q1 = "Phiếu r0001 có vượt giới hạn giao dịch ví cá nhân theo V76 không?"
+    q2 = "Does receipt r0001 exceed the e-wallet ceiling under V76?"
+    assert _run(q1, _RL, _R1).rule_id == _R_EW and _run(q2, _RL, _R1).rule_id == _R_EW
     q_pen = "Năm 2026 vi phạm L91 Điều 8 có trần phạt bao nhiêu theo doanh thu năm trước kèm r0001?"
     p_pen = _run(q_pen, _A3, _R1)
     assert [s.rule_id for s in p_pen.rule_steps] == [_R_DPL]
@@ -391,10 +373,12 @@ def test_w2_sanitizer_ungrounded_dates_channel_strip_and_partial_step_merge() ->
     )  # fmt: skip
     assert [st.tool for st in s_bp.subtasks if st.agent == "bi"] == ["describe_dataset"]
     b_flt = {"Channel": ["Card"], "Region": ["North"]}
+    b_a = _agg("b_a", filters=b_flt, binds=[_mb("r_a")])
+    s_1 = _drs("step_1", _R_EW, {"receipt": "r_a", "legal": "l_a"})
     dr = {
         "intent": "strip_ch_merge",
-        "subtasks": [_rec("r_a"), _leg("l_a"), _agg("b_a", filters=b_flt, binds=[_mb("r_a")])],
-        "rule_steps": [_drs("step_1", _R_EW, {"receipt": "r_a", "legal": "l_a"})],
+        "subtasks": [_rec("r_a"), _leg("l_a"), b_a],
+        "rule_steps": [s_1],
     }
     p_m = _run(
         "Phiếu r0001 vượt giới hạn ví điện tử không và chiếm bao nhiêu % doanh thu vùng Bắc "
@@ -407,9 +391,9 @@ def test_w2_sanitizer_ungrounded_dates_channel_strip_and_partial_step_merge() ->
         ("period_bounds", "r_a", "issued_date", "month_bounds"),
         ("filters.Channel", "r_a", "payment_method", "to_bi_channel"),
     ]
-    assert [s.rule_id for s in p_m.rule_steps] == [_R_EW, _R_RAT]
-    assert len({s.step_id for s in p_m.rule_steps}) == 2
-    assert dict(p_m.rule_steps[1].inputs) == {"receipt": "r_a", "bi": "b_a"}
+    rs = p_m.rule_steps
+    assert [s.rule_id for s in rs] == [_R_EW, _R_RAT] and len({s.step_id for s in rs}) == 2
+    assert dict(rs[1].inputs) == {"receipt": "r_a", "bi": "b_a"}
     b_w = _agg("b_w", start="2025-01-01", end="2026-01-01", filters={"Region": ["South"]})
     p_dr = _run(
         "Doanh thu vùng Bắc năm 2025?", ["bi"], (), _cli({"intent": "d", "subtasks": [b_w]})
@@ -440,60 +424,76 @@ def test_w2_2a_compare_periods_and_all_three_ratio_generalization() -> None:
     ):
         assert [s.rule_id for s in _run(q, _A3, _R1).rule_steps] == [_R_EW, _R_RAT]
     b_ew = _agg("b1", start="2026-01-01", end="2026-02-01", filters={"Channel": ["EWallet"]})
-    dr_miss = {
-        "intent": "a3", "rule_id": _R_EW, "subtasks": [_rec("r1"), _leg("l1"), b_ew],
-        "rule_steps": [_drs("s1", _R_EW, {"receipt": "r1", "legal": "l1"})],
-    }  # fmt: skip
+    b_s = {"intent": "a3", "rule_id": _R_EW, "subtasks": [_rec("r1"), _leg("l1"), b_ew]}
+    dr_miss = {**b_s, "rule_steps": [_drs("s1", _R_EW, {"receipt": "r1", "legal": "l1"})]}
     q_m2 = "Hóa đơn r0001 vượt hạn mức không; so hóa đơn với doanh thu EWallet 01/2026 lấy %?"
     assert [s.rule_id for s in _run(q_m2, _A3, _R1, _cli(dr_miss)).rule_steps] == [_R_EW, _R_RAT]
-    for qn in (
-        "Hóa đơn r0001 vượt hạn mức không; năm 2026 vi phạm L91 phạt tối đa 5% doanh thu?",
-        "Hóa đơn r0001 vượt hạn mức không; doanh thu 02/2026 tăng bao nhiêu % so với 01/2026?",
-    ):
-        assert _R_RAT not in [s.rule_id for s in _run(qn, _A3, _R1).rule_steps]
+    q_n = (
+        "Hóa đơn r0001 vượt hạn mức không; năm 2026 vi phạm L91 phạt tối đa 5% doanh thu?|"
+        "Hóa đơn r0001 vượt hạn mức không; doanh thu 02/2026 tăng bao nhiêu % so với 01/2026?"
+    )
+    for q in q_n.split("|"):
+        assert _R_RAT not in [s.rule_id for s in _run(q, _A3, _R1).rule_steps]
 
 
 def test_w2_r1_p1_1_and_p1_7_binding_drift_and_clause_isolation() -> None:
     q_b, rec9 = "Doanh thu toàn công ty trong tháng của hóa đơn r0009?", _rec("r1", "r0009")
+    d0 = _dst("b1", "bi", "describe_dataset", {})
     exp_b = [("period_bounds", "r1", "issued_date", "month_bounds")]
-    for bi_tasks in (
+    exp_ch = [("filters.Channel", "r1", "payment_method", "to_bi_channel")]
+
+    def chk(q: str, bt: list[Any], exp: Any) -> _c.SubTask:
+        pl = _run(q, _RB, ["r0009"], _cli({"intent": "d", "subtasks": [rec9, *bt]}))
+        aggs = [t for t in pl.subtasks if t.agent == "bi" and t.tool == "aggregate_metric"]
+        assert len(aggs) == 1 and aggs[0].depends_on == ["r1"] and _btuples(aggs[0]) == exp
+        return aggs[0]
+
+    for bt in (
         [_agg("b1", start="2025-06-01", end="2025-07-01")],
         [_agg("b1", binds=[_mb("r1", "year_bounds")])],
         [_agg("b1", start="2025-06-01", end="2025-07-01", binds=[_mb("r1", "year_bounds")])],
         [_agg("b1", end="2025-07-01", binds=[_db("start", "r1", "issued_date", "month_bounds")])],
         [_agg("b1", filters={"Channel": ["Card"]}, binds=[_mb("r1")])],
-        [_dst("b1", "bi", "describe_dataset", {})],
+        [d0],
     ):
-        pl = _run(q_b, _RB, ["r0009"], _cli({"intent": "d", "subtasks": [rec9, *bi_tasks]}))
-        aggs = [t for t in pl.subtasks if t.agent == "bi" and t.tool == "aggregate_metric"]
-        assert len(aggs) == 1 and aggs[0].args == _REV and aggs[0].depends_on == ["r1"]
-        assert _btuples(aggs[0]) == exp_b
+        assert chk(q_b, bt, exp_b).args == _REV
+    b02 = _agg("b1", start="2026-02-01", end="2026-03-01")
+    b02_c = _agg("b1", start="2026-02-01", end="2026-03-01", filters={"Channel": ["Card"]})
+    q_ch = "Hóa đơn r0009 chiếm bao nhiêu phần trăm doanh thu"
+    for sfx in (" tháng 02/2026?", " cùng kênh tháng 02/2026?"):
+        for bt in ([b02], [b02_c], [d0]):
+            st = chk(q_ch + sfx, bt, exp_ch)
+            assert "filters" not in st.args and st.args["start"] == "2026-02-01"
     card, north = {"Channel": ["Card"]}, {"Region": ["North"]}
     s12, c3 = "tháng 01/2026 và tháng 02/2026", "doanh thu kênh Card tháng 03/2026."
-    for q, cmp_f, agg_f in (
+    for q, cf, af in (
         (f"So sánh doanh thu toàn công ty {s12}; cho biết thêm {c3}", None, card),
+        (f"So sánh doanh thu toàn công ty {s12}. Cho biết thêm {c3}", None, card),
         (f"So sánh doanh thu vùng Bắc {s12}; cho biết thêm {c3}", north, card),
         (f"So sánh doanh thu {s12}; ngoài ra {c3}", None, card),
         (f"Xét North. So sánh doanh thu {s12}; thêm doanh thu tháng 03/2026.", north, north),
     ):
         pl = _run(q, ["bi"])
+        s0, s1 = pl.subtasks[0].args, pl.subtasks[1].args
         assert [t.tool for t in pl.subtasks] == ["compare_periods", "aggregate_metric"]
-        assert pl.subtasks[0].args.get("filters") == cmp_f
-        assert pl.subtasks[1].args.get("filters") == agg_f
-        assert pl.subtasks[1].args["start"] == "2026-03-01"
-    ep = extract_premises
-    for q in (
-        "Doanh thu tháng 02/2026 tăng thêm bao nhiêu?",
-        "Doanh thu kênh ví điện tử tháng 02/2026 tăng thêm bao nhiêu?",
-    ):
-        assert ep(q, ()).missing_premise_keys == ("bi_comparison_periods",)
-    for q in (
-        "Tại sao doanh thu tháng 02/2026 tăng?",
-        "Dự báo doanh thu tháng 02/2026 tăng bao nhiêu?",
-        "Theo L91 Điều 8, doanh thu năm 2025 tăng mức phạt thế nào?",
-        "Doanh thu tháng 02/2026 tăng thêm bao nhiêu so với tháng 01/2026?",
-    ):
-        assert ep(q, ()).missing_premise_keys == ()
+        assert s0.get("filters") == cf and s1.get("filters") == af and s1["start"] == "2026-03-01"
+    ep, m02 = extract_premises, "Doanh thu tháng 02/2026"
+    c_qs = (
+        f"Doanh thu kênh ví điện tử tháng 02/2026 tăng thêm bao nhiêu?|{m02} tăng thêm bao nhiêu?|"
+        f"{m02} tăng được bao nhiêu?|{m02} giảm mất bao nhiêu %?|"
+        f"{m02} tăng khoảng mấy phần trăm?|{m02} lệch ở mức nào?"
+    )
+    assert all(
+        ep(q, ()).missing_premise_keys == ("bi_comparison_periods",) for q in c_qs.split("|")
+    )
+    ok_q = (
+        f"Tại sao {m02.lower()} tăng?|Dự báo {m02.lower()} tăng bao nhiêu?|"
+        "Theo L91 Điều 8, doanh thu năm 2025 tăng mức phạt thế nào?|"
+        f"{m02} tăng thêm bao nhiêu so với tháng 01/2026?|"
+        f"{m02} giảm giá bao nhiêu?|Doanh thu khuyến mãi tháng 02/2026 giảm đi bao nhiêu?"
+    )
+    assert all(ep(q, ()).missing_premise_keys == () for q in ok_q.split("|"))
     assert ".pattern" not in Path(_pp.__file__).read_text(encoding="utf-8")
-    assert _pp.has_generic_my_receipt("phieu thanh toan nay")
-    assert _pp.has_compare_change_cue("tang them bao nhieu")
+    cc = _pp.has_compare_change_cue
+    assert _pp.has_generic_my_receipt("phieu thanh toan nay") and cc("tang them bao nhieu")
+    assert not cc("chiet khau giam bao nhieu")

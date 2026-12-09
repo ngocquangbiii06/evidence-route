@@ -2253,3 +2253,23 @@ def test_legal_polarity_rendering_mixed_language_english_cues() -> None:
         assert len(claims) == 1 and expected_phrase in claims[0].text, (
             f"{query!r} -> {claims[0].text!r}"
         )
+
+
+def test_w2_r2_ewallet_telecom_fee_vs_phone_hardware() -> None:
+    from evidence_route.rules.ewallet import _infer_ess
+
+    for item, exp in (
+        ("Cước điện thoại cố định", True),
+        ("Cước điện thoại di động", True),
+        ("Cước phí điện thoại", True),
+        ("Cước viễn thông", True),
+        ("Cước di động trả sau", True),
+        ("Cước internet cáp quang", True),
+        ("Phí viễn thông", True),
+        ("Tiền cước thuê bao tháng 02/2026", True),
+        ("Tiền điện thoại iPhone 15", False),
+        ("Mua điện thoại Samsung", False),
+        ("Tiền cước vận chuyển hàng hóa", None),
+    ):
+        rec = ToolResult(status="ok", data={"item_names": [item]})
+        assert _infer_ess(rec) is exp, item

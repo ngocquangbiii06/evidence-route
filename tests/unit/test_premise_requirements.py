@@ -10,11 +10,11 @@ import pytest
 import evidence_route.contracts as _c
 import evidence_route.planning as _pl
 import evidence_route.policy as _po
-from evidence_route.rules.dpl_penalty import classify_dpl_premise_needs as cls_dpl
-from evidence_route.rules.dpl_penalty import evaluate_dpl_cross_border_penalty_cap as eval_dpl
-from evidence_route.rules.ewallet import classify_ewallet_premise_needs as cls_ew
-from evidence_route.rules.ewallet import evaluate_ewallet_monthly_limit as eval_ew
+from evidence_route.rules import dpl_penalty as _dp
+from evidence_route.rules import ewallet as _ew
 
+cls_dpl, eval_dpl = _dp.classify_dpl_premise_needs, _dp.evaluate_dpl_cross_border_penalty_cap
+cls_ew, eval_ew = _ew.classify_ewallet_premise_needs, _ew.evaluate_ewallet_monthly_limit
 EvidenceItem, PolicyDecision, PolicyInput = _c.EvidenceItem, _c.PolicyDecision, _c.PolicyInput
 PremiseNeed, ToolResult = _c.PremiseNeed, _c.ToolResult
 classify_query_scope, extract_premises = _pl.classify_query_scope, _pl.extract_premises
@@ -23,53 +23,50 @@ resolve_premise_requirements = _pl.resolve_premise_requirements
 build_clarification_question = _po.build_clarification_question
 canonicalize_premise_key, decide_policy = _po.canonicalize_premise_key, _po.decide_policy
 
-_GENERAL_QUERIES = [
-    "Hạn mức giao dịch ví điện tử cá nhân theo V76 Điều 26 là bao nhiêu?",
-    "Hạn mức 100 triệu đồng/tháng theo V76 Điều 26 khoản 1 áp dụng cho đối tượng nào?",
-    "Thanh toán hóa đơn điện, nước, học phí qua ví điện tử có hạn mức 300 triệu đúng không?",
-    "Quy định mức phạt tối đa chuyển dữ liệu cá nhân xuyên biên giới theo L91 Điều 8 là gì?",
-    "Theo L91 Điều 8 khoản 4, trường hợp không có doanh thu năm trước liền kề "
-    "phạt tối đa bao nhiêu?",
-    "Theo V76 Điều 25 khoản 5, tổ chức ví điện tử có được nhận tiền mặt nạp vào ví không?",
-    "Theo V76 Điều 30 khoản 2, thời hạn gửi báo cáo ví nghi ngờ gian lận là ngày nào?",
-    "Theo L91 Điều 8 khoản 5, mức phạt tối đa 3 tỷ đồng áp dụng cho hành vi nào?",
-    "Tài khoản cá nhân và khách hàng cá nhân dùng ví điện tử cá nhân chịu hạn mức nào?",
-    "Thanh toán điện, nước, học phí qua ví điện tử: nhóm giao dịch này có nằm trong "
-    "hạn mức 100 triệu/tháng không?",
-    "Doanh nghiệp thu thập dữ liệu sinh trắc học của người lao động của mình có nghĩa vụ "
-    "gì theo L91?",
-    "Hạn mức thanh toán qua ví điện tử cá nhân theo V76 áp dụng cho loại giao dịch này ra sao?",
-]
+_GENERAL_QUERIES = (
+    "Hạn mức giao dịch ví điện tử cá nhân theo V76 Điều 26 là bao nhiêu?|"
+    "Hạn mức 100 triệu đồng/tháng theo V76 Điều 26 khoản 1 áp dụng cho đối tượng nào?|"
+    "Thanh toán hóa đơn điện, nước, học phí qua ví điện tử có hạn mức 300 triệu đúng không?|"
+    "Quy định mức phạt tối đa chuyển dữ liệu cá nhân xuyên biên giới theo L91 Điều 8 là gì?|"
+    "Theo L91 Điều 8 khoản 4, trường hợp không có doanh thu năm trước liền kề phạt tối đa "
+    "bao nhiêu?|Theo V76 Điều 25 khoản 5, tổ chức ví điện tử có được nhận tiền mặt nạp vào "
+    "ví không?|Theo V76 Điều 30 khoản 2, thời hạn gửi báo cáo ví nghi ngờ gian lận là ngày "
+    "nào?|Theo L91 Điều 8 khoản 5, mức phạt tối đa 3 tỷ đồng áp dụng cho hành vi nào?|"
+    "Tài khoản cá nhân và khách hàng cá nhân dùng ví điện tử cá nhân chịu hạn mức nào?|"
+    "Thanh toán điện, nước, học phí qua ví điện tử: nhóm giao dịch này có nằm trong hạn mức "
+    "100 triệu/tháng không?|Doanh nghiệp thu thập dữ liệu sinh trắc học của người lao động "
+    "của mình có nghĩa vụ gì theo L91?|Hạn mức thanh toán qua ví điện tử cá nhân theo V76 áp "
+    "dụng cho loại giao dịch này ra sao?"
+).split("|")
 
 _N: frozenset[str] | None = None
+_SPEC_Q = (
+    "Hóa đơn r0003 thanh toán có vượt hạn mức không?|Hóa đơn của tôi có vượt hạn mức không?|"
+    "Hóa đơn của mình có vượt hạn mức ví điện tử không?|Tổng doanh thu là bao nhiêu?|"
+    "Ví điện tử cá nhân của mình tháng này có vượt hạn mức không?|This receipt exceeds the "
+    "monthly e-wallet cap?|Tổng doanh thu quý 1/2026 là bao nhiêu?|Tôi chi 120 triệu đồng qua "
+    "ví điện tử cá nhân, có vượt hạn mức không?|Giao dịch 65tr bằng ví điện tử cá nhân có "
+    "vượt trần V76 không?|Tháng này đã chi 45 triệu qua ví điện tử, giao dịch tiếp có vượt "
+    "hạn mức không?|Tính mức phạt tối đa vi phạm chuyển dữ liệu xuyên biên giới năm 2026.|"
+    "Dựa vào doanh thu trong dữ liệu BI, mức phạt tối đa chuyển dữ liệu xuyên biên giới?|"
+    "Theo L91 thời hạn thông báo là bao lâu?|Giao dịch hôm qua của tôi qua ví có vượt hạn "
+    "mức không?|Tôi thanh toán bằng ví cho cửa hàng, khoản này có vượt hạn mức tháng không?|"
+    "Tháng này tôi đã dùng ví đủ 100 triệu đồng, giao dịch tiếp có vượt hạn mức không?"
+)
 _SPECIFIC_CASES: list[tuple[str, tuple[str, ...], frozenset[str] | None]] = [
     ("Hóa đơn r0001 có vượt hạn mức ví điện tử không?", ("r0001",), _N),
-    ("Hóa đơn r0003 thanh toán có vượt hạn mức không?", (), _N),
-    ("Hóa đơn của tôi có vượt hạn mức không?", (), _N),
-    ("Hóa đơn của mình có vượt hạn mức ví điện tử không?", (), _N),
-    ("Ví điện tử cá nhân của mình tháng này có vượt hạn mức không?", (), _N),
-    ("This receipt exceeds the monthly e-wallet cap?", (), _N),
-    ("Tôi chi 120 triệu đồng qua ví điện tử cá nhân, có vượt hạn mức không?", (), _N),
-    ("Giao dịch 65tr bằng ví điện tử cá nhân có vượt trần V76 không?", (), _N),
-    ("Tháng này đã chi 45 triệu qua ví điện tử, giao dịch tiếp có vượt hạn mức không?", (), _N),
-    ("Tổng doanh thu quý 1/2026 là bao nhiêu?", (), _N),
-    ("Tổng doanh thu là bao nhiêu?", (), _N),
-    ("Tính mức phạt tối đa vi phạm chuyển dữ liệu xuyên biên giới năm 2026.", (), _N),
-    ("Dựa vào doanh thu trong dữ liệu BI, mức phạt tối đa chuyển dữ liệu xuyên biên giới?", (), _N),
-    ("Theo L91 thời hạn thông báo là bao lâu?", (), _N),
     ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"receipt", "legal"})),
     ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"bi", "legal"})),
-    ("Giao dịch hôm qua của tôi qua ví có vượt hạn mức không?", (), _N),
-    ("Tôi thanh toán bằng ví cho cửa hàng, khoản này có vượt hạn mức tháng không?", (), _N),
-    ("Tháng này tôi đã dùng ví đủ 100 triệu đồng, giao dịch tiếp có vượt hạn mức không?", (), _N),
+    *((q, (), _N) for q in _SPEC_Q.split("|")),
 ]
 
 
 @pytest.mark.parametrize("query", _GENERAL_QUERIES)
 def test_classify_query_scope_general_rule_queries(query: str) -> None:
     p = extract_premises(query)
-    assert p.missing_premise_keys == ()
-    assert classify_query_scope(query, premises=p) == "general_rule"
+    assert (
+        p.missing_premise_keys == () and classify_query_scope(query, premises=p) == "general_rule"
+    )
     assert classify_query_scope(query) == "general_rule"
 
 
@@ -456,43 +453,48 @@ def test_w2_2a_specific_tx_exceed_limit_scope_and_general_guards() -> None:
 
 def test_w2_r1_p1_2_4_5_premise_fixes() -> None:
     ep, k3, ug = extract_premises, "hạn mức bổ sung", "unattached_generic_receipt"
-    for q in (
-        f"Nhà cung cấp không cấp {k3} cho nhóm này.",
-        f"Nhà cung ứng chưa cấp {k3} khoản 3 cho nhóm này.",
-        f"Bên ví từ chối cấp {k3} cho nhóm giao dịch này.",
-        "Nhóm này không được cấp mức bổ sung theo khoản 3.",
-    ):
-        assert ep(q).is_essential_service is False
-    for q in (
-        f"Nếu nhà cung cấp không cấp {k3} cho nhóm này thì sao?",
-        f"Nhà cung cấp có cấp {k3} cho nhóm này không?",
-        f"Chưa rõ nhà cung cấp có cấp {k3} cho nhóm này.",
-        "Nếu đây là thanh toán tiền điện, nước thì sao?",
-        "Chưa chắc đây có phải mua máy tính hay không.",
-    ):
-        assert ep(q).is_essential_service is None
+    n_p = "không cấp|không có chính sách cấp|chưa có quy định cấp|chẳng có chính sách cho phép áp"
+    k3_n = (
+        f"Nhà cung ứng chưa cấp {k3} khoản 3 cho nhóm này.|Bên ví từ chối cấp {k3} cho nhóm giao "
+        "dịch này.|Nhóm này không được cấp mức bổ sung theo khoản 3.|Bên ví không chấp thuận mở "
+        "trần bổ sung khoản 3 cho nhóm này."
+    )
+    k3_qs = (*k3_n.split("|"), *(f"Nhà cung cấp {p} {k3} cho nhóm này." for p in n_p.split("|")))
+    assert all(ep(q).is_essential_service is False for q in k3_qs)
+    e_u = (
+        f"Nếu nhà cung cấp không cấp {k3} cho nhóm này thì sao?|Nhà cung cấp có cấp {k3} cho "
+        f"nhóm này không?|Chưa rõ nhà cung cấp có cấp {k3} cho nhóm này.|Nếu đây là thanh toán "
+        "tiền điện, nước thì sao?|Chưa chắc đây có phải mua máy tính hay không.|"
+        "Đây là dịch vụ thiết yếu à?|Tiền điện là dịch vụ thiết yếu phải không?"
+    )
+    assert all(ep(q).is_essential_service is None for q in e_u.split("|"))
     assert ep(f"Nhà cung cấp đã cấp {k3} khoản 3 cho nhóm này.").is_essential_service is True
+    q_pos = f"Khách hàng không phải ĐVCNTT nhưng bên ví đã cấp {k3} cho nhóm này."
+    assert ep(q_pos).is_essential_service is True
     q_p4 = (
         "Chưa rõ chủ ví có ký hợp đồng. Nếu không ký hợp đồng làm đơn vị chấp nhận thanh toán "
         "thì sao? Hóa đơn này có vượt hạn mức không?"
     )
     assert ep(q_p4, ("r0001",)).is_merchant_exempt is None
-    for q in (
-        "Giả sử chủ ví đã ký hợp đồng làm ĐVCNTT thì sao?",
-        "Trường hợp chủ ví không phải ĐVCNTT thì hạn mức bao nhiêu?",
-        "Chưa rõ chủ ví có phải ĐVCNTT hay không.",
-    ):
-        assert ep(q).is_merchant_exempt is None
+    mb = "Chủ ví không ký hợp đồng làm đơn vị chấp nhận thanh toán"
+    tg = " à?| ư?| hả?| sao?| nhỉ?| chứ?| phải không?|, phải không?| đúng không?| không nhỉ?|?"
+    m_u = (
+        "Giả sử chủ ví đã ký hợp đồng làm ĐVCNTT thì sao?|"
+        "Trường hợp chủ ví không phải ĐVCNTT thì hạn mức bao nhiêu?|"
+        "Chưa rõ chủ ví có phải ĐVCNTT hay không."
+    )
+    m_qs = (*m_u.split("|"), *(f"{mb}{s}" for s in tg.split("|")))
+    assert all(ep(q).is_merchant_exempt is None for q in m_qs)
     q_m1 = "Chủ ví đã ký hợp đồng làm ĐVCNTT, hóa đơn r0001 có vượt hạn mức không?"
     assert ep(q_m1, ("r0001",)).is_merchant_exempt is True
     b5, ask5 = "Giao dịch qua ví cá nhân, không phải ĐVCNTT", "Giao dịch này có vượt trần không?"
     p5 = ep(f"{b5}, mua máy tính, là giao dịch đầu tiên trong tháng. {ask5}", ())
     assert p5.is_merchant_exempt is False and p5.is_essential_service is False
     assert p5.monthly_prior_spend_vnd == Decimal("0") and p5.missing_premise_keys == (ug,)
-    for q in (
-        "Chủ ví đã ký hợp đồng làm ĐVCNTT, giao dịch này qua ví cá nhân có vượt trần không?",
-        f"{b5}, mua máy tính, đã chi 120 triệu từ đầu tháng. {ask5}",
-        f"{b5}, đã chi 350 triệu từ đầu tháng. {ask5}",
-    ):
-        assert ep(q, ()).missing_premise_keys == ()
+    b_q = (
+        "Chủ ví đã ký hợp đồng làm ĐVCNTT, giao dịch này qua ví cá nhân có vượt trần không?|"
+        f"{b5}, mua máy tính, đã chi 120 triệu từ đầu tháng. {ask5}|"
+        f"{b5}, đã chi 350 triệu từ đầu tháng. {ask5}"
+    )
+    assert all(ep(q, ()).missing_premise_keys == () for q in b_q.split("|"))
     assert ug in ep(f"{b5}, đã chi 120 triệu từ đầu tháng. {ask5}", ()).missing_premise_keys

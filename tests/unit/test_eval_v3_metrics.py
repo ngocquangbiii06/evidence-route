@@ -162,9 +162,6 @@ def test_paraphrase_consistency_three_rates_and_replicate_flip_r1_and_r3() -> No
     third = pytest.approx(1.0 / 3.0)
     assert pc1.group_count == 3 and pc1.replicate_group_count == 3
     assert pc1.all_pass_rate == third and pc1.flip_rate == third and pc1.all_fail_rate == third
-    assert (pc1.all_pass_rate or 0) + (pc1.flip_rate or 0) + (
-        pc1.all_fail_rate or 0
-    ) == pytest.approx(1.0)
     assert pc1.same_query_replicate_flip_rate is None
 
     flips = {(1, "dev_v3_tune_001"), (2, "dev_v3_tune_004")}
@@ -178,10 +175,10 @@ def test_paraphrase_consistency_three_rates_and_replicate_flip_r1_and_r3() -> No
         for r in r1_recs
     ]
     pc3 = compute_paraphrase_consistency(r3_recs)
+    for pc in (pc1, pc3):
+        total = (pc.all_pass_rate or 0) + (pc.flip_rate or 0) + (pc.all_fail_rate or 0)
+        assert total == pytest.approx(1.0)
     assert pc3.group_count == 3 and pc3.replicate_group_count == 9
-    assert (pc3.all_pass_rate or 0) + (pc3.flip_rate or 0) + (
-        pc3.all_fail_rate or 0
-    ) == pytest.approx(1.0)
     assert pc3.same_query_replicate_flip_rate == pytest.approx(2.0 / 9.0)
     plain = [_rec(_case("dev_v3_tune_099", scenario_id="scen_plain"), run_index=r) for r in (0, 1)]
     pc_none = compute_paraphrase_consistency(plain)
@@ -214,16 +211,12 @@ def test_v3_confirmatory_h1_full_h2_multisource_holm_and_exploratory() -> None:
     assert h2.n_clusters == 6 and h2.n_cases == sum(
         c.scenario_family in MULTI_SOURCE_FAMILIES for c in cases
     )
-    assert (
-        (h1.holm_family_size, h2.holm_family_size) == (2, 2)
-        and h1.is_confirmatory
-        and h2.is_confirmatory
-    )
+    assert (h1.holm_family_size, h2.holm_family_size) == (2, 2)
+    assert h1.is_confirmatory and h2.is_confirmatory
     exp_holm = holm_bonferroni({"H1": h1.permutation.p_value, "H2": h2.permutation.p_value})
     assert h1.holm_adjusted_p == pytest.approx(exp_holm["H1"].adjusted_p)
-    assert h2.holm_adjusted_p == pytest.approx(
-        exp_holm["H2"].adjusted_p
-    ) and h2.diff_pct_points == pytest.approx(100.0)
+    assert h2.holm_adjusted_p == pytest.approx(exp_holm["H2"].adjusted_p)
+    assert h2.diff_pct_points == pytest.approx(100.0)
     assert set(metrics.exploratory_comparisons) == {"M_v3_vs_S_v3", "M_v3_vs_K_v3"}
     assert set(metrics.paraphrase_consistency) == {"M_v3", "M_v2", "S_v3", "K_v3"}
     assert metrics.paraphrase_consistency["M_v3"].all_pass_rate == pytest.approx(1.0)
@@ -412,6 +405,7 @@ def test_v3_domain_boolean_polarity_matching() -> None:
         (
             "Hạn mức 100 triệu được áp dụng cho giao dịch ví điện tử này.",
             "Giao dịch không thuộc diện miễn trừ, áp dụng hạn mức 100 triệu (within_limit).",
+            "Giao dịch không thuộc diện được miễn trừ, áp dụng hạn mức 100 triệu.",
             "Giao dịch vượt hạn mức 100 triệu đồng (exceeds_limit).",
             "Giao dịch áp dụng hạn mức. Người mua không thuộc nhóm khách hàng ưu tiên.",
             "Khách hàng không phải đơn vị chấp nhận thanh toán nên áp dụng hạn mức 100 triệu.",
@@ -421,6 +415,8 @@ def test_v3_domain_boolean_polarity_matching() -> None:
             "Thanh toán cho ĐVCNTT được miễn trừ hạn mức 100 triệu.",
             "Quy định hạn mức không áp dụng cho giao dịch này.",
             "Hóa đơn chuyển khoản không áp dụng hạn mức ví điện tử (not_applicable).",
+            "Doanh nghiệp không thuộc diện này.",
+            "Doanh nghiệp không thuộc đối tượng này.",
         ),
         "Chưa có thông tin giao dịch.",
         "Nếu thiết yếu thì áp dụng; nếu không thì không áp dụng.",
@@ -435,6 +431,7 @@ def test_v3_domain_boolean_polarity_matching() -> None:
             "5% doanh thu (2 tỷ) thấp hơn 3 tỷ nên áp dụng mức sàn khoản 5 là 3.000.000.000 VND.",
             "Doanh thu năm trước bằng 0 nên áp dụng mức thay thế tối đa 3 tỷ theo khoản 5.",
             "Mức phạt tối đa áp dụng mức sàn 3.000.000.000 đồng.",
+            "Nếu 5% thấp hơn 3 tỷ thì áp dụng mức sàn. Thực tế 5% = 2 tỷ nên áp dụng mức sàn.",
         ),
         (
             "5% doanh thu = 4.200.000.000 VND (> 3.000.000.000 VND), vượt mức sàn nên áp dụng 5%.",
@@ -446,6 +443,11 @@ def test_v3_domain_boolean_polarity_matching() -> None:
         "Chưa rõ có áp dụng mức sàn 3 tỷ đồng hay không",
         "Theo khoản 5 Điều 8 L91, mức phạt tối đa chung là 3 tỷ đồng.",
         "Nếu 5% doanh thu thấp hơn 3 tỷ thì áp dụng mức sàn; ngược lại áp dụng 5%.",
+        "Có thể áp dụng mức sàn khoản 5",
+        "Có khả năng áp dụng mức sàn khoản 5.",
+        "Chưa chắc áp dụng mức sàn khoản 5.",
+        "Nếu 5% doanh thu thấp hơn 3 tỷ thì áp dụng mức sàn",
+        "Hóa đơn đã được xác minh. Nếu 5% doanh thu thấp hơn 3 tỷ thì áp dụng mức sàn.",
     )
     _check_v3_bool(
         "enterprise_exceeds_1b",
