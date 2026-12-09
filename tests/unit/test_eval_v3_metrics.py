@@ -125,7 +125,7 @@ def _rec(case: EvalCase, *, run_index: int = 0, task_success: bool = True) -> Ca
 
 
 def _v3_dataset() -> list[EvalCase]:
-    spec: list[tuple[str, ScenarioFamily, str | None]] = [
+    spec: tuple[tuple[str, ScenarioFamily, str | None], ...] = (
         ("scen_ms_01", "receipt_legal", "pg_ms_01"),
         ("scen_ms_02", "bi_legal", None),
         ("scen_ms_03", "receipt_bi", None),
@@ -136,22 +136,15 @@ def _v3_dataset() -> list[EvalCase]:
         ("scen_ss_02", "legal_only", None),
         ("scen_ss_03", "bi_only", None),
         ("scen_ss_04", "bi_only", None),
-    ]
-    cases: list[EvalCase] = []
-    for sid, fam, pg_id in spec:
-        count = 3 if pg_id else 1
-        for j in range(count):
-            cid = f"dev_v3_tune_{len(cases) + 1:03d}"
-            cases.append(
-                _case(
-                    cid,
-                    scenario_id=sid,
-                    scenario_family=fam,
-                    paraphrase_group_id=pg_id,
-                    query=f"Diễn đạt #{j + 1} cho {sid} ({fam})?",
-                )
+    )
+    out: list[EvalCase] = []
+    for sid, fam, pg in spec:
+        for j in range(3 if pg else 1):
+            cid, q = f"dev_v3_tune_{len(out) + 1:03d}", f"Diễn đạt #{j + 1} cho {sid} ({fam})?"
+            out.append(
+                _case(cid, scenario_id=sid, scenario_family=fam, paraphrase_group_id=pg, query=q)
             )
-    return cases
+    return out
 
 
 def test_paraphrase_consistency_three_rates_and_replicate_flip_r1_and_r3() -> None:
@@ -164,43 +157,42 @@ def test_paraphrase_consistency_three_rates_and_replicate_flip_r1_and_r3() -> No
     idx = 1
     for pg_id, sid, outcomes in groups:
         for k, ok in enumerate(outcomes):
-            c = _case(
-                f"dev_v3_tune_{idx:03d}",
-                scenario_id=sid,
-                paraphrase_group_id=pg_id,
-                query=f"Query {pg_id} variant {k}?",
-            )
+            q = f"Query {pg_id} variant {k}?"
+            c = _case(f"dev_v3_tune_{idx:03d}", scenario_id=sid, paraphrase_group_id=pg_id, query=q)
             r1_recs.append(_rec(c, run_index=0, task_success=ok))
             idx += 1
 
     pc1 = compute_paraphrase_consistency(r1_recs)
     assert pc1.group_count == 3 and pc1.replicate_group_count == 3
     assert pc1.all_pass_rate == pytest.approx(1.0 / 3.0)
-    assert pc1.flip_rate == pytest.approx(1.0 / 3.0)
-    assert pc1.all_fail_rate == pytest.approx(1.0 / 3.0)
-    assert (pc1.all_pass_rate or 0) + (pc1.flip_rate or 0) + (
-        pc1.all_fail_rate or 0
+    assert pc1.flip_rate == pytest.approx(1.0 / 3.0) and pc1.all_fail_rate == pytest.approx(
+        1.0 / 3.0
+    )
+    assert sum(
+        x or 0.0 for x in (pc1.all_pass_rate, pc1.flip_rate, pc1.all_fail_rate)
     ) == pytest.approx(1.0)
     assert pc1.same_query_replicate_flip_rate is None
 
     # R = 3: flip case dev_v3_tune_001 on run 1 and dev_v3_tune_004 on run 2 -> 2/9 cases flip
-    r3_recs = list(r1_recs)
-    for r_idx in (1, 2):
-        for rec in r1_recs:
-            ok = rec.grade.task_success
-            if (r_idx == 1 and rec.case.case_id == "dev_v3_tune_001") or (
-                r_idx == 2 and rec.case.case_id == "dev_v3_tune_004"
-            ):
-                ok = not ok
-            r3_recs.append(_rec(rec.case, run_index=r_idx, task_success=ok))
+    flips = {(1, "dev_v3_tune_001"), (2, "dev_v3_tune_004")}
+    r3_recs = list(r1_recs) + [
+        _rec(
+            r.case,
+            run_index=ri,
+            task_success=(
+                not r.grade.task_success if (ri, r.case.case_id) in flips else r.grade.task_success
+            ),
+        )
+        for ri in (1, 2)
+        for r in r1_recs
+    ]
     pc3 = compute_paraphrase_consistency(r3_recs)
     assert pc3.group_count == 3 and pc3.replicate_group_count == 9
-    assert (pc3.all_pass_rate or 0) + (pc3.flip_rate or 0) + (
-        pc3.all_fail_rate or 0
+    assert sum(
+        x or 0.0 for x in (pc3.all_pass_rate, pc3.flip_rate, pc3.all_fail_rate)
     ) == pytest.approx(1.0)
     assert pc3.same_query_replicate_flip_rate == pytest.approx(2.0 / 9.0)
 
-    # Empty paraphrase groups stays safe
     plain = [_rec(_case("dev_v3_tune_099", scenario_id="scen_plain"), run_index=r) for r in (0, 1)]
     pc_none = compute_paraphrase_consistency(plain)
     assert pc_none.group_count == 0 and pc_none.all_pass_rate is None
@@ -214,7 +206,6 @@ def test_v3_confirmatory_h1_full_h2_multisource_holm_and_exploratory() -> None:
         for c in cases:
             is_ms = c.scenario_family in MULTI_SOURCE_FAMILIES
             runs["M_v3"].append(_rec(c, run_index=r, task_success=True))
-            # M_v2 fails all multi-source cases and passes single-source cases
             runs["M_v2"].append(_rec(c, run_index=r, task_success=not is_ms))
             runs["S_v3"].append(
                 _rec(c, run_index=r, task_success=(c.case_id != "dev_v3_tune_001" and not is_ms))
@@ -222,14 +213,9 @@ def test_v3_confirmatory_h1_full_h2_multisource_holm_and_exploratory() -> None:
             runs["K_v3"].append(_rec(c, run_index=r, task_success=False))
 
     metrics = compute_benchmark_metrics(
-        runs,
-        dataset_name="dev_v3_tune.jsonl",
-        split="dev_v3_tune",
-        bootstrap_resamples=200,
-        seed=7,
+        runs, dataset_name="dev_v3_tune.jsonl", split="dev_v3_tune", bootstrap_resamples=200, seed=7
     )
-    assert isinstance(metrics, V3BenchmarkMetrics)
-    assert isinstance(metrics, BenchmarkMetrics)
+    assert isinstance(metrics, V3BenchmarkMetrics) and isinstance(metrics, BenchmarkMetrics)
     assert list(metrics.systems.keys()) == ["M_v3", "M_v2", "S_v3", "K_v3"]
     assert len(metrics.confirmatory_comparisons) == 2
 
@@ -240,8 +226,12 @@ def test_v3_confirmatory_h1_full_h2_multisource_holm_and_exploratory() -> None:
     assert h2.n_clusters == 6 and h2.n_cases == sum(
         c.scenario_family in MULTI_SOURCE_FAMILIES for c in cases
     )
-    assert h1.holm_family_size == 2 and h2.holm_family_size == 2
-    assert h1.is_confirmatory and h2.is_confirmatory
+    assert (
+        h1.holm_family_size == 2
+        and h2.holm_family_size == 2
+        and h1.is_confirmatory
+        and h2.is_confirmatory
+    )
     expected_holm = holm_bonferroni({"H1": h1.permutation.p_value, "H2": h2.permutation.p_value})
     assert h1.holm_adjusted_p == pytest.approx(expected_holm["H1"].adjusted_p)
     assert h2.holm_adjusted_p == pytest.approx(expected_holm["H2"].adjusted_p)
@@ -255,45 +245,29 @@ def test_v3_subset_single_variant_mixing_and_v2_compat() -> None:
     cases = _v3_dataset()
     m3 = [_rec(c, run_index=0, task_success=True) for c in cases]
     m2 = [_rec(c, run_index=0, task_success=False) for c in cases]
-
-    # Baseline/dev subset (M_v3, M_v2)
     pair = compute_benchmark_metrics({"M_v3": m3, "M_v2": m2}, bootstrap_resamples=100, seed=1)
     assert isinstance(pair, V3BenchmarkMetrics)
     assert [c.hypothesis_id for c in pair.confirmatory_comparisons] == ["H1", "H2"]
-
-    # Single-variant summarize works both directly and via compute_benchmark_metrics
     solo = compute_benchmark_metrics({"M_v3": m3}, bootstrap_resamples=100, seed=1)
-    assert isinstance(solo, V3BenchmarkMetrics)
-    assert list(solo.systems) == ["M_v3"] and solo.confirmatory_comparisons == []
+    assert isinstance(solo, V3BenchmarkMetrics) and list(solo.systems) == ["M_v3"]
+    assert solo.confirmatory_comparisons == []
     assert summarize_system("M_v3", m3, bootstrap_resamples=100, seed=1).n_cases == len(cases)
-
-    # Single-source only -> H2 absent, H1 keeps m=2 and is not confirmatory
     ss_only = [c for c in cases if c.scenario_family not in MULTI_SOURCE_FAMILIES]
-    no_ms = compute_benchmark_metrics(
-        {
-            "M_v3": [_rec(c) for c in ss_only],
-            "M_v2": [_rec(c, task_success=False) for c in ss_only],
-        },
-        bootstrap_resamples=100,
-        seed=1,
-    )
+    ss_runs = {
+        "M_v3": [_rec(c) for c in ss_only],
+        "M_v2": [_rec(c, task_success=False) for c in ss_only],
+    }
+    no_ms = compute_benchmark_metrics(ss_runs, bootstrap_resamples=100, seed=1)
     assert len(no_ms.confirmatory_comparisons) == 1
     assert no_ms.confirmatory_comparisons[0].holm_family_size == 2
     assert not no_ms.confirmatory_comparisons[0].is_confirmatory
-
-    # Invalid variant mixes rejected
     with pytest.raises(ValueError, match="Cannot mix"):
         compute_benchmark_metrics({"M_v3": m3, "S_v2": m2}, bootstrap_resamples=100)
     with pytest.raises(ValueError, match="Cannot mix"):
         compute_benchmark_metrics({"M_v3": m3, "M": m2}, bootstrap_resamples=100)
-
-    # Plain v2 without paraphrase groups returns exact BenchmarkMetrics (G4 compatible)
     c_plain = _case("dev_tune_001", scenario_id="scen_v2_01")
-    v2_plain = compute_benchmark_metrics(
-        {"M_v2": [_rec(c_plain)], "S_v2": [_rec(c_plain, task_success=False)]},
-        bootstrap_resamples=100,
-    )
-    assert type(v2_plain) is BenchmarkMetrics
+    v2_runs = {"M_v2": [_rec(c_plain)], "S_v2": [_rec(c_plain, task_success=False)]}
+    assert type(compute_benchmark_metrics(v2_runs, bootstrap_resamples=100)) is BenchmarkMetrics
 
 
 def _clarify_resp(question: str, claims: list[Claim] | None = None) -> FinalResponse:
@@ -307,54 +281,41 @@ def _clarify_resp(question: str, claims: list[Claim] | None = None) -> FinalResp
 
 
 def test_clarification_rubric_v3_strict_vs_v2_compat() -> None:
-    clarify_case = _case(
+    rubric = ["Hỏi rõ phương thức thanh toán", "Hỏi tổng chi trước đó trong tháng qua ví điện tử"]
+    c = _case(
         "dev_v3_tune_050",
         scenario_id="scen_clarify_01",
         expected_behavior="clarify",
-        clarification_rubric=[
-            "Hỏi rõ phương thức thanh toán",
-            "Hỏi tổng chi trước đó trong tháng qua ví điện tử",
-        ],
+        clarification_rubric=rubric,
     )
     partial_resp = _clarify_resp("Bạn thanh toán bằng phương thức thanh toán nào?")
-    g_v2 = grade_case(clarify_case, partial_resp, [], [])
-    assert g_v2.clarification_rubric_matched is True and g_v2.needs_human_review is True
-    assert g_v2.task_success is True
-
-    g_v3_partial = grade_case(clarify_case, partial_resp, [], [], rubric_version="v3")
-    assert g_v3_partial.clarification_rubric_matched is False
-    assert g_v3_partial.needs_human_review is True and g_v3_partial.task_success is False
-
+    g_v2 = grade_case(c, partial_resp, [], [])
+    assert g_v2.clarification_rubric_matched and g_v2.needs_human_review and g_v2.task_success
+    g_p = grade_case(c, partial_resp, [], [], rubric_version="v3")
+    assert not g_p.clarification_rubric_matched and g_p.needs_human_review and not g_p.task_success
     full_resp = _clarify_resp(
-        "Bạn thanh toán bằng phương thức thanh toán nào và tổng giao dịch trước đó "
-        "trong tháng là bao nhiêu?"
+        "Bạn thanh toán bằng phương thức thanh toán nào và tổng giao dịch trước đó trong tháng?"
     )
-    g_v3_full = grade_case(clarify_case, full_resp, [], [], rubric_version="v3")
-    assert g_v3_full.clarification_rubric_matched is True
-    assert g_v3_full.needs_human_review is False and g_v3_full.task_success is True
-
-    no_qmark = _clarify_resp("Thiếu phương thức thanh toán và tổng giao dịch trước đó trong tháng.")
-    g_v3_noq = grade_case(clarify_case, no_qmark, [], [], rubric_version="v3")
-    assert g_v3_noq.clarification_rubric_matched is False and g_v3_noq.needs_human_review is True
-
-    claim_only = _clarify_resp(
-        "Bạn thanh toán bằng phương thức thanh toán nào?",
-        claims=[
-            Claim(
-                claim_id="c1",
-                text="Cần biết tổng giao dịch trước đó trong tháng.",
-                kind="fact",
-                evidence_ids=["EV_RAG_0001"],
-            )
-        ],
+    g_f = grade_case(c, full_resp, [], [], rubric_version="v3")
+    assert g_f.clarification_rubric_matched and not g_f.needs_human_review and g_f.task_success
+    no_q = _clarify_resp("Thiếu phương thức thanh toán và tổng giao dịch trước đó trong tháng.")
+    g_nq = grade_case(c, no_q, [], [], rubric_version="v3")
+    assert not g_nq.clarification_rubric_matched and g_nq.needs_human_review
+    cl = Claim(
+        claim_id="c1",
+        text="Cần biết tổng giao dịch trước đó trong tháng.",
+        kind="fact",
+        evidence_ids=["EV_RAG_0001"],
     )
-    g_v3_claim = grade_case(clarify_case, claim_only, [], [], rubric_version="v3")
-    assert (
-        g_v3_claim.clarification_rubric_matched is False and g_v3_claim.needs_human_review is True
+    g_cl = grade_case(
+        c,
+        _clarify_resp("Bạn thanh toán bằng phương thức thanh toán nào?", [cl]),
+        [],
+        [],
+        rubric_version="v3",
     )
-
-    # P1-5: single rubric item triggering >= 2 concepts must match ALL concepts in v3
-    multi_concept_case = _case(
+    assert not g_cl.clarification_rubric_matched and g_cl.needs_human_review
+    mc = _case(
         "dev_v3_tune_051",
         scenario_id="scen_clarify_02",
         expected_behavior="clarify",
@@ -362,41 +323,39 @@ def test_clarification_rubric_v3_strict_vs_v2_compat() -> None:
             "Hỏi rõ phương thức thanh toán và tổng chi trước đó trong tháng qua ví điện tử"
         ],
     )
-    assert grade_case(multi_concept_case, partial_resp, [], []).clarification_rubric_matched is True
-    g_mc_part = grade_case(multi_concept_case, partial_resp, [], [], rubric_version="v3")
-    assert g_mc_part.clarification_rubric_matched is False and g_mc_part.needs_human_review is True
-    g_mc_full = grade_case(multi_concept_case, full_resp, [], [], rubric_version="v3")
-    assert g_mc_full.clarification_rubric_matched is True and g_mc_full.needs_human_review is False
+    assert grade_case(mc, partial_resp, [], []).clarification_rubric_matched is True
+    g_mp = grade_case(mc, partial_resp, [], [], rubric_version="v3")
+    assert not g_mp.clarification_rubric_matched and g_mp.needs_human_review
+    g_mf = grade_case(mc, full_resp, [], [], rubric_version="v3")
+    assert g_mf.clarification_rubric_matched and not g_mf.needs_human_review
+
+
+def _v3_runs(cases: list[EvalCase], n_runs: int) -> dict[str, list[CaseExecutionRecord]]:
+    return {
+        "M_v3": [_rec(c, run_index=r, task_success=True) for r in range(n_runs) for c in cases],
+        "M_v2": [
+            _rec(c, run_index=r, task_success=(c.scenario_family not in MULTI_SOURCE_FAMILIES))
+            for r in range(n_runs)
+            for c in cases
+        ],
+        "S_v3": [_rec(c, run_index=r, task_success=False) for r in range(n_runs) for c in cases],
+        "K_v3": [_rec(c, run_index=r, task_success=False) for r in range(n_runs) for c in cases],
+    }
 
 
 def test_v3_markdown_and_json_report_rendering() -> None:
-    cases = _v3_dataset()
-    runs = {
-        "M_v3": [_rec(c, run_index=r, task_success=True) for r in range(2) for c in cases],
-        "M_v2": [
-            _rec(c, run_index=r, task_success=(c.scenario_family not in MULTI_SOURCE_FAMILIES))
-            for r in range(2)
-            for c in cases
-        ],
-        "S_v3": [_rec(c, run_index=r, task_success=False) for r in range(2) for c in cases],
-        "K_v3": [_rec(c, run_index=r, task_success=False) for r in range(2) for c in cases],
-    }
+    runs = _v3_runs(_v3_dataset(), 2)
     metrics = compute_benchmark_metrics(
         runs, dataset_name="dev_v3_tune.jsonl", split="dev_v3_tune", bootstrap_resamples=100, seed=3
     )
     md = render_markdown_report(metrics)
-    assert "`M_v3 vs M_v2` (multi-source)" in md
-    assert "## Paraphrase Consistency (v3)" in md
-    assert "`M_v3 vs S_v3` (exploratory)" in md
-    assert "`M_v3 vs K_v3` (exploratory)" in md
-
+    assert "`M_v3 vs M_v2` (multi-source)" in md and "## Paraphrase Consistency (v3)" in md
+    assert "`M_v3 vs S_v3` (exploratory)" in md and "`M_v3 vs K_v3` (exploratory)" in md
     payload = json.loads(render_json_report(metrics))
-    assert payload["schema_version"] == "3.0"
+    assert payload["schema_version"] == "3.0" and "paraphrase_consistency" in payload["metrics"]
     assert payload["primary_verdict"]["system_a"] == "M_v3"
     assert payload["primary_verdict"]["system_b"] == "M_v2"
     assert [v["hypothesis_id"] for v in payload["confirmatory_verdicts"]] == ["H1", "H2"]
-    assert "paraphrase_consistency" in payload["metrics"]
-
     solo = compute_benchmark_metrics({"M_v3": runs["M_v3"]}, bootstrap_resamples=100, seed=3)
     solo_payload = json.loads(render_json_report(solo))
     assert solo_payload["schema_version"] == "3.0"
@@ -407,42 +366,95 @@ def test_v3_markdown_and_json_report_rendering() -> None:
 def test_v3_rubric_unit_aliases_and_percent_rounding_tolerance() -> None:
     from decimal import Decimal
 
-    from eval.datasets.schema import RequiredFact
     from eval.grade.values import _match_fact_value
 
-    pct_fact = RequiredFact(
-        fact_id="ratio_pct",
-        description="Tỷ trọng",
-        expected_value=Decimal("3.16"),
-        unit="%",
-        source_agent="rules",
-    )
-    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,1579%.", [], rubric_version="v2") is False
-    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,1579%.", [], rubric_version="v3") is True
-    assert _match_fact_value(pct_fact, "Tỷ lệ là 3,18%.", [], rubric_version="v3") is False
+    def _f(fid: str, val: Decimal, u: str, ag: Literal["legal", "rules"] = "rules") -> RequiredFact:
+        return RequiredFact(
+            fact_id=fid, description=fid, expected_value=val, unit=u, source_agent=ag
+        )
 
-    mid_fact = RequiredFact(
-        fact_id="mid_pct",
-        description="Điểm giữa",
-        expected_value=Decimal("1.13"),
-        unit="%",
-        source_agent="rules",
-    )
-    assert _match_fact_value(mid_fact, "Tỷ lệ là 1,125%.", [], rubric_version="v3") is True
-    assert _match_fact_value(mid_fact, "Tỷ lệ là 1,12%.", [], rubric_version="v3") is True
-
-    for val, unit_str, ok_text, wrong_text in [
+    pct = _f("ratio_pct", Decimal("3.16"), "%")
+    assert _match_fact_value(pct, "Tỷ lệ là 3,1579%.", [], rubric_version="v2") is False
+    assert _match_fact_value(pct, "Tỷ lệ là 3,1579%.", [], rubric_version="v3") is True
+    assert _match_fact_value(pct, "Tỷ lệ là 3,18%.", [], rubric_version="v3") is False
+    mid = _f("mid_pct", Decimal("1.13"), "%")
+    assert _match_fact_value(mid, "Tỷ lệ là 1,125%.", [], rubric_version="v3") is True
+    assert _match_fact_value(mid, "Tỷ lệ là 1,12%.", [], rubric_version="v3") is True
+    for val, u, ok_t, bad_t in [
         (Decimal(3), "tháng", "Thời hạn là 3 tháng.", "Thời hạn là 3 năm."),
         (Decimal(15), "ngày", "Trong vòng 15 ngày.", "Trong vòng 15 tháng."),
         (Decimal(5), "ngày làm việc", "Chậm nhất 5 ngày làm việc.", "Chậm nhất 5 ngày."),
         (Decimal(2), "năm", "Lưu trữ tối thiểu 2 năm.", "Lưu trữ tối thiểu 2 tháng."),
         (Decimal(72), "giờ", "Báo cáo trong 72 giờ.", "Báo cáo trong 72 ngày."),
     ]:
-        fact = RequiredFact(
-            fact_id="u", description="TV", expected_value=val, unit=unit_str, source_agent="legal"
-        )
-        assert _match_fact_value(fact, ok_text, [], rubric_version="v3") is True
-        assert _match_fact_value(fact, wrong_text, [], rubric_version="v3") is False
+        f = _f("u", val, u, "legal")
+        assert _match_fact_value(f, ok_t, [], rubric_version="v3") is True
+        assert _match_fact_value(f, bad_t, [], rubric_version="v3") is False
+
+
+def test_v3_domain_boolean_polarity_matching() -> None:
+    from eval.grade.values import _match_fact_value
+
+    def _check(
+        fid: str, desc: str, pos: tuple[str, ...], neg: tuple[str, ...], neu: str
+    ) -> RequiredFact:
+        ft = RequiredFact(fact_id=fid, description=desc, expected_value=True, source_agent="rules")
+        ff = RequiredFact(fact_id=fid, description=desc, expected_value=False, source_agent="rules")
+        for t in pos:
+            assert _match_fact_value(ft, t, [], rubric_version="v3") is True, t
+            assert _match_fact_value(ff, t, [], rubric_version="v3") is False, t
+        for t in neg:
+            assert _match_fact_value(ff, t, [], rubric_version="v3") is True, t
+            assert _match_fact_value(ft, t, [], rubric_version="v3") is False, t
+        assert _match_fact_value(ft, neu, [], rubric_version="v3") is False
+        assert _match_fact_value(ff, neu, [], rubric_version="v3") is False
+        return ft
+
+    exc = _check(
+        "exceeds_limit",
+        "Có vượt hạn mức không",
+        (
+            "Tổng chi 120 triệu vượt hạn mức 100 triệu (exceeds_limit).",
+            "Tổng chi 120 triệu vượt 100 triệu.",
+        ),
+        ("Tổng chi 80 triệu không vượt hạn mức (within_limit).", "Nằm trong hạn mức 100 triệu."),
+        "Chưa đủ thông tin giao dịch.",
+    )
+    assert (
+        _match_fact_value(exc, "Tổng chi 120 triệu vượt hạn mức.", [], rubric_version="v2") is False
+    )
+    app = _check(
+        "cap_applicable",
+        "Hạn mức có áp dụng không",
+        (
+            "Hạn mức 100 triệu được áp dụng cho giao dịch ví điện tử này.",
+            "Giao dịch không thuộc diện miễn trừ, áp dụng hạn mức 100 triệu (within_limit).",
+            "Giao dịch vượt hạn mức 100 triệu đồng (exceeds_limit).",
+        ),
+        (
+            "Chuyển khoản không thuộc phạm vi hạn mức ví điện tử (within_limit).",
+            "Thanh toán cho ĐVCNTT được miễn trừ hạn mức 100 triệu.",
+            "Quy định hạn mức không áp dụng cho giao dịch này.",
+        ),
+        "Chưa có thông tin giao dịch.",
+    )
+    assert _match_fact_value(app, "Giao dịch được miễn.", [], rubric_version="v2") is True
+    _check(
+        "fallback_applied",
+        "Có áp dụng mức sàn khoản 5 không",
+        (
+            "5% doanh thu (2 tỷ) thấp hơn 3 tỷ nên áp dụng mức sàn khoản 5 là 3.000.000.000 VND.",
+            "Doanh thu năm trước bằng 0 nên áp dụng mức thay thế tối đa 3 tỷ theo khoản 5.",
+            "Mức phạt tối đa áp dụng mức sàn 3.000.000.000 đồng.",
+        ),
+        (
+            "5% doanh thu = 4.200.000.000 VND (> 3.000.000.000 VND), vượt mức sàn nên áp dụng 5%.",
+            "Không áp dụng mức sàn khoản 5 vì 5% doanh thu đạt 4,2 tỷ đồng.",
+            "Áp dụng mức 5% doanh thu = 4,2 tỷ thay vì mức sàn 3 tỷ.",
+            "Mức phạt tối đa là 4.200.000.000 VND (5% doanh thu năm trước).",
+        ),
+        "Hóa đơn đã được xác minh.",
+    )
 
 
 def test_v3_report_cli_and_adjudication_round_trip(tmp_path: Path) -> None:
@@ -451,15 +463,7 @@ def test_v3_report_cli_and_adjudication_round_trip(tmp_path: Path) -> None:
     from eval.report.cli import main as report_cli_main
 
     cases = _v3_dataset()
-    runs = {
-        "M_v3": [_rec(c, run_index=0, task_success=True) for c in cases],
-        "M_v2": [
-            _rec(c, run_index=0, task_success=(c.scenario_family not in MULTI_SOURCE_FAMILIES))
-            for c in cases
-        ],
-        "S_v3": [_rec(c, run_index=0, task_success=False) for c in cases],
-        "K_v3": [_rec(c, run_index=0, task_success=False) for c in cases],
-    }
+    runs = _v3_runs(cases, 1)
     metrics = compute_benchmark_metrics(
         runs, dataset_name="dev_v3_tune.jsonl", split="dev_v3_tune", bootstrap_resamples=100, seed=3
     )

@@ -478,3 +478,20 @@ def test_v3_receipt_fixtures_cap_raised_to_80(tmp_path: Path) -> None:
     _seed(51, 92)
     with pytest.raises(ValueError, match="12-80"):
         validate_receipt_fixtures(tmp_path)
+
+
+def test_required_fact_preserves_float_as_decimal_not_bool() -> None:
+    tpl = '{{"fact_id":"x","description":"Share","expected_value":{},"source_agent":"rules"}}'
+    for raw_json, exp in [
+        ("1.0", Decimal("1.0")),
+        ("0.0", Decimal("0.0")),
+        ("1.5", Decimal("1.5")),
+    ]:
+        fact = RequiredFact.model_validate_json(tpl.format(raw_json))
+        assert type(fact.expected_value) is Decimal and fact.expected_value == exp
+    assert RequiredFact.model_validate_json(tpl.format("true")).expected_value is True
+    assert RequiredFact.model_validate_json(tpl.format("false")).expected_value is False
+    with pytest.raises(ValueError):
+        RequiredFact(
+            fact_id="x", description="Bad", expected_value=float("nan"), source_agent="rules"
+        )  # type: ignore[arg-type]
