@@ -9,12 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from eval.common.bi_time import ISO_DATE_RE as _ISO_DATE_RE
 from eval.datasets.schema import RequiredFact
-from eval.grade.models import (
-    RubricVersion,
-    _ExtractedNumber,
-    _normalize_text,
-    _strip_diacritics,
-)
+from eval.grade.models import RubricVersion, _ExtractedNumber, _normalize_text, _strip_diacritics
 from evidence_route.contracts import EvidenceItem
 
 
@@ -138,8 +133,7 @@ _D_B, _D_M, _D_K, _D_1 = Decimal("1000000000"), Decimal("1000000"), Decimal("100
 _SUFFIX_RAW_TABLE: dict[str, _SuffixInfo] = {
     "B": (_D_B, False, None, True),
     "M": (_D_M, False, None, True),
-    "k": (_D_K, False, None, True),
-    "K": (_D_K, False, None, True),
+    **dict.fromkeys(("k", "K"), (_D_K, False, None, True)),
 }
 _SUFFIX_LOW_GROUPS: tuple[tuple[tuple[str, ...], _SuffixInfo], ...] = (
     (("tỷ", "tỉ", "tỷ đồng", "tỉ đồng", "billion", "bn"), (_D_B, False, None, True)),
@@ -309,10 +303,8 @@ def _match_bool(
     rubric_version: RubricVersion = "v2",
 ) -> bool:
     norm = _normalize_text(text)
-    t_exp, f_exp = (
-        bool(_BOOL_EXPLICIT_TRUE_RE.search(norm)),
-        bool(_BOOL_EXPLICIT_FALSE_RE.search(norm)),
-    )
+    t_exp = bool(_BOOL_EXPLICIT_TRUE_RE.search(norm))
+    f_exp = bool(_BOOL_EXPLICIT_FALSE_RE.search(norm))
     if t_exp and f_exp:
         return False
     if t_exp or f_exp:
@@ -326,16 +318,11 @@ def _match_bool(
     return (has_false and not has_true) if expected is False else (has_true and not has_false)
 
 
-_V3_UNIT_ALIASES: dict[str, str] = {
-    "%": "percent",
-    "phan tram": "percent",
-    "thang": "months",
-    "ngay": "days",
-    "ngay lam viec": "business_days",
-    "nam": "years",
-    "gio": "hours",
-    "ngay trong thang": "day_of_month",
-}
+_V3_UNIT_PAIRS = (
+    "%=percent|phan tram=percent|thang=months|ngay=days|ngay lam viec=business_days|"
+    "nam=years|gio=hours|ngay trong thang=day_of_month"
+)
+_V3_UNIT_ALIASES = {k: v for k, _, v in (p.partition("=") for p in _V3_UNIT_PAIRS.split("|"))}
 _V3_PCT_TOLERANCE = Decimal("0.01")
 
 
