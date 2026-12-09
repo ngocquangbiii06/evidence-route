@@ -21138,7 +21138,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=Central giai đoạn [2025-01-01, 2026-01-01)) là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -55528,7 +55528,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=Central giai đoạn [2025-01-01, 2026-01-01)) là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -82170,7 +82170,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=Central giai đoạn [2025-01-01, 2026-01-01)) là 16.000.000.000 VND, mức 5% doanh thu bằng 800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,

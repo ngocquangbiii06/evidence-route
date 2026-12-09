@@ -1391,7 +1391,7 @@
       {
         "auto_task_success": true,
         "case_id": "dev_025",
-        "digest": "1627571f6d7cc393d6b9a8df7659d9a2b5b701e29639f9b21d2c296898d64eec",
+        "digest": "75390f216468ea167bf845cf031241e3a257fc5c2d8fbe5f2781a93c4939ca55",
         "item_id": "adj_0002",
         "needs_human_review": false,
         "stratum": "unflagged_sample"

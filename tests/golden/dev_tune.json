@@ -34887,7 +34887,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=North giai đoạn [2025-01-01, 2026-01-01)) là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -35742,7 +35742,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=EWallet giai đoạn [2025-01-01, 2026-01-01)) là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -38213,7 +38213,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=BankTransfer giai đoạn [2025-01-01, 2026-01-01)) là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -39068,7 +39068,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Product=Subscription giai đoạn [2025-01-01, 2026-01-01)) là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -95090,7 +95090,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=North giai đoạn [2025-01-01, 2026-01-01)) là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -95990,7 +95990,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=EWallet giai đoạn [2025-01-01, 2026-01-01)) là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -98596,7 +98596,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=BankTransfer giai đoạn [2025-01-01, 2026-01-01)) là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -99496,7 +99496,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Product=Subscription giai đoạn [2025-01-01, 2026-01-01)) là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -145538,7 +145538,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Region=North giai đoạn [2025-01-01, 2026-01-01)) là 36.000.000.000 VND, mức 5% doanh thu bằng 1.800.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -146204,7 +146204,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=EWallet giai đoạn [2025-01-01, 2026-01-01)) là 32.000.000.000 VND, mức 5% doanh thu bằng 1.600.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -148255,7 +148255,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Channel=BankTransfer giai đoạn [2025-01-01, 2026-01-01)) là 30.000.000.000 VND, mức 5% doanh thu bằng 1.500.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
@@ -148980,7 +148980,7 @@
               ],
               "kind": "derived",
               "rule_id": "dpl_cross_border_penalty_cap",
-              "text": "Căn cứ doanh thu năm trước liền kề là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
+              "text": "Căn cứ doanh thu năm trước liền kề (phân khúc Product=Subscription giai đoạn [2025-01-01, 2026-01-01)) là 29.000.000.000 VND, mức 5% doanh thu bằng 1.450.000.000 VND, thấp hơn mức sàn tối thiểu 3.000.000.000 VND theo L91 Điều 8 khoản 5; do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là 3.000.000.000 VND."
             }
           ],
           "clarification_question": null,
