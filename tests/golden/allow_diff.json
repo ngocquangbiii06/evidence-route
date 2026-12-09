@@ -1,14 +1,14 @@
 {
   "datasets": {
     "dev_check": {
-      "rule": "w2_1a_1b_p1_bi_filters_and_p2_premise_calibration",
-      "reason": "W2-1A generalized BI filter/universal-quantifier scopes and receipt-month bindings; W2-1B pure-receipt review clarify and conditional-clause/service-category premise calibration",
+      "rule": "w2_p1_p2_generalized_calibration",
+      "reason": "W2-1A/2A generalized BI filter/compare_periods/ratio scopes and grounded receipt-date bindings; W2-1B/1D pure-receipt review clarify, DPL segment scope, 0-agent OOS guard, and untrusted claim taint filtering",
       "max_changed": 4
     },
     "dev_v3_check": {
-      "rule": "w2_1a_1b_p1_bi_filters_and_p2_premise_calibration",
-      "reason": "W2-1A generalized BI filter/universal-quantifier scopes, grounded receipt-date sanitizer, and multi-rule legal topic binding; W2-1B pure-receipt review clarify, DPL segment scope, and e-wallet service inference",
-      "max_changed": 40
+      "rule": "w2_p1_p2_generalized_calibration",
+      "reason": "W2-1A/2A generalized BI filter/compare_periods/ratio scopes, grounded receipt-date sanitizer, and tx limit-exceedance scope; W2-1B/1D pure-receipt review clarify, DPL segment scope, 0-agent OOS guard, and untrusted claim taint filtering",
+      "max_changed": 45
     }
   }
 }
