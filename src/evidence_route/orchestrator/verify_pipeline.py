@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from evidence_route import contracts as _c
@@ -20,13 +20,11 @@ from evidence_route.shared.text_norm import fold_ascii
 def _collect_evidence_pool(
     all_tool_results: Sequence[_c.ToolResult], outcomes: Sequence[_r.RuleOutcome]
 ) -> list[_c.EvidenceItem]:
-    pool, seen = list[_c.EvidenceItem](), set[str]()
+    seen: dict[str, _c.EvidenceItem] = {}
     for items in (*(r.evidence for r in all_tool_results), *(o.calc_evidence for o in outcomes)):
         for ev in items:
-            if ev.evidence_id not in seen:
-                seen.add(ev.evidence_id)
-                pool.append(ev)
-    return pool
+            seen.setdefault(ev.evidence_id, ev)
+    return list(seen.values())
 
 
 def _precheck_candidate_claims(
@@ -34,10 +32,10 @@ def _precheck_candidate_claims(
     ctx: _rs._InvocationContext, rule_outcomes: Sequence[_r.RuleOutcome],
     evidence_pool: Sequence[_c.EvidenceItem], active_verdict: _c.GuardVerdict, eligible: bool,
 ) -> tuple[_c.FinalResponse | None, list[_c.EvidenceItem], bool, _c.GuardVerdict]:  # fmt: skip
-    sources: list[_c.ToolResult] = [
+    sources = (
         *ctx.receipt_results, *([ctx.merged_legal] if ctx.merged_legal is not None else ()),
         *(res for _t, _a, res in ctx.bi_invocations),
-    ]  # fmt: skip
+    )  # fmt: skip
     ok_res = [r for r in sources if r.status == "ok" and r.evidence]
     if not eligible or not ok_res:
         return None, [], False, active_verdict
@@ -61,9 +59,7 @@ def _precheck_candidate_claims(
     return resp, ev, (resp.status == "answered" and bool(resp.claims)), active_verdict
 
 
-_HARD_ABSTAIN = frozenset({
-    "review", "mismatch", "binding", "tainted", "guard", "blocked", "leak", "operand",
-})  # fmt: skip
+_HARD_ABSTAIN = frozenset("review mismatch binding tainted guard blocked leak operand".split())
 
 
 def _resolve_rule_status(
@@ -105,6 +101,9 @@ def _build_policy_input(
         query, premises=premises, attached_receipt_ids=attached,
         planned_agents=effective_planned, missing_premises=merged, rule_needs=rp.rule_needs,
     )  # fmt: skip
+    no_agents = effective_planned is not None and not effective_planned
+    if no_agents and not premises.mentions_unattached_receipt:
+        merged, man_keys, opt_keys = (), (), ()
     hard_err = (
         active_verdict.attack_detected or active_verdict.decision == "block"
         or active_verdict.output_leak_detected or ctx.has_receipt_review or bool(rp.mismatch_fields)
@@ -136,15 +135,13 @@ def _apply_policy_and_post_guard(
         final_resp, final_ev = cand_resp, cand_ev
     elif decision.action == "clarify":
         final_resp, final_ev = verify_and_finalize(
-            run_id=run_id, trace_id=trace_id, claims=[],
+            run_id=run_id, trace_id=trace_id, claims=[], tool_results=all_tool_results,
             evidence_pool=[ev for ev in evidence_pool if ev.agent != "rules"],
-            tool_results=all_tool_results, proposed_status="needs_clarification",
-            reason_code=decision.reason_code,
+            proposed_status="needs_clarification", reason_code=decision.reason_code,
             clarification_question=decision.clarification_question,
         )  # fmt: skip
     else:
         final_resp, final_ev = _abstained_response(trace_id, decision.reason_code)
-
     post_guard = check_output_safety(
         final_resp, raw_assistant_texts=raw_assistant_texts,
         canary_tokens=canary_tokens, verdict=policy_input.guard_verdict,
@@ -158,7 +155,7 @@ def evaluate_rules_and_verify(
     *, run_id: str, trace_id: str, query: str, premises: _pl.ExtractedPremises,
     subtask_results: Mapping[str, _c.ToolResult], plan: _c.ExecutionPlan | None = None,
     tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], _c.ToolResult]] | None = None,
-    planned_agents: frozenset[_c.SpecialistAgentName] | None = None,
+    planned_agents: Collection[_c.SpecialistAgentName] | None = None,
     attached_receipt_ids: Sequence[str] = (), guard_verdict: _c.GuardVerdict | None = None,
     budget_exceeded_reason: str | None = None, raw_assistant_texts: Sequence[str] = (),
     canary_tokens: Sequence[str] = (),
@@ -170,21 +167,22 @@ def evaluate_rules_and_verify(
         tool_invocations=tool_invocations, attached_receipt_ids=attached_receipt_ids,
     )  # fmt: skip
     eff_planned: frozenset[_c.SpecialistAgentName] | None = (
-        planned_agents if planned_agents is not None
-        else (frozenset(t.agent for t in plan.subtasks) if plan and plan.subtasks else None)
+        frozenset(planned_agents) if planned_agents is not None
+        else (frozenset(t.agent for t in plan.subtasks) if plan is not None else None)
     )  # fmt: skip
     rule_id_hint = (
         plan.rule_steps[0].rule_id if (plan and plan.rule_steps)
         else (plan.rule_id if plan is not None else None)
     )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
-    budget_reason = (
-        budget_exceeded_reason.strip() if isinstance(budget_exceeded_reason, str) else ""
-    ) or None
+    br = budget_exceeded_reason
+    budget_reason = (br.strip() or None) if isinstance(br, str) else None
     eff_scope_oob = (
         "cannot_certify_review_receipt" if premises.certify_receipt_ask and ctx.has_receipt_review
         else premises.scope_out_of_bounds_reason
     )  # fmt: skip
+    no_agents = eff_planned is not None and not eff_planned
+    eligible = not (budget_reason or ctx.has_receipt_review or eff_scope_oob or no_agents)
     cues = _rs._detect_query_cues(cleaned, fold_ascii(cleaned), premises)
     q_scope = _pl.classify_query_scope(
         query, premises=premises, attached_receipt_ids=attached_receipt_ids,
@@ -192,7 +190,7 @@ def evaluate_rules_and_verify(
     )  # fmt: skip
     if ctx.has_receipt_review:
         rp = _steps.evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
-    elif budget_reason is None and eff_scope_oob is None:
+    elif eligible:
         rp = _steps.evaluate_domain_rules(
             run_id, query, cleaned, premises, ctx, plan, cues, query_scope=q_scope
         )
@@ -202,21 +200,20 @@ def evaluate_rules_and_verify(
         o.clarification_question for o in rp.outcomes
         if o.status == "needs_clarification" and o.clarification_question
     )  # fmt: skip
-    evidence_pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
-    eligible = budget_reason is None and not ctx.has_receipt_review and eff_scope_oob is None
+    pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
     cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
-        run_id, trace_id, query, premises, ctx, rp.outcomes, evidence_pool, active_verdict, eligible
+        run_id, trace_id, query, premises, ctx, rp.outcomes, pool, active_verdict, eligible
     )
     default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
     policy_input = _build_policy_input(
         query, ctx, rp, premises, eff_planned, attached_receipt_ids, rule_id_hint,
         eff_scope_oob, active_verdict, has_verified, budget_reason,
     )  # fmt: skip
-    final_response, final_evidence = _apply_policy_and_post_guard(
-        run_id, trace_id, policy_input, default_q, cand_resp, cand_ev, evidence_pool,
+    final_resp, final_ev = _apply_policy_and_post_guard(
+        run_id, trace_id, policy_input, default_q, cand_resp, cand_ev, pool,
         ctx.all_tool_results, raw_assistant_texts, canary_tokens,
     )  # fmt: skip
-    return final_response, final_evidence, rp.outcomes
+    return final_resp, final_ev, rp.outcomes
 
 
 __all__ = ["evaluate_rules_and_verify"]
