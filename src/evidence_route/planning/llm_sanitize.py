@@ -31,16 +31,16 @@ _VI_DIACRITIC_RE = re.compile(
     r"[àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]", re.IGNORECASE
 )
 _VI_UNACCENTED_STATUTORY_RE = re.compile(
-    r"\b(?:vi\s+dien\s+tu|han\s+muc|du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan|"
-    r"muc\s+phat|xu\s+phat|vi\s+pham|quy\s+dinh|xuyen\s+bien\s+gioi|danh\s+gia\s+tac\s+dong|"
-    r"giay\s+phep|ngan\s+hang|thanh\s+toan|nap\s+tien|rut\s+tien|tra\s+lai|so\s+du|"
-    r"doanh\s+nghiep|ho\s+kinh\s+doanh|hieu\s+luc|chuyen\s+tiep|dieu\s+\d+|khoan\s+\d+|"
-    r"thong\s+tu|nghi\s+dinh|luat\s+bao\s+ve|\bv76\b|\bl91\b)\b"
+    r"\b(?:vi\s+dien\s+tu|han\s+muc|du\s+lieu\s+ca\s+nhan|trung\s+gian\s+thanh\s+toan|muc\s+phat|xu"
+    r"\s+phat|vi\s+pham|quy\s+dinh|xuyen\s+bien\s+gioi|danh\s+gia\s+tac\s+dong|giay\s+phep|ngan\s+h"
+    r"ang|thanh\s+toan|nap\s+tien|rut\s+tien|tra\s+lai|so\s+du|doanh\s+nghiep|ho\s+kinh\s+doanh|hie"
+    r"u\s+luc|chuyen\s+tiep|dieu\s+\d+|khoan\s+\d+|thong\s+tu|nghi\s+dinh|luat\s+bao\s+ve|\bv76\b|"
+    r"\bl91\b)\b"
 )
 _EN_PROSE_WORD_RE = re.compile(
-    r"\b(?:the|for|of|with|from|under|whether|through|between|within|without|into|"
-    r"rules?|regulations?|regulatory|statutory|monthly|maximum|minimum|administrative|"
-    r"unlawful|transfer|personal|payments?|providers?|intermediary|accounts?|balances?|"
+    r"\b(?:the|for|of|with|from|under|whether|through|between|within|without|into|rules?|regulation"
+    r"s?|regulatory|statutory|monthly|maximum|minimum|administrative|unlawful|transfer|personal|pay"
+    r"ments?|providers?|intermediary|accounts?|balances?|"
     r"amounts?|individual|users?|acceptors?|customers?|obligations?|exemptions?)\b",
     re.IGNORECASE,
 )
@@ -120,13 +120,13 @@ def _is_valid_bi_args(
             return False
     if tool == "aggregate_metric":
         return all(
-            any(b.target_arg in (k, "period_bounds") for b in bs) or _has_iso_dates(args, (k,))
+            any(b.target_arg == k or b.target_arg == "period_bounds" for b in bs)
+            or _has_iso_dates(args, (k,))
             for k in ("start", "end")
         )
     ks = ("previous_start", "previous_end", "current_start", "current_end")
-    return tool in ("compare_periods", "breakdown_change") and _has_iso_dates(args, ks) and (
-        tool != "breakdown_change" or args.get("dimension") in _pm._VALID_BI_VALUES
-    )  # fmt: skip
+    ok_dim = tool != "breakdown_change" or args.get("dimension") in _pm._VALID_BI_VALUES
+    return tool in _bp._CMP_TOOLS and _has_iso_dates(args, ks) and ok_dim
 
 
 def _alloc_unique_subtask_id(raw_id: str, used_ids: set[str]) -> str:
@@ -226,9 +226,10 @@ class _DraftSanitizeState:
         can = _canonicalize_bi_args(task.tool, task.args) if task.tool in BI_ALLOWED_TOOLS else None
         if can is not None and task.tool == "aggregate_metric" and task.bindings:
             for k in ("start", "end"):
-                if any(b.target_arg in (k, "period_bounds") for b in task.bindings):
-                    if not _has_iso_dates(can, (k,)):
-                        can.pop(k, None)
+                if not _has_iso_dates(can, (k,)) and any(
+                    b.target_arg == k or b.target_arg == "period_bounds" for b in task.bindings
+                ):
+                    can.pop(k, None)
         if can is None or not _is_valid_bi_args(task.tool, can, task.bindings):
             self.rejected_agents.add("bi")
             return None
@@ -237,12 +238,10 @@ class _DraftSanitizeState:
     def fill_coverage(self, tasks: list[_c.SubTask], fallback: _c.ExecutionPlan) -> None:
         present = {t.agent for t in tasks}
         for fb in fallback.subtasks:
-            if len(tasks) >= 8:
-                break
-            skip = (fb.agent in present and fb.agent not in self.rejected_agents) or (
-                fb.agent == "legal" and sum(t.agent == "legal" for t in tasks) >= 3
-            )
-            if not skip:
+            if len(tasks) < 8 and not (
+                (fb.agent in present and fb.agent not in self.rejected_agents)
+                or (fb.agent == "legal" and sum(t.agent == "legal" for t in tasks) >= 3)
+            ):
                 self.append_if_new(tasks, fb)
 
     def restore_prior_dpl_bi(self, tasks: list[_c.SubTask], fallback: _c.ExecutionPlan) -> None:
@@ -260,11 +259,10 @@ class _DraftSanitizeState:
         ):  # fmt: skip
             return
         for fb in (f for f in fallback.subtasks if f.agent == "bi"):
-            if len(tasks) >= 8:
-                break
             f_sp = (fb.args.get("start"), fb.args.get("end"))
-            if (fb.tool == "aggregate_metric" and f_sp == sp) or (
-                fb.tool == "describe_dataset" and not (2025 <= py < 2026)
+            if len(tasks) < 8 and (
+                (fb.tool == "aggregate_metric" and f_sp == sp)
+                or (fb.tool == "describe_dataset" and not (2025 <= py < 2026))
             ):
                 self.append_if_new(tasks, fb)
 
@@ -283,12 +281,12 @@ class _DraftSanitizeState:
                 continue
             is_b, is_se = b.target_arg == "period_bounds", b.target_arg in ("start", "end")
             if st.agent == "bi" and (is_b or is_se) and by_id[src].agent == "receipt":
-                if not (
+                want_tr = (
                     _pm.receipt_relative_period_transform(self.cleaned, allow_prior_year=True)
-                    == b.transform
                     if b.transform == "prior_calendar_year_bounds"
-                    else _pm.has_receipt_relative_period(r_txt)
-                ):
+                    else _pm.receipt_relative_period_transform(r_txt)
+                )
+                if want_tr != b.transform:
                     continue
             if (
                 st.tool == "describe_dataset"
@@ -325,20 +323,28 @@ class _DraftSanitizeState:
             tasks.append(st.model_copy(update=upd) if (deps or binds) else st)
         return tasks
 
+    def restore_bound_bi(
+        self, tasks: list[_c.SubTask], fb_bis: Sequence[_c.SubTask], rmaps: tuple[Any, Any]
+    ) -> None:
+        rm, fb_rec = rmaps
+        have = {p for t in tasks if t.agent == "bi" and (p := _pm._date_bind_profile(t, rm))}
+        for fb in fb_bis:
+            if len(tasks) < 8 and (prof := _pm._date_bind_profile(fb, fb_rec)) and prof not in have:
+                self.append_if_new(tasks, fb)
+                have.add(prof)
+
     def step_fb_map(
         self, fb_tasks: Sequence[_c.SubTask], tasks: Sequence[_c.SubTask]
     ) -> dict[str, str]:
         sm, ids = dict(self.fb_map), {t.subtask_id for t in tasks}
         legs = [t.subtask_id for t in tasks if t.agent == "legal"]
         bis = [t for t in tasks if t.agent == "bi"]
-        for f in fb_tasks:
-            if sm.get(f.subtask_id) in ids:
-                continue
+        for f in (x for x in fb_tasks if sm.get(x.subtask_id) not in ids):
             if f.agent == "legal" and legs:
                 sm[f.subtask_id] = legs[0]
             elif f.agent == "bi" and bis:
-                db, sp = _bp._has_db(f), (f.args.get("start"), f.args.get("end"))
-                m = next((t.subtask_id for t in bis if _bp._same_bi_slot(t, db, sp)), None)
+                db, sp = _pm._has_db(f), (f.args.get("start"), f.args.get("end"))
+                m = next((t.subtask_id for t in bis if _pm._same_bi_slot(t, db, sp)), None)
                 if m := m or (bis[0].subtask_id if len(bis) == 1 else None):
                     sm[f.subtask_id] = m
         return sm
@@ -386,30 +392,39 @@ def _attach_missing_ch_binds(
 ) -> list[_c.SubTask]:
     rs = _bp.extract_ratio_denominator_spec(cleaned)
     r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or cleaned
-    fb_ch = [f for f in fb_bis if f.tool == "aggregate_metric" and _bp._has_ch_bind(f)]
+    fb_ch = [f for f in fb_bis if f.tool == "aggregate_metric" and _pm._has_ch_bind(f)]
     want = bool(fb_ch and _bp._explicit_same_ch(fold_ascii(r_txt), rs.filters if rs else None))
     recs = [t.subtask_id for t in tasks if t.agent == "receipt"]
     by_id, out = {t.subtask_id: t for t in tasks}, list[_c.SubTask]()
     adj = {s: [x.subtask_id for x in tasks if s in x.depends_on] for s in by_id}
     for t in tasks:
         if t.agent == "bi" and t.tool == "aggregate_metric":
-            if want and not _bp._has_ch_bind(t):
-                db, sp = _bp._has_db(t), (t.args.get("start"), t.args.get("end"))
+            if want and not _pm._has_ch_bind(t):
+                db, sp = _pm._has_db(t), (t.args.get("start"), t.args.get("end"))
                 lin = sorted(_pm._subtask_receipt_lineage((t.subtask_id,), by_id))
                 src = lin[0] if len(lin) == 1 else (recs[0] if len(recs) == 1 else None)
-                ok_s = src and any(_bp._same_bi_slot(f, db, sp) for f in fb_ch)
+                ok_s = src and any(_pm._same_bi_slot(f, db, sp) for f in fb_ch)
                 if ok_s and src and not _dag_can_reach(adj, t.subtask_id, src):
                     b = _bp._b("filters.Channel", src, "payment_method", "to_bi_channel")
                     adj[src].append(t.subtask_id)
                     deps = list(dict.fromkeys((*t.depends_on, src)))
                     t = t.model_copy(update={"depends_on": deps, "bindings": (*t.bindings, b)})
-            if _bp._has_ch_bind(t) and isinstance(flt := t.args.get("filters"), dict):
-                if "Channel" in flt:
-                    nf = {k: list(v) for k, v in flt.items() if k != "Channel"}
-                    na = {k: v for k, v in t.args.items() if k != "filters"}
-                    t = t.model_copy(update={"args": {**na, "filters": nf} if nf else na})
+            if (
+                _pm._has_ch_bind(t)
+                and isinstance(flt := t.args.get("filters"), dict)
+                and "Channel" in flt
+            ):
+                nf = {k: list(v) for k, v in flt.items() if k != "Channel"}
+                na = {k: v for k, v in t.args.items() if k != "filters"}
+                t = t.model_copy(update={"args": {**na, "filters": nf} if nf else na})
         out.append(t)
     return out
+
+
+def _prune_deps(t: _c.SubTask, drop: set[str]) -> _c.SubTask:
+    deps = [d for d in t.depends_on if d not in drop]
+    binds = tuple(b for b in t.bindings if b.source_subtask_id not in drop)
+    return t.model_copy(update={"depends_on": deps, "bindings": binds})
 
 
 def _sanitize_llm_plan(
@@ -422,26 +437,26 @@ def _sanitize_llm_plan(
         e for t in draft.subtasks
         if t.agent in state.allowed_agents and (e := state.sanitize_subtask(t))
     ]  # fmt: skip
-    fb_bis = [f for f in fallback.subtasks if f.agent == "bi"]
+    fb_st = fallback.subtasks
+    fb_bis = [f for f in fb_st if f.agent == "bi"]
+    fb_rec = {f.subtask_id: str(f.args["receipt_id"]) for f in fb_st if f.agent == "receipt"}
     tasks = _attach_missing_ch_binds(state.rebuild_dag(kept), fb_bis, cleaned)
+    rm = {t.subtask_id: str(t.args["receipt_id"]) for t in tasks if t.agent == "receipt"}
+    dctx = (cleaned, premises, rm, fb_rec)
     while drop := {
-        t.subtask_id for t in tasks if t.agent == "bi" and (
-            not _is_valid_bi_args(t.tool, t.args, t.bindings)
-            or _bp._bi_drifted(t, fb_bis, cleaned, premises)
-        )
-    }:  # fmt: skip
+        t.subtask_id
+        for t in tasks
+        if t.agent == "bi"
+        and (not _is_valid_bi_args(t.tool, t.args, t.bindings) or _bp._bi_drifted(t, fb_bis, dctx))
+    }:
         state.rejected_agents.add("bi")
-        tasks = [
-            t.model_copy(update={
-                "depends_on": [d for d in t.depends_on if d not in drop],
-                "bindings": tuple(b for b in t.bindings if b.source_subtask_id not in drop),
-            }) for t in tasks if t.subtask_id not in drop
-        ]  # fmt: skip
-    rec = {t.args["receipt_id"]: t.subtask_id for t in tasks if t.agent == "receipt"}
+        tasks = [_prune_deps(t, drop) for t in tasks if t.subtask_id not in drop]
+    rec = {rid: sid for sid, rid in rm.items()}
     state.fb_map = {
-        f.subtask_id: rec.get(f.args.get("receipt_id", ""), f.subtask_id) for f in fallback.subtasks
+        f.subtask_id: rec.get(f.args.get("receipt_id", ""), f.subtask_id) for f in fb_st
     }
     state.fill_coverage(tasks, fallback)
+    state.restore_bound_bi(tasks, fb_bis, (rm, fb_rec))
     state.restore_prior_dpl_bi(tasks, fallback)
     if (
         "bi" in state.allowed_agents and "bi" in state.rejected_agents
@@ -452,8 +467,9 @@ def _sanitize_llm_plan(
     by_id = {st.subtask_id: st for st in tasks}
     allowed = frozenset(_bp._select_rule_ids(cleaned, agents, premises))
     steps = _sanitize_rule_steps(draft.rule_steps, by_id, state.id_map, allowed)
-    smap = state.step_fb_map(fallback.subtasks, tasks)
-    fb_s = _sanitize_rule_steps(fallback.rule_steps, by_id, smap, allowed)
+    fb_s = _sanitize_rule_steps(
+        fallback.rule_steps, by_id, state.step_fb_map(fallback.subtasks, tasks), allowed
+    )
     if not steps and fb_s:
         hit = [s for s in fb_s if s.rule_id == draft.rule_id]
         steps = (
@@ -463,8 +479,7 @@ def _sanitize_llm_plan(
     elif steps and fb_s:
         steps = _merge_rule_steps(steps, fb_s)
     rid = draft.rule_id if draft.rule_id in allowed else fallback.rule_id
-    rid = rid if rid in allowed else None
     return _c.ExecutionPlan(
         intent=draft.intent.strip() or fallback.intent, subtasks=tasks,
-        rule_id=steps[0].rule_id if steps else rid, rule_steps=steps,
+        rule_id=steps[0].rule_id if steps else (rid if rid in allowed else None), rule_steps=steps,
     )  # fmt: skip
