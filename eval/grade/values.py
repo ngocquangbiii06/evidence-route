@@ -23,24 +23,20 @@ def _ci(*exprs: str) -> tuple[re.Pattern[str], ...]:
 
 
 _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?<!\w)EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+(?!\w)"),
-    re.compile(r"(?<!\w)r\d{4}(?!\w)"),
-    re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
-    re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b"),
-    re.compile(r"\bngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}\b", re.IGNORECASE),
-    re.compile(r"\b(?:0?[1-9]|1[0-2])/\d{4}\b"),
-    re.compile(r"\b\d{1,2}:\d{2}\b"),
-    re.compile(r"\b\d+/\d{4}/[A-Za-z0-9-]+\b"),
-    re.compile(r"\b\d+/VBHN-[A-Za-z0-9-]+\b", re.IGNORECASE),
-    re.compile(r"(?<!\w)khoản\s+\d{1,2}\s*,\s*\d{1,2}\s+điều\s+\d{1,3}\b", re.IGNORECASE),
+    re.compile(r"(?<!\w)(?:EV_(?:RAG|BI|REC|CALC)_[A-Za-z0-9_-]+|r\d{4})(?!\w)"),
     re.compile(
+        r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|(?:0?[1-9]|1[0-2])/\d{4}|\d{1,2}:\d{2})\b"
+    ),
+    re.compile(r"\b\d+/\d{4}/[A-Za-z0-9-]+\b"),
+    *_ci(
+        r"\bngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}\b",
+        r"\b\d+/VBHN-[A-Za-z0-9-]+\b",
+        r"(?<!\w)khoản\s+\d{1,2}\s*,\s*\d{1,2}\s+điều\s+\d{1,3}\b",
         r"(?<!\w)(?:điều|khoản|mục|chương|phụ\s+lục)\s+\d{1,3}"
         r"(?:\s*(?:[-–&]|và)\s*\d{1,2}"
         r"(?!\d|[.,]\d|\s*(?:%|triệu|tỷ|tỉ|nghìn|ngàn|vnd|vnđ|đồng|đ\b|ngày|tháng|năm|giờ|tuổi)))*",
-        re.IGNORECASE,
+        r"(?<!\w)(?:năm\s+\d{4}\b|tháng\s+(?:0?[1-9]|1[0-2])(?!\w))",
     ),
-    re.compile(r"(?<!\w)năm\s+\d{4}\b", re.IGNORECASE),
-    re.compile(r"(?<!\w)tháng\s+(?:0?[1-9]|1[0-2])(?!\w)", re.IGNORECASE),
 )
 
 _NUMBER_RE = re.compile(
@@ -76,26 +72,33 @@ _WITHIN_PATTERNS = _ci(
 _BOOL_EXPLICIT_TRUE_RE = re.compile(r"\btrue\b", re.IGNORECASE)
 _BOOL_EXPLICIT_FALSE_RE = re.compile(r"\bfalse\b", re.IGNORECASE)
 _BOOL_FALSE_PATTERNS = _ci(
-    r"\bfalse\b",
-    r"\bkhông\s+được(?:\s+phép)?\b",
-    r"\bkhông\s+cho\s+phép\b",
-    r"\b(?:nghiêm\s+|bị\s+)?cấm\b",
-    r"\btrái\s+quy\s+định\b",
-    r"\bnot\s+allowed\b",
-    r"\bprohibited\b",
+    r"\bfalse\b|\bkhông\s+được(?:\s+phép)?\b|\bkhông\s+cho\s+phép\b",
+    r"\b(?:nghiêm\s+|bị\s+)?cấm\b|\btrái\s+quy\s+định\b|\bnot\s+allowed\b|\bprohibited\b",
 )
 _BOOL_NEGATED_TRUE_RE = re.compile(
     r"\b(?:không|chưa|cấm)\s+(?:được\s+)?(?:cho\s+phép|được\s+phép|được\s+miễn|hợp\s+lệ|allowed)",
     re.IGNORECASE,
 )
 _BOOL_TRUE_PATTERNS = _ci(
-    r"\btrue\b",
-    r"\bcho\s+phép\b",
-    r"\bđược\s+phép\b",
-    r"\bđược\s+miễn\b",
-    r"\ballowed\b",
-    r"\bpermitted\b",
+    r"\btrue\b|\bcho\s+phép\b|\bđược\s+phép\b|\bđược\s+miễn\b|\ballowed\b|\bpermitted\b",
 )
+_V3_FALLBACK_CUE = re.compile(r"\b(?:fallback|floor|san|muc\s+san|thay\s+the|khoan\s+5)\b")
+_V3_APPLICABLE_CUE = re.compile(r"\b(?:appli|ap\s+dung|chi\s+phoi|thuoc\s+dien|pham\s+vi)\b")
+_V3_EXCEEDS_CUE = re.compile(r"\b(?:exceed|vuot|over_?limit|breach|limit_?verdict)\b")
+_V3_EXCEEDS_EXTRA = re.compile(r"\bvượt(?:\s+quá)?\s+(?:ngưỡng|\d)", re.IGNORECASE)
+_V3_NOT_APP_RE = re.compile(
+    r"\b(?:khong|chua)\s+ap\s+dung\b|\bngoai\s+pham\s+vi\b|\bkhong\s+chi\s+phoi\b|\bnot\s+applicable\b"
+)
+_V3_EXEMPT_RE = re.compile(r"\b(?:mien\s+tru|duoc\s+mien|exempt)\b")
+_V3_NEG_EXEMPT_RE = re.compile(r"\b(?:khong|chua)\s+(?:duoc\s+)?mien\b")
+_V3_KHONG_THUOC_RE = re.compile(r"\bkhong\s+thuoc\b")
+_V3_APP_POS_RE = re.compile(r"\b(?:ap\s+dung|chi\s+phoi|thuoc\s+dien|applicable)\b")
+_V3_FLOOR_REF_RE = re.compile(
+    r"\b(?:khoan\s+5|muc\s+san|thay\s+the|fallback|floor|3\s*t[yi]|3(?:[.,]?000){3})\b"
+)
+_V3_CMP_LT_RE = re.compile(r"<=?|\b(?:thap\s+hon|nho\s+hon|duoi|it\s+hon)\b")
+_V3_CMP_GT_RE = re.compile(r">|\b(?:lon\s+hon|cao\s+hon|vuot)\b")
+_V3_NEG_FLOOR_RE = re.compile(r"\b(?:khong|chua)\s+(?:ap\s+dung|dung)\b|\bthay\s+vi\b")
 
 _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
     "known_zero": tuple(
@@ -114,36 +117,30 @@ _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
 
 _SuffixInfo = tuple[Decimal, bool, str | None, bool]
 
+_D_B, _D_M, _D_K, _D_1 = Decimal("1000000000"), Decimal("1000000"), Decimal("1000"), Decimal(1)
 _SUFFIX_RAW_TABLE: dict[str, _SuffixInfo] = {
-    "B": (Decimal("1000000000"), False, None, True),
-    "M": (Decimal("1000000"), False, None, True),
-    "k": (Decimal("1000"), False, None, True),
-    "K": (Decimal("1000"), False, None, True),
+    "B": (_D_B, False, None, True),
+    "M": (_D_M, False, None, True),
+    "k": (_D_K, False, None, True),
+    "K": (_D_K, False, None, True),
 }
-
 _SUFFIX_LOW_GROUPS: tuple[tuple[tuple[str, ...], _SuffixInfo], ...] = (
-    (
-        ("tỷ", "tỉ", "tỷ đồng", "tỉ đồng", "billion", "bn"),
-        (Decimal("1000000000"), False, None, True),
-    ),
-    (("triệu", "triệu đồng", "million", "tr"), (Decimal("1000000"), False, None, True)),
-    (("nghìn", "ngàn", "nghìn đồng", "ngàn đồng"), (Decimal("1000"), False, None, True)),
-    (("%", "phần trăm", "percent", "pct"), (Decimal(1), True, "percent", False)),
+    (("tỷ", "tỉ", "tỷ đồng", "tỉ đồng", "billion", "bn"), (_D_B, False, None, True)),
+    (("triệu", "triệu đồng", "million", "tr"), (_D_M, False, None, True)),
+    (("nghìn", "ngàn", "nghìn đồng", "ngàn đồng"), (_D_K, False, None, True)),
+    (("%", "phần trăm", "percent", "pct"), (_D_1, True, "percent", False)),
     (
         ("ngày làm việc", "business day", "business days", "working day", "working days"),
-        (Decimal(1), False, "business_days", False),
+        (_D_1, False, "business_days", False),
     ),
-    (("ngày", "day", "days"), (Decimal(1), False, "days", False)),
-    (("giờ", "hour", "hours", "hr", "hrs", "h"), (Decimal(1), False, "hours", False)),
-    (("tháng", "month", "months"), (Decimal(1), False, "months", False)),
-    (("năm", "year", "years", "tuổi"), (Decimal(1), False, "years", False)),
-    (("hàng tháng", "mỗi tháng"), (Decimal(1), False, "day_of_month", False)),
-    (("vnd", "vnđ", "đồng", "đ"), (Decimal(1), False, None, True)),
+    (("ngày", "day", "days"), (_D_1, False, "days", False)),
+    (("giờ", "hour", "hours", "hr", "hrs", "h"), (_D_1, False, "hours", False)),
+    (("tháng", "month", "months"), (_D_1, False, "months", False)),
+    (("năm", "year", "years", "tuổi"), (_D_1, False, "years", False)),
+    (("hàng tháng", "mỗi tháng"), (_D_1, False, "day_of_month", False)),
+    (("vnd", "vnđ", "đồng", "đ"), (_D_1, False, None, True)),
 )
-
-_SUFFIX_LOW_TABLE: dict[str, _SuffixInfo] = {
-    key: info for keys, info in _SUFFIX_LOW_GROUPS for key in keys
-}
+_SUFFIX_LOW_TABLE: dict[str, _SuffixInfo] = {k: info for ks, info in _SUFFIX_LOW_GROUPS for k in ks}
 
 
 def _mask_non_quantity_tokens(text: str) -> str:
@@ -155,30 +152,18 @@ def _mask_non_quantity_tokens(text: str) -> str:
 
 def _classify_suffix(suffix: str | None, day_prefix: str | None) -> _SuffixInfo:
     """Return (multiplier, is_percent, unit_kind, has_currency)."""
-    default: _SuffixInfo = (
-        (Decimal(1), False, "day_of_month", False)
-        if day_prefix
-        else (Decimal(1), False, None, False)
-    )
+    default: _SuffixInfo = (_D_1, False, "day_of_month" if day_prefix else None, False)
     if not suffix:
         return default
     raw = suffix.strip()
-    if raw in _SUFFIX_RAW_TABLE:
-        return _SUFFIX_RAW_TABLE[raw]
-    low = _normalize_text(raw)
-    return _SUFFIX_LOW_TABLE.get(low, default)
+    return _SUFFIX_RAW_TABLE.get(raw) or _SUFFIX_LOW_TABLE.get(_normalize_text(raw), default)
 
 
 def _canonicalize_mixed_seps(raw: str) -> str | None:
-    if raw.rfind(",") > raw.rfind("."):
-        int_part, frac_part = raw.rsplit(",", 1)
-        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", int_part):
-            return None
-        return int_part.replace(".", "") + "." + frac_part
-    int_part, frac_part = raw.rsplit(".", 1)
-    if not re.fullmatch(r"\d{1,3}(?:,\d{3})+", int_part):
-        return None
-    return int_part.replace(",", "") + "." + frac_part
+    dec, grp = (",", ".") if raw.rfind(",") > raw.rfind(".") else (".", ",")
+    int_part, frac_part = raw.rsplit(dec, 1)
+    pat = r"\d{1,3}(?:\.\d{3})+" if grp == "." else r"\d{1,3}(?:,\d{3})+"
+    return (int_part.replace(grp, "") + "." + frac_part) if re.fullmatch(pat, int_part) else None
 
 
 def _canonicalize_single_sep(raw: str, sep: str, *, is_percent: bool) -> str | None:
@@ -194,10 +179,8 @@ def _canonicalize_single_sep(raw: str, sep: str, *, is_percent: bool) -> str | N
 def _parse_numeric_token(raw: str, *, is_percent: bool = False) -> Decimal | None:
     if "." in raw and "," in raw:
         canonical = _canonicalize_mixed_seps(raw)
-    elif "." in raw:
-        canonical = _canonicalize_single_sep(raw, ".", is_percent=is_percent)
-    elif "," in raw:
-        canonical = _canonicalize_single_sep(raw, ",", is_percent=is_percent)
+    elif "." in raw or "," in raw:
+        canonical = _canonicalize_single_sep(raw, "." if "." in raw else ",", is_percent=is_percent)
     else:
         canonical = raw
     if canonical is None:
@@ -225,47 +208,82 @@ def _extract_numbers(text: str) -> list[_ExtractedNumber]:
         ):
             continue
 
-        multiplier, is_percent, unit_kind, has_currency = _classify_suffix(
-            match.group("suffix"),
-            match.group("day_prefix"),
+        mult, is_pct, unit_kind, has_cur = _classify_suffix(
+            match.group("suffix"), match.group("day_prefix")
         )
-        base = _parse_numeric_token(match.group("num"), is_percent=is_percent)
+        base = _parse_numeric_token(match.group("num"), is_percent=is_pct)
         if base is None:
             continue
-        value = base * multiplier
-        sign = match.group("sign")
-        is_negative = bool(match.group("neg_word")) or sign in {"-", "−", "–"}
-        if is_negative and value != 0:
+        value = base * mult
+        if (bool(match.group("neg_word")) or match.group("sign") in {"-", "−", "–"}) and value != 0:
             value = -abs(value)
-
-        extracted.append(
-            _ExtractedNumber(
-                value=value,
-                is_percent=is_percent,
-                unit_kind=unit_kind,
-                has_currency=has_currency,
-            )
-        )
+        extracted.append(_ExtractedNumber(value, is_pct, unit_kind, has_cur))
     return extracted
 
 
-def _match_bool(expected: bool, text: str) -> bool:
-    norm = _normalize_text(text)
-    has_explicit_true = bool(_BOOL_EXPLICIT_TRUE_RE.search(norm))
-    has_explicit_false = bool(_BOOL_EXPLICIT_FALSE_RE.search(norm))
-    if has_explicit_true and has_explicit_false:
-        return False
-    if has_explicit_true:
-        return expected is True
-    if has_explicit_false:
-        return expected is False
+def _match_bool_v3_domain(expected: bool, norm: str, fact: RequiredFact) -> bool | None:
+    meta = _strip_diacritics(_normalize_text(f"{fact.fact_id} {fact.description}"))
+    folded = _strip_diacritics(norm)
+    if _V3_FALLBACK_CUE.search(meta):
+        wins = [
+            folded[max(0, m.start() - 24) : m.start()] for m in _V3_FLOOR_REF_RE.finditer(folded)
+        ]
+        has_lt = any(_V3_CMP_LT_RE.search(w) for w in wins)
+        has_gt = any(_V3_CMP_GT_RE.search(w) for w in wins)
+        has_neg = any(_V3_NEG_FLOOR_RE.search(w) for w in wins)
+        pct_only = (
+            (not wins) and ("5%" in folded or "5 phan tram" in folded) and "doanh thu" in folded
+        )
+        is_false = has_gt or has_neg or pct_only
+        is_true = has_lt or (bool(wins) and not has_gt and not has_neg)
+        return (is_true and not is_false) if expected else (is_false and not is_true)
+    if _V3_APPLICABLE_CUE.search(meta):
+        no_neg = _V3_NEG_EXEMPT_RE.sub(" ", folded)
+        kt = any(
+            "mien" not in folded[m.end() : m.end() + 20]
+            for m in _V3_KHONG_THUOC_RE.finditer(folded)
+        )
+        ex = any(
+            not _V3_KHONG_THUOC_RE.search(no_neg[max(0, m.start() - 20) : m.start()])
+            for m in _V3_EXEMPT_RE.finditer(no_neg)
+        )
+        has_false = bool(_V3_NOT_APP_RE.search(folded)) or kt or ex
+        cleaned = _V3_NOT_APP_RE.sub(" ", folded)
+        has_true = bool(_V3_APP_POS_RE.search(cleaned)) or any(
+            p.search(norm) for p in (*_EXCEEDS_PATTERNS, *_WITHIN_PATTERNS)
+        )
+        return (has_true and not has_false) if expected else has_false
+    if _V3_EXCEEDS_CUE.search(meta):
+        cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm)
+        has_exc = any(p.search(cleaned) for p in (*_EXCEEDS_PATTERNS, _V3_EXCEEDS_EXTRA))
+        has_wth = any(p.search(norm) for p in _WITHIN_PATTERNS)
+        return (has_exc and not has_wth) if expected else (has_wth and not has_exc)
+    return None
 
+
+def _match_bool(
+    expected: bool,
+    text: str,
+    *,
+    fact: RequiredFact | None = None,
+    rubric_version: RubricVersion = "v2",
+) -> bool:
+    norm = _normalize_text(text)
+    t_exp, f_exp = (
+        bool(_BOOL_EXPLICIT_TRUE_RE.search(norm)),
+        bool(_BOOL_EXPLICIT_FALSE_RE.search(norm)),
+    )
+    if t_exp and f_exp:
+        return False
+    if t_exp or f_exp:
+        return expected is t_exp
+    if rubric_version == "v3" and fact is not None:
+        v3_verdict = _match_bool_v3_domain(expected, norm, fact)
+        if v3_verdict is not None:
+            return v3_verdict
     has_false = any(pat.search(norm) for pat in _BOOL_FALSE_PATTERNS)
-    cleaned_for_true = _BOOL_NEGATED_TRUE_RE.sub(" ", norm)
-    has_true = any(pat.search(cleaned_for_true) for pat in _BOOL_TRUE_PATTERNS)
-    if expected is False:
-        return has_false and not has_true
-    return has_true and not has_false
+    has_true = any(pat.search(_BOOL_NEGATED_TRUE_RE.sub(" ", norm)) for pat in _BOOL_TRUE_PATTERNS)
+    return (has_false and not has_true) if expected is False else (has_true and not has_false)
 
 
 _V3_UNIT_ALIASES: dict[str, str] = {
@@ -291,31 +309,21 @@ def _normalize_unit(unit: str | None, rubric_version: RubricVersion) -> str | No
 
 
 def _match_number(
-    expected: Decimal,
-    unit: str | None,
-    text: str,
-    *,
-    rubric_version: RubricVersion = "v2",
+    expected: Decimal, unit: str | None, text: str, *, rubric_version: RubricVersion = "v2"
 ) -> bool:
-    numbers = _extract_numbers(text)
-    unit_norm = _normalize_unit(unit, rubric_version)
-
+    numbers, unit_norm = _extract_numbers(text), _normalize_unit(unit, rubric_version)
     if unit_norm == "percent":
         tol = _V3_PCT_TOLERANCE if rubric_version == "v3" else Decimal(0)
         return any(item.is_percent and abs(item.value - expected) <= tol for item in numbers)
-
     if unit_norm == "vnd":
         return any(
-            not item.is_percent and item.unit_kind is None and item.value == expected
-            for item in numbers
+            not x.is_percent and x.unit_kind is None and x.value == expected for x in numbers
         )
-
     if unit_norm in {"hours", "days", "business_days", "months", "years", "day_of_month"}:
         return any(item.unit_kind == unit_norm and item.value == expected for item in numbers)
-
     if any(not item.is_percent and item.value == expected for item in numbers):
         return True
-    if (unit_norm == "ratio" or unit_norm is None) and expected == Decimal("0.5"):
+    if unit_norm in {"ratio", None} and expected == Decimal("0.5"):
         return bool(
             re.search(
                 r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)",
@@ -329,11 +337,8 @@ def _match_date(expected: str, text: str) -> bool:
     iso_match = _ISO_DATE_RE.fullmatch(expected.strip())
     if iso_match is None:
         return _normalize_text(expected) in _normalize_text(text)
-
     year, month, day = iso_match.groups()
-    m_int = int(month)
-    d_int = int(day)
-    norm = _normalize_text(text)
+    m_int, d_int, norm = int(month), int(day), _normalize_text(text)
     candidates = (
         rf"(?<!\d){year}[-/]{month}[-/]{day}(?!\d)",
         rf"(?<!\d){year}[-/]0?{m_int}[-/]0?{d_int}(?!\d)",
@@ -344,42 +349,29 @@ def _match_date(expected: str, text: str) -> bool:
 
 
 def _match_known_zero(text: str, source_items: Sequence[EvidenceItem]) -> bool:
-    extracted_nums = [
-        item for item in _extract_numbers(text) if not item.is_percent and item.unit_kind is None
-    ]
-    if any(item.value == Decimal(0) for item in extracted_nums):
+    nums = [x for x in _extract_numbers(text) if not x.is_percent and x.unit_kind is None]
+    if any(x.value == Decimal(0) for x in nums):
         return True
-    return not extracted_nums and any(
+    return not nums and any(
         isinstance(ev.value, str) and ev.value.strip().lower() == "known_zero"
         for ev in source_items
     )
 
 
-def _match_string_token(
-    expected: str,
-    text: str,
-    source_items: Sequence[EvidenceItem],
-) -> bool:
-    norm_text = _normalize_text(text)
-    exp_key = expected.strip().lower()
-
+def _match_string_token(expected: str, text: str, source_items: Sequence[EvidenceItem]) -> bool:
+    norm_text, exp_key = _normalize_text(text), expected.strip().lower()
     if exp_key == "exceeds_limit":
         cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm_text)
         return any(pat.search(cleaned) for pat in _EXCEEDS_PATTERNS)
-
     if exp_key == "within_limit":
         return any(pat.search(norm_text) for pat in _WITHIN_PATTERNS)
-
     if exp_key in _TOKEN_SYNONYMS:
         if any(syn in norm_text for syn in _TOKEN_SYNONYMS[exp_key]):
             return True
         return exp_key == "known_zero" and _match_known_zero(text, source_items)
-
     norm_expected = _normalize_text(expected)
-    if norm_expected in norm_text:
-        return True
-    return len(norm_expected) >= 6 and _strip_diacritics(norm_expected) in _strip_diacritics(
-        norm_text
+    return norm_expected in norm_text or (
+        len(norm_expected) >= 6 and _strip_diacritics(norm_expected) in _strip_diacritics(norm_text)
     )
 
 
@@ -394,11 +386,11 @@ def _match_fact_value(
         return False
     expected = fact.expected_value
     if isinstance(expected, bool):
-        return _match_bool(expected, text)
+        return _match_bool(expected, text, fact=fact, rubric_version=rubric_version)
     if isinstance(expected, (int, Decimal)):
         return _match_number(Decimal(expected), fact.unit, text, rubric_version=rubric_version)
     if fact.unit == "date" or (
-        isinstance(expected, str) and _ISO_DATE_RE.fullmatch(expected.strip()) is not None
+        isinstance(expected, str) and _ISO_DATE_RE.fullmatch(expected.strip())
     ):
         return _match_date(str(expected), text)
     return _match_string_token(str(expected), text, source_items)

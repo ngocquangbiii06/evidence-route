@@ -130,6 +130,8 @@ class RequiredFact(BaseModel):
     def _preserve_leading_zero_str(
         cls, raw: Any, handler: ValidatorFunctionWrapHandler
     ) -> bool | int | Decimal | str:
+        if isinstance(raw, float):
+            return handler(Decimal(str(raw)))
         return raw if isinstance(raw, str) and re.fullmatch(r"0\d+", raw.strip()) else handler(raw)
 
 
