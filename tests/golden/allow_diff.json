@@ -1,0 +1,14 @@
+{
+  "datasets": {
+    "dev_check": {
+      "rule": "w2_1a_1b_p1_bi_filters_and_p2_premise_calibration",
+      "reason": "W2-1A generalized BI filter/universal-quantifier scopes and receipt-month bindings; W2-1B pure-receipt review clarify and conditional-clause/service-category premise calibration",
+      "max_changed": 4
+    },
+    "dev_v3_check": {
+      "rule": "w2_1a_1b_p1_bi_filters_and_p2_premise_calibration",
+      "reason": "W2-1A generalized BI filter/universal-quantifier scopes, grounded receipt-date sanitizer, and multi-rule legal topic binding; W2-1B pure-receipt review clarify, DPL segment scope, and e-wallet service inference",
+      "max_changed": 40
+    }
+  }
+}
