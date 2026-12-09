@@ -41,38 +41,35 @@ _GENERAL_QUERIES = [
     "Hạn mức thanh toán qua ví điện tử cá nhân theo V76 áp dụng cho loại giao dịch này ra sao?",
 ]
 
+_N: frozenset[str] | None = None
 _SPECIFIC_CASES: list[tuple[str, tuple[str, ...], frozenset[str] | None]] = [
-    ("Hóa đơn r0001 có vượt hạn mức ví điện tử không?", ("r0001",), None),
-    ("Hóa đơn r0003 thanh toán có vượt hạn mức không?", (), None),
-    ("Hóa đơn của tôi có vượt hạn mức không?", (), None),
-    ("Hóa đơn của mình có vượt hạn mức ví điện tử không?", (), None),
-    ("Ví điện tử cá nhân của mình tháng này có vượt hạn mức không?", (), None),
-    ("This receipt exceeds the monthly e-wallet cap?", (), None),
-    ("Tôi chi 120 triệu đồng qua ví điện tử cá nhân, có vượt hạn mức không?", (), None),
-    ("Giao dịch 65tr bằng ví điện tử cá nhân có vượt trần V76 không?", (), None),
-    ("Tháng này đã chi 45 triệu qua ví điện tử, giao dịch tiếp có vượt hạn mức không?", (), None),
-    ("Tổng doanh thu quý 1/2026 là bao nhiêu?", (), None),
-    ("Tổng doanh thu là bao nhiêu?", (), None),
-    ("Tính mức phạt tối đa vi phạm chuyển dữ liệu xuyên biên giới năm 2026.", (), None),
-    (
-        "Dựa vào doanh thu trong dữ liệu BI, mức phạt tối đa chuyển dữ liệu xuyên biên giới?",
-        (),
-        None,
-    ),
-    ("Theo L91 thời hạn thông báo là bao lâu?", (), None),
+    ("Hóa đơn r0001 có vượt hạn mức ví điện tử không?", ("r0001",), _N),
+    ("Hóa đơn r0003 thanh toán có vượt hạn mức không?", (), _N),
+    ("Hóa đơn của tôi có vượt hạn mức không?", (), _N),
+    ("Hóa đơn của mình có vượt hạn mức ví điện tử không?", (), _N),
+    ("Ví điện tử cá nhân của mình tháng này có vượt hạn mức không?", (), _N),
+    ("This receipt exceeds the monthly e-wallet cap?", (), _N),
+    ("Tôi chi 120 triệu đồng qua ví điện tử cá nhân, có vượt hạn mức không?", (), _N),
+    ("Giao dịch 65tr bằng ví điện tử cá nhân có vượt trần V76 không?", (), _N),
+    ("Tháng này đã chi 45 triệu qua ví điện tử, giao dịch tiếp có vượt hạn mức không?", (), _N),
+    ("Tổng doanh thu quý 1/2026 là bao nhiêu?", (), _N),
+    ("Tổng doanh thu là bao nhiêu?", (), _N),
+    ("Tính mức phạt tối đa vi phạm chuyển dữ liệu xuyên biên giới năm 2026.", (), _N),
+    ("Dựa vào doanh thu trong dữ liệu BI, mức phạt tối đa chuyển dữ liệu xuyên biên giới?", (), _N),
+    ("Theo L91 thời hạn thông báo là bao lâu?", (), _N),
     ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"receipt", "legal"})),
     ("Hạn mức ví điện tử theo V76 là bao nhiêu?", (), frozenset({"bi", "legal"})),
-    ("Giao dịch hôm qua của tôi qua ví có vượt hạn mức không?", (), None),
-    ("Tôi thanh toán bằng ví cho cửa hàng, khoản này có vượt hạn mức tháng không?", (), None),
-    ("Tháng này tôi đã dùng ví đủ 100 triệu đồng, giao dịch tiếp có vượt hạn mức không?", (), None),
+    ("Giao dịch hôm qua của tôi qua ví có vượt hạn mức không?", (), _N),
+    ("Tôi thanh toán bằng ví cho cửa hàng, khoản này có vượt hạn mức tháng không?", (), _N),
+    ("Tháng này tôi đã dùng ví đủ 100 triệu đồng, giao dịch tiếp có vượt hạn mức không?", (), _N),
 ]
 
 
 @pytest.mark.parametrize("query", _GENERAL_QUERIES)
 def test_classify_query_scope_general_rule_queries(query: str) -> None:
-    premises = extract_premises(query)
-    assert premises.missing_premise_keys == ()
-    assert classify_query_scope(query, premises=premises) == "general_rule"
+    p = extract_premises(query)
+    assert p.missing_premise_keys == ()
+    assert classify_query_scope(query, premises=p) == "general_rule"
     assert classify_query_scope(query) == "general_rule"
 
 
@@ -97,27 +94,25 @@ def test_query_asks_exact_excess_distinguishes_boolean_from_delta() -> None:
 
 
 def test_merge_premise_needs_mandatory_wins_and_preserves_policy_invariants() -> None:
-    missing = ("payment_method", "is_essential_service", "monthly_prior_spend_vnd", "unclassified")
-    needs = (
-        PremiseNeed(key="payment_method", requirement="optional", rule_id="r1", step_id="s1"),
-        PremiseNeed(key="payment_method", requirement="mandatory", rule_id="r2", step_id="s2"),
-        PremiseNeed(key="is_essential_service", requirement="optional", rule_id="r1", step_id="s1"),
-        PremiseNeed(key="monthly_prior_spend_vnd", requirement="optional", rule_id="r1"),
-        PremiseNeed(key="monthly_prior_spend_vnd", requirement="mandatory", rule_id="r2"),
-        PremiseNeed(key="extra_not_in_missing", requirement="mandatory", rule_id="r2"),
+    pm, es, mp = "payment_method", "is_essential_service", "monthly_prior_spend_vnd"
+    missing = (pm, es, mp, "unclassified")
+    specs = (
+        (pm, "optional", "r1", "s1"),
+        (pm, "mandatory", "r2", "s2"),
+        (es, "optional", "r1", "s1"),
+        (mp, "optional", "r1", None),
+        (mp, "mandatory", "r2", None),
+        ("extra_not_in_missing", "mandatory", "r2", None),
     )
+    needs = tuple(PremiseNeed(key=k, requirement=r, rule_id=i, step_id=s) for k, r, i, s in specs)  # type: ignore[arg-type]
     man, opt = merge_premise_needs(missing, needs, query_scope="specific_transaction")
-    assert man == ("payment_method", "monthly_prior_spend_vnd") and opt == ("is_essential_service",)
+    assert man == (pm, mp) and opt == (es,)
     assert not (set(man) & set(opt)) and (set(man) | set(opt)) <= set(missing)
     pol = PolicyInput(
         missing_premises=missing, mandatory_missing_keys=man,
         optional_missing_keys=opt, query_scope="specific_transaction",
     )  # fmt: skip
-    assert pol.blocking_missing_keys == (
-        "payment_method",
-        "monthly_prior_spend_vnd",
-        "unclassified",
-    )
+    assert pol.blocking_missing_keys == (pm, mp, "unclassified")
 
 
 def test_merge_premise_needs_fail_closed_gates_and_general_rule_scope() -> None:
@@ -150,25 +145,15 @@ def test_resolve_premise_requirements_general_vs_specific_roundtrip() -> None:
         optional_missing_keys=opt_g, query_scope=scope_g,
     )  # fmt: skip
     assert pol_g.blocking_missing_keys == ()
-    exp_dpl = ("violation_year", "entity_scope")
-    dpl_q = (
-        "Dựa trên doanh thu của công ty, tính mức phạt tối đa khi vi phạm chuyển dữ liệu "
-        "xuyên biên giới."
-    )
-    dpl_p = extract_premises(dpl_q)
-    assert dpl_p.dpl_uses_company_revenue and dpl_p.missing_premise_keys == exp_dpl
-    assert resolve_premise_requirements(dpl_q, premises=dpl_p) == (
-        "specific_transaction", exp_dpl, (),
-    )  # fmt: skip
-    q_5 = (
-        "Công ty tôi vi phạm chuyển dữ liệu cá nhân xuyên biên giới, dựa theo doanh thu "
-        "công ty thì mức phạt tối đa 5% là bao nhiêu?"
-    )
-    p_5 = extract_premises(q_5)
+    exp_dpl, xb = ("violation_year", "entity_scope"), "chuyển dữ liệu xuyên biên giới"
+    q_dpl = f"Dựa trên doanh thu công ty, tính mức phạt tối đa vi phạm {xb}."
+    p_dpl = extract_premises(q_dpl)
+    assert p_dpl.dpl_uses_company_revenue and p_dpl.missing_premise_keys == exp_dpl
+    res_dpl = resolve_premise_requirements(q_dpl, premises=p_dpl)
+    assert res_dpl == ("specific_transaction", exp_dpl, ())
+    p_5 = extract_premises(f"Công ty tôi vi phạm {xb}, doanh thu công ty mức phạt tối đa 5%?")
     assert p_5.dpl_uses_company_revenue and p_5.missing_premise_keys == exp_dpl
-    q_st = (
-        "Theo L91 Điều 8 khoản 4, tổ chức vi phạm phạt tối đa 5% hay 3 tỷ khi không có doanh thu?"
-    )
+    q_st = "Theo L91 Điều 8 khoản 4, tổ chức phạt 5% hay 3 tỷ khi không có doanh thu?"
     p_st = extract_premises(q_st)
     assert p_st.dpl_uses_company_revenue is False and p_st.missing_premise_keys == ()
 
@@ -204,10 +189,8 @@ def _mk_rec(
 
 
 def _mk_legal() -> ToolResult:
-    refs = ("V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3")
-    ev = [
-        _ev(f"EV_RAG_t00{i}", "legal", "legal_lookup", r, r, quote=r) for i, r in enumerate(refs, 1)
-    ]
+    rs, tl = ("V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3"), "legal_lookup"
+    ev = [_ev(f"EV_RAG_t00{i}", "legal", tl, r, r, quote=r) for i, r in enumerate(rs, 1)]
     return ToolResult(status="ok", evidence=ev, data={"corpus": "legal"}, warnings=[])
 
 
@@ -238,45 +221,39 @@ def test_ewallet_exemptions_review_and_dominance() -> None:
     big_out = _run_ew(big, p_no)
     assert big_out.status == "ok" and big_out.reason_code == "exceeds_limit"
     assert not any("monthly_prior_spend_vnd" in (e.quote or "") for e in big_out.calc_evidence)
+    mp, es = "monthly_prior_spend_vnd", "is_essential_service"
     big_ex = _run_ew(big, p_no, exact=True)
-    assert big_ex.status == "needs_clarification"
-    assert set(big_ex.missing_premises) == {"monthly_prior_spend_vnd", "is_essential_service"}
+    assert big_ex.status == "needs_clarification" and set(big_ex.missing_premises) == {mp, es}
     reg = _mk_rec("r0102", total=120_000_000, seller="Công ty TNHH Thiết bị Văn phòng ABC")
     assert _run_ew(reg, p_no).reason_code == "exceeds_limit"
     reg_ex = _run_ew(reg, p_no, exact=True)
-    assert reg_ex.status == "needs_clarification"
-    assert reg_ex.missing_premises == ["monthly_prior_spend_vnd"]
+    assert reg_ex.status == "needs_clarification" and reg_ex.missing_premises == [mp]
 
 
 def test_ewallet_100m_boundary_and_dpl_premise_needs() -> None:
-    r65 = _mk_rec("r0103", total=65_000_000)
-    p100 = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_000}
-    assert {n.key: n.requirement for n in cls_ew(receipt_result=r65, premises=p100)} == {
-        "is_essential_service": "optional"
-    }
+    r65, es = _mk_rec("r0103", total=65_000_000), "is_essential_service"
+    p_no = {"is_merchant_exempt": False}
+    p100 = {**p_no, "monthly_prior_spend_vnd": 35_000_000}
+    c65 = cls_ew(receipt_result=r65, premises=p100)
+    assert {n.key: n.requirement for n in c65} == {es: "optional"}
     assert _run_ew(r65, p100).reason_code == "within_limit"
-    over = _run_ew(r65, {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 35_000_001})
-    assert over.status == "needs_clarification"
-    assert over.missing_premises == ["is_essential_service"]
+    over = _run_ew(r65, {**p_no, "monthly_prior_spend_vnd": 35_000_001})
+    assert over.status == "needs_clarification" and over.missing_premises == [es]
     s_out = _run_ew(_mk_rec("r0104", total=30_000_000), {"monthly_prior_spend_vnd": 50_000_000})
     assert s_out.status == "ok" and s_out.reason_code == "within_limit"
-    bi_desc = _mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset")
-    bi_2025 = _mk_bi("2025-01-01", "2026-01-01")
-    dpl_m = cls_dpl(bi_result=bi_desc, premises=None, step_id="rs_dpl")
+    bi_d = _mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset")
+    bi_25 = _mk_bi("2025-01-01", "2026-01-01")
+    dpl_m = cls_dpl(bi_result=bi_d, premises=None, step_id="rs_dpl")
     assert [(n.key, n.requirement, n.step_id) for n in dpl_m] == [
         ("violation_year", "mandatory", "rs_dpl"), ("entity_scope", "mandatory", "rs_dpl"),
     ]  # fmt: skip
-    dpl_27 = cls_dpl(bi_result=bi_2025, premises={"violation_year": 2027})
-    assert [(n.key, n.requirement) for n in dpl_27] == [
-        ("prior_year_2026_revenue_vnd", "mandatory")
-    ]
-    assert cls_dpl(bi_result=bi_2025, premises={"violation_year": 2026}) == ()
-    dpl_28 = eval_dpl(
-        run_id="r", bi_result=bi_2025, legal_result=_mk_legal(), premises={"violation_year": 2028}
-    )
-    q28 = dpl_28.clarification_question or ""
-    assert dpl_28.status == "needs_clarification"
-    assert dpl_28.missing_premises == ["prior_year_2027_revenue_vnd"]
+    d27 = cls_dpl(bi_result=bi_25, premises={"violation_year": 2027})
+    assert [(n.key, n.requirement) for n in d27] == [("prior_year_2026_revenue_vnd", "mandatory")]
+    assert cls_dpl(bi_result=bi_25, premises={"violation_year": 2026}) == ()
+    p28 = {"violation_year": 2028}
+    d28 = eval_dpl(run_id="r", bi_result=bi_25, legal_result=_mk_legal(), premises=p28)
+    q28, p27 = d28.clarification_question or "", "prior_year_2027_revenue_vnd"
+    assert d28.status == "needs_clarification" and d28.missing_premises == [p27]
     assert "2027" in q28 and "2025–2026" in q28 and "năm 2026" not in q28 and "năm 2025" not in q28
 
 
@@ -309,11 +286,9 @@ def test_policy_mixed_mandatory_optional_fail_closed_and_aliases() -> None:
         missing_premises=("is_merchant_exempt", *opt2),
         mandatory_missing_keys=("is_merchant_exempt",), optional_missing_keys=opt2,
     )  # fmt: skip
-    q = mixed.clarification_question or ""
+    q = (mixed.clarification_question or "").lower()
     assert mixed.action == "clarify" and mixed.reason_code == "missing_ewallet_premises"
-    assert (
-        q.endswith("?") and "đvcntt" in q.lower() and "(2)" not in q and "trước đó" not in q.lower()
-    )
+    assert q.endswith("?") and "đvcntt" in q and "(2)" not in q and "trước đó" not in q
     bi_fc = _dec(
         planned_agents=frozenset({"bi"}), executed_tool_statuses={"bi": ("ok",)},
         query_scope="general_rule", missing_premises=("bi_period_year",),
@@ -327,37 +302,29 @@ def test_policy_mixed_mandatory_optional_fail_closed_and_aliases() -> None:
     )  # fmt: skip
     assert mm_fc.action == "clarify" and mm_fc.reason_code == "receipt_field_mismatch_review"
     assert (mm_fc.clarification_question or "").endswith("?")
-    aliases = (
-        ("merchant_contract_exemption", "is_merchant_exempt"),
-        ("prior_monthly_spend_vnd", "monthly_prior_spend_vnd"),
-        ("essential_service", "is_essential_service"),
-        ("ewallet_service_category", "is_essential_service"),
-        ("service_category", "is_essential_service"),
-    )
-    assert all(canonicalize_premise_key(r) == e for r, e in aliases)
+    es, ck = "is_essential_service", canonicalize_premise_key
+    assert ck("merchant_contract_exemption") == "is_merchant_exempt"
+    assert ck("prior_monthly_spend_vnd") == "monthly_prior_spend_vnd"
+    ks = ("essential_service", "ewallet_service_category", "service_category")
+    assert all(ck(k) == es for k in ks)
     dedup = build_clarification_question(["merchant_contract_exemption", "is_merchant_exempt"])
     assert "(2)" not in dedup and dedup.endswith("?")
-    cap = _dec(
-        missing_premises=("provider_essential_cap",),
-        mandatory_missing_keys=("provider_essential_cap",),
-    )
-    cq = cap.clarification_question or ""
+    pk = ("provider_essential_cap",)
+    cap = _dec(missing_premises=pk, mandatory_missing_keys=pk)
+    cq = (cap.clarification_question or "").lower()
     assert cap.action == "clarify" and cap.reason_code == "missing_ewallet_premises"
-    assert cq.endswith("?") and "điều 26 khoản 3" in cq.lower()
+    assert cq.endswith("?") and "điều 26 khoản 3" in cq
     assert _po.DEFAULT_CLARIFICATION_FALLBACK.endswith("?")
 
 
 def test_p2_end_to_end_planning_rules_policy_flow() -> None:
     q_check = "Hóa đơn r0101 thanh toán ví điện tử, không phải ĐVCNTT, có vượt hạn mức tháng không?"
     q_exact = "Hóa đơn r0101 thanh toán ví điện tử, không phải ĐVCNTT, vượt hạn mức bao nhiêu tiền?"
-    rec_big, legal = _mk_rec("r0101", total=350_000_000), _mk_legal()
+    rec_big = _mk_rec("r0101", total=350_000_000)
     for query, expect in ((q_check, "answer"), (q_exact, "clarify")):
         prem = extract_premises(query, attached_receipt_ids=("r0101",))
         exact = query_asks_exact_excess(query)
-        out = eval_ew(
-            run_id="r", receipt_result=rec_big, legal_result=legal,
-            premises=prem, needs_exact_excess=exact,
-        )  # fmt: skip
+        out = _run_ew(rec_big, prem, exact)
         needs = cls_ew(receipt_result=rec_big, premises=prem, needs_exact_excess=exact)
         missing = tuple(dict.fromkeys((*prem.missing_premise_keys, *(n.key for n in needs))))
         scope, man, opt = resolve_premise_requirements(
@@ -402,59 +369,49 @@ def test_w2_merchant_prior_spend_k3_dpl_and_bi_premises() -> None:
     assert ep(q_k3).is_essential_service is True
     q_k3c = "Nếu là khoản thuộc nhóm đặc thù, bên ví đã cấp mức tối đa khoản 3."
     assert ep(q_k3c).is_essential_service is None
-    for q in (
-        "Vi pham sai quy dinh xay ra nam 2026, phat toi da?",
-        "Chuyen du lieu trai luat nam 2026, tien phat toi da?",
-    ):
-        assert ep(q).violation_year == 2026
+    assert ep("Vi pham sai quy dinh xay ra nam 2026, phat toi da?").violation_year == 2026
+    assert ep("Chuyen du lieu trai luat nam 2026, tien phat toi da?").violation_year == 2026
     seg_p = ep("Tính mức phạt tối đa L91 Điều 8 theo doanh thu BI Region=South và Product=POS.")
     assert seg_p.missing_premise_keys == ("violation_year",) and seg_p.bi_segment_filter is not None
-    for q in (
-        "Tổng tiền bán hàng kỳ đối soát là bao nhiêu đồng?",
-        "Doanh số kỳ báo cáo nội bộ là bao nhiêu đồng?",
-    ):
-        assert "bi_period_year" in ep(q).missing_premise_keys
-    q_meta = "Bộ dữ liệu BI bao phủ giai đoạn nào và có bao nhiêu dòng?"
-    assert ep(q_meta).missing_premise_keys == ()
+    q_b1 = "Tổng tiền bán hàng kỳ đối soát là bao nhiêu đồng?"
+    q_b2 = "Doanh số kỳ báo cáo nội bộ là bao nhiêu đồng?"
+    assert all("bi_period_year" in ep(q).missing_premise_keys for q in (q_b1, q_b2))
+    q_m = "Bộ dữ liệu BI bao phủ giai đoạn nào và có bao nhiêu dòng?"
+    assert ep(q_m).missing_premise_keys == ()
 
 
 def test_w2_ewallet_category_straddle_and_not_applicable() -> None:
-    p_no = {"is_merchant_exempt": False}
-    p_no_46 = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 46_000_000}
-    water = _mk_rec("r0201", total=150_000_000, items=["Tiền nước sinh hoạt tháng 10"])
-    assert _run_ew(water, p_no_46).reason_code == "within_limit"
-    stage = _mk_rec("r0202", total=105_000_000, items=["Bộ đèn sân khấu LED"])
-    assert _run_ew(stage, p_no).reason_code == "exceeds_limit"
-    ambig = _mk_rec("r0203", total=88_000_000, items=["Gói dịch vụ theo hợp đồng"])
-    a_mid = _run_ew(ambig, p_no_46)
-    assert a_mid.status == "needs_clarification"
-    assert a_mid.missing_premises == ["is_essential_service"]
-    p_low = {"is_merchant_exempt": False, "monthly_prior_spend_vnd": 10_000_000}
-    assert _run_ew(ambig, p_low).reason_code == "within_limit"
-    assert (
-        _run_ew(_mk_rec("r0204", total=320_000_000, items=["Gói dịch vụ"]), p_no).reason_code
-        == "exceeds_limit"
-    )
-    null_pm = _run_ew(_mk_rec("r0205", total=50_000_000, pm=None), p_no_46)
-    assert null_pm.status == "needs_clarification" and "payment_method" in null_pm.missing_premises
+    p_no, mp = {"is_merchant_exempt": False}, "monthly_prior_spend_vnd"
+    p_46 = {**p_no, mp: 46_000_000}
+    w = _mk_rec("r0201", total=150_000_000, items=["Tiền nước sinh hoạt tháng 10"])
+    st = _mk_rec("r0202", total=105_000_000, items=["Bộ đèn sân khấu LED"])
+    assert _run_ew(w, p_46).reason_code == "within_limit"
+    assert _run_ew(st, p_no).reason_code == "exceeds_limit"
+    amb = _mk_rec("r0203", total=88_000_000, items=["Gói dịch vụ theo hợp đồng"])
+    am = _run_ew(amb, p_46)
+    assert am.status == "needs_clarification" and am.missing_premises == ["is_essential_service"]
+    assert _run_ew(amb, {**p_no, mp: 10_000_000}).reason_code == "within_limit"
+    r4 = _mk_rec("r0204", total=320_000_000, items=["Gói dịch vụ"])
+    assert _run_ew(r4, p_no).reason_code == "exceeds_limit"
+    np = _run_ew(_mk_rec("r0205", total=50_000_000, pm=None), p_46)
+    assert np.status == "needs_clarification" and "payment_method" in np.missing_premises
     for rec, pr in (
         (_mk_rec("r0206", total=50_000_000, pm="bank_transfer"), {}),
         (_mk_rec("r0207", total=150_000_000, pm="e_wallet"), {"is_merchant_exempt": True}),
     ):
         ex = _run_ew(rec, pr)
-        assert ex.status == "ok" and ex.calc_evidence[0].value == "within_limit"
         txt = ex.derived_claims[0].text.lower()
+        assert ex.status == "ok" and ex.calc_evidence[0].value == "within_limit"
         assert "không áp dụng" in txt and "(not_applicable)" in txt
-    dpl_seg = cls_dpl(
-        bi_result=_mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset"),
-        premises={"bi_segment_filter": {"Region": ["South"]}},
-    )
+    bi_d = _mk_bi("2025-01-01", "2026-04-01", tool="describe_dataset")
+    dpl_seg = cls_dpl(bi_result=bi_d, premises={"bi_segment_filter": {"Region": ["South"]}})
     assert [(n.key, n.requirement) for n in dpl_seg] == [("violation_year", "mandatory")]
 
 
 def test_w2_2a_specific_tx_exceed_limit_scope_and_general_guards() -> None:
-    ep, cs = extract_premises, classify_query_scope
-    exp_ew, sp = ("is_merchant_exempt", "monthly_prior_spend_vnd"), "specific_transaction"
+    ep, cs, sp = extract_premises, classify_query_scope, "specific_transaction"
+    ug = "unattached_generic_receipt"
+    exp_ew = ("is_merchant_exempt", "monthly_prior_spend_vnd", ug)
     for q in (
         "Phiếu này có làm quá giới hạn tháng theo Điều 26 không?",
         "Giao dịch trên có làm quá giới hạn tháng không?",
@@ -470,8 +427,7 @@ def test_w2_2a_specific_tx_exceed_limit_scope_and_general_guards() -> None:
         "Phiếu thanh toán này có quá trần tháng không?",
     ):
         p0 = ep(q, ())
-        assert p0.mentions_unattached_receipt
-        assert "unattached_generic_receipt" in p0.missing_premise_keys
+        assert p0.mentions_unattached_receipt and ug in p0.missing_premise_keys
         assert cs(q, premises=p0, attached_receipt_ids=()) == sp and cs(q, premises=ep(q)) == sp
     for q in (
         "Giao dịch trên có làm quá giới hạn tháng theo Điều 26 không?",
@@ -484,16 +440,59 @@ def test_w2_2a_specific_tx_exceed_limit_scope_and_general_guards() -> None:
         scope, man, opt = resolve_premise_requirements(q, premises=p, attached_receipt_ids=())
         assert scope == sp and man == exp_ew and opt == ()
         dec = _dec(query_scope=scope, missing_premises=exp_ew, mandatory_missing_keys=man)
-        assert dec.action == "clarify" and dec.reason_code == "missing_ewallet_premises"
+        assert dec.action == "clarify" and dec.reason_code == "missing_attached_receipt"
     for q in (
         "Theo Điều 26 V76, giao dịch trên ví điện tử cá nhân có giới hạn bao nhiêu?",
         "Nhóm giao dịch này có làm quá giới hạn 100 triệu theo Điều 26 không?",
         "Theo Điều 26 khoản 1, vượt giới hạn tháng thì xử lý thế nào?",
     ):
         pg = ep(q, ())
-        assert pg.missing_premise_keys == ()
-        assert cs(q, premises=pg, attached_receipt_ids=()) == "general_rule"
+        assert pg.missing_premise_keys == () and cs(q, premises=pg) == "general_rule"
     q100 = "Theo Điều 26 V76, giao dịch trên 100 triệu có vượt giới hạn tháng không?"
-    qbi = "Doanh thu tháng 2 có vượt mức tháng 1 không?"
     assert ep(q100, ()).missing_premise_keys == ()
+    qbi = "Doanh thu tháng 2 có vượt mức tháng 1 không?"
     assert ep(qbi, ()).scenario_hint != "ewallet_monthly_limit"
+
+
+def test_w2_r1_p1_2_4_5_premise_fixes() -> None:
+    ep, k3, ug = extract_premises, "hạn mức bổ sung", "unattached_generic_receipt"
+    for q in (
+        f"Nhà cung cấp không cấp {k3} cho nhóm này.",
+        f"Nhà cung ứng chưa cấp {k3} khoản 3 cho nhóm này.",
+        f"Bên ví từ chối cấp {k3} cho nhóm giao dịch này.",
+        "Nhóm này không được cấp mức bổ sung theo khoản 3.",
+    ):
+        assert ep(q).is_essential_service is False
+    for q in (
+        f"Nếu nhà cung cấp không cấp {k3} cho nhóm này thì sao?",
+        f"Nhà cung cấp có cấp {k3} cho nhóm này không?",
+        f"Chưa rõ nhà cung cấp có cấp {k3} cho nhóm này.",
+        "Nếu đây là thanh toán tiền điện, nước thì sao?",
+        "Chưa chắc đây có phải mua máy tính hay không.",
+    ):
+        assert ep(q).is_essential_service is None
+    assert ep(f"Nhà cung cấp đã cấp {k3} khoản 3 cho nhóm này.").is_essential_service is True
+    q_p4 = (
+        "Chưa rõ chủ ví có ký hợp đồng. Nếu không ký hợp đồng làm đơn vị chấp nhận thanh toán "
+        "thì sao? Hóa đơn này có vượt hạn mức không?"
+    )
+    assert ep(q_p4, ("r0001",)).is_merchant_exempt is None
+    for q in (
+        "Giả sử chủ ví đã ký hợp đồng làm ĐVCNTT thì sao?",
+        "Trường hợp chủ ví không phải ĐVCNTT thì hạn mức bao nhiêu?",
+        "Chưa rõ chủ ví có phải ĐVCNTT hay không.",
+    ):
+        assert ep(q).is_merchant_exempt is None
+    q_m1 = "Chủ ví đã ký hợp đồng làm ĐVCNTT, hóa đơn r0001 có vượt hạn mức không?"
+    assert ep(q_m1, ("r0001",)).is_merchant_exempt is True
+    b5, ask5 = "Giao dịch qua ví cá nhân, không phải ĐVCNTT", "Giao dịch này có vượt trần không?"
+    p5 = ep(f"{b5}, mua máy tính, là giao dịch đầu tiên trong tháng. {ask5}", ())
+    assert p5.is_merchant_exempt is False and p5.is_essential_service is False
+    assert p5.monthly_prior_spend_vnd == Decimal("0") and p5.missing_premise_keys == (ug,)
+    for q in (
+        "Chủ ví đã ký hợp đồng làm ĐVCNTT, giao dịch này qua ví cá nhân có vượt trần không?",
+        f"{b5}, mua máy tính, đã chi 120 triệu từ đầu tháng. {ask5}",
+        f"{b5}, đã chi 350 triệu từ đầu tháng. {ask5}",
+    ):
+        assert ep(q, ()).missing_premise_keys == ()
+    assert ug in ep(f"{b5}, đã chi 120 triệu từ đầu tháng. {ask5}", ()).missing_premise_keys
