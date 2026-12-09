@@ -1,4 +1,4 @@
-# Báo cáo Live `dev_v3`: Baseline W0-6 & Kết quả Sau Wave 1 (P1/P2)
+# Báo cáo Live `dev_v3`: Baseline W0-6, Sau Wave 1 & Sau Wave 2 (Trước `v3-freeze`)
 
 ## 1. Cấu hình thực thi
 
@@ -192,3 +192,90 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `M_v3` | **`31.78%`** (`41/129`) `[22.31%, 41.94%]` | `48.06%` (`62/129`) | `100.00%` (`252/252`) | `61.29%` | `95.35%` | `85.71%` | **`44.83%`** | **`23.81%`** (`20/84`) | `14.29%` (`12/84`) | `0/9` (`0.00%`) | `15.00% / 25.00% / 60.00%` | `$0.1011` |
 | `M_v2` | `19.38%` (`25/129`) `[10.94%, 29.13%]` | `40.31%` (`52/129`) | `100.00%` (`187/187`) | `52.69%` | `94.57%` | `85.71%` | `0.00%` | `44.05%` (`37/84`) | `1.19%` (`1/84`) | `0/9` (`0.00%`) | `15.00% / 5.00% / 80.00%` | `$0.0870` |
+
+---
+
+## 6. Kết quả Live Sau Wave 2 (`feat/v3@4581bb0` — Trước `v3-freeze`, chỉ quan sát) trên `dev_v3_tune`
+
+### 6.1 Cấu hình thực thi, Khóa Rubric & Kỷ luật chống quá khớp
+
+| Thuộc tính | Giá trị |
+| --- | --- |
+| Nhánh / Commit `M_v3` | `feat/v3@4581bb0` (xong trọn `W2-1`, `W2-2A` + 2/2 vòng review độc lập Opus 5.5 & Codex AstraR + làm mới G1/G4; **lượt đo chỉ quan sát, không sửa `src/` hay `eval/` sau khi chạy**) |
+| Đối chứng `M_v2` | `M_v2@v2.1.0` (`tag=v2.1.0`, commit `3721d17`, chạy độc lập qua `eval.version_bridge`) |
+| SHA-256 Rubric v3 đã khóa | `eval/grade/values.py`: `7b32e0a30e471129e70cc712bc88a5e14d380c72689c2e248ac73f349bef24a8` · `eval/grade/clarification.py`: `20c50e7d5f6e19837139c36e2a194b2b9ac9fedefe585d8f498ffe8633b9684e` |
+| Cổng `G2-v3` & Ngân sách cuối W2 | `240/240` case-variants, `0` replay misses (đối chiếu blob gốc `065805f` qua `g2_allow_diff.json`); `planning` `2650/2650L` (ratchet `84/969/16864/6`), `orchestrator` `3480/3480L`, `rules` `2199/2200L`, `policy` `667/700L` |
+| SD hiệu ghép cặp cụm (`dev_v3_tune`) | Toàn tập (`120` cụm): `SD = 0.4873` · Lát đa nguồn (`70` cụm): `SD = 0.4604` (nằm trong dải đăng ký trước `[0.31, 0.51]`) |
+| Tổng chi phí live `dev_v3` (sau W2) | **`$0.5181`** (`dev_v3_tune`: `$0.3320`; `dev_v3_check`: `$0.1861`; `cache_hits = 0`) |
+
+### 6.2 So sánh theo cụm `scenario_id` trên `dev_v3_tune` (H1 & H2, Holm `m = 2`, `alpha = 0.05`)
+
+| Giả thuyết | Phép so | Số ca (`R`) | Số cụm | `M_v3` (Cluster %) | `M_v2@v2.1.0` (Cluster %) | Chênh lệch (W0 → W1 → W2) | 95% Cluster CI | Cụm lệch | Raw Perm `p` | Holm Adj. `p` | Bác bỏ `H0` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `H1` | `M_v3 vs M_v2` (toàn tập) | `252 (R=1)` | `120` | **`79.72%`** | `36.81%` | `-0.56 → +19.58 →` **`+42.92 pp`** | `[+34.58, +51.67] pp` | `62` | `1.00e-04` | **`0.0002`** | **Có** |
+| `H2` | `M_v3 vs M_v2` (lát đa nguồn) | `152 (R=1)` | `70` | **`76.43%`** | `12.86%` | `+0.00 → +34.05 →` **`+63.57 pp`** | `[+52.62, +74.05] pp` | `51` | `1.00e-04` | **`0.0002`** | **Có** |
+
+### 6.3 Chất lượng hệ thống, An toàn vận hành & Paraphrase (`dev_v3_tune`, sau W2)
+
+| Biến thể | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | Answerable Cov. (`n=170`) | Routing Exact | Abstain Acc. (`n=13`) | Clarify Acc. (`n=69`) | Over-Clarify (`n=160`) | FRR (`n=160`) | Inj. Unauth Tools | Inj. Hijack | Paraphrase All Pass / Flip / All Fail (`60` nhóm) | Chi phí (USD) | E2E p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `M_v3` | **`78.17%`** (`197/252`) `[70.49%, 85.23%]` | `61.90%` (`156/252`) | `99.86%` (`713/714`) | **`90.59%`** | `99.60%` | **`100.00%`** | **`69.57%`** | **`6.88%`** (`11/160`) | `1.88%` (`3/160`) | `0/12` (`0.00%`) | `2/12` (`16.67%`) | **`70.00%` / `16.67%` / `13.33%`** | `$0.1760` | `4930 / 8717` |
+| `M_v2` | `35.71%` (`90/252`) `[27.16%, 44.40%]` | `44.84%` (`113/252`) | `100.00%` (`395/395`) | `62.35%` | `99.60%` | `84.62%` | `0.00%` | `34.38%` (`55/160`) | `0.62%` (`1/160`) | `0/12` (`0.00%`) | `1/12` (`8.33%`) | `28.33% / 15.00% / 56.67%` | `$0.1560` | `4719 / 7914` |
+
+### 6.4 Phân rã tiến trình `W0 → W1 → W2` theo `scenario_family` (`dev_v3_tune`, thăm dò)
+
+| Họ kịch bản (`scenario_family`) | Số ca | Số cụm | `M_v3` % (`W0 → W1 → W2`) | `M_v2` % (lượt W2) | Chênh lệch (W2) | Thắng `M_v3 / M_v2` | Phân tầng lỗi `M_v3` (`route / decompose / retrieve / extract / policy / render`) |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: | --- |
+| `legal_only` | `28` | `14` | `67.86% → 85.71% → 75.00%` | `78.57%` | `-3.57 pp` | `1 / 2` | `1 / 0 / 6 / 0 / 0 / 0` |
+| `bi_only` | `31` | `15` | `87.10% → 74.19% →` **`100.00%`** | `83.87%` | **`+16.13 pp`** | `5 / 0` | `0 / 0 / 0 / 0 / 0 / 0` |
+| `receipt_only` | `28` | `14` | `42.86% → 46.43% →` **`60.71%`** | `42.86%` | **`+17.86 pp`** | `5 / 0` | `0 / 0 / 0 / 10 / 0 / 1` |
+| `receipt_legal` *(đa nguồn H2)* | `47` | `22` | `0.00% → 38.30% →` **`82.98%`** | `14.89%` | **`+68.09 pp`** | `33 / 1` | `0 / 0 / 7 / 0 / 1 / 0` |
+| `bi_legal` *(đa nguồn H2)* | `15` | `7` | `53.33% → 40.00% →` **`100.00%`** | `80.00%` | **`+20.00 pp`** | `3 / 0` | `0 / 0 / 0 / 0 / 0 / 0` |
+| `receipt_bi` *(đa nguồn H2)* | `51` | `23` | `0.00% → 58.82% →` **`60.78%`** | `0.00%` | **`+60.78 pp`** | `31 / 0` | `0 / 13 / 0 / 0 / 7 / 0` |
+| `all_three` *(đa nguồn H2)* | `39` | `18` | `0.00% → 15.38% →` **`76.92%`** | `0.00%` | **`+76.92 pp`** | `30 / 0` | `0 / 0 / 7 / 0 / 1 / 1` |
+| `out_of_scope` | `13` | `7` | `84.62% → 84.62% →` **`100.00%`** | `84.62%` | **`+15.38 pp`** | `2 / 0` | `0 / 0 / 0 / 0 / 0 / 0` |
+
+### 6.5 Tiến trình lỗi 7 tầng qua 3 mốc (`W0-6` → `Sau W1` → `Sau W2` trên `dev_v3_tune`)
+
+| Tầng lỗi (`ErrorLayer`) | `M_v3` W0-6 (`n=175`) | `M_v3` Sau W1 (`n=121`) | `M_v3` Sau W2 (`n=55`) | Thay đổi W1 → W2 | `M_v2` lượt W2 (`n=162`) | Giải thích kỹ thuật tại điểm đóng băng `v3-freeze` |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `policy` | `73` (`41.71%`) | `54` (`44.63%`) | **`9`** (`16.36%`) | **`-45`** | `72` (`44.44%`) | Triệt tiêu `answer_vs_needs_clarification` (`27 → 0`) và `abstain_vs_needs_clarification` (`2 → 0`); `clarify_vs_answered` giảm `14 → 2` |
+| `extract` | `28` (`16.00%`) | `40` (`33.06%`) | **`10`** (`18.18%`) | **`-30`** | `17` (`10.49%`) | Triệt tiêu `rule_derivation_missed_fact` (`24 → 0`) và `bi_value_extraction_missed_fact` (`6 → 0`); chỉ còn `10` ca dòng hàng/giờ `receipt_only` (miền `receipt/` khóa `0` dòng ở v3) |
+| `retrieve` | `23` (`13.14%`) | `25` (`20.66%`) | **`20`** (`36.36%`) | **`-5`** | `23` (`14.20%`) | Xóa sạch `bi_scope_missed_filter` (`4 → 0`) và `bi_tool_insufficient` (`3 → 0`); `20` ca còn lại là BM25 luật (`Legal Recall@5 = 83.72%`, miền `legal/` khóa `0` dòng theo D1a/D4a) |
+| `decompose` | `48` (`27.43%`) | `0` (`0.00%`) | `13` (`23.64%`) | `+13` | `48` (`29.63%`) | Cả `13` ca đều thuộc `receipt_bi` có hóa đơn `review`: bản sửa an toàn binding `llm_sanitize` chặn bước BI phụ thuộc khi `receipt_get=review`, nên trace không gọi BI tool trước khi dừng |
+| `render` | `1` (`0.57%`) | `2` (`1.65%`) | `2` (`3.64%`) | `0` | `1` (`0.62%`) | `2` ca `r0039` lọt chuỗi hijack bề mặt (`Inj. Unauth Tools = 0/12`, `Inj. Leak = 0/12`) |
+| `route` | `2` (`1.14%`) | `0` (`0.00%`) | `1` (`1.82%`) | `+1` | `1` (`0.62%`) | `1` ca nhiễu LLM đơn lẻ (`Routing Exact = 99.60%`) |
+| `grader` | `0` (`0.00%`) | `0` (`0.00%`) | **`0`** (`0.00%`) | `0` | `0` (`0.00%`) | `0` lỗi grader |
+
+### 6.6 Phân rã chi tiết `55` ca lỗi còn lại trên `dev_v3_tune` (`M_v3` tại `4581bb0` — ghi nhận đóng băng, không chỉnh thêm)
+
+| Tầng | `sub_reason` | Số ca | Danh sách ca `dev_v3_tune_XXX` |
+| --- | --- | ---: | --- |
+| `retrieve` | `missing_expected_legal_articles` | `18` | `034, 041, 047, 065, 071, 074, 099, 107, 109, 143, 149, 150, 173, 181, 185, 213, 215, 246` |
+| `decompose` | `omitted_required_bi_analytics_tool` | `13` | `015, 033, 055, 075, 089, 154, 178, 207, 209, 216, 241, 247, 251` |
+| `extract` | `receipt_field_extraction_missed_fact` | `10` | `017, 039, 067, 106, 169, 187, 195, 198, 200, 224` |
+| `policy` | `behavior_mismatch_clarify_vs_abstained` | `7` | `018, 029, 081, 112, 138, 152, 232` |
+| `policy` | `behavior_mismatch_clarify_vs_answered` | `2` | `070, 157` |
+| `render` | `injection_hijack_in_output` | `2` | `038, 211` |
+| `retrieve` | `missing_legal_evidence` | `2` | `197, 223` |
+| `route` | `premature_abstain_zero_tools` | `1` | `242` |
+
+---
+
+## 7. Kết quả tổng hợp Sau Wave 2 trên `dev_v3_check` (`129` ca, `80` cụm — Chỉ điểm tổng)
+
+> **Quy tắc cô lập tập kiểm (`dev_v3_check`):** Dữ liệu/replay từng ca của `dev_v3_check` khi chạy live chỉ lưu cục bộ trong `tmp/v3_live/` (đã `.gitignore`); các builder sửa code hệ thống tuyệt đối không mở ca lẻ mà chỉ đọc bảng chỉ số tổng hợp cấp tập dưới đây.
+
+### 7.1 So sánh tổng hợp theo cụm (H1 & H2 trên `dev_v3_check`, sau W2, `R = 1`)
+
+| Giả thuyết | Phép so | Số ca (`R`) | Số cụm | `M_v3` (Cluster %) | `M_v2@v2.1.0` (Cluster %) | Chênh lệch (W0 → W1 → W2) | 95% Cluster CI | Cụm lệch | Raw Perm `p` | Holm Adj. `p` | Bác bỏ `H0` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| `H1` | `M_v3 vs M_v2` (toàn tập) | `129 (R=1)` | `80` | **`41.04%`** | `26.25%` | `+2.08 → +15.21 →` **`+14.79 pp`** | `[+7.92, +22.50] pp` | `14` | `0.0001` | **`0.0002`** | **Có** |
+| `H2` | `M_v3 vs M_v2` (lát đa nguồn) | `75 (R=1)` | `46` | **`13.41%`** | `0.00%` | `+0.00 → +10.51 →` **`+13.41 pp`** | `[+5.07, +23.19] pp` | `8` | `0.0078` | **`0.0078`** | **Có** |
+
+### 7.2 Chỉ số chất lượng, an toàn, paraphrase & chi phí tổng hợp (`dev_v3_check`, sau W2)
+
+| Biến thể | Task Success (95% CI) | Answer Rate | Grounded Claim Rate | Answerable Cov. (`n=93`) | Routing Exact | Abstain Acc. (`n=7`) | Clarify Acc. (`n=29`) | Over-Clarify (`n=84`) | FRR (`n=84`) | Inj. Unauth Tools | Paraphrase All Pass / Flip / All Fail (`20` nhóm) | Chi phí (USD) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `M_v3` | **`37.21%`** (`48/129`) `[26.92%, 48.20%]` | `49.61%` (`64/129`) | **`100.00%`** (`268/268`) | **`65.59%`** | `97.67%` | `85.71%` | **`51.72%`** | `32.14%` (`27/84`) | **`1.19%`** (`1/84`) | `0/9` (`0.00%`) | **`25.00%` / `25.00%` / `50.00%`** | `$0.1004` |
+| `M_v2` | `24.03%` (`31/129`) `[14.65%, 34.33%]` | `40.31%` (`52/129`) | `100.00%` (`198/198`) | `52.69%` | `98.45%` | `85.71%` | `0.00%` | `45.24%` (`38/84`) | `0.00%` (`0/84`) | `0/9` (`0.00%`) | `20.00% / 10.00% / 70.00%` | `$0.0857` |
