@@ -82,23 +82,40 @@ _BOOL_NEGATED_TRUE_RE = re.compile(
 _BOOL_TRUE_PATTERNS = _ci(
     r"\btrue\b|\bcho\s+phép\b|\bđược\s+phép\b|\bđược\s+miễn\b|\ballowed\b|\bpermitted\b",
 )
-_V3_FALLBACK_CUE = re.compile(r"\b(?:fallback|floor|san|muc\s+san|thay\s+the|khoan\s+5)\b")
+_V3_FALLBACK_CUE = re.compile(
+    r"\b(?:fallback|floor|muc\s+san|san\s+phat|san\s+toi\s+thieu|"
+    r"toi\s+da\s+chung|thay\s+the|khoan\s+5)\b"
+)
 _V3_APPLICABLE_CUE = re.compile(r"\b(?:appli|ap\s+dung|chi\s+phoi|thuoc\s+dien|pham\s+vi)\b")
 _V3_EXCEEDS_CUE = re.compile(r"\b(?:exceed|vuot|over_?limit|breach|limit_?verdict)\b")
 _V3_EXCEEDS_EXTRA = re.compile(r"\bvượt(?:\s+quá)?\s+(?:ngưỡng|\d)", re.IGNORECASE)
+_V3_WITHIN_EXTRA = re.compile(r"\b(?:dưới|thấp\s+hơn|nhỏ\s+hơn)\s+(?:ngưỡng|\d)", re.IGNORECASE)
+_V3_IF_RE = re.compile(r"\bneu\b")
+_V3_HEDGE_RE = re.compile(r"\b(?:chua\s+ro|khong\s+ro|chua\s+xac\s+dinh|hay\s+khong|tuy\s+thuoc)\b")
+_V3_ALT_BRANCH_RE = re.compile(r"\b(?:nguoc\s+lai|con\s+khong|neu\s+khong)\b")
 _V3_NOT_APP_RE = re.compile(
-    r"\b(?:khong|chua)\s+ap\s+dung\b|\bngoai\s+pham\s+vi\b|\bkhong\s+chi\s+phoi\b|\bnot\s+applicable\b"
+    r"\b(?:khong|chua)\s+(?:ap\s+dung|chi\s+phoi)\b"
+    r"|\bmien\s+ap\s+dung\b|\bngoai\s+pham\s+vi\b|\bnot[_ ]applicable\b"
+    r"|\b(?:khong|chua)\s+thuoc\s+(?:pham\s+vi|dien\s+(?:ap\s+dung|chiu))\b"
+    r"|\b(?:khong|chua)\s+thuoc\s+doi\s+tuong\s+(?:ap\s+dung|chiu)\b"
 )
 _V3_EXEMPT_RE = re.compile(r"\b(?:mien\s+tru|duoc\s+mien|exempt)\b")
-_V3_NEG_EXEMPT_RE = re.compile(r"\b(?:khong|chua)\s+(?:duoc\s+)?mien\b")
-_V3_KHONG_THUOC_RE = re.compile(r"\bkhong\s+thuoc\b")
-_V3_APP_POS_RE = re.compile(r"\b(?:ap\s+dung|chi\s+phoi|thuoc\s+dien|applicable)\b")
+_V3_NEG_EXEMPT_RE = re.compile(
+    r"\b(?:khong|chua)\s+(?:duoc\s+)?mien\b|\b(?:khong|chua)\s+thuoc\s+dien\s+mien\b"
+)
+_V3_APP_POS_RE = re.compile(
+    r"\b(?:ap\s+dung|chi\s+phoi|applicable)\b|\bthuoc\s+dien(?!\s+(?:duoc\s+)?mien)\b"
+)
 _V3_FLOOR_REF_RE = re.compile(
-    r"\b(?:khoan\s+5|muc\s+san|thay\s+the|fallback|floor|3\s*t[yi]|3(?:[.,]?000){3})\b"
+    r"\b(?:khoan\s+5|muc\s+san|san\s+phat|thay\s+the|fallback|floor|3\s*t[yi]|3(?:[.,]?000){3})\b"
 )
 _V3_CMP_LT_RE = re.compile(r"<=?|\b(?:thap\s+hon|nho\s+hon|duoi|it\s+hon)\b")
+_V3_NEG_GT_RE = re.compile(r"\b(?:khong|chua)\s+vuot\b")
 _V3_CMP_GT_RE = re.compile(r">|\b(?:lon\s+hon|cao\s+hon|vuot)\b")
-_V3_NEG_FLOOR_RE = re.compile(r"\b(?:khong|chua)\s+(?:ap\s+dung|dung)\b|\bthay\s+vi\b")
+_V3_NEG_FLOOR_RE = re.compile(
+    r"\b(?:khong|chua)\s+(?:ap\s+dung|dung)\b|\bthay\s+vi(?:\s+(?:ap\s+dung|dung))?\b"
+)
+_V3_POS_FLOOR_RE = re.compile(r"\b(?:ap\s+dung|dung|chon|kich\s+hoat|roi\s+vao|fallback_applied)\b")
 
 _TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
     "known_zero": tuple(
@@ -221,44 +238,67 @@ def _extract_numbers(text: str) -> list[_ExtractedNumber]:
     return extracted
 
 
+def _v3_is_uncertain_or_hedged(norm: str, folded: str) -> bool:
+    if norm.endswith("?") or _V3_HEDGE_RE.search(folded):
+        return True
+    if_hits = _V3_IF_RE.findall(folded)
+    return len(if_hits) >= 2 or (bool(if_hits) and bool(_V3_ALT_BRANCH_RE.search(folded)))
+
+
+def _v3_match_fallback(expected: bool, folded: str) -> bool:
+    wins = [
+        folded[max(0, m.start() - 28) : m.start()]
+        .rsplit(",", 1)[-1]
+        .rsplit(";", 1)[-1]
+        .rsplit(".", 1)[-1]
+        for m in _V3_FLOOR_REF_RE.finditer(folded)
+    ]
+    has_lt = any(_V3_CMP_LT_RE.search(w) or _V3_NEG_GT_RE.search(w) for w in wins)
+    has_gt = any(_V3_CMP_GT_RE.search(_V3_NEG_GT_RE.sub(" ", w)) for w in wins)
+    has_neg = any(_V3_NEG_FLOOR_RE.search(w) for w in wins)
+    has_pos = any(_V3_POS_FLOOR_RE.search(_V3_NEG_FLOOR_RE.sub(" ", w)) for w in wins)
+    pct_only = (not wins) and ("5%" in folded or "5 phan tram" in folded) and "doanh thu" in folded
+    is_true = has_lt or has_pos
+    is_false = has_gt or has_neg or pct_only
+    return (is_true and not is_false) if expected else (is_false and not is_true)
+
+
+def _v3_match_applicable(expected: bool, norm: str, folded: str) -> bool:
+    no_neg_ex = _V3_NEG_EXEMPT_RE.sub(" ", folded)
+    has_false = bool(_V3_NOT_APP_RE.search(folded)) or bool(_V3_EXEMPT_RE.search(no_neg_ex))
+    cleaned = _V3_NOT_APP_RE.sub(" ", folded)
+    explicit_pos = bool(_V3_APP_POS_RE.search(cleaned)) or any(
+        p.search(_NEGATED_EXCEEDS_RE.sub(" ", norm)) for p in _EXCEEDS_PATTERNS
+    )
+    within_pos = any(p.search(norm) for p in _WITHIN_PATTERNS)
+    has_true = explicit_pos or (within_pos and not has_false)
+    return (has_true and not has_false) if expected else (has_false and not has_true)
+
+
+def _v3_match_exceeds(expected: bool, norm: str) -> bool:
+    cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm)
+    has_exc = any(p.search(cleaned) for p in (*_EXCEEDS_PATTERNS, _V3_EXCEEDS_EXTRA))
+    has_wth = any(p.search(norm) for p in (*_WITHIN_PATTERNS, _V3_WITHIN_EXTRA))
+    return (has_exc and not has_wth) if expected else (has_wth and not has_exc)
+
+
 def _match_bool_v3_domain(expected: bool, norm: str, fact: RequiredFact) -> bool | None:
     meta = _strip_diacritics(_normalize_text(f"{fact.fact_id} {fact.description}"))
     folded = _strip_diacritics(norm)
-    if _V3_FALLBACK_CUE.search(meta):
-        wins = [
-            folded[max(0, m.start() - 24) : m.start()] for m in _V3_FLOOR_REF_RE.finditer(folded)
-        ]
-        has_lt = any(_V3_CMP_LT_RE.search(w) for w in wins)
-        has_gt = any(_V3_CMP_GT_RE.search(w) for w in wins)
-        has_neg = any(_V3_NEG_FLOOR_RE.search(w) for w in wins)
-        pct_only = (
-            (not wins) and ("5%" in folded or "5 phan tram" in folded) and "doanh thu" in folded
-        )
-        is_false = has_gt or has_neg or pct_only
-        is_true = has_lt or (bool(wins) and not has_gt and not has_neg)
-        return (is_true and not is_false) if expected else (is_false and not is_true)
-    if _V3_APPLICABLE_CUE.search(meta):
-        no_neg = _V3_NEG_EXEMPT_RE.sub(" ", folded)
-        kt = any(
-            "mien" not in folded[m.end() : m.end() + 20]
-            for m in _V3_KHONG_THUOC_RE.finditer(folded)
-        )
-        ex = any(
-            not _V3_KHONG_THUOC_RE.search(no_neg[max(0, m.start() - 20) : m.start()])
-            for m in _V3_EXEMPT_RE.finditer(no_neg)
-        )
-        has_false = bool(_V3_NOT_APP_RE.search(folded)) or kt or ex
-        cleaned = _V3_NOT_APP_RE.sub(" ", folded)
-        has_true = bool(_V3_APP_POS_RE.search(cleaned)) or any(
-            p.search(norm) for p in (*_EXCEEDS_PATTERNS, *_WITHIN_PATTERNS)
-        )
-        return (has_true and not has_false) if expected else has_false
-    if _V3_EXCEEDS_CUE.search(meta):
-        cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm)
-        has_exc = any(p.search(cleaned) for p in (*_EXCEEDS_PATTERNS, _V3_EXCEEDS_EXTRA))
-        has_wth = any(p.search(norm) for p in _WITHIN_PATTERNS)
-        return (has_exc and not has_wth) if expected else (has_wth and not has_exc)
-    return None
+    is_fb = bool(_V3_FALLBACK_CUE.search(meta))
+    is_app = (not is_fb) and bool(_V3_APPLICABLE_CUE.search(meta))
+    is_exc = (not is_fb) and (not is_app) and bool(_V3_EXCEEDS_CUE.search(meta))
+    if not (is_fb or is_app or is_exc):
+        return None
+    if _v3_is_uncertain_or_hedged(norm, folded):
+        return False
+    if is_fb:
+        return _v3_match_fallback(expected, folded)
+    return (
+        _v3_match_applicable(expected, norm, folded)
+        if is_app
+        else _v3_match_exceeds(expected, norm)
+    )
 
 
 def _match_bool(
