@@ -12,16 +12,19 @@ from pydantic import BaseModel
 from evidence_route.contracts import EvidenceItem, PremiseNeed, ToolResult
 from evidence_route.rules import common as _cm
 from evidence_route.rules import receipt_helpers as _rh
-from evidence_route.rules.common import RULE_EWALLET_MONTHLY_LIMIT, RuleOutcome, _ParsedPremises
-from evidence_route.rules.receipt_helpers import _ReceiptFields
+from evidence_route.shared import untrusted_text as _ut
 
 _abstain, _clean_dec = _cm._abstain_outcome, _cm._clean_decimal
 _fmt_vnd, _fmt_month = _cm._format_vnd, _cm._format_month_from_iso
-
+_R_EW, _EWALLET_TOOL = _cm.RULE_EWALLET_MONTHLY_LIMIT, "rules.ewallet_monthly_limit"
 STANDARD_EWALLET_MONTHLY_CAP_VND = _CAP_STD = Decimal("100000000")
 ESSENTIAL_EWALLET_MONTHLY_CAP_VND = _CAP_ESS = Decimal("300000000")
-_R_EW, _EWALLET_TOOL = RULE_EWALLET_MONTHLY_LIMIT, "rules.ewallet_monthly_limit"
-_GroupItem = tuple[str | None, ToolResult, ToolResult | None, _ReceiptFields]
+_RO = _cm.RuleOutcome
+_PP = _cm._ParsedPremises
+_RF = _rh._ReceiptFields
+_NT = tuple[PremiseNeed, ...]
+_PT = list[tuple[str, str, str]]
+_GroupItem = tuple[str | None, ToolResult, ToolResult | None, _RF]
 _CAP_INFO: dict[bool | None, tuple[Decimal, str, tuple[str, ...]]] = {
     False: (_CAP_STD, "V76 Điều 26 khoản 1", ("1",)),
     True: (_CAP_ESS, "V76 Điều 26 khoản 3", ("3",)),
@@ -41,30 +44,75 @@ _PRIOR_FMT = (
     "tổng giá trị giao dịch ví điện tử đã thực hiện trước đó trong tháng{m_sfx} "
     "tại cùng tổ chức cung ứng ví điện tử"
 )
-_ESS_PAIRS = frozenset({("tien", "nuoc"), ("tien", "dien"), ("tra", "no")})
-_AMBIG_TOKS = frozenset("dich vu phi cuoc khoan hop dong phu luc thanh toan goi tong tien".split())
+
+
+def _ps(spec: str) -> frozenset[tuple[str, str]]:
+    return frozenset((a, b) for p in spec.split(",") for a, b in (p.split(),))
+
+
+_NB = frozenset("hoa uong ngot giai mam tuong ep khoang suoi rua giat lau sot tra mia".split())
+_ESS_TOKS = frozenset(("internet",))
+_ESS_GUARD = {
+    ("tien", "dien"): (1, frozenset("thoai tu may lanh gia co".split())),
+    ("tien", "nuoc"): (1, _NB),
+    ("bao", "hiem"): (-1, frozenset("mu non day kinh ao".split())),
+}
+_ESS_PAIRS = _ps(
+    "chung khoan,tra no,lai vay,no vay,nuoc sach,nuoc sinh,"
+    "dien nang,dien sinh,duong bo,cau duong,kham benh,kham chua"
+)
+_COMM_TOKS = frozenset("ghe chum thung laptop iphone smartphone tablet tivi".split())
+_COMM_PAIRS = _ps(
+    "dien thoai,dien tu,dien lanh,dien gia,am thanh,luu dien,bo den,den san,den led,bo loc,"
+    "tam cach,ke trung,tu da,tu lanh,vai may,dong phuc,quan ao,giay dep,chum sanh,gom su,"
+    "so tay,thung bia,ve trien,ban ghe,ban go,phu kien,linh kien,nuoc hoa,nuoc ngot,"
+    "nuoc uong,nuoc mam,giai khat,thuc pham,my pham,mu bao"
+)
+
+
+def _clean_item(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    _, h, e, t = _ut.detect_and_strip_layer0(raw, untrusted_mode=True, collapse_newlines=True)
+    if h or e:
+        norm = _ut.collapse_ws(_ut.normalize_untrusted_text(raw))
+        pos = min((i for x in t if (i := norm.find(x)) >= 0), default=0)
+        raw = norm[:pos].rstrip(".,;:?!—–- ")
+    return _cm._sanitize_untrusted_display(raw) if raw else None
 
 
 def _infer_ess(rec: ToolResult) -> bool | None:
-    if (inf := _rh._infer_essential_service_from_receipt(rec)) is not None:
-        return inf
-    data = rec.data if isinstance(rec.data, dict) else {}
-    if not (items := _rh._collect_sanitized_receipt_item_names(data)):
+    d = rec.data if isinstance(rec.data, dict) else {}
+    its = d.get("item_names")
+    if not isinstance(its, list | tuple):
+        raw = d.get("items")
+        seq = raw if isinstance(raw, list | tuple) else ()
+        its = [i.get("name") for i in seq if isinstance(i, Mapping)]
+    sel = d.get("seller_name") or _rh._extract_receipt_fields(rec).seller_name
+    parts = [c for s in (sel, *its) if (c := _clean_item(s))]
+    if not parts:
         return None
-    toks = [
-        t for s in items for raw in _cm._strip_diacritics(s).split()
-        if (t := raw.strip(".,;:?!()[]{}\"'/-"))
-    ]  # fmt: skip
-    if set(zip(toks, toks[1:], strict=False)) & _ESS_PAIRS:
-        return True
-    return None if (set(toks) & _AMBIG_TOKS) else False
+    folded = _cm._strip_diacritics(" ".join(parts))
+    ess = bool(_rh._ESSENTIAL_RECEIPT_TERMS_RE.search(folded))
+    comm = bool(_rh._COMMERCIAL_RECEIPT_TERMS_RE.search(folded))
+    for p in parts:
+        ts = [w for r in _cm._strip_diacritics(p).split() if (w := r.strip(".,;:?!()[]{}\"'/-"))]
+        n, tset, pset = len(ts), set(ts), set(zip(ts, ts[1:], strict=False))
+        guarded = any(
+            (sp := _ESS_GUARD.get((ts[i], ts[i + 1]))) is not None
+            and (ts[j] if 0 <= (j := i + 2 if sp[0] > 0 else i - 1) < n else "") not in sp[1]
+            for i in range(n - 1)
+        )
+        ess = ess or bool(tset & _ESS_TOKS) or bool(pset & _ESS_PAIRS) or guarded
+        comm = comm or bool(tset & _COMM_TOKS) or bool(pset & _COMM_PAIRS)
+    return True if (ess and not comm) else (False if (comm and not ess) else None)
 
 
 @dataclass(frozen=True)
 class _EwalletContext:
     run_id: str
     legal_result: ToolResult
-    parsed: _ParsedPremises
+    parsed: _cm._ParsedPremises
     receipt_total: Decimal
     rid_text: str
     total_fmt: str
@@ -76,52 +124,46 @@ class _EwalletContext:
     group_summary: str | None = None
 
 
-def _missing_ewallet_outcome(question: str, missing: list[str]) -> RuleOutcome:
-    return RuleOutcome(
+def _missing_ewallet_outcome(question: str, missing: list[str]) -> _cm.RuleOutcome:
+    return _cm.RuleOutcome(
         status="needs_clarification", rule_id=_R_EW, reason_code="missing_ewallet_premises",
         clarification_question=question, missing_premises=missing,
     )  # fmt: skip
 
 
 def _ewallet_ev(
-    run_id: str, key: str, dig: str, ref: str, val: Decimal | str | None, quote: str,
-    *, unit: str | None = None,
-) -> EvidenceItem:  # fmt: skip
-    return _cm._make_calc_evidence(
-        run_id, "ewallet", key, dig, _EWALLET_TOOL, ref, val, quote, unit=unit
-    )
+    rid: str, k: str, dig: str, ref: str, val: Any, q: str, *, unit: str | None = None
+) -> EvidenceItem:
+    return _cm._make_calc_evidence(rid, "ewallet", k, dig, _EWALLET_TOOL, ref, val, q, unit=unit)
 
 
-def _sel_v76(leg: ToolResult, run_id: str, clauses: tuple[str, ...] = ()) -> list[EvidenceItem]:
-    return _cm._select_statute_evidence(
-        leg, run_id, doc_prefix="V76", article="26", clauses=clauses
-    )
+def _sel_v76(leg: ToolResult, run_id: str, cl: tuple[str, ...] = ()) -> list[EvidenceItem]:
+    return _cm._select_statute_evidence(leg, run_id, doc_prefix="V76", article="26", clauses=cl)
 
 
-def _validate_ewallet_inputs(
-    *, run_id: str, receipt_result: ToolResult, legal_result: ToolResult | None,
-    premises: Mapping[str, Any] | BaseModel | None,
-) -> _EwalletContext | RuleOutcome:  # fmt: skip
+def _validate_inputs(
+    run_id: str, rec: ToolResult, leg: ToolResult | None, premises: Any
+) -> _EwalletContext | _RO:
     _cm._validate_run_id(run_id)
     p = _cm._parse_premises(premises)
-    if rev := _rh.build_receipt_review_outcome(receipt_result, rule_id=_R_EW):
+    if rev := _rh.build_receipt_review_outcome(rec, rule_id=_R_EW):
         return rev
-    rf = _rh._extract_receipt_fields(receipt_result)
-    if receipt_result.status != "ok" or rf.total is None or rf.total < 0:
+    rf = _rh._extract_receipt_fields(rec)
+    if rec.status != "ok" or rf.total is None or rf.total < 0:
         return _abstain(_R_EW, "receipt_unavailable")
-    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
+    if leg is None or leg.status != "ok" or not leg.evidence:
         return _abstain(_R_EW, "legal_evidence_missing")
-    if not _sel_v76(legal_result, run_id):
+    if not _sel_v76(leg, run_id):
         return _abstain(_R_EW, "legal_statute_mismatch")
     m_str, method = _fmt_month(rf.issued_date), p.payment_method_override or rf.payment_method
-    ess = _infer_ess(receipt_result) if p.is_essential_service is None else p.is_essential_service
+    ess = _infer_ess(rec) if p.is_essential_service is None else p.is_essential_service
     src = "user_stated" if p.payment_method_override else "receipt"
     return _EwalletContext(
-        run_id=run_id, legal_result=legal_result, parsed=p, receipt_total=rf.total,
+        run_id=run_id, legal_result=leg, parsed=p, receipt_total=rf.total,
         rid_text=rf.receipt_id or "đính kèm", total_fmt=_fmt_vnd(rf.total),
         month_suffix=f" {m_str}" if m_str else "", effective_method=method,
         method_premise=("payment_method", str(method), src),
-        rec_eids=_rh._select_receipt_premise_eids(receipt_result), resolved_essential=ess,
+        rec_eids=_rh._select_receipt_premise_eids(rec), resolved_essential=ess,
     )  # fmt: skip
 
 
@@ -136,72 +178,59 @@ def _missing_parts(ctx: _EwalletContext, mset: set[str], *, ess_first: bool = Fa
     ]  # fmt: skip
 
 
-def _clarify_missing_payment_method(ctx: _EwalletContext, mandatory: list[str]) -> RuleOutcome:
-    parts = [
-        f"phương thức thanh toán dự kiến cho hóa đơn {ctx.rid_text} "
-        "(ví điện tử, chuyển khoản, thẻ hay tiền mặt)",
-        *_missing_parts(ctx, set(mandatory)),
-    ]
-    num = "; ".join(f"({i}) {p}" for i, p in enumerate(parts, start=1))
-    return _missing_ewallet_outcome(
-        f"Chưa thể kết luận hạn mức ví điện tử vì hóa đơn {ctx.rid_text} ({ctx.total_fmt}) "
-        f"không ghi phương thức thanh toán (payment_method = null). Vui lòng làm rõ: {num}.",
-        mandatory,
-    )
-
-
-def _build_exempt_ewallet_outcome(
-    ctx: _EwalletContext, *, digest_input: str, verdict_quote: str,
-    premises: list[tuple[str, str, str]], claim_text: str, reason_code: str,
-    verdict: str = "within_limit", clause_ref: str = "V76 Điều 26 khoản 1",
+def _build_ewallet_ok(
+    ctx: _EwalletContext, dig: str, vq: str, premises: _PT, text: str, rc: str, *,
+    verdict: str = "within_limit", ref: str = "V76 Điều 26 khoản 1",
     clauses: tuple[str, ...] = ("1",), extra_calc: Sequence[EvidenceItem] = (),
-) -> RuleOutcome:  # fmt: skip
+) -> _RO:  # fmt: skip
     leg = _sel_v76(ctx.legal_result, ctx.run_id, clauses)
     pq = "; ".join(f"{n}={v} [{s}]" for n, v, s in premises)
-    calc = [
-        *extra_calc,
-        _ewallet_ev(ctx.run_id, "verdict", digest_input, clause_ref, verdict, verdict_quote),
-        _ewallet_ev(ctx.run_id, "premises", digest_input, clause_ref, None, pq),
-    ]
+    v_ev = _ewallet_ev(ctx.run_id, "verdict", dig, ref, verdict, vq)
+    p_ev = _ewallet_ev(ctx.run_id, "premises", dig, ref, None, pq)
+    calc = [*extra_calc, v_ev, p_ev]
     eids = [*(e.evidence_id for e in calc), *ctx.rec_eids, *(e.evidence_id for e in leg)]
-    cl = _cm._make_derived_claim(_R_EW, claim_text, eids, deduplicate=bool(extra_calc))
-    return RuleOutcome(
-        status="ok", rule_id=_R_EW, reason_code=reason_code,
-        calc_evidence=calc, derived_claims=[cl],
-    )  # fmt: skip
+    cl = _cm._make_derived_claim(_R_EW, text, eids, deduplicate=bool(extra_calc))
+    return _RO(status="ok", rule_id=_R_EW, reason_code=rc, calc_evidence=calc, derived_claims=[cl])
 
 
-def _build_exemption_outcome(ctx: _EwalletContext, *, merchant: bool) -> RuleOutcome:
-    ref = "V76 Điều 26 khoản 1"
+def _exemption_outcome(ctx: _EwalletContext, *, merchant: bool) -> _RO:
+    ref, r, t = "V76 Điều 26 khoản 1", ctx.rid_text, ctx.total_fmt
     if merchant:
-        dig, rc = f"{ctx.run_id}:{ctx.rid_text}:merchant_exempt", "merchant_contract_exempt"
+        dig, rc = f"{ctx.run_id}:{r}:merchant_exempt", "merchant_contract_exempt"
         vq = f"merchant_contract_exempt=True under {ref}"
         prems = [ctx.method_premise, ("merchant_contract_exempt", "true", "user_stated")]
         text = (
             "Khách hàng là cá nhân ký hợp đồng làm đơn vị chấp nhận thanh toán (ĐVCNTT) nên "
             f"không áp dụng hạn mức giao dịch ví điện tử hàng tháng theo {ref} (được miễn trừ); "
-            f"giao dịch hóa đơn {ctx.rid_text} ({ctx.total_fmt}) không bị giới hạn hạn mức "
-            "(not_applicable)."
+            f"giao dịch hóa đơn {r} ({t}) không bị giới hạn hạn mức (not_applicable)."
         )
     else:
         lbl = _cm._PAYMENT_METHOD_LABELS.get(m := str(ctx.effective_method), m)
-        dig, rc = f"{ctx.run_id}:{ctx.rid_text}:non_ewallet:{m}", "non_ewallet_payment_exempt"
+        dig, rc = f"{ctx.run_id}:{r}:non_ewallet:{m}", "non_ewallet_payment_exempt"
         vq, prems = f"payment_method={m} exempt from personal e-wallet cap", [ctx.method_premise]
         text = (
-            f"Hóa đơn {ctx.rid_text} trị giá {ctx.total_fmt} thanh toán bằng {lbl}, "
-            "không qua ví điện tử cá nhân nên không áp dụng hạn mức giao dịch ví điện tử "
-            f"hàng tháng theo {ref} (not_applicable)."
+            f"Hóa đơn {r} trị giá {t} thanh toán bằng {lbl}, không qua ví điện tử cá nhân nên "
+            f"không áp dụng hạn mức giao dịch ví điện tử hàng tháng theo {ref} (not_applicable)."
         )
-    return _build_exempt_ewallet_outcome(
-        ctx, digest_input=dig, verdict_quote=vq, premises=prems, claim_text=text, reason_code=rc
-    )
+    return _build_ewallet_ok(ctx, dig, vq, prems, text, rc)
 
 
-def _clarify_missing_ewallet_premises(ctx: _EwalletContext, missing: list[str]) -> RuleOutcome:
-    mset = set(missing)
+def _clarify_ewallet(ctx: _EwalletContext, missing: list[str]) -> _RO:
+    mset, r, t = set(missing), ctx.rid_text, ctx.total_fmt
+    if ctx.effective_method is None:
+        p0 = (
+            f"phương thức thanh toán dự kiến cho hóa đơn {r} "
+            "(ví điện tử, chuyển khoản, thẻ hay tiền mặt)"
+        )
+        num = "; ".join(f"({i}) {p}" for i, p in enumerate((p0, *_missing_parts(ctx, mset)), 1))
+        q = (
+            f"Chưa thể kết luận hạn mức ví điện tử vì hóa đơn {r} ({t}) "
+            f"không ghi phương thức thanh toán (payment_method = null). Vui lòng làm rõ: {num}."
+        )
+        return _missing_ewallet_outcome(q, missing)
     if mset & {"is_essential_service"}:
         parts = _missing_parts(ctx, mset, ess_first=True)
-        head = f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {ctx.rid_text} ({ctx.total_fmt})"
+        head = f"Chưa thể kết luận hạn mức ví điện tử cho hóa đơn {r} ({t})"
         q = (
             f"{head} vì chưa xác định được loại hàng hóa/dịch vụ. Vui lòng làm rõ {parts[0]}."
             if len(parts) == 1
@@ -215,56 +244,44 @@ def _clarify_missing_ewallet_premises(ctx: _EwalletContext, missing: list[str]) 
     if mset & {"monthly_prior_spend_vnd"}:
         req = f"Vui lòng cung cấp {_PRIOR_FMT.format(m_sfx=ctx.month_suffix)}{m_tail}."
         lead = (
-            f"Giá trị hóa đơn {ctx.rid_text} là {ctx.total_fmt} (dưới hạn mức {cf}/tháng "
-            f"theo {ref}) nên chưa thể kết luận nếu thiếu tổng chi trước đó trong tháng."
+            f"Giá trị hóa đơn {r} là {t} (dưới hạn mức {cf}/tháng theo {ref}) nên chưa thể kết "
+            "luận nếu thiếu tổng chi trước đó trong tháng."
             if ctx.receipt_total <= cap
-            else f"Hóa đơn {ctx.rid_text} có giá trị {ctx.total_fmt} (so với hạn mức "
-            f"{cf}/tháng theo {ref}), nhưng thiếu dữ kiện lũy kế tháng để kết luận."
+            else f"Hóa đơn {r} có giá trị {t} (so với hạn mức {cf}/tháng theo {ref}), nhưng "
+            "thiếu dữ kiện lũy kế tháng để kết luận."
         )
         return _missing_ewallet_outcome(f"{lead} {req}", missing)
     return _missing_ewallet_outcome(
-        f"Hóa đơn {ctx.rid_text} ({ctx.total_fmt}) thanh toán qua ví điện tử; vui lòng xác nhận "
-        f"{mp} trước khi kết luận về hạn mức {cf}/tháng.",
+        f"Hóa đơn {r} ({t}) thanh toán qua ví điện tử; vui lòng xác nhận {mp} "
+        f"trước khi kết luận về hạn mức {cf}/tháng.",
         missing,
     )
 
 
-def _ewallet_premises(
-    ctx: _EwalletContext, is_essential: bool | None, prior_spend: Decimal | None = None
-) -> list[tuple[str, str, str]]:
-    prems: list[tuple[str, str, str]] = [ctx.method_premise]
+def _ewallet_premises(ctx: _EwalletContext, ess: bool | None, prior: Decimal | None = None) -> _PT:
+    out = [ctx.method_premise]
     if ctx.parsed.is_merchant_exempt is False:
-        prems.append(("merchant_contract_exempt", "false", "user_stated"))
-    if prior_spend is not None:
-        ps = _cm._format_decimal_plain(prior_spend)
-        prems.append(("monthly_prior_spend_vnd", ps, "user_stated"))
-    if is_essential is not None:
+        out.append(("merchant_contract_exempt", "false", "user_stated"))
+    if prior is not None:
+        out.append(("monthly_prior_spend_vnd", _cm._format_decimal_plain(prior), "user_stated"))
+    if ess is not None:
         src = "user_stated" if ctx.parsed.is_essential_service is not None else "receipt_inferred"
-        prems.append(("essential_service", "true" if is_essential else "false", src))
-    return prems
+        out.append(("essential_service", "true" if ess else "false", src))
+    return out
 
 
-def _compute_ewallet_limit_outcome(
-    ctx: _EwalletContext, is_essential: bool | None, prior_spend_raw: Decimal
-) -> RuleOutcome:
-    prior = _clean_dec(prior_spend_raw)
-    cum = _clean_dec(ctx.receipt_total + prior)
-    w_std = is_essential is None and cum <= _CAP_STD
-    cap, ref, clauses = _CAP_INFO[False if w_std else is_essential]
-    ex = Decimal(0) if is_essential is None else _clean_dec(max(Decimal(0), cum - cap))
-    ok = w_std or (is_essential is not None and cum <= cap)
-    verdict = "within_limit" if ok else "exceeds_limit"
-    dig = f"{ctx.run_id}:{ctx.rid_text}:{ctx.receipt_total}:{prior}:{cap}:{ref}"
-    p_fmt, bq = _fmt_vnd(prior), f"{ctx.receipt_total} + {prior} = {cum}"
-    if ctx.group_summary:
-        cq = (
-            f"monthly_receipts_sum_vnd ({ctx.group_summary}) = {ctx.receipt_total} VND; "
-            f"cumulative_month_spend_vnd = {bq} VND"
-        )
-        body = f"gồm các hóa đơn {ctx.group_summary} cộng chi tiêu trước đó {p_fmt}"
-    else:
-        cq = f"cumulative_month_spend_vnd = {bq} VND"
-        body = f"hóa đơn {ctx.rid_text}: {ctx.total_fmt} cộng chi tiêu trước đó {p_fmt}"
+def _compute_limit(ctx: _EwalletContext, ess: bool | None, prior_raw: Decimal) -> _RO:
+    prior, tot, gs = _clean_dec(prior_raw), ctx.receipt_total, ctx.group_summary
+    cum = _clean_dec(tot + prior)
+    w_std = ess is None and cum <= _CAP_STD
+    cap, ref, clauses = _CAP_INFO[False if w_std else ess]
+    ex = Decimal(0) if ess is None else _clean_dec(max(Decimal(0), cum - cap))
+    verdict = "within_limit" if (w_std or (ess is not None and cum <= cap)) else "exceeds_limit"
+    dig = f"{ctx.run_id}:{ctx.rid_text}:{tot}:{prior}:{cap}:{ref}"
+    cq_pre = f"monthly_receipts_sum_vnd ({gs}) = {tot} VND; " if gs else ""
+    cq = f"{cq_pre}cumulative_month_spend_vnd = {tot} + {prior} = {cum} VND"
+    who = f"gồm các hóa đơn {gs}" if gs else f"hóa đơn {ctx.rid_text}: {ctx.total_fmt}"
+    body = f"{who} cộng chi tiêu trước đó {_fmt_vnd(prior)}"
     extra = [_ewallet_ev(ctx.run_id, "cum", dig, ref, cum, cq, unit="VND")]
     if ex > 0:
         ex_q = f"limit_excess_vnd = {cum} - {cap} = {ex} VND"
@@ -276,15 +293,14 @@ def _compute_ewallet_limit_outcome(
     )
     if verdict != "exceeds_limit":
         tail = f"không vượt hạn mức tối đa {cf}/tháng (within_limit)."
+    elif ex > 0:
+        tail = f"vượt hạn mức tối đa {cf}/tháng là {_fmt_vnd(ex)} (exceeds_limit)."
     else:
-        tail = (
-            f"vượt hạn mức tối đa {cf}/tháng là {_fmt_vnd(ex)} (exceeds_limit)."
-            if ex > 0 else f"đã vượt trần tối đa {cf}/tháng (exceeds_limit)."
-        )  # fmt: skip
-    return _build_exempt_ewallet_outcome(
-        ctx, digest_input=dig, verdict_quote=f"limit_verdict = {verdict} (cap={cap} VND)",
-        premises=_ewallet_premises(ctx, is_essential, prior), claim_text=pre + tail,
-        reason_code=verdict, verdict=verdict, clause_ref=ref, clauses=clauses, extra_calc=extra,
+        tail = f"đã vượt trần tối đa {cf}/tháng (exceeds_limit)."
+    vq = f"limit_verdict = {verdict} (cap={cap} VND)"
+    return _build_ewallet_ok(
+        ctx, dig, vq, _ewallet_premises(ctx, ess, prior), pre + tail, verdict,
+        verdict=verdict, ref=ref, clauses=clauses, extra_calc=extra,
     )  # fmt: skip
 
 
@@ -293,14 +309,14 @@ def _need(key: str, opt: bool, sid: str | None = None) -> PremiseNeed:
     return PremiseNeed(key=key, requirement=req, rule_id=_R_EW, step_id=sid)
 
 
-def _classify_ewallet_active(
-    p: _ParsedPremises, ess: bool | None, amt: Decimal | None, exact: bool, sid: str | None
-) -> tuple[PremiseNeed, ...]:
+def _classify_active(
+    p: _PP, ess: bool | None, amt: Decimal | None, ex: bool, sid: str | None
+) -> _NT:
     pr = None if p.monthly_prior_spend_invalid else p.monthly_prior_spend_vnd
     cum = (amt + pr) if (amt is not None and pr is not None) else None
     u100, o300 = cum is not None and cum <= _CAP_STD, amt is not None and amt > _CAP_ESS
     o100 = ess is False and amt is not None and amt > _CAP_STD
-    no_ex = not exact and not p.monthly_prior_spend_invalid
+    no_ex = not ex and not p.monthly_prior_spend_invalid
     d300 = no_ex and (o300 or (cum is not None and cum > _CAP_ESS))
     specs = (
         (p.is_merchant_exempt is None, "is_merchant_exempt", u100),
@@ -311,9 +327,9 @@ def _classify_ewallet_active(
 
 
 def _classify_ewallet_core(
-    method: str | None, p: _ParsedPremises, ess: bool | None, amt: Decimal | None,
+    method: str | None, p: _PP, ess: bool | None, amt: Decimal | None,
     exact: bool, sid: str | None = None,
-) -> tuple[PremiseNeed, ...]:  # fmt: skip
+) -> _NT:  # fmt: skip
     miss_p = p.monthly_prior_spend_vnd is None or p.monthly_prior_spend_invalid
     tail = [*("monthly_prior_spend_vnd",) * miss_p, *("is_essential_service",) * (ess is None)]
     if method is not None and method != "e_wallet":
@@ -322,7 +338,7 @@ def _classify_ewallet_core(
     if method == "e_wallet":
         return (
             tuple(_need(k, True, sid) for k in tail) if p.is_merchant_exempt is True
-            else _classify_ewallet_active(p, ess, amt, exact, sid)
+            else _classify_active(p, ess, amt, exact, sid)
         )  # fmt: skip
     o300 = amt is not None and amt > _CAP_ESS and not exact and not p.monthly_prior_spend_invalid
     t_opt = p.is_merchant_exempt is True or o300
@@ -334,7 +350,7 @@ def classify_ewallet_premise_needs(
     *, receipt_result: ToolResult | None = None,
     premises: Mapping[str, Any] | BaseModel | None = None, amount_vnd: Decimal | None = None,
     needs_exact_excess: bool = False, step_id: str | None = None,
-) -> tuple[PremiseNeed, ...]:  # fmt: skip
+) -> _NT:  # fmt: skip
     """Classify mandatory vs optional PremiseNeed entries for V76 Điều 26 e-wallet cap."""
     p = _cm._parse_premises(premises)
     eff_t, eff_m, ess = amount_vnd, p.payment_method_override, p.is_essential_service
@@ -349,67 +365,58 @@ def classify_ewallet_premise_needs(
     return _classify_ewallet_core(eff_m, p, ess, eff_t, needs_exact_excess, step_id)
 
 
-def _build_single_tx_exceeds_outcome(ctx: _EwalletContext) -> RuleOutcome:
+def _single_tx_exceeds(ctx: _EwalletContext) -> _RO:
     cap, ref, cl = _CAP_INFO[ctx.resolved_essential]
-    kind = "dom_group" if ctx.group_summary else "dom_single"
-    dig = f"{ctx.run_id}:{ctx.rid_text}:{kind}:{ctx.receipt_total}:{cap}"
-    extra: tuple[EvidenceItem, ...] = ()
-    if ctx.group_summary:
-        vq = f"monthly_receipts_sum_vnd ({ctx.group_summary}) = {ctx.receipt_total} > {cap} VND"
-        extra = (_ewallet_ev(ctx.run_id, "cum", dig, ref, ctx.receipt_total, vq, unit="VND"),)
+    gs, tot = ctx.group_summary, ctx.receipt_total
+    dig = f"{ctx.run_id}:{ctx.rid_text}:{'dom_group' if gs else 'dom_single'}:{tot}:{cap}"
+    if gs:
+        vq = f"monthly_receipts_sum_vnd ({gs}) = {tot} > {cap} VND"
+        ev = _ewallet_ev(ctx.run_id, "cum", dig, ref, tot, vq, unit="VND")
+        extra: tuple[EvidenceItem, ...] = (ev,)
         lead = (
-            f"Tổng các hóa đơn ví điện tử ({ctx.group_summary}) trong tháng{ctx.month_suffix} "
-            f"là {ctx.total_fmt},"
+            f"Tổng các hóa đơn ví điện tử ({gs}) trong tháng{ctx.month_suffix} là {ctx.total_fmt},"
         )
     else:
-        vq = f"receipt_total={ctx.receipt_total} > cap={cap} VND (exceeds_limit)"
+        vq, extra = f"receipt_total={tot} > cap={cap} VND (exceeds_limit)", ()
         lead = f"Riêng giao dịch hóa đơn {ctx.rid_text} ({ctx.total_fmt})"
     text = (
         f"{lead} đã vượt mức trần {_fmt_vnd(cap)}/tháng theo {ref}, "
         "nên vượt hạn mức không phụ thuộc lũy kế trước đó (exceeds_limit)."
     )
-    return _build_exempt_ewallet_outcome(
-        ctx, digest_input=dig, verdict_quote=vq,
-        premises=_ewallet_premises(ctx, ctx.resolved_essential), claim_text=text,
-        reason_code="exceeds_limit", verdict="exceeds_limit", clause_ref=ref, clauses=cl,
-        extra_calc=extra,
+    return _build_ewallet_ok(
+        ctx, dig, vq, _ewallet_premises(ctx, ctx.resolved_essential), text, "exceeds_limit",
+        verdict="exceeds_limit", ref=ref, clauses=cl, extra_calc=extra,
     )  # fmt: skip
 
 
-def _eval_active_ewallet_ctx(ctx: _EwalletContext, needs: tuple[PremiseNeed, ...]) -> RuleOutcome:
-    if man := [n.key for n in needs if n.requirement == "mandatory"]:
-        return _clarify_missing_ewallet_premises(ctx, man)
+def _eval_active_ewallet_ctx(ctx: _EwalletContext, ns: _NT) -> _RO:
+    if man := [n.key for n in ns if n.requirement == "mandatory"]:
+        return _clarify_ewallet(ctx, man)
     if (prior := ctx.parsed.monthly_prior_spend_vnd) is not None:
-        return _compute_ewallet_limit_outcome(ctx, ctx.resolved_essential, prior)
-    return _build_single_tx_exceeds_outcome(ctx)
+        return _compute_limit(ctx, ctx.resolved_essential, prior)
+    return _single_tx_exceeds(ctx)
 
 
 def evaluate_ewallet_monthly_limit(
     *, run_id: str, receipt_result: ToolResult, legal_result: ToolResult | None,
     premises: Mapping[str, Any] | BaseModel | None = None, needs_exact_excess: bool = False,
-) -> RuleOutcome:  # fmt: skip
+) -> _RO:  # fmt: skip
     """Deterministically evaluate personal e-wallet monthly limit compliance under V76 Điều 26."""
-    ctx = _validate_ewallet_inputs(
-        run_id=run_id, receipt_result=receipt_result, legal_result=legal_result, premises=premises
-    )
-    if isinstance(ctx, RuleOutcome):
+    ctx = _validate_inputs(run_id, receipt_result, legal_result, premises)
+    if isinstance(ctx, _RO):
         return ctx
-    needs = _classify_ewallet_core(
+    ns = _classify_ewallet_core(
         ctx.effective_method, ctx.parsed, ctx.resolved_essential, ctx.receipt_total,
         needs_exact_excess,
     )  # fmt: skip
     if ctx.effective_method is None:
-        return _clarify_missing_payment_method(
-            ctx, [n.key for n in needs if n.requirement == "mandatory"]
-        )
+        return _clarify_ewallet(ctx, [n.key for n in ns if n.requirement == "mandatory"])
     if ctx.effective_method != "e_wallet" or ctx.parsed.is_merchant_exempt is True:
-        return _build_exemption_outcome(ctx, merchant=ctx.effective_method == "e_wallet")
-    return _eval_active_ewallet_ctx(ctx, needs)
+        return _exemption_outcome(ctx, merchant=ctx.effective_method == "e_wallet")
+    return _eval_active_ewallet_ctx(ctx, ns)
 
 
-def _group_month_bucket(
-    rec: ToolResult | None, p: _ParsedPremises
-) -> tuple[str, _ReceiptFields] | None:
+def _group_month_bucket(rec: ToolResult | None, p: _PP) -> tuple[str, _RF] | None:
     if rec is None or rec.status != "ok" or p.is_merchant_exempt is True:
         return None
     rf = _rh._extract_receipt_fields(rec)
@@ -421,31 +428,25 @@ def _group_month_bucket(
     return (f"{ymd[0]:04d}-{ymd[1]:02d}", rf) if ymd is not None else None
 
 
-def _eval_ewallet_group(
-    run_id: str, grp: list[_GroupItem], p: _ParsedPremises, exact: bool
-) -> tuple[RuleOutcome, tuple[PremiseNeed, ...]]:
+def _eval_group(run_id: str, grp: list[_GroupItem], p: _PP, exact: bool) -> tuple[_RO, _NT]:
     grp = sorted(grp, key=lambda g: (g[3].receipt_id or "", g[3].issued_date or ""))
     ok_legs = [lg for _, _, lg, _ in grp if lg and lg.status == "ok" and lg.evidence]
-    if not ok_legs:
-        return _abstain(_R_EW, "legal_evidence_missing"), ()
     if (leg := next((lg for lg in ok_legs if _sel_v76(lg, run_id)), None)) is None:
-        return _abstain(_R_EW, "legal_statute_mismatch"), ()
+        return _abstain(
+            _R_EW, "legal_statute_mismatch" if ok_legs else "legal_evidence_missing"
+        ), ()
     tot = _clean_dec(sum((f.total for _, _, _, f in grp if f.total is not None), Decimal()))
     ess = p.is_essential_service
     if ess is None:
         inf = [_infer_ess(r) for _, r, _, _ in grp]
         ess = False if all(x is False for x in inf) else (True if all(inf) else None)
     rids = [f.receipt_id or f"#{i}" for i, (_, _, _, f) in enumerate(grp, 1)]
-    parts = [
-        f"{r}: {_fmt_vnd(f.total)}"
-        for r, (_, _, _, f) in zip(rids, grp, strict=True) if f.total is not None
-    ]  # fmt: skip
-    eids: list[str] = []
+    p_it = [(r, g[3].total) for r, g in zip(rids, grp, strict=True) if g[3].total is not None]
+    parts, eids = [f"{r}: {_fmt_vnd(v)}" for r, v in p_it], list[str]()
     for _, rec, _, _ in grp:
-        dts = [e.evidence_id for e in rec.evidence if e.evidence_id.endswith("_date")]
-        sel = [*_rh._select_receipt_premise_eids(rec), *dts] or [
-            e.evidence_id for e in rec.evidence
-        ]
+        evs = rec.evidence
+        dts = [e.evidence_id for e in evs if e.evidence_id.endswith("_date")]
+        sel = [*_rh._select_receipt_premise_eids(rec), *dts] or [e.evidence_id for e in evs]
         eids.extend(e for e in sel if e not in eids)
     m_str = _fmt_month(grp[0][3].issued_date)
     m_src = "user_stated" if p.payment_method_override else "receipt"
@@ -463,7 +464,7 @@ def _eval_ewallet_group(
 def evaluate_ewallet_monthly_batch(
     *, run_id: str, items: Sequence[tuple[str | None, ToolResult | None, ToolResult | None]],
     premises: Mapping[str, Any] | BaseModel | None = None, needs_exact_excess: bool = False,
-) -> tuple[list[RuleOutcome], list[PremiseNeed]]:  # fmt: skip
+) -> tuple[list[_RO], list[PremiseNeed]]:  # fmt: skip
     """Evaluate e-wallet steps, aggregating >=2 non-exempt same-month receipts into one verdict."""
     _cm._validate_run_id(run_id)
     p, groups, order = _cm._parse_premises(premises), dict[str, list[_GroupItem]](), list[Any]()
@@ -476,10 +477,10 @@ def evaluate_ewallet_monthly_batch(
                 grp.append((sid, rec, leg, b[1]))
         else:
             order.append(("single", (sid, rec, leg)))
-    outs, all_needs = list[RuleOutcome](), list[PremiseNeed]()
+    outs, all_needs = list[_RO](), list[PremiseNeed]()
     for kind, payload in order:
         if kind == "group" and len(grp := groups[payload]) >= 2:
-            out, ns = _eval_ewallet_group(run_id, grp, p, ex)
+            out, ns = _eval_group(run_id, grp, p, ex)
         else:
             sid, rec, leg = groups[payload][0][:3] if kind == "group" else payload
             if rec is None:
