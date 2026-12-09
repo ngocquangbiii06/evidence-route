@@ -141,8 +141,19 @@ def static_str(node: ast.AST, env: Env) -> str | None:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         left, right = static_str(node.left, env), static_str(node.right, env)
         return left + right if left is not None and right is not None else None
-    value = env.get(node.id) if isinstance(node, ast.Name) else join_str(node, env)
+    if isinstance(node, ast.Attribute) and node.attr == "pattern":  # `RE.pattern`, `re.compile().`
+        base = node.value
+        arg = call_pattern(base) if isinstance(base, ast.Call) else None
+        value = static_str(arg, env) if arg else env.get(f"{getattr(base, 'id', '')}.pattern")
+    else:
+        value = env.get(node.id) if isinstance(node, ast.Name) else join_str(node, env)
     return value if isinstance(value, str) else None
+
+
+def call_pattern(node: ast.Call) -> ast.expr | None:
+    """First positional argument, else the `pattern=` keyword, of a call."""
+    kw = (k.value for k in node.keywords if k.arg == "pattern")
+    return node.args[0] if node.args else next(kw, None)
 
 
 def join_str(node: ast.AST, env: Env) -> str | None:
@@ -165,11 +176,14 @@ def str_items(node: ast.AST, env: Env) -> tuple[str, ...]:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1:
         return str_items(node.args[0], env) if node.func.id in COLLECTION_CALLS else ()
     single = static_str(node, env)
+    if single is None and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return str_items(node.left, env) + str_items(node.right, env)  # `_A + _B` tables
     return () if single is None else (single,)
 
 
 def bind(stmts: Iterable[ast.AST], env: Env) -> Env:
-    """`NAME = <static string or collection of them>` bindings of `stmts`, on top of `env`."""
+    """`NAME = <static string or collection of them>` bindings of `stmts`, on top of `env`; also
+    `NAME.pattern` (first argument of `NAME = f("..")`) so `RE.pattern` resolves."""
     env = dict(env)
     for stmt in stmts:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
@@ -182,6 +196,11 @@ def bind(stmts: Iterable[ast.AST], env: Env) -> Env:
         bound = text if text is not None else str_items(value, env)
         if isinstance(target, ast.Name) and (text is not None or bound):
             env[target.id] = bound
+        arg = call_pattern(value) if isinstance(value, ast.Call) else None
+        if isinstance(target, ast.Name) and arg is not None:
+            pattern = static_str(arg, env)
+            if pattern is not None:
+                env[f"{target.id}.pattern"] = pattern
     return env
 
 
@@ -279,13 +298,29 @@ def re_call_test(nodes: list[ast.AST]) -> Callable[[ast.expr], bool]:
     return test
 
 
+def loop_vars(nodes: list[ast.AST]) -> dict[str, list[ast.expr]]:
+    """Loop / comprehension variable -> iterables. `sorted(T)`, `D.keys()` read as T, and
+    `for k, v in D.items()` binds `k` to D's keys."""
+    out: dict[str, list[ast.expr]] = {}
+    for node in (n for n in nodes if isinstance(n, ast.comprehension | ast.For)):
+        it, target = node.iter, node.target
+        while isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and len(it.args) == 1:
+            if it.func.id not in COLLECTION_CALLS:
+                break
+            it = it.args[0]
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and not it.args:
+            first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else None
+            if it.func.attr == "keys" or (it.func.attr == "items" and first is not None):
+                it, target = it.func.value, first or target
+        if isinstance(target, ast.Name):
+            out.setdefault(target.id, []).append(it)
+    return out
+
+
 def regex_metrics(nodes: list[ast.AST], env: Env) -> dict[str, int]:
     """Per-file counts; `re` aliases and loop / comprehension variables are resolved."""
     out = {"regex_calls": 0, "regex_branches": 0, "regex_chars": 0}
-    is_re, loops = re_call_test(nodes), dict[str, list[ast.expr]]()
-    for node in nodes:
-        if isinstance(node, ast.comprehension | ast.For) and isinstance(node.target, ast.Name):
-            loops.setdefault(node.target.id, []).append(node.iter)
+    is_re, loops = re_call_test(nodes), loop_vars(nodes)
     local, matchers = scoped_envs(nodes, env), set[str]()
 
     def literals(node: ast.AST, scope: Env) -> Iterator[str]:  # with marks or >= 2 words
@@ -304,8 +339,7 @@ def regex_metrics(nodes: list[ast.AST], env: Env) -> dict[str, int]:
             continue
         func = node.func
         if is_re(func):
-            kw = (k.value for k in node.keywords if k.arg == "pattern")
-            pattern = node.args[0] if node.args else next(kw, None)
+            pattern = call_pattern(node)
             text = None if pattern is None else static_str(pattern, scope)
             out["regex_calls"] += 1
             out["regex_branches"] += 0 if text is None else len(split_alternatives(text)) - 1

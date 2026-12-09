@@ -377,3 +377,62 @@ def test_quality_gates_fails_when_the_leak_index_drops_a_hash(tmp_path: Path) ->
     failed = gate(tmp_path, "check")
     assert failed.returncode == 1 and "FAIL leak-index-stale" in failed.stdout
     assert gate(tmp_path, "check", "--write-baseline").returncode == 1
+
+
+# 7. Bypass counter-examples (W2-R1c: `<RE>.pattern` composition, comprehension phrase tables) -
+
+
+def test_compiled_pattern_attribute_is_measured_inside_composed_regexes() -> None:
+    base = 'import re\nFOO_RE = re.compile(r"a|b|c")\n'
+    plain = metrics(base + 'BAR_RE = re.compile(r"(?:a|b|c)|d")\n')
+    composed = metrics(base + 'BAR_RE = re.compile(rf"(?:{FOO_RE.pattern})|d")\n')
+    assert composed == plain and plain["regex_branches"] == 5  # 2 (FOO) + 3 (BAR)
+    inline = 'import re\nBAR = re.compile(rf"(?:{re.compile("a|b|c").pattern})|d")\n'
+    direct = metrics(inline)
+    assert direct["regex_branches"] == 5 and direct["regex_chars"] == plain["regex_chars"]
+    scoped = metrics(
+        "import re\ndef f():\n"
+        '    foo = re.compile(r"a|b|c")\n    return re.compile(rf"(?:{foo.pattern})|d")\n'
+    )
+    assert scoped["regex_branches"] == 5
+
+
+def test_leak_gate_sees_phrases_only_assembled_through_pattern(tmp_path: Path) -> None:
+    seed_index(tmp_path)
+    found = run_gates(
+        tmp_path,
+        {
+            "src/evidence_route/a/composed.py": (
+                "import re\n"
+                'HEAD_RE = re.compile(r"chuyển khoản liên")\n'
+                'FULL_RE = re.compile(rf"(?:{HEAD_RE.pattern})\\s+ngân\\s+hàng\\s+tối\\s+đa")\n'
+            ),
+            "src/evidence_route/a/clean.py": (
+                'import re\nHEAD_RE = re.compile(r"thẻ tín dụng")\n'
+                'FULL_RE = re.compile(rf"(?:{HEAD_RE.pattern})\\s+nội\\s+địa\\s+quốc\\s+tế")\n'
+            ),
+        },
+    )
+    assert leak_keys(found, "src/evidence_route/a/composed.py")
+    assert not leak_keys(found, "src/evidence_route/a/clean.py")
+
+
+def test_matcher_literals_behind_phrase_tables_are_counted() -> None:
+    table = '_VI = ("cụm hai từ", "chuyển khoản")\n'
+    for body in (
+        "any(p in t for p in _VI)",
+        "any(t.find(p) >= 0 for p in _VI)",
+        "[p for p in _VI if t.startswith(p)]",
+        "{p for p in sorted(_VI) if p in t}",
+        "any(p in t for p in _VI + ())",
+    ):
+        assert metrics(f"{table}def f(t):\n    return {body}\n")["vi_matcher_literals"] == 2, body
+    pairs = '_VI = {"cụm hai từ": 1, "chuyển khoản": 2}\n'
+    for body in ("any(p in t for p, _ in _VI.items())", "any(p in t for p in _VI.keys())"):
+        assert metrics(f"{pairs}def f(t):\n    return {body}\n")["vi_matcher_literals"] == 2, body
+    local = (
+        'def f(t):\n    _VI = ("cụm hai từ", "chuyển khoản")\n    return any(p in t for p in _VI)\n'
+    )
+    assert metrics(local)["vi_matcher_literals"] == 2
+    ascii_only = '_A = ("abc", "def")\ndef f(t):\n    return any(p in t for p in _A)\n'
+    assert metrics(ascii_only)["vi_matcher_literals"] == 0
