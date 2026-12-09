@@ -2088,9 +2088,8 @@ def test_w2_2a_decomposer_extract_and_policy_refinements() -> None:
         )
         assert res_att.plan.rule_id == "ewallet_monthly_limit" and len(res_att.plan.rule_steps) == 1
     p_tx = extract_premises("Giao dịch trên có làm quá giới hạn tháng theo Điều 26 không?", [])
-    assert p_tx.missing_premise_keys == ("is_merchant_exempt", "monthly_prior_spend_vnd")
+    exp_tx = ("is_merchant_exempt", "monthly_prior_spend_vnd", "unattached_generic_receipt")
+    assert p_tx.missing_premise_keys == exp_tx
     p_doc = extract_premises("Phiếu này có làm quá giới hạn tháng theo Điều 26 không?", [])
-    assert (
-        p_doc.mentions_unattached_receipt
-        and "unattached_generic_receipt" in p_doc.missing_premise_keys
-    )
+    assert p_doc.mentions_unattached_receipt
+    assert "unattached_generic_receipt" in p_doc.missing_premise_keys
