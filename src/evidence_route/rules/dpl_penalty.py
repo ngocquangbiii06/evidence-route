@@ -10,13 +10,8 @@ from pydantic import BaseModel
 
 from evidence_route.contracts import EvidenceItem, PremiseNeed, ToolResult
 from evidence_route.rules import common as _cm
-from evidence_route.rules.common import (
-    RULE_DPL_CROSS_BORDER_PENALTY_CAP,
-    RuleOutcome,
-    _ParsedPremises,
-)
 
-_R_DPL = RULE_DPL_CROSS_BORDER_PENALTY_CAP
+_R_DPL = _cm.RULE_DPL_CROSS_BORDER_PENALTY_CAP
 DPL_REVENUE_RATE = Decimal("0.05")
 DPL_STATUTORY_FLOOR_VND = Decimal("3000000000")
 DEFAULT_BI_COVERAGE_START, DEFAULT_BI_COVERAGE_END = "2025-01-01", "2026-04-01"
@@ -26,16 +21,16 @@ _DPL_CAP_PREFIX = (
 )
 
 
-def _dpl_clarify(reason_code: str, question: str, missing_premises: list[str]) -> RuleOutcome:
-    return RuleOutcome(
+def _dpl_clarify(reason_code: str, question: str, missing_premises: list[str]) -> _cm.RuleOutcome:
+    return _cm.RuleOutcome(
         status="needs_clarification", rule_id=_R_DPL, reason_code=reason_code,
         clarification_question=question, missing_premises=missing_premises,
     )  # fmt: skip
 
 
 def _check_dpl_2027_incomplete(
-    bi_result: ToolResult, parsed: _ParsedPremises
-) -> RuleOutcome | None:
+    bi_result: ToolResult, parsed: _cm._ParsedPremises
+) -> _cm.RuleOutcome | None:
     ds_end, slice_end = _cm._extract_bi_coverage_end(bi_result)
     eff_end = ds_end or slice_end
     yr = parsed.violation_year
@@ -66,52 +61,47 @@ def _check_dpl_2027_incomplete(
     )
 
 
-def _has_seg_scope(premises: Mapping[str, Any] | BaseModel | None) -> bool:
-    raw = (
-        premises.get("bi_segment_filter")
-        if isinstance(premises, Mapping)
-        else getattr(premises, "bi_segment_filter", None)
+def _has_seg_scope(p: Mapping[str, Any] | BaseModel | None) -> bool:
+    return bool(
+        p.get("bi_segment_filter")
+        if isinstance(p, Mapping)
+        else getattr(p, "bi_segment_filter", None)
     )
-    return bool(raw)
 
 
 def _clarify_incomplete_period_slice(
-    parsed: _ParsedPremises,
-    expected_prior_year: int | None,
-    period_start: str | None,
-    period_end: str | None,
+    parsed: _cm._ParsedPremises,
+    exp_yr: int | None,
+    p_s: str | None,
+    p_e: str | None,
     *,
     has_seg: bool = False,
-) -> RuleOutcome:
-    slice_note = (
-        f"giai đoạn [{period_start}, {period_end})"
-        if period_start and period_end
-        else "kỳ chưa đủ trọn năm dương lịch"
-    )
-    target_year_note = (
-        f"trọn năm {expected_prior_year} cho vi phạm năm {parsed.violation_year}"
-        if expected_prior_year is not None
+) -> _cm.RuleOutcome:
+    slice_note = f"giai đoạn [{p_s}, {p_e})" if p_s and p_e else "kỳ chưa đủ trọn năm dương lịch"
+    target_note = (
+        f"trọn năm {exp_yr} cho vi phạm năm {parsed.violation_year}"
+        if exp_yr is not None
         else "trọn năm dương lịch của năm trước liền kề"
     )
-    missing_premises = (
+    miss = (
         (["violation_year"] if has_seg else ["violation_year", "entity_scope"])
         if parsed.violation_year is None
-        else [f"prior_year_{expected_prior_year}_revenue_vnd"]
+        else [f"prior_year_{exp_yr}_revenue_vnd"]
     )
     return _dpl_clarify(
         "incomplete_prior_year_revenue",
         (
             f"{_DPL_CAP_PREFIX}là 5% doanh thu trọn năm của năm trước liền kề "
             f"(tối thiểu 3 tỷ đồng). Dữ liệu BI hiện có chỉ là {slice_note}, chưa phải doanh "
-            f"thu {target_year_note}. Vui lòng cung cấp doanh thu {target_year_note}."
+            f"thu {target_note}. Vui lòng cung cấp doanh thu {target_note}."
         ),
-        missing_premises,
+        miss,
     )
 
 
 def _check_dpl_bi_coverage(
-    bi_result: ToolResult, parsed: _ParsedPremises, *, has_seg: bool = False
-) -> RuleOutcome | None:
+    bi_result: ToolResult, parsed: _cm._ParsedPremises, *, has_seg: bool = False
+) -> _cm.RuleOutcome | None:
     if (outcome_2027 := _check_dpl_2027_incomplete(bi_result, parsed)) is not None:
         return outcome_2027
 
@@ -170,8 +160,8 @@ def _check_dpl_bi_coverage(
 
 def _build_dpl_penalty_outcome(
     *, run_id: str, prior_year_revenue: Decimal,
-    bi_evs: list[EvidenceItem], legal_evs: list[EvidenceItem],
-) -> RuleOutcome:  # fmt: skip
+    bi_evs: list[EvidenceItem], legal_evs: list[EvidenceItem], scope_desc: str | None = None,
+) -> _cm.RuleOutcome:  # fmt: skip
     five_pct = _cm._clean_decimal(prior_year_revenue * DPL_REVENUE_RATE)
     floor = DPL_STATUTORY_FLOOR_VND
     cap = max(five_pct, floor)
@@ -194,8 +184,9 @@ def _build_dpl_penalty_outcome(
         f"thấp hơn mức sàn tối thiểu {floor_fmt}" if floor_applied
         else f"cao hơn hoặc bằng mức sàn {floor_fmt}"
     )  # fmt: skip
+    scope_part = f" ({scope_desc})" if scope_desc else ""
     claim_text = (
-        f"Căn cứ doanh thu năm trước liền kề là {rev_fmt}, mức 5% doanh thu bằng "
+        f"Căn cứ doanh thu năm trước liền kề{scope_part} là {rev_fmt}, mức 5% doanh thu bằng "
         f"{five_pct_fmt}, {cmp_phrase} theo L91 Điều 8 khoản 5; "
         f"do đó mức phạt tiền tối đa áp dụng theo L91 Điều 8 khoản 4-5 là {cap_fmt}."
     )
@@ -206,7 +197,7 @@ def _build_dpl_penalty_outcome(
             *(ev.evidence_id for ev in bi_evs), *(ev.evidence_id for ev in legal_evs),
         ],
     )  # fmt: skip
-    return RuleOutcome(
+    return _cm.RuleOutcome(
         status="ok", rule_id=_R_DPL,
         reason_code="statutory_floor_applied" if floor_applied else "five_pct_cap_applied",
         calc_evidence=[five_pct_ev, cap_ev], derived_claims=[claim],
@@ -239,7 +230,7 @@ def classify_dpl_premise_needs(
 def evaluate_dpl_cross_border_penalty_cap(
     *, run_id: str, bi_result: ToolResult, legal_result: ToolResult | None,
     premises: Mapping[str, Any] | BaseModel | None = None,
-) -> RuleOutcome:  # fmt: skip
+) -> _cm.RuleOutcome:  # fmt: skip
     """Deterministically compute max cross-border DPL penalty cap under L91 Điều 8 khoản 4-5."""
     _cm._validate_run_id(run_id)
     parsed, has_seg = _cm._parse_premises(premises), _has_seg_scope(premises)
@@ -258,6 +249,13 @@ def evaluate_dpl_cross_border_penalty_cap(
     if prior_year_revenue is None or prior_year_revenue < 0 or not bi_evs:
         return _cm._abstain_outcome(_R_DPL, "bi_revenue_unavailable")
 
+    scope = _cm._extract_bi_scope(bi_result, strip_fragment=False)
+    has_f = isinstance(scope, dict) and isinstance(scope.get("filters"), dict) and scope["filters"]
+    sd = _cm._format_bi_scope_desc(bi_result)[0] if has_f else None
     return _build_dpl_penalty_outcome(
-        run_id=run_id, prior_year_revenue=prior_year_revenue, bi_evs=bi_evs, legal_evs=legal_evs
+        run_id=run_id,
+        prior_year_revenue=prior_year_revenue,
+        bi_evs=bi_evs,
+        legal_evs=legal_evs,
+        scope_desc=sd,
     )
