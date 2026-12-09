@@ -23,8 +23,9 @@ _ALWAYS_BLOCKING = frozenset(
 )
 _PERSONAL_TX = frozenset(
     "payment_method is_merchant_exempt merchant_contract_exemption monthly_prior_spend_vnd "
-    "prior_monthly_spend_vnd is_essential_service essential_service provider_essential_cap "
-    "violation_year entity_scope prior_year_revenue_vnd".split()
+    "prior_monthly_spend_vnd is_essential_service essential_service ewallet_service_category "
+    "service_category provider_essential_cap violation_year entity_scope "
+    "prior_year_revenue_vnd".split()
 )
 _STRIP = ".,;:?!()[]{}\"'/-"
 _BI_CUES = (_m._BREAKDOWN_CUE_RE, _m._COMPARE_CUE_RE, _m._DESCRIBE_CUE_RE, _m._RATIO_CUE_RE)
