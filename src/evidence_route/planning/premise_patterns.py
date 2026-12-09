@@ -261,13 +261,12 @@ _CMP_RAW = (
 )
 _CMP_PAIR_RULES = tuple((_w(a), _w(b)) for s in _CMP_RAW.split(";") for a, b in (s.split(":"),))
 _CMP_EXACT_PAIRS = frozenset({("chenh", "lech"), ("hieu", "so"), ("hon", "kem")})
+_CL_SEP = str.maketrans({c: "\n" for c in ",;?!"})
+_DISC_P, _CHG_V = _p("giam gia|khuyen mai|chiet khau"), _w("tang giam lech")
+_ASK_P, _ASK_T = _p("bao nhieu|muc nao|may %"), _p("may phan tram")
 _GEN_P = frozenset({("dinh", "kem"), ("vua", "gui"), ("cua", "toi"), ("cua", "minh")})
-_GEN_DOC, _GEN_BAD, _GEN_MOD, _GEN_D = (
-    _p("hoa don|bien lai|chung tu"),
-    _w("vi cong mang"),
-    _w("thu chi"),
-    _w("nay do"),
-)
+_GEN_DOC, _GEN_BAD = _p("hoa don|bien lai|chung tu"), _w("vi cong mang")
+_GEN_MOD, _GEN_D = _w("thu chi"), _w("nay do")
 _NUM_W, _TL_P = _w("khong mot hai ba bon nam sau bay tam chin muoi"), _p("ti le|ti trong")
 _RAT_W = _w("so chiem chia tinh lay ratio share proportion percentage percent")
 _RAT_EN, _REV_P = _w("percentage ratio proportion share"), _p("doanh thu|doanh so")
@@ -316,13 +315,25 @@ def has_generic_my_receipt(folded: str) -> bool:
 def has_compare_change_cue(folded: str) -> bool:
     ts = folded.translate(_CUE_SEP).split()
     tset, ps = set(ts), set(zip(ts, ts[1:], strict=False))
-    has_pair = bool(ps & _CMP_EXACT_PAIRS) or any(
-        a in lhs and b in rhs for a, b in ps for lhs, rhs in _CMP_PAIR_RULES
+    disc = bool(ps & _DISC_P)
+    hp = bool(ps & _CMP_EXACT_PAIRS) or any(
+        a in lhs and b in rhs and not (disc and "giam" in (a, b))
+        for a, b in ps
+        for lhs, rhs in _CMP_PAIR_RULES
     )
-    return bool((tset & _CMP_W) or (_TG <= tset) or has_pair) or any(
+    td = any(
         (ts[i], ts[i + 1]) in _TD_P and (i + 2 >= len(ts) or ts[i + 2] not in _BAD_TD)
         for i in range(len(ts) - 1)
     )
+    if (tset & _CMP_W) or (_TG <= tset) or hp or td:
+        return True
+    for cl in folded.replace(". ", "\n").translate(_CL_SEP).splitlines():
+        cts = cl.replace("%", " % ").translate(_CUE_SEP).split()
+        cps = set(zip(cts, cts[1:], strict=False))
+        ct = set(zip(cts, cts[1:], cts[2:], strict=False))
+        if not (cps & _DISC_P) and (set(cts) & _CHG_V) and (cps & _ASK_P or ct & _ASK_T):
+            return True
+    return False
 
 
 def has_ratio_pct_ask(folded: str) -> bool:

@@ -86,17 +86,21 @@ _V3_EXCEEDS_CUE = re.compile(r"\b(?:exceed|vuot|over_?limit|breach|limit_?verdic
 _V3_EXCEEDS_EXTRA = re.compile(r"\bvượt(?:\s+quá)?\s+(?:ngưỡng|\d)", re.IGNORECASE)
 _V3_WITHIN_EXTRA = re.compile(r"\b(?:dưới|thấp\s+hơn|nhỏ\s+hơn)\s+(?:ngưỡng|\d)", re.IGNORECASE)
 _V3_IF_RE = re.compile(r"\bneu\b")
-_V3_HEDGE_RE = re.compile(r"\b(?:chua\s+ro|khong\s+ro|chua\s+xac\s+dinh|hay\s+khong|tuy\s+thuoc)\b")
+_V3_IF_THEN_RE = re.compile(r"^\s*neu\b|\bneu\b.*\bthi\b")
+_V3_HEDGE_RE = re.compile(
+    r"\b(?:chua\s+ro|khong\s+ro|chua\s+xac\s+dinh|hay\s+khong|tuy\s+thuoc"
+    r"|co\s+the|co\s+kha\s+nang|chua\s+chac)\b"
+)
 _V3_ALT_BRANCH_RE = re.compile(r"\b(?:nguoc\s+lai|con\s+khong|neu\s+khong)\b")
 _V3_NOT_APP_RE = re.compile(
     r"\b(?:khong|chua)\s+(?:ap\s+dung|chi\s+phoi)\b"
     r"|\bmien\s+ap\s+dung\b|\bngoai\s+pham\s+vi\b|\bnot[_ ]applicable\b"
-    r"|\b(?:khong|chua)\s+thuoc\s+(?:pham\s+vi|dien\s+(?:ap\s+dung|chiu))\b"
-    r"|\b(?:khong|chua)\s+thuoc\s+doi\s+tuong\s+(?:ap\s+dung|chiu)\b"
+    r"|\b(?:khong|chua)\s+thuoc\s+(?:pham\s+vi\b|(?:dien|doi\s+tuong)\b(?!\s+(?:duoc\s+)?mien))"
 )
 _V3_EXEMPT_RE = re.compile(r"\b(?:mien\s+tru|duoc\s+mien|exempt)\b")
 _V3_NEG_EXEMPT_RE = re.compile(
-    r"\b(?:khong|chua)\s+(?:duoc\s+)?mien\b|\b(?:khong|chua)\s+thuoc\s+dien\s+mien\b"
+    r"\b(?:khong|chua)\s+(?:duoc\s+)?mien\b"
+    r"|\b(?:khong|chua)\s+thuoc\s+(?:dien|doi\s+tuong)\s+(?:duoc\s+)?mien\b"
 )
 _V3_APP_POS_RE = re.compile(
     r"\b(?:ap\s+dung|chi\s+phoi|applicable)\b|\bthuoc\s+dien(?!\s+(?:duoc\s+)?mien)\b"
@@ -204,9 +208,7 @@ def _parse_numeric_token(raw: str, *, is_percent: bool = False) -> Decimal | Non
 
 
 def _extract_numbers(text: str) -> list[_ExtractedNumber]:
-    masked = _mask_non_quantity_tokens(text)
-    extracted: list[_ExtractedNumber] = []
-
+    masked, extracted = _mask_non_quantity_tokens(text), list[_ExtractedNumber]()
     for match in _NUMBER_RE.finditer(masked):
         num_start = match.start("sign") if match.group("sign") is not None else match.start("num")
         if num_start > 0 and (masked[num_start - 1].isalnum() or masked[num_start - 1] == "_"):
@@ -218,7 +220,6 @@ def _extract_numbers(text: str) -> list[_ExtractedNumber]:
             and (masked[end_pos].isalnum() or masked[end_pos] == "_")
         ):
             continue
-
         mult, is_pct, unit_kind, has_cur = _classify_suffix(
             match.group("suffix"), match.group("day_prefix")
         )
@@ -236,15 +237,17 @@ def _v3_is_uncertain_or_hedged(norm: str, folded: str) -> bool:
     if norm.endswith("?") or _V3_HEDGE_RE.search(folded):
         return True
     if_hits = _V3_IF_RE.findall(folded)
-    return len(if_hits) >= 2 or (bool(if_hits) and bool(_V3_ALT_BRANCH_RE.search(folded)))
+    if len(if_hits) >= 2 or (if_hits and _V3_ALT_BRANCH_RE.search(folded)):
+        return True
+    if not if_hits:
+        return False
+    sents = [s.strip() for s in re.split(r"[;!?]+|\.(?!\d)|\n+", folded) if s.strip()]
+    return any(_V3_IF_THEN_RE.search(s) for s in sents) and all(_V3_IF_RE.search(s) for s in sents)
 
 
 def _v3_match_fallback(expected: bool, folded: str) -> bool:
     wins = [
-        folded[max(0, m.start() - 28) : m.start()]
-        .rsplit(",", 1)[-1]
-        .rsplit(";", 1)[-1]
-        .rsplit(".", 1)[-1]
+        re.split(r"[,;.]", folded[max(0, m.start() - 28) : m.start()])[-1]
         for m in _V3_FLOOR_REF_RE.finditer(folded)
     ]
     has_lt = any(_V3_CMP_LT_RE.search(w) or _V3_NEG_GT_RE.search(w) for w in wins)
@@ -252,8 +255,7 @@ def _v3_match_fallback(expected: bool, folded: str) -> bool:
     has_neg = any(_V3_NEG_FLOOR_RE.search(w) for w in wins)
     has_pos = any(_V3_POS_FLOOR_RE.search(_V3_NEG_FLOOR_RE.sub(" ", w)) for w in wins)
     pct_only = (not wins) and ("5%" in folded or "5 phan tram" in folded) and "doanh thu" in folded
-    is_true = has_lt or has_pos
-    is_false = has_gt or has_neg or pct_only
+    is_true, is_false = has_lt or has_pos, has_gt or has_neg or pct_only
     return (is_true and not is_false) if expected else (is_false and not is_true)
 
 
@@ -281,11 +283,14 @@ def _match_bool_v3_domain(expected: bool, norm: str, fact: RequiredFact) -> bool
     folded = _strip_diacritics(norm)
     is_fb = bool(_V3_FALLBACK_CUE.search(meta))
     is_app = (not is_fb) and bool(_V3_APPLICABLE_CUE.search(meta))
-    is_exc = (not is_fb) and (not is_app) and bool(_V3_EXCEEDS_CUE.search(meta))
-    if not (is_fb or is_app or is_exc):
+    if not (is_fb or is_app or _V3_EXCEEDS_CUE.search(meta)):
         return None
     if _v3_is_uncertain_or_hedged(norm, folded):
         return False
+    if _V3_IF_RE.search(folded):
+        sents = [s.strip() for s in re.split(r"[;!?]+|\.(?!\d)|\n+", norm) if s.strip()]
+        norm = ". ".join(s for s in sents if not _V3_IF_THEN_RE.search(_strip_diacritics(s)))
+        folded = _strip_diacritics(norm)
     if is_fb:
         return _v3_match_fallback(expected, folded)
     return (
@@ -351,12 +356,8 @@ def _match_number(
     if any(not item.is_percent and item.value == expected for item in numbers):
         return True
     if unit_norm in {"ratio", None} and expected == Decimal("0.5"):
-        return bool(
-            re.search(
-                r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)",
-                _normalize_text(text),
-            )
-        )
+        pat = r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)"
+        return bool(re.search(pat, _normalize_text(text)))
     return False
 
 
@@ -367,7 +368,6 @@ def _match_date(expected: str, text: str) -> bool:
     year, month, day = iso_match.groups()
     m_int, d_int, norm = int(month), int(day), _normalize_text(text)
     candidates = (
-        rf"(?<!\d){year}[-/]{month}[-/]{day}(?!\d)",
         rf"(?<!\d){year}[-/]0?{m_int}[-/]0?{d_int}(?!\d)",
         rf"(?<!\d)0?{d_int}[-/.]0?{m_int}[-/.]{year}(?!\d)",
         rf"\bngày\s+0?{d_int}\s+tháng\s+0?{m_int}\s+năm\s+{year}\b",

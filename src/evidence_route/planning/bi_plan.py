@@ -38,7 +38,7 @@ _ENT_N = _pat._w("size type violates violating commits has must is are")
 _EW_TOP_P, _EW_KHOAN = _pm._ng("vi dien|vi ca|e wallet|dieu 26"), _pm._ng("khoan 1|khoan 3")
 _EW_LIM_P, _CMP_TOOLS = _pm._ng("gioi han|han muc"), ("compare_periods", "breakdown_change")
 _BI_CLAUSE_SPLIT_RE = re.compile(
-    r"[;?!\n]+|(?<!\bvs)(?<!\d)\.\s+|\(\s*\d{1,2}\s*\)|,\s*(?:va|dong\s+thoi|ngoai\s+ra|sau\s+do)\b"
+    r"[;?!\n]+|(?<!\bvs)\.\s+|\(\s*\d{1,2}\s*\)|,\s*(?:va|dong\s+thoi|ngoai\s+ra|sau\s+do)\b"
 )
 _SEMI_SPLIT_RE = re.compile(r"[;?!\n]+")
 _ALL_DIM_W: dict[str, BIDimension] = {
@@ -92,9 +92,8 @@ def _select_rule_ids(
         rules.append("ewallet_monthly_limit") if _has_ewallet_limit_cue(f) else None
     if {"bi", "legal"} <= aset and (_pm._PENALTY_CUE_RE.search(f) or premises.violation_year):
         rules.append("dpl_cross_border_penalty_cap")
-    if {"receipt", "bi"} <= aset and _has_ratio_cue(
-        cleaned, f, extract_ratio_denominator_spec(cleaned)
-    ):
+    rs = extract_ratio_denominator_spec(cleaned)
+    if {"receipt", "bi"} <= aset and _has_ratio_cue(cleaned, f, rs):
         rules.append("receipt_to_segment_revenue_ratio")
     return rules
 
@@ -169,9 +168,8 @@ def _explicit_same_ch(folded: str, flt: dict[str, list[str]] | None = None) -> b
 
 
 def _needs_ch(folded: str, flt: dict[str, list[str]] | None) -> bool:
-    return _explicit_same_ch(folded, flt) or (
-        _ch_pairs(folded) is not None and not flt and not _BI_WHOLE_COMPANY_RE.search(folded)
-    )
+    wc = _BI_WHOLE_COMPANY_RE.search(folded)
+    return _explicit_same_ch(folded, flt) or (_ch_pairs(folded) is not None and not flt and not wc)
 
 
 def _clauses_to_aggs(
@@ -181,17 +179,15 @@ def _clauses_to_aggs(
     base: Any = None,
 ) -> list[dict[str, Any]]:
     distinct, req_m, skip_cmp = flags
-    ex_set, out = exc or set(), list[dict[str, Any]]()
+    ex, out = exc or set(), list[dict[str, Any]]()
     for cl in clauses:
-        bad = (req_m and not _pm._BI_METRIC_WORD_RE.search(cl)) or (
-            skip_cmp and (_pm._BREAKDOWN_CUE_RE.search(cl) or _has_compare_cue(cl))
-        )
-        ps = () if bad else _pp._extract_periods(cl)
+        is_c = skip_cmp and (_pm._BREAKDOWN_CUE_RE.search(cl) or _has_compare_cue(cl))
+        if is_c or (req_m and not _pm._BI_METRIC_WORD_RE.search(cl)):
+            continue
+        ps = _pp._extract_periods(cl)
         if ps := _pp._distinct_period_spans(ps) if distinct else ps:
             flt = _extract_bi_filters(cl) or (None if _WHOLE_COMPANY_RE.search(cl) else base)
-            out += [
-                _rev_args(s.start, s.end, flt, True) for s in ps if (s.start, s.end) not in ex_set
-            ]
+            out += [_rev_args(s.start, s.end, flt, True) for s in ps if (s.start, s.end) not in ex]
     return out
 
 
@@ -230,9 +226,8 @@ class _BIPlanBuilder:
         f = args.get("filters")
         fk = tuple((k, tuple(v)) for k, v in sorted(f.items())) if isinstance(f, dict) and f else ()
         bk = tuple((x.target_arg, x.source_subtask_id, x.source_field, x.transform) for x in b)
-        if (
-            key := (str(args.get("start", "")), str(args.get("end", "")), fk, bk)
-        ) not in self._seen:
+        key = (str(args.get("start", "")), str(args.get("end", "")), fk, bk)
+        if key not in self._seen:
             self._seen.add(key)
             self.add_tool("aggregate_metric", args, d, b)
 
@@ -435,12 +430,12 @@ def _bi_period_drifted(
     agg_s = {(a["start"], a["end"]) for f in aggs if "start" in (a := f.args) and "end" in a}
     spans.update(agg_s)
     span = (t.args.get("start"), t.args.get("end"))
+    cmp_a = [f.args for f in fb if f.tool in _CMP_TOOLS]
     cmp_s = {
         (a[f"{k}_start"], a[f"{k}_end"])
-        for f in fb
-        if f.tool in _CMP_TOOLS
+        for a in cmp_a
         for k in ("previous", "current")
-        if f"{k}_start" in (a := f.args) and f"{k}_end" in a
+        if f"{k}_start" in a and f"{k}_end" in a
     }
     fb_db = {pr for f in aggs if (pr := _pm._date_bind_profile(f, frm)) is not None}
     if _pm._has_db(t):
@@ -456,7 +451,7 @@ def _bi_filter_drifted(t: _c.SubTask, aggs: Sequence[_c.SubTask], rs: Any, ctx: 
 
     q, p, rm = ctx
     t_flt, b_ch = nf(t.args.get("filters")), _pm._has_ch_bind(t)
-    rec_srcs = {rm[b.source_subtask_id] for b in t.bindings if b.source_subtask_id in rm}
+    rec_srcs = {rm[s] for b in t.bindings if (s := b.source_subtask_id) in rm and s in t.depends_on}
     if len(rec_srcs) > 1 or (b_ch and not rec_srcs):
         return True
     r_txt = (rs.ratio_clause_text if rs and rs.ratio_clause_text else None) or q
@@ -469,15 +464,16 @@ def _bi_filter_drifted(t: _c.SubTask, aggs: Sequence[_c.SubTask], rs: Any, ctx: 
     for d, vs in t_flt.items():
         if not (d == "Channel" and b_ch) and not (set(vs) <= allowed.get(d, set())):
             return True
-    want_ch = _explicit_same_ch(fold_ascii(r_txt), r_flt) and bool(
-        (rs and rs.has_ratio_clause) or any(_pm._has_ch_bind(f) for f in aggs)
-    )
+    fb_ch = any(_pm._has_ch_bind(f) for f in aggs)
+    r_ok = bool((rs and rs.has_ratio_clause) or fb_ch)
+    want_ch = _explicit_same_ch(fold_ascii(r_txt), r_flt) and r_ok
     if aggs:
         db, sp = _pm._has_db(t), (t.args.get("start"), t.args.get("end"))
+        req = want_ch or (fb_ch and (_has_ratio_cue(q, fold_ascii(q), rs) or not db))
         mfb = [f for f in aggs if _pm._same_bi_slot(f, db, sp)] or aggs
         return not any(
             (not b_ch or _pm._has_ch_bind(f))
-            and (not (want_ch and _pm._has_ch_bind(f)) or b_ch)
+            and (not (req and _pm._has_ch_bind(f)) or b_ch)
             and t_flt == nf(f.args.get("filters"))
             for f in mfb
         )
@@ -489,8 +485,6 @@ def _bi_filter_drifted(t: _c.SubTask, aggs: Sequence[_c.SubTask], rs: Any, ctx: 
 def _bi_drifted(t: _c.SubTask, fb: Sequence[_c.SubTask], ctx: Any) -> bool:
     if t.tool != "aggregate_metric":
         return False
-    rs, aggs = (
-        extract_ratio_denominator_spec(ctx[0]),
-        [f for f in fb if f.tool == "aggregate_metric"],
-    )
+    rs = extract_ratio_denominator_spec(ctx[0])
+    aggs = [f for f in fb if f.tool == "aggregate_metric"]
     return _bi_period_drifted(t, fb, aggs, rs, ctx) or _bi_filter_drifted(t, aggs, rs, ctx[:3])

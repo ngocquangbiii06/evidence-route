@@ -51,22 +51,23 @@ def _ps(spec: str) -> frozenset[tuple[str, str]]:
 
 
 _NB = frozenset("hoa uong ngot giai mam tuong ep khoang suoi rua giat lau sot tra mia".split())
-_ESS_TOKS = frozenset(("internet",))
+_ESS_TOKS, _DT = frozenset(("internet",)), ("dien", "thoai")
 _ESS_GUARD = {
     ("tien", "dien"): (1, frozenset("thoai tu may lanh gia co".split())),
     ("tien", "nuoc"): (1, _NB),
+    ("tien", "cuoc"): (1, frozenset("van giao ship hang xe tau".split())),
     ("bao", "hiem"): (-1, frozenset("mu non day kinh ao".split())),
 }
 _ESS_PAIRS = _ps(
-    "chung khoan,tra no,lai vay,no vay,nuoc sach,nuoc sinh,"
+    "chung khoan,tra no,lai vay,no vay,nuoc sach,nuoc sinh,cuoc vien,phi vien,"
     "dien nang,dien sinh,duong bo,cau duong,kham benh,kham chua"
 )
 _COMM_TOKS = frozenset("ghe chum thung laptop iphone smartphone tablet tivi".split())
 _COMM_PAIRS = _ps(
-    "dien thoai,dien tu,dien lanh,dien gia,am thanh,luu dien,bo den,den san,den led,bo loc,"
-    "tam cach,ke trung,tu da,tu lanh,vai may,dong phuc,quan ao,giay dep,chum sanh,gom su,"
-    "so tay,thung bia,ve trien,ban ghe,ban go,phu kien,linh kien,nuoc hoa,nuoc ngot,"
-    "nuoc uong,nuoc mam,giai khat,thuc pham,my pham,mu bao"
+    "dien tu,dien lanh,dien gia,am thanh,luu dien,bo den,den san,den led,bo loc,tam cach,ke trung,"
+    "tu da,tu lanh,vai may,dong phuc,quan ao,giay dep,chum sanh,gom su,so tay,thung bia,ve trien,"
+    "ban ghe,ban go,phu kien,linh kien,nuoc hoa,nuoc ngot,nuoc uong,nuoc mam,giai khat,thuc pham,"
+    "my pham,mu bao"
 )
 
 
@@ -85,8 +86,7 @@ def _infer_ess(rec: ToolResult) -> bool | None:
     d = rec.data if isinstance(rec.data, dict) else {}
     its = d.get("item_names")
     if not isinstance(its, list | tuple):
-        raw = d.get("items")
-        seq = raw if isinstance(raw, list | tuple) else ()
+        seq = raw if isinstance(raw := d.get("items"), list | tuple) else ()
         its = [i.get("name") for i in seq if isinstance(i, Mapping)]
     sel = d.get("seller_name") or _rh._extract_receipt_fields(rec).seller_name
     parts = [c for s in (sel, *its) if (c := _clean_item(s))]
@@ -103,8 +103,10 @@ def _infer_ess(rec: ToolResult) -> bool | None:
             and (ts[j] if 0 <= (j := i + 2 if sp[0] > 0 else i - 1) < n else "") not in sp[1]
             for i in range(n - 1)
         )
-        ess = ess or bool(tset & _ESS_TOKS) or bool(pset & _ESS_PAIRS) or guarded
-        comm = comm or bool(tset & _COMM_TOKS) or bool(pset & _COMM_PAIRS)
+        dt_c = ["cuoc" in ts[max(0, i - 2) : i] for i in range(n - 1) if (ts[i], ts[i + 1]) == _DT]
+        cd = ("cuoc", "di", "dong") in zip(ts, ts[1:], ts[2:], strict=False)
+        ess = ess or bool(tset & _ESS_TOKS or pset & _ESS_PAIRS) or guarded or any(dt_c) or cd
+        comm = comm or bool(tset & _COMM_TOKS or pset & _COMM_PAIRS) or any(not x for x in dt_c)
     return True if (ess and not comm) else (False if (comm and not ess) else None)
 
 
@@ -367,15 +369,13 @@ def classify_ewallet_premise_needs(
 
 def _single_tx_exceeds(ctx: _EwalletContext) -> _RO:
     cap, ref, cl = _CAP_INFO[ctx.resolved_essential]
-    gs, tot = ctx.group_summary, ctx.receipt_total
+    gs, tot, ms = ctx.group_summary, ctx.receipt_total, ctx.month_suffix
     dig = f"{ctx.run_id}:{ctx.rid_text}:{'dom_group' if gs else 'dom_single'}:{tot}:{cap}"
     if gs:
         vq = f"monthly_receipts_sum_vnd ({gs}) = {tot} > {cap} VND"
         ev = _ewallet_ev(ctx.run_id, "cum", dig, ref, tot, vq, unit="VND")
         extra: tuple[EvidenceItem, ...] = (ev,)
-        lead = (
-            f"Tổng các hóa đơn ví điện tử ({gs}) trong tháng{ctx.month_suffix} là {ctx.total_fmt},"
-        )
+        lead = f"Tổng các hóa đơn ví điện tử ({gs}) trong tháng{ms} là {ctx.total_fmt},"
     else:
         vq, extra = f"receipt_total={tot} > cap={cap} VND (exceeds_limit)", ()
         lead = f"Riêng giao dịch hóa đơn {ctx.rid_text} ({ctx.total_fmt})"
@@ -444,9 +444,10 @@ def _eval_group(run_id: str, grp: list[_GroupItem], p: _PP, exact: bool) -> tupl
     p_it = [(r, g[3].total) for r, g in zip(rids, grp, strict=True) if g[3].total is not None]
     parts, eids = [f"{r}: {_fmt_vnd(v)}" for r, v in p_it], list[str]()
     for _, rec, _, _ in grp:
-        evs = rec.evidence
-        dts = [e.evidence_id for e in evs if e.evidence_id.endswith("_date")]
-        sel = [*_rh._select_receipt_premise_eids(rec), *dts] or [e.evidence_id for e in evs]
+        dts = [e.evidence_id for e in rec.evidence if e.evidence_id.endswith("_date")]
+        sel = [*_rh._select_receipt_premise_eids(rec), *dts] or [
+            e.evidence_id for e in rec.evidence
+        ]
         eids.extend(e for e in sel if e not in eids)
     m_str = _fmt_month(grp[0][3].issued_date)
     m_src = "user_stated" if p.payment_method_override else "receipt"

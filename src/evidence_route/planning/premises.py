@@ -33,8 +33,11 @@ _COND_PAIRS, _UNCERTAIN_TOKS = _pairs("gia su truong hop"), _pp._w("lieu whether
 _UNCERTAIN_PAIRS = _pairs(
     "chua ro khong ro chua chac khong chac khong biet not sure co phai phai chang"
 )
-_POST_Q_PAIRS = _pairs("thi sao hay khong hay chua hoac khong or not")
-_K3_GRANT_PAIRS = _pairs("khoan 3 tran bo muc bo bo sung")
+_POST_Q_PAIRS = _pairs(
+    "thi sao hay khong hay chua hoac khong or not phai khong dung khong khong nhi chua nhi hay sao"
+)
+_Q_TAIL_TOKS, _K3_NEG_STOP = _pp._w("a u ha sao nhi chu"), _pp._w("nhung song tuy da")
+_K3_GRANT_PAIRS, _K3_NEG_TOKS = _pairs("khoan 3 tran bo muc bo bo sung"), _pp._w("khong chua chang")
 _K3_DENY_TOKS, _K3_GRANT_VERBS = _pp._w("khong chua"), _pp._w("ap huong duoc mo")
 _K3_CHO_NEXT = _pp._w("phep huong ap nhom")
 _BI_META_TOKS = _pp._w("phu chieu cot schema coverage record row csv moc")
@@ -57,27 +60,34 @@ def _has_tp(ts: Sequence[str], toks: frozenset[str], pairs: frozenset[tuple[str,
     return bool((set(ts) & toks) or (set(zip(ts, ts[1:], strict=False)) & pairs))
 
 
+def _is_q_tail(tail: Sequence[str], is_q: bool) -> bool:
+    if not tail:
+        return is_q
+    if is_q and (tail[-1] in _Q_TAIL_TOKS or tail[0] in ("hay", "hoac", "or")):
+        return True
+    ps = set(zip(tail, tail[1:], strict=False))
+    return (len(tail) == 1 and tail[0] in _K3_DENY_TOKS) or bool(ps & _POST_Q_PAIRS)
+
+
 def _has_asserted(folded: str, rx: re.Pattern[str]) -> bool:
     for m in rx.finditer(folded):
         pre = _clause_slice(folded, m.start())
         pre_cl = pre[pre.rfind(",") + 1 :] if "," in pre else pre
-        if _has_tp(_toks(pre), _COND_TOKS, _COND_PAIRS) or _has_tp(
-            _toks(pre_cl), _UNCERTAIN_TOKS, _UNCERTAIN_PAIRS
-        ):
+        c_hit = _has_tp(_toks(pre), _COND_TOKS, _COND_PAIRS)
+        if c_hit or _has_tp(_toks(pre_cl), _UNCERTAIN_TOKS, _UNCERTAIN_PAIRS):
             continue
         after = folded[m.end() :]
         bound = _pp._CLAUSE_BOUNDARY_RE.search(after)
         tail = _toks(after[: bound.start()] if bound else after)
-        if not tail:
-            if not (bound and bound.group() == "?" and "," not in pre and len(_toks(pre_cl)) <= 3):
-                return True
+        if _is_q_tail(tail, bool(bound and bound.group() == "?")):
             continue
-        q_end = (len(tail) == 1 and tail[0] in _K3_DENY_TOKS) or (
-            len(tail) == 2 and tail[1] == "khong" and tail[0] in ("dung", "phai")
-        )
-        m_toks = _toks(folded[m.start() : m.end()])
-        co_q = bool(m_toks and m_toks[0] == "co" and tail[-1] in _K3_DENY_TOKS and "co" not in tail)
-        if not (q_end or co_q or (set(zip(tail, tail[1:], strict=False)) & _POST_Q_PAIRS)):
+        if bound and bound.group() == ",":
+            b2 = _pp._CLAUSE_BOUNDARY_RE.search(a2 := after[bound.end() :])
+            t2 = _toks(a2[: b2.start()] if b2 else a2)
+            if t2 and len(t2) <= 3 and _is_q_tail(t2, bool(b2 and b2.group() == "?")):
+                continue
+        mt = _toks(folded[m.start() : m.end()])
+        if not (tail and mt and mt[0] == "co" and tail[-1] in _K3_DENY_TOKS and "co" not in tail):
             return True
     return False
 
@@ -110,8 +120,14 @@ def _extract_k3_cap_grant(folded: str) -> bool | None:
                 or t in _K3_GRANT_VERBS
                 or (t == "cho" and i + 1 < len(ts) and ts[i + 1] in _K3_CHO_NEXT)
             ]
+
             neg = ("tu", "choi") in ps or any(
-                set(ts[max(0, i - 3) : i]) & _K3_DENY_TOKS for i in v_idx
+                bool(
+                    set(w[max((j + 1 for j, x in enumerate(w) if x in _K3_NEG_STOP), default=0) :])
+                    & _K3_NEG_TOKS
+                )
+                for i in v_idx
+                for w in (ts[max(0, i - 8) : i],)
             )
             if neg and ("nhom" in ts or ("bo", "sung") in ps or ("tran", "bo") in ps):
                 return False
@@ -123,34 +139,29 @@ def _extract_k3_cap_grant(folded: str) -> bool | None:
 def _is_uncertain_method_mention(folded: str, match: re.Match[str]) -> bool:
     before, after = folded[: match.start()], folded[match.end() :]
     bounds = list(_pp._CLAUSE_BOUNDARY_RE.finditer(before))
-    c_before = before[bounds[-1].end() :] if bounds else before
-    if _pp._METHOD_UNCERTAIN_BEFORE_RE.search(c_before) or _pp._METHOD_QUESTIONED_AFTER_RE.match(
-        after
-    ):
+    cb = before[bounds[-1].end() :] if bounds else before
+    u_re, q_re = _pp._METHOD_UNCERTAIN_BEFORE_RE, _pp._METHOD_QUESTIONED_AFTER_RE
+    if u_re.search(cb) or q_re.match(after):
         return True
-    if not _pp._METHOD_SOFT_UNCERTAIN_BEFORE_RE.search(c_before):
+    if not _pp._METHOD_SOFT_UNCERTAIN_BEFORE_RE.search(cb):
         return False
     end = _pp._CLAUSE_BOUNDARY_RE.search(after)
-    return not (
-        (end and end.group() == "?")
-        or _pp._QUESTION_TAIL_RE.search(after[: end.start()] if end else after)
-    )
+    tail = after[: end.start()] if end else after
+    return not ((end and end.group() == "?") or _pp._QUESTION_TAIL_RE.search(tail))
 
 
 def _extract_payment_method(cleaned: str) -> PaymentMethod | None:
-    folded = fold_ascii(cleaned)
+    f = fold_ascii(cleaned)
     cands: tuple[tuple[re.Pattern[str], PaymentMethod], ...] = (
         (_pp._PAYMENT_CASH_RE, "cash"), (_pp._PAYMENT_EWALLET_RE, "e_wallet"),
         (_pp._PAYMENT_BANK_TRANSFER_RE, "bank_transfer"), (_pp._PAYMENT_CARD_RE, "card"),
     )  # fmt: skip
-    if any(
-        _is_uncertain_method_mention(folded, m) for pat, _ in cands for m in pat.finditer(folded)
-    ):
+    if any(_is_uncertain_method_mention(f, m) for pat, _ in cands for m in pat.finditer(f)):
         return None
-    if _pp._PAYMENT_CASH_RE.search(folded) and not _pp._CASH_NEGATED_RE.search(folded):
+    if _pp._PAYMENT_CASH_RE.search(f) and not _pp._CASH_NEGATED_RE.search(f):
         return "cash"
     for pat, md in cands[1:]:
-        if any(not _is_rule_ref_method(folded, m) for m in pat.finditer(folded)):
+        if any(not _is_rule_ref_method(f, m) for m in pat.finditer(f)):
             return md
     return "card" if _pp._PAYMENT_CARD_ACCENTED_RE.search(cleaned) else None
 
@@ -246,11 +257,8 @@ class _Ctx:
 
 
 def _extract_dpl_uses_company_revenue(cleaned: str, f: str, has_bi: bool, seg: Any) -> bool:
-    if (
-        any(t.strip(_pm._TOK_STRIP) == "BI" for t in cleaned.split())
-        or _pp._BI_CONTEXT_FOR_COST_RE.search(f)
-        or seg
-    ):
+    bi_tok = any(t.strip(_pm._TOK_STRIP) == "BI" for t in cleaned.split())
+    if bi_tok or _pp._BI_CONTEXT_FOR_COST_RE.search(f) or seg:
         return True
     if not (has_bi and _pp._SPECIFIC_DPL_SUBJECT_RE.search(f)):
         return False
@@ -305,21 +313,19 @@ def _collect_bi_missing_premises(ctx: _Ctx) -> None:
         and ((i > 0 and ts[i - 1] == "co") or (i + 3 < len(ts) and ts[i + 3] == "du"))
         for i in range(len(ts) - 2)
     )
-    has_desc = bool(_pm._DESCRIBE_CUE_RE.search(f)) and (
-        is_r or _has_tp(ts, _BI_META_TOKS, _BI_META_PAIRS)
+    d_re = _pm._DESCRIBE_CUE_RE.search(f)
+    has_desc = bool(d_re) and (is_r or _has_tp(ts, _BI_META_TOKS, _BI_META_PAIRS))
+    bdim, dp = (
+        _per._detect_breakdown_dimension(ctx.cleaned),
+        {(p.start, p.end) for p in ctx.periods},
     )
-    bdim = _per._detect_breakdown_dimension(ctx.cleaned)
-    dp = {(p.start, p.end) for p in ctx.periods}
-    is_rat = ctx.rec and bool(
-        (rs and rs.has_ratio_clause) or _pm._RATIO_CUE_RE.search(f) or _pp.has_ratio_pct_ask(f)
-    )
-    rel_p = bool(_pp._RELATIVE_PERIOD_RE.search(f))
+    r_hit = (rs and rs.has_ratio_clause) or _pm._RATIO_CUE_RE.search(f) or _pp.has_ratio_pct_ask(f)
+    is_rat, rel_p = ctx.rec and bool(r_hit), bool(_pp._RELATIVE_PERIOD_RE.search(f))
     oos = (_ds.CAUSAL_OOS_FOLDED_RE, _ds.FORECAST_OOS_FOLDED_RE, _ds.TAX_OOS_FOLDED_RE)
     leg_f = _ds.CHANNEL_EWALLET_LABEL_FOLDED_RE.sub(" ", f)
     chg_oos = any(r.search(f) for r in oos) or bool(_ds.LEGAL_SIGNAL_FOLDED_RE.search(leg_f))
-    cmp_p = bool(
-        _pm._COMPARE_CUE_RE.search(f) or bdim or (_pp.has_compare_change_cue(f) and not chg_oos)
-    )
+    cmp_h = _pm._COMPARE_CUE_RE.search(f) or bdim or (_pp.has_compare_change_cue(f) and not chg_oos)
+    cmp_p = bool(cmp_h)
     if ctx.bi_m and not ctx.periods:
         bare = bool(_pp._BARE_MONTH_NUM_RE.search(f) or _pp._BARE_QUARTER_NUM_RE.search(f))
         if bare or not (has_desc or ctx.dpl or ctx.rec or rel_p or cmp_p):
@@ -338,13 +344,10 @@ def _collect_bi_missing_premises(ctx: _Ctx) -> None:
         ctx.add("bi_denominator_period")
 
 
+_V76_LA, _V76_LS = _pp._V76_LICENSE_TIME_ASK_RE, _pp._V76_LICENSE_SPECIFIC_STAGE_RE
 _LEGAL_PAIR_GATES = (
     (_pp._NOTICE_DEADLINE_ASK_RE, _pp._SPECIFIC_NOTICE_CONTEXT_RE, "legal_notice_obligation"),
-    (
-        _pp._V76_LICENSE_TIME_ASK_RE,
-        _pp._V76_LICENSE_SPECIFIC_STAGE_RE,
-        "v76_license_procedure_type",
-    ),
+    (_V76_LA, _V76_LS, "v76_license_procedure_type"),
 )
 
 
@@ -364,9 +367,8 @@ def _collect_legal_missing_premises(ctx: _Ctx, pm: Any, m_ex: Any, prior: Any, e
     ):  # fmt: skip
         ctx.add("dpl_violation_type")
         ctx.add("dpl_violator_entity_type") if not _pp._SPECIFIC_DPL_SUBJECT_RE.search(f) else None
-    if _pp._DPIA_EXEMPT_ASK_RE.search(f) and not (
-        _pp._SPECIFIC_ENTERPRISE_SIZE_RE.search(f) or _pp._CLOUD_OR_XB_DPIA_RE.search(f)
-    ):
+    sz, cl = _pp._SPECIFIC_ENTERPRISE_SIZE_RE, _pp._CLOUD_OR_XB_DPIA_RE
+    if _pp._DPIA_EXEMPT_ASK_RE.search(f) and not (sz.search(f) or cl.search(f)):
         ctx.add("enterprise_size_type")
         ctx.add("sensitive_or_large_scale_data_activity")
     if (ctx.dpl or "dieu 24" in f) and _pp._CHILD_CONSENT_ASK_RE.search(f):
@@ -387,7 +389,7 @@ def extract_premises(
     f, nfc = fold_ascii(cleaned), unicodedata.normalize("NFC", cleaned)
     cash_ask, vy = bool(_pp._CASH_PROHIBITION_RE.search(f)), _extract_violation_year(cleaned)
     periods, rs = _per._extract_periods(cleaned), extract_ratio_denominator_spec(cleaned)
-    bi_seg = _per._extract_bi_segment_filter(cleaned)
+    bi_seg, bm0 = _per._extract_bi_segment_filter(cleaned), bool(_pm._BI_METRIC_WORD_RE.search(f))
     cost = _pp._UNSUPPORTED_BI_COST_RE.search(f) and _pp._BI_CONTEXT_FOR_COST_RE.search(f)
     oob = _pp._UNSUPPORTED_BI_METRIC_RE.search(f) or (cost and not _pp._TAX_OR_RECEIPT_RE.search(f))
     scope_oob = "unsupported_bi_metric" if oob else None
@@ -396,7 +398,6 @@ def extract_premises(
     val_att = attached_receipt_ids and _pm._valid_attached_receipt_ids(attached_receipt_ids)
     has_att = bool(val_att or _pm._RECEIPT_ID_INLINE_RE.search(cleaned))
     has_rec = has_att or bool(_pp._RECEIPT_MENTION_FOLDED_RE.search(f))
-    bm0 = bool(_pm._BI_METRIC_WORD_RE.search(f))
     dpl_rev = _extract_dpl_uses_company_revenue(cleaned, f, bm0, bi_seg)
     pm, m_ex = _extract_payment_method(cleaned), _extract_merchant_exempt(cleaned)
     ess, prior = _extract_essential_service(cleaned), _extract_monthly_prior_spend(cleaned)
