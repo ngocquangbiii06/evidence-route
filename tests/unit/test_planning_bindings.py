@@ -20,7 +20,11 @@ from evidence_route.contracts import (
 )
 from evidence_route.planning.decomposer import Decomposer
 from evidence_route.planning.llm_sanitize import _sanitize_llm_plan
-from evidence_route.planning.models import DraftExecutionPlan, ExtractedPremises
+from evidence_route.planning.models import (
+    DraftExecutionPlan,
+    ExtractedPremises,
+    receipt_relative_period_transform,
+)
 
 _REV: dict[str, Any] = {"metric_id": "Revenue"}
 
@@ -129,49 +133,55 @@ def test_draft_schema_salvages_loose_llm_plan_with_extra_fields_and_bad_binding(
     assert dict(plan.rule_steps[0].inputs) == {"receipt": "rec_a", "bi": "bi_dyn"}
 
 
+_EMPTY_FB = ExecutionPlan(intent="fb", subtasks=[])
+_R_EW, _R_DPL = "ewallet_monthly_limit", "dpl_cross_border_penalty_cap"
+_R_RAT, _EW_Q = "receipt_to_segment_revenue_ratio", "V76 Điều 26 khoản 1 hạn mức ví điện tử cá nhân"
+
+
+def _rec(sid: str, rid: str = "r0001") -> dict[str, Any]:
+    return _dst(sid, "receipt", "receipt_get", {"receipt_id": rid})
+
+
+def _leg(sid: str, top_k: int = 5, binds: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return _dst(sid, "legal", "legal_lookup", {"query": _EW_Q, "top_k": top_k}, binds=binds)
+
+
+def _mb(src: str, tr: str = "month_bounds") -> dict[str, Any]:
+    return _db("period_bounds", src, "issued_date", tr)
+
+
+def _san(
+    payload: dict[str, Any], q: str, agents: Sequence[SpecialistAgentName],
+    att: Sequence[str] = (), fb: ExecutionPlan = _EMPTY_FB,
+) -> ExecutionPlan:  # fmt: skip
+    return _sanitize_llm_plan(
+        DraftExecutionPlan.model_validate(payload), cleaned=q, agents=agents,
+        attached_receipt_ids=att, premises=ExtractedPremises(), fallback=fb,
+    )  # fmt: skip
+
+
 def test_sanitizer_remaps_duplicate_ids_and_auto_wires_binding_deps() -> None:
-    payload: dict[str, Any] = {
-        "intent": "dup_and_auto_dep",
-        "subtasks": [
-            _dst("step", "receipt", "receipt_get", {"receipt_id": "r0001"}),
-            _agg(
-                "step",
-                deps=["step"],
-                binds=[
-                    _db("start", "step", "issued_month", "month_bounds"),
-                    _db("end", "step", "issued_month", "month_bounds"),
-                    _db("period_bounds", "step", "issued_date", "month_bounds"),
-                    _db("query", "step", "payment_method", "to_legal_rule_topic"),
-                ],
-            ),
-            _dst(
-                "bi_desc",
-                "bi",
-                "describe_dataset",
-                {},
-                binds=[_db("period_bounds", "step", "issued_date", "month_bounds")],
-            ),
-            _dst(
-                "leg_1",
-                "legal",
-                "legal_lookup",
-                {"query": "V76 Điều 26 khoản 1 hạn mức giao dịch ví điện tử cá nhân", "top_k": 3},
-                binds=[
-                    _db("rule_topic", "step", "payment_method", "to_legal_rule_topic"),
-                    _db("filters.Channel", "step", "payment_method", "to_bi_channel"),
-                ],
-            ),
-        ],
-        "rule_steps": [
-            _drs("s_ew", "ewallet_monthly_limit", {"receipt": "step", "legal": "leg_1"})
-        ],
-    }
+    b_step = [
+        _db("start", "step", "issued_month", "month_bounds"),
+        _db("end", "step", "issued_month", "month_bounds"),
+        _mb("step"), _db("query", "step", "payment_method", "to_legal_rule_topic"),
+    ]  # fmt: skip
+    leg_b = [
+        _db("rule_topic", "step", "payment_method", "to_legal_rule_topic"),
+        _db("filters.Channel", "step", "payment_method", "to_bi_channel"),
+    ]
+    tasks = [
+        _rec("step"), _agg("step", deps=["step"], binds=b_step),
+        _dst("bi_desc", "bi", "describe_dataset", {}, binds=[_mb("step")]), _leg("leg_1", 3, leg_b),
+    ]  # fmt: skip
+    payload = {
+        "intent": "dup_and_auto_dep", "subtasks": tasks,
+        "rule_steps": [_drs("s_ew", _R_EW, {"receipt": "step", "legal": "leg_1"})],
+    }  # fmt: skip
     plan = _run(
         "Hóa đơn r0001 có vượt hạn mức ví điện tử không và doanh thu BI tháng đó?",
-        ["receipt", "legal", "bi"],
-        ["r0001"],
-        _ScriptedLLMClient(_resp(payload)),
-    )
+        ["receipt", "legal", "bi"], ["r0001"], _ScriptedLLMClient(_resp(payload)),
+    )  # fmt: skip
     by_id = {st.subtask_id: st for st in plan.subtasks}
     assert set(by_id) == {"step", "step_1", "bi_desc", "leg_1"}
     assert [b.target_arg for b in by_id["step_1"].bindings] == ["start", "end"]
@@ -181,95 +191,35 @@ def test_sanitizer_remaps_duplicate_ids_and_auto_wires_binding_deps() -> None:
 
 
 def test_sanitizer_drops_cyclic_binding_without_breaking_dag() -> None:
-    cyc_draft = DraftExecutionPlan.model_validate(
-        {
-            "intent": "cycle_bind",
-            "subtasks": [
-                _agg("bi_a", deps=["bi_b"], start="2025-01-01", end="2026-01-01"),
-                _agg(
-                    "bi_b",
-                    binds=[_db("start", "bi_a", "bi_period_start")],
-                    start="2026-01-01",
-                    end="2026-02-01",
-                ),
-            ],
-        }
-    )
-    clean = _sanitize_llm_plan(
-        cyc_draft,
-        cleaned="Doanh thu năm 2025",
-        agents=["bi"],
-        attached_receipt_ids=[],
-        premises=ExtractedPremises(),
-        fallback=ExecutionPlan(intent="fb", subtasks=[]),
-    )
+    bd = [_db("start", "bi_a", "bi_period_start")]
+    tasks = [
+        _agg("bi_a", deps=["bi_b"], start="2025-01-01", end="2026-01-01"),
+        _agg("bi_b", binds=bd, start="2026-01-01", end="2026-02-01"),
+    ]
+    clean = _san({"intent": "cycle_bind", "subtasks": tasks}, "Doanh thu năm 2025", ["bi"])
     by_id = {t.subtask_id: t for t in clean.subtasks}
     assert by_id["bi_a"].depends_on == ["bi_b"] and by_id["bi_b"].bindings == ()
 
 
 def test_sanitizer_prunes_orphaned_deferred_bi_and_remaps_fallback_bindings() -> None:
-    draft = DraftExecutionPlan.model_validate(
-        {
-            "intent": "orphaned_deferred_bi",
-            "subtasks": [
-                _dst("r_kept", "receipt", "receipt_get", {"receipt_id": "r0001"}),
-                _dst("r_bad", "receipt", "receipt_get", {"receipt_id": "r9999"}),
-                _agg(
-                    "bi_orphan",
-                    binds=[_db("period_bounds", "r_bad", "issued_date", "month_bounds")],
-                ),
-                _agg(
-                    "bi_chain",
-                    binds=[
-                        _db("start", "bi_orphan", "bi_period_start"),
-                        _db("end", "bi_orphan", "bi_period_end"),
-                    ],
-                ),
-            ],
-        }
-    )
-    fb_bind = ArgBinding(
-        target_arg="period_bounds",
-        source_subtask_id="rec_1",
-        source_field="issued_date",
-        transform="month_bounds",
-    )
-    fallback = ExecutionPlan(
-        intent="fb_bound",
-        subtasks=[
-            SubTask(
-                subtask_id="rec_1",
-                agent="receipt",
-                tool="receipt_get",
-                args={"receipt_id": "r0001"},
-            ),
-            SubTask(
-                subtask_id="bi_1",
-                agent="bi",
-                tool="aggregate_metric",
-                args=_REV,
-                depends_on=["rec_1"],
-                bindings=(fb_bind,),
-            ),
-        ],
-        rule_id="receipt_to_segment_revenue_ratio",
-        rule_steps=(
-            RuleStep(
-                step_id="step_1",
-                rule_id="receipt_to_segment_revenue_ratio",
-                inputs={"receipt": "rec_1", "bi": "bi_1"},
-            ),
-        ),
-    )
-    sanitized = _sanitize_llm_plan(
-        draft,
-        cleaned="Hóa đơn r0001 chiếm bao nhiêu % doanh thu?",
-        agents=["receipt", "bi"],
-        attached_receipt_ids=["r0001"],
-        premises=ExtractedPremises(),
-        fallback=fallback,
-    )
-    by_id = {st.subtask_id: st for st in sanitized.subtasks}
+    st, fb_b = SubTask, ArgBinding.model_validate(_mb("rec_1"))
+    cb = [_db("start", "bi_orphan", "bi_period_start"), _db("end", "bi_orphan", "bi_period_end")]
+    r_fb = st(subtask_id="rec_1", agent="receipt", tool="receipt_get", args={"receipt_id": "r0001"})
+    b_fb = st(
+        subtask_id="bi_1", agent="bi", tool="aggregate_metric", args=_REV,
+        depends_on=["rec_1"], bindings=(fb_b,),
+    )  # fmt: skip
+    rs1 = RuleStep(step_id="step_1", rule_id=_R_RAT, inputs={"receipt": "rec_1", "bi": "bi_1"})
+    fb = ExecutionPlan(intent="fb_bound", subtasks=[r_fb, b_fb], rule_id=_R_RAT, rule_steps=(rs1,))
+    tasks = [
+        _rec("r_kept"), _rec("r_bad", "r9999"),
+        _agg("bi_orphan", binds=[_mb("r_bad")]), _agg("bi_chain", binds=cb),
+    ]  # fmt: skip
+    sanitized = _san(
+        {"intent": "orphaned_deferred_bi", "subtasks": tasks},
+        "Hóa đơn r0001 chiếm bao nhiêu % doanh thu?", ["receipt", "bi"], ["r0001"], fb,
+    )  # fmt: skip
+    by_id = {t.subtask_id: t for t in sanitized.subtasks}
     assert "bi_orphan" not in by_id and "bi_chain" not in by_id
     assert by_id["bi_1"].depends_on == ["r_kept"]
     assert by_id["bi_1"].bindings[0].source_subtask_id == "r_kept"
@@ -277,56 +227,33 @@ def test_sanitizer_prunes_orphaned_deferred_bi_and_remaps_fallback_bindings() ->
 
 
 def test_sanitizer_rejects_cross_receipt_rule_steps_and_empty_garbage_draft() -> None:
-    draft = DraftExecutionPlan.model_validate(
-        {
-            "intent": "cross_receipt_filter",
-            "subtasks": [
-                _dst("r1", "receipt", "receipt_get", {"receipt_id": "r0001"}),
-                _dst("r2", "receipt", "receipt_get", {"receipt_id": "r0002"}),
-                _agg("b1", binds=[_db("period_bounds", "r1", "issued_date", "month_bounds")]),
-                _agg("b2", binds=[_db("period_bounds", "r2", "issued_date", "month_bounds")]),
-            ],
-            "rule_steps": [
-                _drs("bad_mix", "receipt_to_segment_revenue_ratio", {"receipt": "r1", "bi": "b2"}),
-                _drs("good_1", "receipt_to_segment_revenue_ratio", {"receipt": "r1", "bi": "b1"}),
-                _drs("good_2", "receipt_to_segment_revenue_ratio", {"receipt": "r2", "bi": "b2"}),
-            ],
-        }
-    )
-    sanitized = _sanitize_llm_plan(
-        draft,
-        cleaned="Hóa đơn r0001 và r0002 chiếm bao nhiêu % doanh thu?",
-        agents=["receipt", "bi"],
-        attached_receipt_ids=["r0001", "r0002"],
-        premises=ExtractedPremises(),
-        fallback=ExecutionPlan(intent="fb", subtasks=[]),
-    )
+    tasks = [
+        _rec("r1"), _rec("r2", "r0002"),
+        _agg("b1", binds=[_mb("r1")]), _agg("b2", binds=[_mb("r2")]),
+    ]  # fmt: skip
+    steps = [
+        _drs(k, _R_RAT, {"receipt": r, "bi": b})
+        for k, r, b in (("bad_mix", "r1", "b2"), ("good_1", "r1", "b1"), ("good_2", "r2", "b2"))
+    ]
+    sanitized = _san(
+        {"intent": "cross_receipt_filter", "subtasks": tasks, "rule_steps": steps},
+        "Hóa đơn r0001 và r0002 chiếm bao nhiêu % doanh thu trong tháng phát hành?",
+        ["receipt", "bi"], ["r0001", "r0002"],
+    )  # fmt: skip
     assert [s.step_id for s in sanitized.rule_steps] == ["good_1", "good_2"]
-    assert sanitized.rule_id == "receipt_to_segment_revenue_ratio"
-
-    plan = _run(
-        "Doanh thu năm 2025 là bao nhiêu?", ["bi"], (), _ScriptedLLMClient(_resp({"bad": 1}))
-    )
-    assert (
-        plan.subtasks[0].tool == "aggregate_metric"
-        and plan.subtasks[0].args["start"] == "2025-01-01"
-    )
-
-    # P2-2: Incomplete RuleSteps missing required slots are dropped so fallback restores them.
-    inc_draft = {
-        "intent": "incomplete_slots",
-        "subtasks": [
-            _dst("r1", "receipt", "receipt_get", {"receipt_id": "r0001"}),
-            _agg("b1", binds=[_db("period_bounds", "r1", "issued_date", "month_bounds")]),
-        ],
-        "rule_steps": [_drs("bad_ratio", "receipt_to_segment_revenue_ratio", {"receipt": "r1"})],
-    }
+    assert sanitized.rule_id == _R_RAT
+    plan = _run("Doanh thu năm 2025 là bao nhiêu?", ["bi"], (), _ScriptedLLMClient(_resp({"b": 1})))
+    t0 = plan.subtasks[0]
+    assert t0.tool == "aggregate_metric" and t0.args["start"] == "2025-01-01"
+    inc = {
+        "intent": "incomplete_slots", "subtasks": [_rec("r1"), _agg("b1", binds=[_mb("r1")])],
+        "rule_steps": [_drs("bad_ratio", _R_RAT, {"receipt": "r1"})],
+    }  # fmt: skip
     p_inc = _run(
         "Hóa đơn r0001 chiếm bao nhiêu % doanh thu cùng kênh trong tháng phát hành?",
-        ["receipt", "bi"], ["r0001"], _ScriptedLLMClient(_resp(inc_draft)),
+        ["receipt", "bi"], ["r0001"], _ScriptedLLMClient(_resp(inc)),
     )  # fmt: skip
-    assert len(p_inc.rule_steps) == 1
-    assert dict(p_inc.rule_steps[0].inputs) == {"receipt": "r1", "bi": "b1"}
+    assert [dict(s.inputs) for s in p_inc.rule_steps] == [{"receipt": "r1", "bi": "b1"}]
 
 
 def test_dynamic_bi_plan_replaces_hardcoded_dates_with_receipt_bindings() -> None:
@@ -377,63 +304,34 @@ def test_decomposer_emits_multi_rule_steps_for_all_three_queries() -> None:
         "Tôi là cá nhân không phải ĐVCNTT, đã chi 40 triệu từ đầu tháng; hóa đơn r0001 "
         "có vượt hạn mức ví điện tử không và chiếm bao nhiêu % doanh thu cùng kênh trong "
         "tháng phát hành?",
-        ["receipt", "legal", "bi"],
-        ["r0001"],
-    )
-    assert [s.rule_id for s in p1.rule_steps] == [
-        "ewallet_monthly_limit",
-        "receipt_to_segment_revenue_ratio",
-    ]
-    assert p1.rule_id == "ewallet_monthly_limit"
+        ["receipt", "legal", "bi"], ["r0001"],
+    )  # fmt: skip
+    assert [s.rule_id for s in p1.rule_steps] == [_R_EW, _R_RAT] and p1.rule_id == _R_EW
     assert [dict(s.inputs) for s in p1.rule_steps] == [
-        {"receipt": "rec_1", "legal": "legal_1"},
-        {"receipt": "rec_1", "bi": "bi_1"},
-    ]
-
+        {"receipt": "rec_1", "legal": "legal_1"}, {"receipt": "rec_1", "bi": "bi_1"},
+    ]  # fmt: skip
     p2 = _run(
         "Hóa đơn r0001 chiếm bao nhiêu % doanh thu kênh EWallet tháng 01/2026; nếu năm "
         "2026 vi phạm chuyển dữ liệu cá nhân xuyên biên giới thì mức phạt tối đa là bao nhiêu?",
-        ["receipt", "legal", "bi"],
-        ["r0001"],
-    )
+        ["receipt", "legal", "bi"], ["r0001"],
+    )  # fmt: skip
     by2 = {st.subtask_id: st for st in p2.subtasks}
-    assert [s.rule_id for s in p2.rule_steps] == [
-        "dpl_cross_border_penalty_cap",
-        "receipt_to_segment_revenue_ratio",
-    ]
-    assert p2.rule_id == "dpl_cross_border_penalty_cap"
+    assert [s.rule_id for s in p2.rule_steps] == [_R_DPL, _R_RAT] and p2.rule_id == _R_DPL
     assert by2[p2.rule_steps[0].inputs["bi"]].args["start"] == "2025-01-01"
     assert by2[p2.rule_steps[1].inputs["bi"]].args["start"] == "2026-01-01"
-
     draft = {
-        "intent": "llm_multi_no_steps",
-        "subtasks": [
-            _dst("r_x", "receipt", "receipt_get", {"receipt_id": "r0001"}),
-            _dst(
-                "l_x",
-                "legal",
-                "legal_lookup",
-                {"query": "V76 Điều 26 khoản 1 hạn mức giao dịch ví điện tử cá nhân", "top_k": 5},
-            ),
-            _agg("b_x", binds=[_db("period_bounds", "r_x", "issued_date", "month_bounds")]),
-        ],
-        "rule_id": "receipt_to_segment_revenue_ratio",
-    }
+        "intent": "llm_multi_no_steps", "rule_id": _R_RAT,
+        "subtasks": [_rec("r_x"), _leg("l_x"), _agg("b_x", binds=[_mb("r_x")])],
+    }  # fmt: skip
     p3 = _run(
-        "Hóa đơn r0001 có vượt hạn mức ví điện tử không và chiếm bao nhiêu % doanh thu?",
-        ["receipt", "legal", "bi"],
-        ["r0001"],
-        _ScriptedLLMClient(_resp(draft)),
-    )
-    assert p3.rule_id == "receipt_to_segment_revenue_ratio"
-    assert [s.rule_id for s in p3.rule_steps] == [
-        "receipt_to_segment_revenue_ratio",
-        "ewallet_monthly_limit",
-    ]
+        "Hóa đơn r0001 có vượt hạn mức ví điện tử không và chiếm bao nhiêu % doanh thu "
+        "trong tháng phát hành?",
+        ["receipt", "legal", "bi"], ["r0001"], _ScriptedLLMClient(_resp(draft)),
+    )  # fmt: skip
+    assert p3.rule_id == _R_RAT and [s.rule_id for s in p3.rule_steps] == [_R_RAT, _R_EW]
     assert [dict(s.inputs) for s in p3.rule_steps] == [
-        {"receipt": "r_x", "bi": "b_x"},
-        {"receipt": "r_x", "legal": "l_x"},
-    ]
+        {"receipt": "r_x", "bi": "b_x"}, {"receipt": "r_x", "legal": "l_x"},
+    ]  # fmt: skip
 
 
 def test_decomposer_multi_receipt_preserves_single_receipt_lineage() -> None:
@@ -495,3 +393,106 @@ def test_decomposer_binds_legal_rule_topic_and_prompt_guides_dataflow() -> None:
     prompt = client.calls[0]["messages"][0].content
     for token in ("DraftExecutionPlan", "depends_on", "bindings", "rule_steps", "Never compute"):
         assert token in prompt
+
+
+def test_w2_relative_month_and_ewallet_limit_cue_generalization() -> None:
+    for pos in (
+        "so với doanh thu chính tháng phát hành", "doanh thu đúng tháng xuất hóa đơn",
+        "doanh thu dung thang xuat", "doanh thu trong tháng của hóa đơn",
+    ):  # fmt: skip
+        assert receipt_relative_period_transform(pos) == "month_bounds", pos
+    for neg in (
+        "dùng tháng làm mốc đối chiếu", "đúng tháng nào có doanh thu cao nhất",
+        "đúng tháng 02/2026", "đã chi 35 triệu trong tháng qua ví",
+    ):  # fmt: skip
+        assert receipt_relative_period_transform(neg) is None, neg
+    for q in (
+        "Phiếu r0001 có vượt giới hạn giao dịch ví cá nhân theo V76 không?",
+        "Does receipt r0001 exceed the e-wallet ceiling under V76?",
+    ):
+        assert _run(q, ["receipt", "legal"], ["r0001"]).rule_id == _R_EW
+    p_pen = _run(
+        "Năm 2026 vi phạm L91 Điều 8 có trần phạt bao nhiêu theo doanh thu năm trước kèm r0001?",
+        ["receipt", "legal", "bi"], ["r0001"],
+    )  # fmt: skip
+    assert [s.rule_id for s in p_pen.rule_steps] == [_R_DPL]
+    assert next(st for st in p_pen.subtasks if st.agent == "legal").bindings == ()
+    p_both = _run(
+        "Phiếu r0001 có vượt trần ví cá nhân không và năm 2026 vi phạm L91 mức phạt tối đa?",
+        ["receipt", "legal", "bi"], ["r0001"],
+    )  # fmt: skip
+    assert {s.rule_id for s in p_both.rule_steps} == {_R_EW, _R_DPL}
+    assert _btuples(next(st for st in p_both.subtasks if st.agent == "legal")) == [
+        ("rule_topic", "rec_1", "payment_method", "to_legal_rule_topic")
+    ]
+
+
+def test_w2_bi_filter_scopes_quantifiers_and_disambiguation() -> None:
+    def bi_of(q: str, rec: bool = False) -> SubTask:
+        p = _run(q, ["receipt", "bi"] if rec else ["bi"], ["r0001"] if rec else ())
+        return next(st for st in p.subtasks if st.agent == "bi")
+
+    r_np = {"Region": ["North"], "Product": ["POS"]}
+    for q, exp in (
+        ("Doanh thu vùng Bắc sản phẩm POS tháng 02/2026?", r_np),
+        ("Doanh thu tất cả các khu vực của Subscription năm 2025?", {"Product": ["Subscription"]}),
+        ("Doanh thu mọi sản phẩm vùng Trung năm 2025?", {"Region": ["Central"]}),
+        ("A small enterprise violates central bank citizen ID card rules in 2025?", None),
+    ):
+        assert bi_of(q).args.get("filters") == exp
+    bi_ac = bi_of("Phiếu r0001 tỷ trọng doanh thu mọi kênh vùng Nam tháng phát hành?", True)
+    assert bi_ac.args.get("filters") == {"Region": ["South"]}
+    assert _btuples(bi_ac) == [("period_bounds", "rec_1", "issued_date", "month_bounds")]
+    bi_sc = bi_of("Phiếu r0001 tỷ trọng doanh thu mọi vùng đúng phương thức tháng phát hành?", True)
+    assert "filters" not in bi_sc.args and _btuples(bi_sc) == [
+        ("period_bounds", "rec_1", "issued_date", "month_bounds"),
+        ("filters.Channel", "rec_1", "payment_method", "to_bi_channel"),
+    ]
+    bi_ec = bi_of("Phiếu r0001 tỷ trọng doanh thu kênh thanh toán EWallet tháng 01/2026?", True)
+    assert bi_ec.args["filters"] == {"Channel": ["EWallet"]} and bi_ec.bindings == ()
+    p_rp = _run(
+        "Phiếu r0001 chiếm bao nhiêu % doanh thu vùng Bắc tháng 01/2026; năm 2026 vi phạm "
+        "chuyển dữ liệu cá nhân xuyên biên giới phạt tối đa bao nhiêu?",
+        ["receipt", "legal", "bi"], ["r0001"],
+    )  # fmt: skip
+    b1 = [st for st in p_rp.subtasks if st.agent == "bi"][1]
+    assert b1.args["start"] == "2025-01-01" and b1.args.get("filters") == {"Region": ["North"]}
+
+
+def test_w2_sanitizer_ungrounded_dates_channel_strip_and_partial_step_merge() -> None:
+    s_ungr = _san(
+        {"intent": "ungrounded", "subtasks": [_rec("r1"), _agg("b1", binds=[_mb("r1")])]},
+        "Phiếu r0001 chiếm bao nhiêu % doanh thu cùng kênh?", ["receipt", "bi"], ["r0001"],
+    )  # fmt: skip
+    bi_fb = [st for st in s_ungr.subtasks if st.agent == "bi"]
+    assert len(bi_fb) == 1 and bi_fb[0].tool == "describe_dataset" and bi_fb[0].bindings == ()
+    bp_b = [_mb("r1", "prior_calendar_year_bounds")]
+    s_bp = _san(
+        {"intent": "bad_prior", "subtasks": [_rec("r1"), _agg("b1", binds=bp_b)]},
+        "Phiếu r0001 chiếm bao nhiêu % doanh thu tháng phát hành?", ["receipt", "bi"], ["r0001"],
+    )  # fmt: skip
+    assert [st.tool for st in s_bp.subtasks if st.agent == "bi"] == ["describe_dataset"]
+    b_flt = {"Channel": ["Card"], "Region": ["North"]}
+    draft_ch = {
+        "intent": "strip_ch_merge",
+        "subtasks": [_rec("r_a"), _leg("l_a"), _agg("b_a", filters=b_flt, binds=[_mb("r_a")])],
+        "rule_steps": [_drs("step_1", _R_EW, {"receipt": "r_a", "legal": "l_a"})],
+    }
+    p_m = _run(
+        "Phiếu r0001 vượt giới hạn ví điện tử không và chiếm bao nhiêu % doanh thu vùng Bắc "
+        "đúng phương thức trong tháng phát hành?",
+        ["receipt", "legal", "bi"], ["r0001"], _ScriptedLLMClient(_resp(draft_ch)),
+    )  # fmt: skip
+    bi_m = next(st for st in p_m.subtasks if st.agent == "bi")
+    assert bi_m.subtask_id == "b_a" and bi_m.args["filters"] == {"Region": ["North"]}
+    assert _btuples(bi_m) == [
+        ("period_bounds", "r_a", "issued_date", "month_bounds"),
+        ("filters.Channel", "r_a", "payment_method", "to_bi_channel"),
+    ]
+    assert [s.rule_id for s in p_m.rule_steps] == [_R_EW, _R_RAT]
+    assert len({s.step_id for s in p_m.rule_steps}) == 2
+    assert dict(p_m.rule_steps[1].inputs) == {"receipt": "r_a", "bi": "b_a"}
+    b_w = _agg("b_w", start="2025-01-01", end="2026-01-01", filters={"Region": ["South"]})
+    cli = _ScriptedLLMClient(_resp({"intent": "d", "subtasks": [b_w]}))
+    p_dr = _run("Doanh thu vùng Bắc năm 2025?", ["bi"], (), cli)
+    assert p_dr.subtasks[0].args["filters"] == {"Region": ["North"]}
