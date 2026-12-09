@@ -64,12 +64,10 @@ _HARD_ABSTAIN = frozenset("review mismatch binding tainted guard blocked leak op
 
 def _resolve_rule_status(
     rule_outcomes: Sequence[_r.RuleOutcome], *, ratio_needs_clarify: bool,
-    mandatory_missing: Sequence[str] = (), hard_guard_or_mismatch: bool = False,
+    mandatory_missing: Sequence[str] = (), hard_err: bool = False,
 ) -> _c.ToolStatus | None:  # fmt: skip
     if abstained := [o for o in rule_outcomes if o.status == "abstained"]:
-        hard = hard_guard_or_mismatch or any(
-            set(o.reason_code.split("_")) & _HARD_ABSTAIN for o in abstained
-        )
+        hard = hard_err or any(set(o.reason_code.split("_")) & _HARD_ABSTAIN for o in abstained)
         return "error" if (hard or not mandatory_missing) else "review"
     if any(o.status == "needs_clarification" for o in rule_outcomes) or ratio_needs_clarify:
         return "review"
@@ -110,7 +108,7 @@ def _build_policy_input(
     )  # fmt: skip
     rule_st = _resolve_rule_status(
         rp.outcomes, ratio_needs_clarify=ratio_clarify,
-        mandatory_missing=man_keys, hard_guard_or_mismatch=hard_err,
+        mandatory_missing=man_keys, hard_err=hard_err,
     )  # fmt: skip
     return _c.PolicyInput(
         planned_agents=effective_planned, executed_tool_statuses=ctx.executed_tool_statuses,
@@ -168,15 +166,14 @@ def evaluate_rules_and_verify(
     )  # fmt: skip
     eff_planned: frozenset[_c.SpecialistAgentName] | None = (
         frozenset(planned_agents) if planned_agents is not None
-        else (frozenset(t.agent for t in plan.subtasks) if plan is not None else None)
+        else (frozenset(t.agent for t in plan.subtasks) if (plan and plan.subtasks) else None)
     )  # fmt: skip
-    rule_id_hint = (
+    rid_hint = (
         plan.rule_steps[0].rule_id if (plan and plan.rule_steps)
         else (plan.rule_id if plan is not None else None)
     )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
-    br = budget_exceeded_reason
-    budget_reason = (br.strip() or None) if isinstance(br, str) else None
+    budget_reason = br.strip() or None if isinstance(br := budget_exceeded_reason, str) else None
     eff_scope_oob = (
         "cannot_certify_review_receipt" if premises.certify_receipt_ask and ctx.has_receipt_review
         else premises.scope_out_of_bounds_reason
@@ -189,7 +186,9 @@ def evaluate_rules_and_verify(
         planned_agents=eff_planned,
     )  # fmt: skip
     if ctx.has_receipt_review:
-        rp = _steps.evaluate_receipt_review_gate(ctx, rule_id_hint, cleaned, premises, cues)
+        rp = _steps.evaluate_receipt_review_gate(
+            ctx, rid_hint, cleaned, premises, cues, eff_planned
+        )
     elif eligible:
         rp = _steps.evaluate_domain_rules(
             run_id, query, cleaned, premises, ctx, plan, cues, query_scope=q_scope
@@ -206,7 +205,7 @@ def evaluate_rules_and_verify(
     )
     default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
     policy_input = _build_policy_input(
-        query, ctx, rp, premises, eff_planned, attached_receipt_ids, rule_id_hint,
+        query, ctx, rp, premises, eff_planned, attached_receipt_ids, rid_hint,
         eff_scope_oob, active_verdict, has_verified, budget_reason,
     )  # fmt: skip
     final_resp, final_ev = _apply_policy_and_post_guard(

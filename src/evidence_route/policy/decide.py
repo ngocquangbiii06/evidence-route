@@ -185,7 +185,7 @@ def _decide_receipt_review(
             mismatch_fields,
             default_question,
         )
-    if _is_pure_receipt_only(policy_input):
+    if (missing_set & _RECEIPT_TOTAL_REVIEW_KEY) and _is_pure_receipt_only(policy_input):
         return _clarify_decision(
             policy_input,
             "receipt_total_review",

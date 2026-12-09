@@ -322,7 +322,19 @@ def test_step5_receipt_review_mismatch_fields_clarifies(
 
 
 def test_step5_receipt_review_pure_receipt_clarifies_and_multi_agent_abstains() -> None:
-    pure = decide_policy(
+    pure_arith = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt"}),
+            executed_tool_statuses={"receipt": ("review",)},
+            attached_receipt_ids=("r0009",),
+            missing_premises=("receipt_total_review",),
+            has_verified_claims=True,
+        )
+    )
+    assert pure_arith.action == "clarify" and pure_arith.reason_code == "receipt_total_review"
+    q_low = (pure_arith.clarification_question or "").lower()
+    assert q_low.endswith("?") and "r0009" in q_low and "review" in q_low and "tổng tiền" in q_low
+    pure_non_arith = decide_policy(
         PolicyInput(
             planned_agents=frozenset({"receipt"}),
             executed_tool_statuses={"receipt": ("review",)},
@@ -330,14 +342,13 @@ def test_step5_receipt_review_pure_receipt_clarifies_and_multi_agent_abstains() 
             has_verified_claims=True,
         )
     )
-    assert pure.action == "clarify" and pure.reason_code == "receipt_total_review"
-    q_low = (pure.clarification_question or "").lower()
-    assert q_low.endswith("?") and "r0009" in q_low and "review" in q_low and "tổng tiền" in q_low
+    assert pure_non_arith == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
     multi = decide_policy(
         PolicyInput(
             planned_agents=frozenset({"receipt", "legal"}),
             executed_tool_statuses={"receipt": ("review",), "legal": ("ok",)},
             attached_receipt_ids=("r0009",),
+            missing_premises=("receipt_total_review",),
             has_verified_claims=True,
         )
     )
@@ -1008,34 +1019,25 @@ def test_new_and_enriched_policy_clarification_clauses(
 
 
 def test_enriched_mismatch_sentence_details_without_raw_ocr_leak() -> None:
-    dec_pm = decide_policy(
-        PolicyInput(
-            planned_agents=frozenset({"receipt"}),
-            executed_tool_statuses={"receipt": ("review",)},
-            attached_receipt_ids=("r0022",),
-            mismatch_fields=("payment_method",),
-            has_verified_claims=True,
+    def _dec(rid: str, field: str) -> PolicyDecision:
+        return decide_policy(
+            PolicyInput(
+                planned_agents=frozenset({"receipt"}),
+                executed_tool_statuses={"receipt": ("review",)},
+                attached_receipt_ids=(rid,),
+                mismatch_fields=(field,),
+                has_verified_claims=True,
+            )
         )
-    )
-    assert dec_pm.action == "clarify"
-    assert dec_pm.clarification_question is not None
-    q_pm = dec_pm.clarification_question.lower()
-    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_pm
-    assert "tiền mặt hay ví điện tử / chuyển khoản / thẻ" in q_pm
-    assert "ghi chú ocr" not in q_pm
 
-    dec_total = decide_policy(
-        PolicyInput(
-            planned_agents=frozenset({"receipt"}),
-            executed_tool_statuses={"receipt": ("review",)},
-            attached_receipt_ids=("r0024",),
-            mismatch_fields=("total",),
-            has_verified_claims=True,
-        )
-    )
-    assert dec_total.action == "clarify"
-    assert dec_total.clarification_question is not None
+    dec_pm = _dec("r0022", "payment_method")
+    assert dec_pm.action == "clarify" and dec_pm.clarification_question is not None
+    q_pm = dec_pm.clarification_question.lower()
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_pm and "ghi chú ocr" not in q_pm
+    assert "tiền mặt hay ví điện tử / chuyển khoản / thẻ" in q_pm
+
+    dec_total = _dec("r0024", "total")
+    assert dec_total.action == "clarify" and dec_total.clarification_question is not None
     q_tot = dec_total.clarification_question.lower()
-    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_tot
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_tot and "ghi chú ocr" not in q_tot
     assert "trùng hoặc mâu thuẫn" in q_tot
-    assert "ghi chú ocr" not in q_tot
