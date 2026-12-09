@@ -111,15 +111,23 @@ def _build_legal_subtasks(cleaned: str, *, budget: int) -> list[_c.SubTask]:
     if budget <= 0:
         return []
     qs = list(build_legal_subqueries(cleaned, max_queries=3, remaining_step_budget=budget))
-    f = fold_ascii(cleaned)
+    ts = [t.strip(_pm._TOK_STRIP) for t in fold_ascii(cleaned).split() if t.strip(_pm._TOK_STRIP)]
     dpia = "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân kể từ ngày đầu tiên"
-    if "danh gia tac dong xu ly" in f and "xuyen bien gioi" in f and len(qs) < min(3, budget):
-        qs.append(dpia) if dpia not in qs else None
+    has_d = any(
+        ts[i : i + 6] == ["danh", "gia", "tac", "dong", "xu", "ly"] for i in range(len(ts) - 5)
+    )
+    has_x = any(ts[i : i + 3] == ["xuyen", "bien", "gioi"] for i in range(len(ts) - 2))
+    if has_d and has_x and len(qs) < min(3, budget) and all(q != dpia for q in qs):
+        qs.append(dpia)
     st = _c.SubTask
     return [
-        st(subtask_id=f"legal_{i}", agent="legal", tool="legal_lookup", args=a)
+        st(
+            subtask_id=f"legal_{i}",
+            agent="legal",
+            tool="legal_lookup",
+            args={"query": q, "top_k": 5},
+        )
         for i, q in enumerate(qs or [_pm._rewrite_generic_legal_query(cleaned)], 1)
-        for a in ({"query": q, "top_k": 5},)
     ]
 
 

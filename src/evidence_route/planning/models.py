@@ -25,45 +25,45 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _VALID_BI_DIMENSIONS: dict[str, BIDimension] = {
     "region": "Region", "channel": "Channel", "product": "Product",
 }  # fmt: skip
+
+
+def _kv(spec: str) -> dict[str, str]:
+    return {k: v for g in spec.split(";") for v, ks in (g.split(":"),) for k in ks.split(",")}
+
+
 _VALID_BI_VALUES: dict[BIDimension, dict[str, str]] = {
-    "Region": {
-        **dict.fromkeys(("central", "miền trung", "mien trung", "trung"), "Central"),
-        **dict.fromkeys(("north", "miền bắc", "mien bac", "bac"), "North"),
-        **dict.fromkeys(("south", "miền nam", "mien nam", "nam"), "South"),
-    },
-    "Channel": {
-        **dict.fromkeys(("ewallet", "ví điện tử", "vi dien tu"), "EWallet"),
-        **dict.fromkeys(("banktransfer", "chuyển khoản", "chuyen khoan"), "BankTransfer"),
-        **dict.fromkeys(("card", "thẻ", "the"), "Card"),
-    },
+    "Region": _kv(
+        "Central:central,miền trung,mien trung,trung;"
+        "North:north,miền bắc,mien bac,bac;South:south,miền nam,mien nam,nam"
+    ),
+    "Channel": _kv(
+        "EWallet:ewallet,ví điện tử,vi dien tu;"
+        "BankTransfer:banktransfer,chuyển khoản,chuyen khoan;Card:card,thẻ,the"
+    ),
     "Product": {"enterprise": "Enterprise", "subscription": "Subscription", "pos": "POS"},
 }
 _LEGAL_CITE_MASK_RE = re.compile(
-    r"\b\d+/\d{4}/[a-z0-9-]+\b|"
-    r"\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
+    r"\b\d+/\d{4}/[a-z0-9-]+\b|\b(?:thong\s+tu|nghi\s+dinh|luat|quyet\s+dinh)(?:\s+so)?\s+\d+/\d{4}\b"
 )
 _BREAKDOWN_CUE_RE = re.compile(r"(?:phan\s+ra|breakdown_change|\bbreakdown\b|dong\s+gop\s+rong)")
 _COMPARE_CUE_RE = re.compile(
-    r"(?:so\s+sanh|compare_periods|\bcompare\b|chenh\s+lech|tang\s+truong|bien\s+dong|"
-    r"\byoy\b|\bso\s+voi\b|\bvs\.?\b)"
+    r"(?:so\s+sanh|compare_periods|\bcompare\b|chenh\s+lech|tang\s+truong|bien\s+dong|\byoy\b|\bso\s+voi\b|\bvs\.?\b)"
 )
 _DESCRIBE_CUE_RE = re.compile(
-    r"(?:describe_dataset|pham\s+vi\s+(?:thoi\s+gian|du\s+lieu|phu)|du\s+lieu\s+da\s+xac\s+nhan|"
-    r"mo\s+ta\s+bo\s+du\s+lieu|cau\s+truc\s+bo\s+du\s+lieu|\bcoverage\b|so\s+dong|"
-    r"bao\s+nhieu\s+dong)"
+    r"(?:describe_dataset|pham\s+vi\s+(?:thoi\s+gian|du\s+lieu|phu)|du\s+lieu\s+da\s+xac\s+nhan|mo"
+    r"\s+ta\s+bo\s+du\s+lieu|cau\s+truc\s+bo\s+du\s+lieu|\bcoverage\b|so\s+dong|bao\s+nhieu\s+dong)"
 )
 _RATIO_CUE_RE = re.compile(
-    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*"
-    r"(?:%|phan\s+tram)|ty\s+(?:le|trong)(?:\s+phan\s+tram)?|"
-    r"so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
+    r"(?:chiem\s+bao\s+nhieu\s*(?:%|phan\s+tram)|(?:bang|tuong\s+duong)\s+bao\s+nhieu\s*(?:%|phan\s"
+    r"+tram)|ty\s+(?:le|trong)(?:\s+phan\s+tram)?|so\s+voi\s+(?:tong\s+)?(?:doanh\s+thu|revenue))"
 )
 _PENALTY_CUE_RE = re.compile(
-    r"(?:muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|phat\s+tien\s+toi\s+da|"
-    r"dieu\s+8\s+khoan\s+[45]|\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)"
+    r"(?:muc\s+phat|tran\s+phat|xu\s+phat\s+vi\s+pham\s+hanh\s+chinh|phat\s+tien\s+toi\s+da|dieu\s+"
+    r"8\s+khoan\s+[45]|\bmax(?:imum)?\s+(?:fine|penalty)\b|\bpenalty\s+cap\b)"
 )
 _EWALLET_LIMIT_CUE_RE = re.compile(
-    r"(?:han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep|"
-    r"\bover\s+limit\b|\bmonthly\s+limit\b|\bwallet\s+limit\b|dieu\s+26\b|100\s*trieu|300\s*trieu)"
+    r"(?:han\s+muc|vuot\s+tran|vuot\s+muc\s+toi\s+da|muc\s+toi\s+da\s+cho\s+phep|\bover\s+limit\b|"
+    r"\bmonthly\s+limit\b|\bwallet\s+limit\b|dieu\s+26\b|100\s*trieu|300\s*trieu)"
 )
 _BI_METRIC_WORD_RE = re.compile(r"\b(?:doanh\s+thu|revenue)\b")
 _PERSONAL_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -164,6 +164,27 @@ def _subtask_receipt_lineage(subtask_ids: Iterable[str], by_id: Mapping[str, _Su
     return receipts
 
 
+def _has_db(t: _SubTask) -> bool:
+    return any(b.target_arg in ("start", "end", "period_bounds") for b in t.bindings)
+
+
+def _has_ch_bind(t: _SubTask) -> bool:
+    return any(b.target_arg == "filters.Channel" for b in t.bindings)
+
+
+def _same_bi_slot(f: _SubTask, db: bool, sp: tuple[Any, Any]) -> bool:
+    return _has_db(f) == db and (db or (f.args.get("start"), f.args.get("end")) == sp)
+
+
+def _date_bind_profile(t: _SubTask, rec_map: Mapping[str, str]) -> tuple[str, str] | None:
+    dbs = [b for b in t.bindings if b.target_arg in ("start", "end", "period_bounds")]
+    if {b.target_arg for b in dbs} not in ({"period_bounds"}, {"start", "end"}):
+        return None
+    trs, srcs = {b.transform for b in dbs}, {rec_map.get(b.source_subtask_id) for b in dbs}
+    rid = next(iter(srcs)) if len(srcs) == 1 else None
+    return (rid, next(iter(trs))) if (len(trs) == 1 and rid is not None) else None
+
+
 def _valid_attached_receipt_ids(attached_receipt_ids: Sequence[str]) -> list[str]:
     return list(dict.fromkeys(
         s for r in attached_receipt_ids
@@ -175,32 +196,9 @@ def _rewrite_generic_legal_query(cleaned: str) -> str:
     rw = cleaned
     for pat in _PERSONAL_STRIP_PATTERNS:
         rw = pat.sub(" ", rw)
-    rw = re.sub(r"\s+", " ", rw).strip(" ,;:-")[: _lv.MAX_QUERY_LENGTH].rstrip()
+    rw = " ".join(rw.split()).strip(" ,;:-")[: _lv.MAX_QUERY_LENGTH].rstrip()
     fb = "quy định pháp luật V76 trung gian thanh toán và L91 bảo vệ dữ liệu cá nhân"
     return fb if len(rw) < _lv.MIN_QUERY_LENGTH or _lv.is_personal_case_query(rw) else rw
-
-
-def _has_cua_rec(toks: Sequence[str], head: str) -> bool:
-    for i in range(len(toks) - 1):
-        if toks[i : i + 2] == [head, "cua"] and any(
-            t in _REC_NOUNS or (len(t) == 5 and t[0] == "r" and t[1:].isdigit())
-            for t in toks[i + 2 : i + 4]
-        ):
-            return True
-    return False
-
-
-def _ctx_rel_month(raws: Sequence[str], toks: Sequence[str]) -> bool:
-    for i in range(len(toks) - 1):
-        p, nx = toks[i : i + 2], (toks[i + 2] if i + 2 < len(toks) else "")
-        if any(c.isdigit() for c in nx):
-            continue
-        ok_d = p == ["dung", "thang"] and nx not in ("nao", "may")
-        if (ok_d and (raws[i][0] != "d" or raws[i].isascii())) or (
-            p == ["trong", "thang"] and not (set(toks[max(0, i - 4) : i]) & _EW_SPEND_CTX)
-        ):
-            return True
-    return False
 
 
 def receipt_relative_period_transform(
@@ -210,19 +208,34 @@ def receipt_relative_period_transform(
     toks = [fold_ascii(r) for r in raws]
     n, pairs = len(toks), set(zip(toks, toks[1:], strict=False))
     trips = set(zip(toks, toks[1:], toks[2:], strict=False))
+
+    def cua(head: str) -> bool:
+        return any(
+            toks[i : i + 2] == [head, "cua"]
+            and any(
+                t in _REC_NOUNS or (len(t) == 5 and t[0] == "r" and t[1:].isdigit())
+                for t in toks[i + 2 : i + 4]
+            )
+            for i in range(n - 1)
+        )
+
     if allow_prior_year and (
         bool(pairs & _PRIOR_YR_P) or ("nam", "lien", "ke") in trips
         or any(toks[i : i + 4] == ["nam", "tai", "chinh", "truoc"] for i in range(n - 3))
     ):  # fmt: skip
         return "prior_calendar_year_bounds"
-    if (
-        (pairs & _REL_MO_P) or (trips & _REL_MO_T)
-        or _has_cua_rec(toks, "thang") or _ctx_rel_month(raws, toks)
-    ):  # fmt: skip
+    if (pairs & _REL_MO_P) or (trips & _REL_MO_T) or cua("thang"):
         return "month_bounds"
-    if (pairs & _REL_YR_P) or (trips & _REL_YR_T) or _has_cua_rec(toks, "nam"):
-        return "year_bounds"
-    return None
+    for i in range(n - 1):
+        p, nx = toks[i : i + 2], (toks[i + 2] if i + 2 < n else "")
+        if any(c.isdigit() for c in nx):
+            continue
+        ok_d = p == ["dung", "thang"] and nx not in ("nao", "may")
+        if (ok_d and (raws[i][0] != "d" or raws[i].isascii())) or (
+            p == ["trong", "thang"] and not (set(toks[max(0, i - 4) : i]) & _EW_SPEND_CTX)
+        ):
+            return "month_bounds"
+    return "year_bounds" if ((pairs & _REL_YR_P) or (trips & _REL_YR_T) or cua("nam")) else None
 
 
 def has_receipt_relative_period(text: str, *, allow_prior_year: bool = False) -> bool:
