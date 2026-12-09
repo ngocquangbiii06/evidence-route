@@ -29,30 +29,18 @@ _PERSONAL_TX = frozenset(
 )
 _STRIP = ".,;:?!()[]{}\"'/-"
 _BI_CUES = (_m._BREAKDOWN_CUE_RE, _m._COMPARE_CUE_RE, _m._DESCRIBE_CUE_RE, _m._RATIO_CUE_RE)
-_POLITE_PREV = frozenset({"cho", "giup"})
-_POLITE_NEXT = frozenset({"biet", "hoi", "xem", "tra", "tim", "giai", "tom", "neu"})
-_SPEND_VERBS = frozenset("chi tieu dung thanh chuyen giao tra nap rut mua".split())
-_FP_NEXT = _SPEND_VERBS | frozenset("su vua dang se co bi la phai muon can chua".split())
-_EN_FP_NEXT = frozenset("paid spent used have am was made want exceed bought transferred".split())
-_TX_DEICTIC = frozenset("nay do kia vua hom sang chieu toi ngay tiep sau truoc moi".split())
-_DOC_DEICTIC = frozenset("nay do kia vua hom".split())
-_KHOAN_DEICTIC = frozenset("nay do kia chi thanh".split())
-_TX_AMT_WORDS = _SPEND_VERBS | frozenset("doanh revenue dat du het spent paid used tong".split())
-_CAP_WORDS = frozenset("han muc tran phat cap floor".split())
+_POLITE_PREV, _POLITE_NEXT = _pp._w("cho giup"), _pp._w("biet hoi xem tra tim giai tom neu")
+_SPEND_VERBS = _pp._w("chi tieu dung thanh chuyen giao tra nap rut mua")
+_FP_NEXT = _SPEND_VERBS | _pp._w("su vua dang se co bi la phai muon can chua")
+_EN_FP_NEXT = _pp._w("paid spent used have am was made want exceed bought transferred")
+_TX_DEICTIC = _pp._w("nay do kia vua hom sang chieu toi ngay tiep sau truoc moi")
+_DOC_DEICTIC, _KHOAN_DEICTIC = _pp._w("nay do kia vua hom"), _pp._w("nay do kia chi thanh")
+_TX_AMT_WORDS = _SPEND_VERBS | _pp._w("doanh revenue dat du het spent paid used tong")
+_CAP_WORDS, _CAT_PREV = _pp._w("han muc tran phat cap floor"), _pp._w("nhom loai dang muc")
 _DOC_PAIRS = frozenset({("hoa", "don"), ("bien", "lai"), ("chung", "tu")})
-_OWN_TOI_PREV = frozenset("chung cua ty nghiep nhanh chuc vi khoan".split())
-_MINH_OWN_PREV = frozenset("don lai tu dich vi khoan".split())
-_CAT_PREV = frozenset("nhom loai dang muc".split())
-_EN_TX_NOUNS = frozenset("receipt invoice transaction payment".split())
-
-
-def _is_always_blocking(key: str) -> bool:
-    p = key.split("_", 2)[:2]
-    return bool({key} & _ALWAYS_BLOCKING) or p in (["bi", "period"], ["bi", "denominator"])
-
-
-def _is_personal_tx(key: str) -> bool:
-    return bool({key} & _PERSONAL_TX) or key.split("_", 2)[:2] == ["prior", "year"]
+_OWN_TOI_PREV = _pp._w("chung cua ty nghiep nhanh chuc vi khoan")
+_MINH_OWN_PREV = _pp._w("don lai tu dich vi khoan")
+_EN_TX_NOUNS = _pp._w("receipt invoice transaction payment")
 
 
 def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
@@ -71,9 +59,11 @@ def _parse_vnd_amount(num_str: str, unit_str: str) -> Decimal | None:
         val = Decimal(norm) * mult
     except InvalidOperation:
         return None
-    if not val.is_finite() or val < 0:
-        return None
-    return val.to_integral_value() if val == val.to_integral_value() else val
+    return (
+        (val.to_integral_value() if val == val.to_integral_value() else val)
+        if (val.is_finite() and val >= 0)
+        else None
+    )
 
 
 def _has_transaction_vnd_amount(folded: str) -> bool:
@@ -81,13 +71,12 @@ def _has_transaction_vnd_amount(folded: str) -> bool:
     for i, tok in enumerate(toks):
         idx = next((j for j, c in enumerate(tok) if not (c.isdigit() or c in ".,")), len(tok))
         cands = [(tok[:idx].rstrip(".,"), tok[idx:])] if 0 < idx < len(tok) else []
-        if i + 1 < len(toks):
-            cands.append((tok, toks[i + 1]))
+        cands.append((tok, toks[i + 1])) if i + 1 < len(toks) else None
+        prev, near = set(toks[max(0, i - 6) : i]), set(toks[max(0, i - 3) : i])
         for n, u in cands:
-            if (v := _parse_vnd_amount(n, u)) is None:
-                continue
-            prev, near = set(toks[max(0, i - 6) : i]), set(toks[max(0, i - 3) : i])
-            if v not in _STATUTORY_VND or ((prev & _TX_AMT_WORDS) and not (near & _CAP_WORDS)):
+            if (v := _parse_vnd_amount(n, u)) is not None and (
+                v not in _STATUTORY_VND or ((prev & _TX_AMT_WORDS) and not (near & _CAP_WORDS))
+            ):
                 return True
     return False
 
@@ -118,22 +107,21 @@ def _has_personal_or_deictic_tx(cleaned: str) -> bool:
     if _has_first_person(r_list, toks) or ("hom", "qua") in set(zip(toks, toks[1:], strict=False)):
         return True
     n = len(toks)
-    for i, tok in enumerate(toks):
-        prev = toks[i - 1] if i > 0 else ""
-        nxt, nxt2 = (toks[i + 1] if i + 1 < n else ""), (toks[i + 2] if i + 2 < n else "")
+    for i, t in enumerate(toks):
+        pv = toks[i - 1] if i > 0 else ""
+        nx, nx2 = (toks[i + 1] if i + 1 < n else ""), (toks[i + 2] if i + 2 < n else "")
         if (
-            (tok == "khoan" and nxt in _KHOAN_DEICTIC)
-            or (tok == "this" and nxt in _EN_TX_NOUNS)
-            or (tok in ("da", "vua") and r_list[i] != "đa" and nxt in _SPEND_VERBS)
-            or ((tok, nxt) == ("giao", "dich") and prev not in _CAT_PREV and nxt2 in _TX_DEICTIC)
-            or ((tok, nxt) in _DOC_PAIRS and nxt2 in _DOC_DEICTIC)
+            (t == "khoan" and nx in _KHOAN_DEICTIC)
+            or (t == "this" and nx in _EN_TX_NOUNS)
+            or (t in ("da", "vua") and r_list[i] != "đa" and nx in _SPEND_VERBS)
+            or ((t, nx) == ("giao", "dich") and pv not in _CAT_PREV and nx2 in _TX_DEICTIC)
+            or ((t, nx) in _DOC_PAIRS and nx2 in _DOC_DEICTIC)
         ):
             return True
     return False
 
 
 def query_asks_exact_excess(query: str) -> bool:
-    """Return True when the query explicitly asks for the exact VND excess amount."""
     cleaned = _m._sanitize_untrusted_query(query)
     return bool(cleaned and _pp._EXACT_EXCESS_ASK_RE.search(fold_ascii(cleaned)))
 
@@ -145,10 +133,12 @@ def _has_tx_premises(cleaned: str, folded: str, p: _m.ExtractedPremises | None) 
             or p.monthly_prior_spend_vnd is not None or p.violation_year is not None
             or p.bi_segment_filter or p.missing_premise_keys
         )  # fmt: skip
-    return bool(
-        _pp._GENERIC_MY_RECEIPT_RE.search(folded) or _pp._PRIOR_SPEND_AMOUNT_RE.search(folded)
-        or _pp._ZERO_PRIOR_SPEND_RE.search(folded) or _extract_bi_segment_filter(cleaned)
-    )  # fmt: skip
+    rxs = (_pp._PRIOR_SPEND_AMOUNT_RE, _pp._ZERO_PRIOR_SPEND_RE)
+    return (
+        _pp.has_generic_my_receipt(folded)
+        or any(r.search(folded) for r in rxs)
+        or bool(_extract_bi_segment_filter(cleaned))
+    )
 
 
 def classify_query_scope(
@@ -191,11 +181,13 @@ def merge_premise_needs(
             merged[key] = need.requirement
     man, opt = list[str](), list[str]()
     for key in cleaned:
-        req = merged.get(key)
-        if _is_always_blocking(key):
+        req, p2 = merged.get(key), key.split("_", 2)[:2]
+        if key in _ALWAYS_BLOCKING or p2 in (["bi", "period"], ["bi", "denominator"]):
             man.append(key) if query_scope != "general_rule" else None
         elif query_scope == "general_rule":
-            opt.append(key) if (_is_personal_tx(key) or req == "optional") else None
+            opt.append(key) if (
+                key in _PERSONAL_TX or p2 == ["prior", "year"] or req == "optional"
+            ) else None
         elif req in ("mandatory", "optional"):
             (man if req == "mandatory" else opt).append(key)
     return tuple(man), tuple(opt)
