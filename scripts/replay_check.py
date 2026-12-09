@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,8 @@ PROMPT_VERSION = "v3"
 DATA_VERSION = "v2"
 DATASET = "dev_tune"
 G2_VARIANTS: tuple[str, ...] = ("M_v3", "S_v3", "K_v3")
+ALLOW_ENTRY_KEYS = frozenset({"rule", "reason", "case_ids"})
+ALLOW_FORBIDDEN_CHARS = frozenset("*?[]{}()|^$\\+")
 ENV_REPLAY_DIR = "EVIDENCE_ROUTE_G2_REPLAY_DIR"
 DEFAULT_REPLAY_DIR = REPO_ROOT / "tmp" / "w1_live_g2_v3" / "rep_1"
 MANIFEST_PATH = REPO_ROOT / "tests" / "golden" / "g2_v3_manifest.json"
@@ -256,7 +258,13 @@ def _key_difference(want: Sequence[str], got: Sequence[str]) -> str:
     return f"first difference at index {index}"
 
 
-def _case_problems(variant: str, stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[str]:
+def _case_problems(
+    variant: str,
+    stored: Mapping[str, Any],
+    fresh: Mapping[str, Any],
+    allowed: Collection[str] = (),
+) -> list[str]:
+    """Per-case diffs; only `output_sha256` of `allowed` ids is waived (and must really change)."""
     problems: list[str] = []
     for cid in sorted(set(stored) | set(fresh)):
         if cid not in fresh or cid not in stored:
@@ -268,9 +276,62 @@ def _case_problems(variant: str, stored: Mapping[str, Any], fresh: Mapping[str, 
         if want_keys != got["lookup_keys"]:
             diff = _key_difference(want_keys, got["lookup_keys"])
             problems.append(f"{variant} {cid}: lookup_keys differ ({diff})")
-        if want.get("output_sha256") != got["output_sha256"]:
+        if want.get("output_sha256") != got["output_sha256"] and cid not in allowed:
             problems.append(f"{variant} {cid}: output_sha256 differs")
+    for cid in sorted(allowed):
+        if not (cid in stored and cid in fresh and _digest(stored[cid]) != _digest(fresh[cid])):
+            problems.append(
+                f"{variant} {cid}: declared in allow-output-diff but output_sha256 unchanged"
+            )
     return problems
+
+
+def _digest(case: Mapping[str, Any]) -> Any:
+    return case.get("output_sha256")
+
+
+def _allow_entry_problems(variant: str, entry: Any, seen: set[str]) -> list[str]:
+    where = f"allow-output-diff {variant}"
+    if not isinstance(entry, dict) or set(entry) != ALLOW_ENTRY_KEYS:
+        return [f"{where}: entry needs exactly rule, reason, case_ids"]
+    problems = [
+        f"{where}: {key} must be a non-empty string"
+        for key in ("rule", "reason")
+        if not isinstance(entry[key], str) or not entry[key].strip()
+    ]
+    ids = entry["case_ids"]
+    if not isinstance(ids, list) or not ids:
+        return [*problems, f"{where}: case_ids must be a non-empty list"]
+    for cid in ids:
+        if not isinstance(cid, str) or not cid.strip() or ALLOW_FORBIDDEN_CHARS & set(cid):
+            problems.append(f"{where}: case_ids must be literal ids (no wildcard or regex)")
+        elif cid in seen:
+            problems.append(f"{where}: duplicate case id {cid}")
+        else:
+            seen.add(cid)
+    return problems
+
+
+def load_allow_output_diff(path: Path) -> tuple[dict[str, set[str]], list[str]]:
+    """Strict `{"variants": {"M_v3": [{rule, reason, case_ids}]}}` -> declared ids per variant."""
+    try:
+        raw = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}, ["allow-output-diff: file missing or not valid JSON"]
+    variants = raw.get("variants") if isinstance(raw, dict) and set(raw) == {"variants"} else None
+    if not isinstance(variants, dict) or not set(variants) <= set(G2_VARIANTS):
+        return {}, ["allow-output-diff: expected {'variants': {<M_v3|S_v3|K_v3>: [entries]}}"]
+    allowed: dict[str, set[str]] = {}
+    problems: list[str] = []
+    for variant, entries in variants.items():
+        seen: set[str] = set()
+        if isinstance(entries, list):
+            for entry in entries:
+                problems.extend(_allow_entry_problems(variant, entry, seen))
+        else:
+            problems.append(f"allow-output-diff {variant}: expected a list of entries")
+        allowed[variant] = seen
+    return allowed, problems
 
 
 def _miss_problems(collected: Collected) -> list[str]:
@@ -302,8 +363,16 @@ def _load_stored(manifest_path: Path) -> tuple[dict[str, Any], list[str]]:
     return (loaded if isinstance(loaded, dict) else {}), problems
 
 
-def verify_manifest(replay_dir: Path, manifest_path: Path, collected: Collected) -> list[str]:
-    """Return human-safe problem lines (counts and ids only; never raw text)."""
+def verify_manifest(
+    replay_dir: Path,
+    manifest_path: Path,
+    collected: Collected,
+    allowed: Mapping[str, Collection[str]] | None = None,
+) -> list[str]:
+    """Return human-safe problem lines (counts and ids only; never raw text).
+
+    `allowed` waives only the `output_sha256 differs` line of declared (variant, case) pairs; replay
+    misses, lookup_keys, inventory and manifest fields are never waived."""
     stored, problems = _load_stored(manifest_path)
     if not stored:
         return problems or ["manifest is empty"]
@@ -317,7 +386,11 @@ def verify_manifest(replay_dir: Path, manifest_path: Path, collected: Collected)
     problems.extend(_inventory_problems(stored.get("replay_inventory", {}), files))
     for variant in G2_VARIANTS:
         stored_cases = stored.get("cases", {}).get(variant, {})
-        problems.extend(_case_problems(variant, stored_cases, expected["cases"][variant]))
+        fresh_cases, waived = expected["cases"][variant], (allowed or {}).get(variant, ())
+        problems.extend(_case_problems(variant, stored_cases, fresh_cases, waived))
+        for cid in waived:  # the byte check keeps the locked W1-C digest for declared cases
+            if cid in fresh_cases and cid in stored_cases:
+                fresh_cases[cid]["output_sha256"] = _digest(stored_cases[cid])
     if not problems and manifest_path.read_bytes() != dump_bytes(expected):
         problems.append("manifest bytes differ from canonical serialization")
     return problems
@@ -371,6 +444,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     mode.add_argument("--verify", action="store_true", help="Compare replay runs to the manifest.")
     parser.add_argument("--replay-dir", type=Path, default=None)
     parser.add_argument("--manifest", type=Path, default=MANIFEST_PATH)
+    parser.add_argument(
+        "--allow-output-diff",
+        type=Path,
+        default=None,
+        help="--verify only: JSON of (variant, case_id) pairs whose output_sha256 may change.",
+    )
     return parser.parse_args(argv)
 
 
@@ -380,6 +459,13 @@ def main(
     collect: Callable[[Path], Collected] = collect_replay,
 ) -> int:
     args = _parse_args(argv)
+    allowed: dict[str, set[str]] | None = None
+    if args.allow_output_diff is not None:
+        allowed, bad = load_allow_output_diff(args.allow_output_diff)
+        bad = bad or (["--allow-output-diff needs --verify"] if args.write else [])
+        if bad:
+            print("\n".join(bad), file=sys.stderr)
+            return 1
     replay_dir = resolve_replay_dir(args.replay_dir, os.environ)
     problems = missing_dir_problems(replay_dir)
     if problems:
@@ -389,7 +475,7 @@ def main(
     print("\n".join(summary_lines(collected)))
     if args.write:
         return _write(args.manifest, replay_dir, collected)
-    problems = verify_manifest(replay_dir, args.manifest, collected)
+    problems = verify_manifest(replay_dir, args.manifest, collected, allowed)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
