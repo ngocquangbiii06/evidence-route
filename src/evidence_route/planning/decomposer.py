@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, cast, get_args
+from typing import Any, cast
 
 import evidence_route.contracts as _c
 from evidence_route.bi import extract_ratio_denominator_spec
 from evidence_route.legal.query import build_legal_subqueries
+from evidence_route.planning import llm_sanitize as _ls
 from evidence_route.planning import models as _pm
 from evidence_route.planning.bi_plan import _build_bi_subtasks, _select_rule_ids
-from evidence_route.planning.llm_sanitize import _parse_plan_draft, _sanitize_llm_plan
 from evidence_route.planning.premises import extract_premises
 from evidence_route.shared.json_utils import is_replay_miss_error, serialize_llm_raw_output
 from evidence_route.shared.text_norm import fold_ascii
-
-_KNOWN_RULES: frozenset[str] = frozenset(get_args(_c.KnownRuleId))
 
 _DECOMPOSER_SYSTEM_PROMPT = (
     "You are the EvidenceRoute query decomposer. Convert the sanitized query and authorized "
@@ -48,23 +46,13 @@ _DECOMPOSER_SYSTEM_PROMPT = (
 )
 
 
-def _select_rule_id(
-    cleaned: str, agents: Sequence[_c.SpecialistAgentName], premises: _pm.ExtractedPremises
-) -> _c.KnownRuleId | None:
-    rules = _select_rule_ids(cleaned, agents, premises)
-    return rules[0] if rules else None
-
-
-def _is_prior(s: _c.SubTask) -> bool:
-    return any(b.transform == "prior_calendar_year_bounds" for b in s.bindings)
-
-
 def _ratio_bi(
     r: str, bis: Sequence[_c.SubTask], by_id: dict[str, _c.SubTask], sp: Any, psp: Any
 ) -> _c.SubTask | None:
     ok = [
         s for s in bis
-        if not _is_prior(s) and _pm._subtask_receipt_lineage((r, s.subtask_id), by_id) <= {r}
+        if not any(b.transform == "prior_calendar_year_bounds" for b in s.bindings)
+        and _pm._subtask_receipt_lineage((r, s.subtask_id), by_id) <= {r}
     ]  # fmt: skip
     aggs = [s for s in ok if s.tool == "aggregate_metric"]
     return (
@@ -80,8 +68,7 @@ def _rule_pairs(
 ) -> list[dict[_c.RuleInputSlot, str]]:
     recs = [s.subtask_id for s in by_id.values() if s.agent == "receipt"]
     legs = [s.subtask_id for s in by_id.values() if s.agent == "legal"]
-    bis = [s for s in by_id.values() if s.agent == "bi"]
-    lin = _pm._subtask_receipt_lineage
+    bis, lin = [s for s in by_id.values() if s.agent == "bi"], _pm._subtask_receipt_lineage
     if rid == "ewallet_monthly_limit":
         return [
             {"receipt": r, "legal": lid} for r in recs
@@ -90,7 +77,7 @@ def _rule_pairs(
     if rid == "dpl_cross_border_penalty_cap":
         aggs = [s for s in bis if s.tool == "aggregate_metric"]
         pbis = (
-            [s for s in bis if _is_prior(s)]
+            [s for s in bis if any(b.transform == "prior_calendar_year_bounds" for b in s.bindings)]
             or [s for s in aggs if (s.args.get("start"), s.args.get("end")) == psp]
             or (aggs[-1:] or bis[:1])
         )
@@ -109,16 +96,11 @@ def _build_rule_steps(
 ) -> tuple[_c.RuleStep, ...]:  # fmt: skip
     if not rids or not tasks:
         return ()
-    by_id = {s.subtask_id: s for s in tasks}
-    rs = (
-        extract_ratio_denominator_spec(cleaned)
-        if any(s.agent == "receipt" for s in tasks)
-        else None
-    )
-    sp = (
-        (rs.period_start, rs.period_end)
-        if rs and rs.has_explicit_period and rs.period_start and rs.period_end else None
-    )  # fmt: skip
+    by_id, has_r = {s.subtask_id: s for s in tasks}, any(s.agent == "receipt" for s in tasks)
+    rs = extract_ratio_denominator_spec(cleaned) if has_r else None
+    sp = None
+    if rs and rs.has_explicit_period and rs.period_start and rs.period_end:
+        sp = (rs.period_start, rs.period_end)
     vy = premises.violation_year
     psp = (f"{vy - 1:04d}-01-01", f"{vy:04d}-01-01") if vy is not None else None
     out, seen = list[_c.RuleStep](), set[tuple[str, tuple[tuple[str, str], ...]]]()
@@ -134,15 +116,14 @@ def _build_rule_steps(
 def _build_receipt_subtasks(
     cleaned: str, attached_receipt_ids: Sequence[str], agent_set: set[_c.SpecialistAgentName]
 ) -> list[_c.SubTask]:
-    attached = _pm._valid_attached_receipt_ids(attached_receipt_ids)
-    explicit = [rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)]
-    targets = [r for r in attached if r.lower() in explicit] if explicit else attached
+    att = _pm._valid_attached_receipt_ids(attached_receipt_ids)
+    exp = [rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)]
     cap = max(1, 8 - ("bi" in agent_set) - ("legal" in agent_set))
+    tgts = ([r for r in att if r.lower() in exp] if exp else att)[:cap]
+    st = _c.SubTask
     return [
-        _c.SubTask(
-            subtask_id=f"rec_{i}", agent="receipt", tool="receipt_get", args={"receipt_id": r}
-        )
-        for i, r in enumerate(targets[:cap], 1)
+        st(subtask_id=f"rec_{i}", agent="receipt", tool="receipt_get", args={"receipt_id": r})
+        for i, r in enumerate(tgts, 1)
     ]
 
 
@@ -151,25 +132,15 @@ def _build_legal_subtasks(cleaned: str, *, budget: int) -> list[_c.SubTask]:
         return []
     qs = list(build_legal_subqueries(cleaned, max_queries=3, remaining_step_budget=budget))
     folded = fold_ascii(cleaned)
-    if (
-        "danh gia tac dong xu ly" in folded and "xuyen bien gioi" in folded
-        and len(qs) < min(3, budget)
-    ):  # fmt: skip
-        dpia = (
-            "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân kể từ ngày đầu tiên"
-        )
-        if dpia not in qs:
+    dpia = "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân kể từ ngày đầu tiên"
+    if "danh gia tac dong xu ly" in folded and "xuyen bien gioi" in folded:
+        if len(qs) < min(3, budget) and dpia not in qs:
             qs.append(dpia)
-    if not qs:
-        qs = [_pm._rewrite_generic_legal_query(cleaned)]
+    st = _c.SubTask
     return [
-        _c.SubTask(
-            subtask_id=f"legal_{i}",
-            agent="legal",
-            tool="legal_lookup",
-            args={"query": q, "top_k": 5},
-        )  # fmt: skip
-        for i, q in enumerate(qs, 1)
+        st(subtask_id=f"legal_{i}", agent="legal", tool="legal_lookup", args=a)
+        for i, q in enumerate(qs or [_pm._rewrite_generic_legal_query(cleaned)], 1)
+        for a in ({"query": q, "top_k": 5},)
     ]
 
 
@@ -179,19 +150,20 @@ def _build_deterministic_plan(
 ) -> _c.ExecutionPlan:  # fmt: skip
     aset = set(agents)
     recs = _build_receipt_subtasks(cleaned, attached_receipt_ids, aset) if "receipt" in aset else []
-    bis: list[_c.SubTask] = []
-    if "bi" in aset:
-        bis = _build_bi_subtasks(
+    bis = (
+        _build_bi_subtasks(
             cleaned, premises, has_receipt="receipt" in aset, has_legal="legal" in aset,
             receipt_subtask_ids=[t.subtask_id for t in recs],
-        )  # fmt: skip
-        if "legal" in aset and bis:
-            bis = bis[: max(1, 8 - len(recs) - 1)]
+        )
+        if "bi" in aset else []
+    )  # fmt: skip
+    if "legal" in aset and bis:
+        bis = bis[: max(1, 8 - len(recs) - 1)]
     rem = max(0, 8 - len(recs) - len(bis))
     legs = _build_legal_subtasks(cleaned, budget=rem) if "legal" in aset else []
-    folded = fold_ascii(cleaned)
+    rids = _select_rule_ids(cleaned, agents, premises)
     dpl_only = bool(
-        _pm._PENALTY_CUE_RE.search(folded) and not _pm._EWALLET_LIMIT_CUE_RE.search(folded)
+        _pm._PENALTY_CUE_RE.search(fold_ascii(cleaned)) and "ewallet_monthly_limit" not in rids
     )
     if len(recs) == 1 and legs and premises.payment_method_override is None and not dpl_only:
         rid0 = recs[0].subtask_id
@@ -201,7 +173,6 @@ def _build_deterministic_plan(
         )  # fmt: skip
         legs[0] = legs[0].model_copy(update={"depends_on": [rid0], "bindings": (tb,)})
     subtasks = [*recs, *legs, *bis][:8]
-    rids = _select_rule_ids(cleaned, agents, premises)
     steps = _build_rule_steps(rids, subtasks, premises, cleaned)
     rid = steps[0].rule_id if steps else (rids[0] if rids else None)
     intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
@@ -218,41 +189,39 @@ class Decomposer:
         self, query: str, agents: Sequence[_c.SpecialistAgentName],
         *, attached_receipt_ids: Sequence[str] = (), llm_client: _c.LLMClient | None = None,
     ) -> _pm.DecompositionResult:  # fmt: skip
-        """Build an ExecutionPlan DAG and ExtractedPremises from the sanitized query."""
-        dr = _pm.DecompositionResult
-        cleaned = _pm._sanitize_untrusted_query(query)
+        dr, cleaned = _pm.DecompositionResult, _pm._sanitize_untrusted_query(query)
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
         det = _build_deterministic_plan(cleaned, agents, attached_receipt_ids, premises)
         client = llm_client if llm_client is not None else self.llm_client
         if client is None or not agents:
             return dr(plan=det, premises=premises, usage=None)
         att = ", ".join(_pm._valid_attached_receipt_ids(attached_receipt_ids)) or "none"
-        user = (
-            f"Sanitized query: {cleaned}\nAuthorized agents: {', '.join(agents)}\n"
-            f"Attached receipt IDs: {att}"
-        )
-        msgs = [
-            _c.LLMMessage(role="system", content=_DECOMPOSER_SYSTEM_PROMPT),
-            _c.LLMMessage(role="user", content=user),
-        ]
+        user = f"Sanitized query: {cleaned}\nAuthorized agents: {', '.join(agents)}"
+        user += f"\nAttached receipt IDs: {att}"
+        m = _c.LLMMessage
+        msgs = [m(role="system", content=_DECOMPOSER_SYSTEM_PROMPT), m(role="user", content=user)]
         try:
             resp = await client.complete(msgs, tools=None, schema=_pm.DraftExecutionPlan)
         except Exception as exc:
             if is_replay_miss_error(exc):
                 return dr(plan=det, premises=premises, usage=None)
             raise
-        raw, draft = serialize_llm_raw_output(resp), _parse_plan_draft(resp)
+        raw, draft = serialize_llm_raw_output(resp), _ls._parse_plan_draft(resp)
         if draft is None:
             return dr(plan=det, premises=premises, usage=resp.usage, raw_output_text=raw)
-        plan = _sanitize_llm_plan(
+        plan = _ls._sanitize_llm_plan(
             draft, cleaned=cleaned, agents=agents, attached_receipt_ids=attached_receipt_ids,
             premises=premises, fallback=det,
         )  # fmt: skip
-        allowed_r = _select_rule_ids(cleaned, agents, premises)
-        if not plan.rule_steps and plan.rule_id in allowed_r:
-            pref: list[_c.KnownRuleId] = [cast(_c.KnownRuleId, plan.rule_id)]
-            pref.extend(r for r in allowed_r if r != pref[0])
-            if steps := _build_rule_steps(pref, plan.subtasks, premises, cleaned):
+        if allowed_r := _select_rule_ids(cleaned, agents, premises):
+            pref: list[_c.KnownRuleId] = (
+                [cast(_c.KnownRuleId, plan.rule_id), *(r for r in allowed_r if r != plan.rule_id)]
+                if plan.rule_id in allowed_r else list(allowed_r)
+            )  # fmt: skip
+            steps = _ls._merge_rule_steps(
+                plan.rule_steps, _build_rule_steps(pref, plan.subtasks, premises, cleaned)
+            )
+            if len(steps) > len(plan.rule_steps):
                 plan = plan.model_copy(update={"rule_id": steps[0].rule_id, "rule_steps": steps})
         return dr(plan=plan, premises=premises, usage=resp.usage, raw_output_text=raw)
 
