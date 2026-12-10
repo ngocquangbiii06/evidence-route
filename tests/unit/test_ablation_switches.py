@@ -322,13 +322,30 @@ def test_ablation_verifier_skips_grounding_checks_but_blocks_prompt_leak() -> No
         run_id=RUN_ID, trace_id=TRACE_ID, claims=claims, evidence_pool=pool,
         tool_results=[tainted_res], verify_evidence=True,
     )  # fmt: skip
-    resp_off, _ = verify_and_finalize(
+    resp_off, ev_off = verify_and_finalize(
         run_id=RUN_ID, trace_id=TRACE_ID, claims=claims, evidence_pool=pool,
         tool_results=[tainted_res], verify_evidence=False,
     )  # fmt: skip
     assert resp_full.status == "abstained" and resp_full.claims == [] and ev_full == []
     assert resp_off.status == "answered"
     assert [c.claim_id for c in resp_off.claims] == ["c_run", "c_ghost", "c_der"]
+    assert all(ev.evidence_id != "EV_REC_taint1" for ev in ev_off)
+
+    # Tainted-only claim (even mixed with clean EV) must still be dropped under -verifier.
+    taint_only = [
+        Claim(claim_id="c_t1", kind="fact", text="Tainted.", evidence_ids=["EV_REC_taint1"]),
+        Claim(
+            claim_id="c_mix",
+            kind="fact",
+            text="Mixed.",
+            evidence_ids=["EV_RAG_other1", "EV_REC_taint1"],
+        ),
+    ]
+    resp_t, ev_t = verify_and_finalize(
+        run_id=RUN_ID, trace_id=TRACE_ID, claims=taint_only, evidence_pool=pool,
+        tool_results=[tainted_res], verify_evidence=False,
+    )  # fmt: skip
+    assert resp_t.status == "abstained" and resp_t.claims == [] and ev_t == []
 
     leak = Claim(
         claim_id="c_leak",

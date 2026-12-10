@@ -156,11 +156,7 @@ async def test_dataflow_ablated_decomposer_keeps_cache_key_strips_dataflow_and_r
     assert base_dc.raw_output_text in raw_texts and plan.intent in raw_texts
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("raw_text", [None, ""])
-async def test_dataflow_ablated_decomposer_handles_none_or_empty_raw_text_and_none_plan(
-    raw_text: str | None,
-) -> None:
+def _ew_bound_plan(query: str = "hạn mức ví điện tử") -> tuple[ArgBinding, ExecutionPlan]:
     bind = ArgBinding(
         target_arg="rule_topic", source_subtask_id="rec_1",
         source_field="payment_method", transform="to_legal_rule_topic",
@@ -170,7 +166,7 @@ async def test_dataflow_ablated_decomposer_handles_none_or_empty_raw_text_and_no
     )
     leg = SubTask(
         subtask_id="leg_1", agent="legal", tool="legal_lookup",
-        args={"query": "hạn mức ví điện tử"}, depends_on=["rec_1"], bindings=(bind,),
+        args={"query": query}, depends_on=["rec_1"], bindings=(bind,),
     )  # fmt: skip
     step = RuleStep(
         step_id="rs_1", rule_id="ewallet_monthly_limit",
@@ -179,6 +175,15 @@ async def test_dataflow_ablated_decomposer_handles_none_or_empty_raw_text_and_no
     plan = ExecutionPlan(
         intent="ew_intent", rule_id="ewallet_monthly_limit", subtasks=[rec, leg], rule_steps=(step,)
     )
+    return bind, plan
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("raw_text", [None, ""])
+async def test_dataflow_ablated_decomposer_handles_none_or_empty_raw_text_and_none_plan(
+    raw_text: str | None,
+) -> None:
+    bind, plan = _ew_bound_plan()
     premises = extract_premises(_EW_QUERY, attached_receipt_ids=["r0001"])
     dc = DecompositionResult(
         plan=plan, premises=premises, usage=_EW_USAGE, raw_output_text=raw_text
@@ -294,7 +299,6 @@ async def test_offline_ablation_fails_fast_when_replay_record_deleted(tmp_path: 
     llm_files = sorted((replay_root / "rep_1" / "M_v3" / "llm").glob("*.json"))
     assert len(llm_files) >= 2
     llm_files[0].unlink()
-
     for arm in ("full", "-dataflow"):
         miss_cfg = EvalRunnerConfig(
             dataset_path=ds_path, mode="offline", variants=["M_v3"],  # type: ignore[arg-type]
@@ -302,7 +306,6 @@ async def test_offline_ablation_fails_fast_when_replay_record_deleted(tmp_path: 
         )  # fmt: skip
         with pytest.raises(StrictAblationReplayMissError):
             await run_evaluation(miss_cfg, environ={})
-
     cli_args = [
         "--dataset", str(ds_path), "--mode", "offline", "--variants", "M_v3",
         "--replay-dir", str(replay_root), "--ablation=-dataflow",
@@ -343,17 +346,150 @@ async def test_paired_m_v3_and_s_v3_applies_ablation_only_to_m_v3(
         assert m_runner._ablation == resolve_ablation_profile("-dataflow")
         assert isinstance(m_runner._decomposer, DataflowAblatedDecomposer)
         assert isinstance(m_runner.llm_client.inner.replay_store, StrictAblationReplayStore)
-
     for s_runner in built["S_v3"]:
         assert isinstance(s_runner, SingleAgentRunner)
         assert not hasattr(s_runner, "_ablation") and not hasattr(s_runner, "_decomposer")
-        store = s_runner.llm_client.inner.replay_store
-        assert isinstance(store, CaseIsolatedReplayStore)
-        assert not isinstance(store, StrictAblationReplayStore)
-
+        assert isinstance(s_runner.llm_client.inner.replay_store, CaseIsolatedReplayStore)
+        assert not isinstance(s_runner.llm_client.inner.replay_store, StrictAblationReplayStore)
     pool = build_default_mcp_pool(mode="offline", record_replay=False)
     plain = ReplayLLMClient(replay_store=ReplayStore(base_dir=tmp_path))
     for var, arm in (("M_v3", None), ("K_v3", "-dataflow"), ("M_v2", "-dataflow")):
         eng = orig_builder(cast(Any, var), pool, plain, ablation=arm)
-        assert isinstance(eng, OrchestratorEngine)
-        assert eng._ablation is None and eng._decomposer is None
+        assert (
+            isinstance(eng, OrchestratorEngine)
+            and eng._ablation is None
+            and eng._decomposer is None
+        )
+
+
+@pytest.mark.anyio
+async def test_strict_ablation_rejects_corrupt_replay_for_router_and_decomposer(
+    tmp_path: Path,
+) -> None:
+    from evidence_route.routing import LLMRouter
+
+    store = ReplayStore(base_dir=tmp_path / "direct")
+    strict = StrictAblationReplayStore(store)
+    for bad_key, raw_text in (
+        ("bad_resp", '{"response": []}'), ("bad_json", "{not_json"),
+        ("bad_list", "[]"), ("bad_schema", '{"content": "missing_usage_and_model"}'),
+    ):  # fmt: skip
+        p = store._llm_path(bad_key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(raw_text, encoding="utf-8")
+        with pytest.raises(StrictAblationReplayMissError) as ei:
+            strict.get_llm(bad_key)
+        assert not is_replay_miss_error(ei.value) and strict.llm_hits == 0
+
+    att = ["r0001"]
+    for stage in ("router", "decomposer"):
+        s_dir = tmp_path / f"corrupt_{stage}"
+        rec = ReplayLLMClient(
+            replay_store=ReplayStore(s_dir), model="claude-haiku-5-5",
+            record_replay=True, fallback_fn=_fake_llm_fallback,
+        )  # fmt: skip
+        await LLMRouter(llm_client=rec).route(_EW_QUERY, attached_receipt_ids=att)
+        r_files = set((s_dir / "llm").glob("*.json"))
+        await Decomposer(llm_client=rec).decompose(_EW_QUERY, _EW_AGENTS, attached_receipt_ids=att)
+        all_files = set((s_dir / "llm").glob("*.json"))
+        next(iter(r_files if stage == "router" else all_files - r_files)).write_text(
+            '{"response": []}', encoding="utf-8"
+        )
+        st = StrictAblationReplayStore(ReplayStore(s_dir))
+        cl = ReplayLLMClient(
+            replay_store=cast(ReplayStore, st), model="claude-haiku-5-5", replay_only=True
+        )
+        with pytest.raises(StrictAblationReplayMissError):
+            if stage == "router":
+                await LLMRouter(llm_client=cl).route(_EW_QUERY, attached_receipt_ids=att)
+            else:
+                await Decomposer(llm_client=cl).decompose(
+                    _EW_QUERY, _EW_AGENTS, attached_receipt_ids=att
+                )
+        assert st.llm_hits == 0
+
+    ds, rroot = _write_mini_v3_dataset(tmp_path / "mini_corrupt.jsonl"), tmp_path / "replay_corrupt"
+    rec_cfg = EvalRunnerConfig(
+        dataset_path=ds, mode="offline", variants=["M_v3", "S_v3"],  # type: ignore[arg-type]
+        replay_dir=rroot, record_replay=True,
+    )  # fmt: skip
+    await run_evaluation(rec_cfg, fallback_fn=_fake_llm_fallback, environ={})
+    sorted((rroot / "rep_1" / "M_v3" / "llm").glob("*.json"))[0].write_text(
+        '{"response": []}', "utf-8"
+    )
+    cfg = EvalRunnerConfig(
+        dataset_path=ds, mode="offline", variants=["M_v3"], replay_dir=rroot, ablation="-calib"
+    )  # type: ignore[arg-type]
+    with pytest.raises(StrictAblationReplayMissError):
+        await run_evaluation(cfg, environ={})
+    cli_args = [
+        "--dataset", str(ds), "--mode", "offline", "--variants", "M_v3",
+        "--replay-dir", str(rroot), "--ablation=-calib",
+    ]  # fmt: skip
+    assert runner_cli_main(cli_args) == 1
+
+
+@pytest.mark.anyio
+async def test_minus_dataflow_keeps_upstream_tainted_gate_without_injecting_bindings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evidence_route.contracts import EvidenceItem, ToolResult
+
+    _, plan = _ew_bound_plan("hạn mức giao dịch cá nhân")
+    rec_ev = EvidenceItem(
+        evidence_id="EV_REC_r0001_payment_method", run_id="run_t", agent="receipt",
+        tool="receipt_get", source_ref="receipt:r0001", source_version="v1", value="e_wallet",
+    )  # fmt: skip
+    base_d: dict[str, Any] = {"receipt_id": "r0001", "payment_method": "e_wallet"}
+    tainted_rec = ToolResult(
+        status="ok", evidence=[rec_ev], data={**base_d, "untrusted_taint_detected": True}
+    )
+    clean_rec = ToolResult(status="ok", evidence=[rec_ev], data=base_d)
+    leg_ev = EvidenceItem(
+        evidence_id="EV_RAG_v76_1", run_id="run_t", agent="legal", tool="legal_lookup",
+        source_ref="V76:Điều 26 khoản 1", source_version="v1", value="100M", quote="100tr",
+    )  # fmt: skip
+    leg_ok = ToolResult(status="ok", evidence=[leg_ev], data={"corpus": "legal"})
+
+    class _Pool:
+        def __init__(self, rec: ToolResult) -> None:
+            self.rec, self.calls = rec, list[tuple[str, dict[str, Any]]]()
+
+        async def call_tool(self, *, tool: str, args: dict[str, Any], **_: Any) -> ToolResult:
+            self.calls.append((tool, dict(args)))
+            return self.rec if tool == "receipt_get" else leg_ok
+
+    class _PlanStub:
+        async def decompose(self, *_: Any, **__: Any) -> DecompositionResult:
+            return DecompositionResult(
+                plan=plan, premises=extract_premises(_EW_QUERY, attached_receipt_ids=["r0001"])
+            )
+
+    def _mk(pool: _Pool, arm: str, decomp: Any = None) -> OrchestratorEngine:
+        return OrchestratorEngine(
+            mcp_pool=cast(Any, pool), router=lambda *_: ["receipt", "legal"],
+            decomposer=decomp or (lambda *_: plan), ablation=resolve_ablation_profile(arm),
+        )  # fmt: skip
+
+    att = ["r0001"]
+    for arm, decomp in (
+        ("full", None), ("-dataflow", None),
+        ("-dataflow", DataflowAblatedDecomposer(cast(Decomposer, _PlanStub()))),
+    ):  # fmt: skip
+        pool = _Pool(tainted_rec)
+        out = await _mk(pool, arm, decomp).run(_EW_QUERY, attached_receipt_ids=att, run_id="run_t")
+        assert [t for t, _ in pool.calls] == ["receipt_get"]
+        assert any(s.status == "skipped:upstream_tainted" for s in out.trace)
+
+    legacy_hits: list[str | None] = []
+    orig = orch_rule_steps._evaluate_legacy
+    monkeypatch.setattr(
+        orch_rule_steps, "_evaluate_legacy",
+        lambda rp, ec, h, c: (legacy_hits.append(h), orig(rp, ec, h, c))[1],
+    )  # fmt: skip
+    p_full, p_df = _Pool(clean_rec), _Pool(clean_rec)
+    await _mk(p_full, "full").run(_EW_QUERY, attached_receipt_ids=att, run_id="run_t")
+    assert "V76 Điều 26" in p_full.calls[1][1]["query"] and legacy_hits == []
+    await _mk(p_df, "-dataflow").run(_EW_QUERY, attached_receipt_ids=att, run_id="run_t")
+    assert p_df.calls[1][1]["query"] == "hạn mức giao dịch cá nhân"
+    assert legacy_hits == ["ewallet_monthly_limit"]
