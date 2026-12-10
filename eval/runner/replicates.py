@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
@@ -23,13 +24,16 @@ from eval.common.telemetry import (
 from eval.datasets.schema import EvalCase
 from eval.grade import RubricVersion, grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
+from eval.runner.ablation_hooks import StrictAblationReplayMissError, StrictAblationReplayStore
 from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
 from eval.runner.isolation import (
     _build_error_run_result,
     _build_in_process_variant_runner,
     _clone_isolated_injected_client,
+    _innermost_llm_client,
     _require_locked_live_replay_policy,
     _validate_injected_llm_client_for_locked_test,
+    _validate_live_constraints,
     build_locked_llm_client,
 )
 from eval.v1_bridge import DEFAULT_V1_WORKTREE_DIR, V1FreezeBridgeRunner
@@ -109,7 +113,37 @@ def _record_case_result(
     )
 
 
-_V3_IN_PROC_MAP: dict[str, str] = {"M_v3": "M", "S_v3": "S", "K_v3": "K"}
+_FATAL_LLM_ERROR_RE = re.compile(
+    r"\b(?:http|status(?:[_ ]code)?|error)\s*[:=]?\s*40[123]\b"
+    r"|insufficient[_ ]quota|\bquota\b|\bcredits?\b|\bbilling\b|payment required"
+    r"|invalid[_ ]api[_ ]key|incorrect api key|invalid x-api-key"
+    r"|authentication[_ ]error|permission[_ ]error|\bunauthorized\b|access denied|\bforbidden\b",
+    re.IGNORECASE,
+)
+
+
+class FatalLLMProviderError(RuntimeError):
+    """Non-recoverable quota/credit/billing/auth failure that aborts the whole evaluation run."""
+
+
+def _is_fatal_llm_error(exc: BaseException) -> bool:
+    if not isinstance(exc, (LLMClientError, RuntimeError)):
+        return False
+    for cur in (exc, exc.__cause__, exc.__context__):
+        if cur is None:
+            continue
+        code = getattr(cur, "status_code", None)
+        if code is None and (resp := getattr(cur, "response", None)) is not None:
+            code = getattr(resp, "status_code", None)
+        if isinstance(code, int) and code in {401, 402, 403}:
+            return True
+    return bool(_FATAL_LLM_ERROR_RE.search(str(exc)))
+
+
+def _raise_if_fatal_llm_error(exc: BaseException, secrets: Sequence[str]) -> None:
+    if _is_fatal_llm_error(exc):
+        detail = scrub_secrets(str(exc), secrets=secrets)
+        raise FatalLLMProviderError(f"Aborting run on non-recoverable LLM error: {detail}") from exc
 
 
 async def _execute_in_process_case(
@@ -125,7 +159,7 @@ async def _execute_in_process_case(
         state.runner_factory(variant, state.effective_pool, counting_client)
         if state.runner_factory is not None
         else _build_in_process_variant_runner(
-            _V3_IN_PROC_MAP.get(variant, variant), state.effective_pool, counting_client
+            variant, state.effective_pool, counting_client, ablation=state.config.ablation
         )
     )
     with counting_client.capture() as telemetry:
@@ -136,7 +170,10 @@ async def _execute_in_process_case(
                 run_id=run_id,
                 trace_id=trace_id,
             )
+        except StrictAblationReplayMissError:
+            raise
         except (TimeoutError, LLMClientError, RuntimeError) as exc:
+            _raise_if_fatal_llm_error(exc, state.active_secrets)
             result = _build_error_run_result(
                 run_id=run_id, trace_id=trace_id, exc=exc, secrets=state.active_secrets
             )
@@ -160,6 +197,7 @@ async def _execute_v1_bridge_case(
         )
         return result, rep_v1_bridge.last_cache_hits, rep_v1_bridge.last_cost_usd
     except (TimeoutError, LLMClientError, RuntimeError) as exc:
+        _raise_if_fatal_llm_error(exc, active_secrets)
         result = _build_error_run_result(
             run_id=run_id, trace_id=trace_id, exc=exc, secrets=active_secrets
         )
@@ -167,8 +205,7 @@ async def _execute_v1_bridge_case(
 
 
 def _validate_replicate_client_and_replay(
-    state: _ReplicateRunState,
-    replay_store: ReplayStore | None,
+    state: _ReplicateRunState, replay_store: ReplayStore | None
 ) -> Path | None:
     configured_root = replay_store.base_dir if replay_store is not None else state.config.replay_dir
     if state.is_locked_test_run and state.config.mode == "live":
@@ -177,6 +214,10 @@ def _validate_replicate_client_and_replay(
         )
     if state.llm_client is not None and state.is_locked_test_run:
         _validate_injected_llm_client_for_locked_test(state.llm_client, mode=state.config.mode)
+    _validate_live_constraints(
+        state.config, llm_client=state.llm_client,
+        effective_model=state.effective_model, environ=state.environ,
+    )  # fmt: skip
     return configured_root
 
 
@@ -204,6 +245,8 @@ async def _run_single_replicate_v1(
             record_replay=cfg.record_replay,
             fallback_fn=state.fallback_fn,
             environ=state.environ,
+            timeout_seconds=cfg.llm_timeout_seconds,
+            local_only=cfg.local_only,
         )
 
     counting_client = CountingLLMClient(base_client)
@@ -246,22 +289,16 @@ def _write_replicate_checkpoint(
 def _build_v1_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> V1FreezeBridgeRunner:
     cfg = state.config
     return V1FreezeBridgeRunner(
-        v1_checkout_dir=state.v1_checkout_dir,
-        repo_root=_REPO_ROOT,
+        v1_checkout_dir=state.v1_checkout_dir, repo_root=_REPO_ROOT,
         worktree_dir=cfg.v1_worktree_dir or DEFAULT_V1_WORKTREE_DIR,
         receipts_dir=cfg.receipts_dir,
         legal_chunks_path=_REPO_ROOT / "data" / "replay" / "legal_chunks.json",
-        bi_demo_dir=_REPO_ROOT / "configs" / "bi_demo",
-        mode=cfg.mode,
-        is_locked_test_run=state.is_locked_test_run,
-        replay_dir=variant_replay_dir,
-        record_replay=cfg.record_replay,
-        model=state.effective_model,
-        prompt_version="v1",
-        data_version=cfg.data_version,
-        verify_commit=state.v1_verify_commit,
-        environ=state.environ,
-    )
+        bi_demo_dir=_REPO_ROOT / "configs" / "bi_demo", mode=cfg.mode,
+        is_locked_test_run=state.is_locked_test_run, replay_dir=variant_replay_dir,
+        record_replay=cfg.record_replay, model=state.effective_model,
+        prompt_version="v1", data_version=cfg.data_version,
+        verify_commit=state.v1_verify_commit, environ=state.environ,
+    )  # fmt: skip
 
 
 def _build_v2_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> Any:
@@ -292,21 +329,31 @@ async def _prepare_replicate_clients(
     for v in state.variants:
         v_dir = isolated_root / f"rep_{rep_num}" / v
         if state.runner_factory is None and (v == "M_v1" or (v == "M_v2" and state.use_v2_bridge)):
+            if cfg.local_only or cfg.llm_timeout_seconds is not None:
+                raise ValueError(
+                    f"Bridge variant {v!r} does not support --local-only or --llm-timeout-seconds."
+                )
             b = _build_v1_bridge(state, v_dir) if v == "M_v1" else _build_v2_bridge(state, v_dir)
             bridges[v] = await rep_stack.enter_async_context(b)
             continue
-        v_store = CaseIsolatedReplayStore(base_dir=v_dir)
+        raw_store = CaseIsolatedReplayStore(base_dir=v_dir)
+        strict = v == "M_v3" and cfg.ablation is not None and cfg.mode == "offline"
+        v_store = cast(ReplayStore, StrictAblationReplayStore(raw_store)) if strict else raw_store
         if state.llm_client is not None:
             v_base, uses_store = await _clone_isolated_injected_client(
-                state.llm_client,
-                variant_store=v_store,
-                mode=cfg.mode,
-                record_replay=cfg.record_replay,
-                shared_pacer=state.shared_pacer,
+                state.llm_client, variant_store=v_store, mode=cfg.mode,
+                record_replay=cfg.record_replay, shared_pacer=state.shared_pacer,
                 rep_stack=rep_stack,
-            )
+            )  # fmt: skip
+            if strict and (
+                not uses_store
+                or getattr(_innermost_llm_client(v_base), "read_replay", True) is False
+            ):
+                raise ValueError(
+                    "Injected llm_client must support replay_store for offline strict ablation."
+                )
             if uses_store:
-                stores[v] = v_store
+                stores[v] = raw_store
             clients[v] = CountingLLMClient(v_base)
             continue
         v_base = build_locked_llm_client(
@@ -321,6 +368,8 @@ async def _prepare_replicate_clients(
             record_replay=cfg.record_replay,
             fallback_fn=state.fallback_fn,
             environ=state.environ,
+            timeout_seconds=cfg.llm_timeout_seconds,
+            local_only=cfg.local_only,
         )
         if isinstance(v_base, OpenAICompatLLMClient):
             await rep_stack.enter_async_context(v_base)
@@ -329,7 +378,7 @@ async def _prepare_replicate_clients(
         )
         if not state.llm_client_label:
             state.llm_client_label = scrub_secrets(repr(v_base), secrets=state.active_secrets)
-        stores[v] = v_store
+        stores[v] = raw_store
         clients[v] = CountingLLMClient(v_base)
     return clients, stores, bridges
 

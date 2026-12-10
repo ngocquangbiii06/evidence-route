@@ -39,6 +39,7 @@ from eval.runner.isolation import (
     _innermost_llm_client,
     _require_locked_live_replay_policy,
     _validate_injected_llm_client_for_locked_test,
+    _validate_live_constraints,
     is_locked_test_path,
 )
 from eval.runner.manifest import verify_manifest_sha256
@@ -211,6 +212,9 @@ async def run_evaluation(
         llm_client=llm_client,
         environ=environ,
         v2_verify_tag=v2_verify_tag,
+    )
+    _validate_live_constraints(
+        cfg, llm_client=llm_client, effective_model=effective_model, environ=environ
     )
     partial_path = (
         cfg.output_json.with_name(f"{cfg.output_json.name}.partial.json")

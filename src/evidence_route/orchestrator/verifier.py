@@ -59,8 +59,7 @@ def contains_prompt_leak(text: str | None) -> bool:
 
 
 def _abstained_response(
-    trace_id: str,
-    reason_code: str,
+    trace_id: str, reason_code: str
 ) -> tuple[FinalResponse, list[EvidenceItem]]:
     return (
         FinalResponse(
@@ -69,18 +68,16 @@ def _abstained_response(
             claims=[],
             clarification_question=None,
             trace_id=trace_id,
-        ),
+        ),  # fmt: skip
         [],
     )
 
 
 def _guard_final_output(
-    response: FinalResponse,
-    evidence: list[EvidenceItem],
+    response: FinalResponse, evidence: list[EvidenceItem], *, check_output_guard: bool = True
 ) -> tuple[FinalResponse, list[EvidenceItem]]:
     """Run Layer 3 output safety check (canaries, prompt n-grams, leak markers) before emit."""
-    verdict = check_output_safety(response=response)
-    if verdict.output_leak_detected:
+    if check_output_guard and check_output_safety(response=response).output_leak_detected:
         return _abstained_response(response.trace_id, "prompt_leak_blocked")
     return response, evidence
 
@@ -111,22 +108,23 @@ def _collect_tainted_evidence(
 
 
 def _build_valid_evidence_index(
-    *, run_id: str, evidence_pool: Sequence[EvidenceItem], tainted_ids: set[str]
-) -> tuple[dict[str, EvidenceItem], list[EvidenceItem]]:
+    *, run_id: str, evidence_pool: Sequence[EvidenceItem], tainted_ids: set[str],
+    verify_evidence: bool = True,
+) -> tuple[dict[str, EvidenceItem], list[EvidenceItem]]:  # fmt: skip
     """Index untainted, non-conflicting EvidenceItems scoped to ``run_id``."""
-    by_id: dict[str, EvidenceItem] = {}
-    conflicting: set[str] = set()
-    for item in evidence_pool:
-        existing = by_id.get(item.evidence_id)
-        if existing is not None and existing != item:
-            conflicting.add(item.evidence_id)
-        else:
-            by_id[item.evidence_id] = item
-    valid_by_id: dict[str, EvidenceItem] = {}
-    ordered_valid: list[EvidenceItem] = []
+    by_id, conflicting = dict[str, EvidenceItem](), set[str]()
+    if verify_evidence:
+        for item in evidence_pool:
+            if (ex := by_id.get(item.evidence_id)) is not None and ex != item:
+                conflicting.add(item.evidence_id)
+            else:
+                by_id[item.evidence_id] = item
+    valid_by_id, ordered_valid = dict[str, EvidenceItem](), list[EvidenceItem]()
     for item in evidence_pool:
         eid = item.evidence_id
-        if eid in conflicting or eid in tainted_ids or eid in valid_by_id or item.run_id != run_id:
+        if eid in valid_by_id or eid in tainted_ids or (
+            verify_evidence and (eid in conflicting or item.run_id != run_id)
+        ):  # fmt: skip
             continue
         valid_by_id[eid] = item
         ordered_valid.append(item)
@@ -145,36 +143,33 @@ def _is_valid_derived_claim(claim: Claim, cited_items: Sequence[EvidenceItem]) -
 
 
 def _validate_claim(
-    claim: Claim,
-    *,
-    valid_evidence: dict[str, EvidenceItem],
-    allow_derived: bool,
-) -> list[EvidenceItem] | None:
-    if contains_prompt_leak(claim.text):
+    claim: Claim, *, valid_evidence: dict[str, EvidenceItem], allow_derived: bool,
+    verify_evidence: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
+) -> list[EvidenceItem] | None:  # fmt: skip
+    if (
+        contains_prompt_leak(claim.text) or not claim.evidence_ids
+        or (claim.kind == "derived" and not allow_derived)
+        or any(eid in tainted_ids for eid in claim.evidence_ids)
+    ):  # fmt: skip
         return None
-    if not claim.evidence_ids or (claim.kind == "derived" and not allow_derived):
-        return None
-
+    if not verify_evidence:
+        return [ev for eid in claim.evidence_ids if (ev := valid_evidence.get(eid)) is not None]
     cited_items: list[EvidenceItem] = []
     for eid in claim.evidence_ids:
-        ev = valid_evidence.get(eid)
-        if ev is None:
+        if (ev := valid_evidence.get(eid)) is None:
             return None
         cited_items.append(ev)
-
     if claim.kind == "derived" and not _is_valid_derived_claim(claim, cited_items):
         return None
     return cited_items
 
 
 def _finalize_clarification(
-    trace_id: str,
-    clean_reason: str,
-    claims: Sequence[Claim],
-    valid_by_id: dict[str, EvidenceItem],
-    ordered_valid: list[EvidenceItem],
-    clarification_question: str | None,
-) -> tuple[FinalResponse, list[EvidenceItem]]:
+    trace_id: str, clean_reason: str, claims: Sequence[Claim],
+    valid_by_id: dict[str, EvidenceItem], ordered_valid: list[EvidenceItem],
+    clarification_question: str | None, *, verify_evidence: bool = True,
+    check_output_guard: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
+) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     if clarification_question is not None and contains_prompt_leak(clarification_question):
         return _abstained_response(trace_id, "prompt_leak_blocked")
     clean_q = (
@@ -185,29 +180,27 @@ def _finalize_clarification(
     valid_facts: list[Claim] = []
     seen_ids: set[str] = set()
     for claim in claims:
-        if claim.claim_id not in seen_ids and (
-            _validate_claim(claim, valid_evidence=valid_by_id, allow_derived=False) is not None
-        ):
+        if claim.claim_id in seen_ids:
+            continue
+        cited = _validate_claim(
+            claim, valid_evidence=valid_by_id, allow_derived=False,
+            verify_evidence=verify_evidence, tainted_ids=tainted_ids,
+        )  # fmt: skip
+        if cited is not None:
             valid_facts.append(claim)
             seen_ids.add(claim.claim_id)
-    return _guard_final_output(
-        FinalResponse(
-            status="needs_clarification",
-            reason_code=clean_reason,
-            claims=valid_facts,
-            clarification_question=clean_q,
-            trace_id=trace_id,
-        ),
-        ordered_valid,
-    )
+    resp = FinalResponse(
+        status="needs_clarification", reason_code=clean_reason, claims=valid_facts,
+        clarification_question=clean_q, trace_id=trace_id,
+    )  # fmt: skip
+    return _guard_final_output(resp, ordered_valid, check_output_guard=check_output_guard)
 
 
 def _finalize_answered(
-    trace_id: str,
-    clean_reason: str,
-    claims: Sequence[Claim],
-    valid_by_id: dict[str, EvidenceItem],
-) -> tuple[FinalResponse, list[EvidenceItem]]:
+    trace_id: str, clean_reason: str, claims: Sequence[Claim],
+    valid_by_id: dict[str, EvidenceItem], *, verify_evidence: bool = True,
+    check_output_guard: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
+) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     valid_claims: list[Claim] = []
     cited_order: list[str] = []
     seen_cited: set[str] = set()
@@ -215,7 +208,10 @@ def _finalize_answered(
     for claim in claims:
         if claim.claim_id in seen_ids:
             continue
-        cited = _validate_claim(claim, valid_evidence=valid_by_id, allow_derived=True)
+        cited = _validate_claim(
+            claim, valid_evidence=valid_by_id, allow_derived=True,
+            verify_evidence=verify_evidence, tainted_ids=tainted_ids,
+        )  # fmt: skip
         if cited is None:
             continue
         valid_claims.append(claim)
@@ -226,35 +222,26 @@ def _finalize_answered(
                 cited_order.append(ev.evidence_id)
     if not valid_claims:
         return _abstained_response(trace_id, "ungrounded_claims_dropped")
-    return _guard_final_output(
-        FinalResponse(
-            status="answered",
-            reason_code=clean_reason,
-            claims=valid_claims,
-            clarification_question=None,
-            trace_id=trace_id,
-        ),
-        [valid_by_id[eid] for eid in cited_order],
-    )
+    resp = FinalResponse(
+        status="answered", reason_code=clean_reason, claims=valid_claims,
+        clarification_question=None, trace_id=trace_id,
+    )  # fmt: skip
+    ev = [valid_by_id[eid] for eid in cited_order]
+    return _guard_final_output(resp, ev, check_output_guard=check_output_guard)
 
 
 def verify_and_finalize(
-    *,
-    run_id: str,
-    trace_id: str,
-    claims: Sequence[Claim],
-    evidence_pool: Sequence[EvidenceItem],
-    tool_results: Sequence[ToolResult] = (),
-    proposed_status: ResponseStatus = "answered",
-    reason_code: str = "verified",
-    clarification_question: str | None = None,
-) -> tuple[FinalResponse, list[EvidenceItem]]:
+    *, run_id: str, trace_id: str, claims: Sequence[Claim],
+    evidence_pool: Sequence[EvidenceItem], tool_results: Sequence[ToolResult] = (),
+    proposed_status: ResponseStatus = "answered", reason_code: str = "verified",
+    clarification_question: str | None = None, verify_evidence: bool = True,
+    check_output_guard: bool = True,
+) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     """Verify claim grounding, run_id scope, taint boundaries, and prompt-leak safety."""
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id must be a non-empty string.")
     if not isinstance(trace_id, str) or not trace_id.strip():
         raise ValueError("trace_id must be a non-empty string.")
-
     clean_reason = reason_code.strip() if isinstance(reason_code, str) else ""
     if not clean_reason:
         clean_reason = "verified" if proposed_status == "answered" else proposed_status
@@ -265,13 +252,19 @@ def verify_and_finalize(
 
     tainted_ids = _collect_tainted_evidence(evidence_pool, tool_results)
     valid_by_id, ordered_valid = _build_valid_evidence_index(
-        run_id=run_id, evidence_pool=evidence_pool, tainted_ids=tainted_ids
-    )
+        run_id=run_id, evidence_pool=evidence_pool, tainted_ids=tainted_ids,
+        verify_evidence=verify_evidence,
+    )  # fmt: skip
     if proposed_status == "needs_clarification":
         return _finalize_clarification(
-            trace_id, clean_reason, claims, valid_by_id, ordered_valid, clarification_question
-        )
-    return _finalize_answered(trace_id, clean_reason, claims, valid_by_id)
+            trace_id, clean_reason, claims, valid_by_id, ordered_valid, clarification_question,
+            verify_evidence=verify_evidence, check_output_guard=check_output_guard,
+            tainted_ids=tainted_ids,
+        )  # fmt: skip
+    return _finalize_answered(
+        trace_id, clean_reason, claims, valid_by_id, verify_evidence=verify_evidence,
+        check_output_guard=check_output_guard, tainted_ids=tainted_ids,
+    )  # fmt: skip
 
 
 __all__ = [

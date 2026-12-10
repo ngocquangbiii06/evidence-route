@@ -17,10 +17,12 @@ from eval.runner.config import (
     DEFAULT_VARIANTS,
     EvalRunBundle,
     EvalRunnerConfig,
+    _parse_variant_tokens,
+    _validate_runner_flags,
     _validate_runner_paths,
-    parse_variants,
 )
 from eval.runner.execute import run_evaluation_sync
+from evidence_route.ablation import ABLATION_ARM_NAMES
 from evidence_route.llm import scrub_secrets
 from evidence_route.shared.stdio import configure_utf8_stdio
 
@@ -58,9 +60,30 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
 
 def _variants_arg_type(raw: str) -> list[VariantName]:
     try:
-        return parse_variants(raw)
+        return _parse_variant_tokens(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _ablation_arg_type(raw: str) -> str:
+    name = raw.strip()
+    if name != "full" and not name.startswith("-"):
+        name = f"-{name}"
+    if name not in ABLATION_ARM_NAMES:
+        raise argparse.ArgumentTypeError(
+            f"Unknown ablation arm {raw!r}; expected one of {', '.join(ABLATION_ARM_NAMES)}."
+        )
+    return name
+
+
+def _positive_float_arg(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid number: {raw!r}.") from exc
+    if not value > 0 or value == float("inf"):
+        raise argparse.ArgumentTypeError("--llm-timeout-seconds must be a finite number > 0.")
+    return value
 
 
 def _int_range_arg(raw: str, *, lo: int, hi: int | None, err: str) -> int:
@@ -81,78 +104,36 @@ def _runs_arg_type(raw: str) -> int:
     return _int_range_arg(raw, lo=1, hi=10, err="--runs must be between 1 and 10.")
 
 
+def _add_ablation_and_llm_flags(parser: argparse.ArgumentParser) -> None:
+    add = parser.add_argument
+    arms = ", ".join(ABLATION_ARM_NAMES)
+    add("--ablation", type=_ablation_arg_type, default=None, help=f"M_v3 ablation arm: {arms}.")
+    add("--llm-timeout-seconds", type=_positive_float_arg, default=None, help="HTTP timeout (s).")
+    add("--local-only", action="store_true", help="Require LLM_PROVIDER=openai loopback endpoint.")
+
+
 def _build_parser(default_mode: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.runner",
-        description=(
-            "Run EvidenceRoute benchmark evaluation across interleaved v1 (M/S/K) or "
-            "v2 (M_v2/S_v2/K_v2/M_v1) variants with SHA-256 manifest verification and "
-            "anti-leakage guards."
-        ),
+        description="Run EvidenceRoute benchmark evaluation with SHA-256 and anti-leakage guards.",
     )
     add = parser.add_argument
+    add("--dataset", type=Path, default=DEFAULT_DATASET_PATH, help="Path to eval JSONL dataset.")
+    add("--receipts-dir", type=Path, default=DEFAULT_RECEIPTS_DIR, help="Receipt fixtures dir.")
     add(
-        "--dataset",
-        type=Path,
-        default=DEFAULT_DATASET_PATH,
-        help=f"Path to eval JSONL dataset (default: {DEFAULT_DATASET_PATH.as_posix()}).",
-    )
-    add(
-        "--receipts-dir",
-        type=Path,
-        default=DEFAULT_RECEIPTS_DIR,
-        help=(
-            "Directory containing synthetic receipt fixtures "
-            f"(default: {DEFAULT_RECEIPTS_DIR.as_posix()})."
-        ),
-    )
-    add(
-        "--mode",
-        choices=("offline", "live"),
-        type=lambda s: s.strip().lower(),
+        "--mode", choices=("offline", "live"), type=lambda s: s.strip().lower(),
         default=default_mode if default_mode in {"offline", "live"} else None,
         help="Execution mode: 'offline' or 'live' (default: EVIDENCE_ROUTE_MODE or 'offline').",
-    )
+    )  # fmt: skip
     add(
-        "--variants",
-        type=_variants_arg_type,
-        default=list(DEFAULT_VARIANTS),
-        help=(
-            "Comma-separated variants subset: v1 (M,S,K requiring M,S; default: M,S,K) "
-            "or v2 (M_v2,S_v2,K_v2,M_v1 requiring M_v2 and M_v1 or S_v2)."
-        ),
+        "--variants", type=_variants_arg_type, default=list(DEFAULT_VARIANTS), help="Variants list."
     )
-    add(
-        "--runs",
-        type=_runs_arg_type,
-        default=1,
-        help="Number of independent replicates per variant (1-10, default: 1).",
-    )
-    add(
-        "--confirm-locked-test-run",
-        action="store_true",
-        help="Explicitly confirm execution against a locked private/test dataset.",
-    )
-    add(
-        "--bootstrap-resamples",
-        type=_bootstrap_arg_type,
-        default=DEFAULT_BOOTSTRAP_RESAMPLES,
-        help=f"Cluster-bootstrap resample count >= 100 (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
-    )
-    add(
-        "--seed",
-        type=int,
-        default=DEFAULT_SEED,
-        help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
-    )
-    add(
-        "--record-replay",
-        action="store_true",
-        help=(
-            "Record live replies into --replay-dir. Multi-replicate and v2 runs isolate "
-            "replays under <replay_dir>/rep_{r}/{variant}/."
-        ),
-    )
+    add("--runs", type=_runs_arg_type, default=1, help="Independent replicates per variant (1-10).")
+    add("--confirm-locked-test-run", action="store_true", help="Confirm locked test dataset run.")
+    add("--bootstrap-resamples", type=_bootstrap_arg_type, default=DEFAULT_BOOTSTRAP_RESAMPLES)
+    add("--seed", type=int, default=DEFAULT_SEED, help=f"Bootstrap seed (default: {DEFAULT_SEED}).")
+    add("--record-replay", action="store_true", help="Record live replies into --replay-dir.")
+    _add_ablation_and_llm_flags(parser)
     for flag, help_text in _OPTIONAL_PATH_FLAGS:
         add(flag, type=Path, default=None, help=help_text)
     return parser
@@ -180,6 +161,10 @@ def parse_args(
             adjudication_out=ns.adjudication_out,
             adjudication_key_out=ns.adjudication_key_out,
         )
+        _validate_runner_flags(
+            ns.variants, mode=ns.mode, ablation=ns.ablation,
+            local_only=bool(ns.local_only), llm_timeout_seconds=ns.llm_timeout_seconds,
+        )  # fmt: skip
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -200,6 +185,9 @@ def parse_args(
         replay_dir=ns.replay_dir,
         record_replay=bool(ns.record_replay),
         v1_worktree_dir=ns.v1_worktree_dir,
+        ablation=ns.ablation,
+        llm_timeout_seconds=ns.llm_timeout_seconds,
+        local_only=bool(ns.local_only),
     )
 
 
