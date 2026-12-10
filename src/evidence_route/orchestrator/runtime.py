@@ -5,18 +5,21 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypeGuard
+from typing import Any, Literal, TypeGuard
 
 import yaml
 
+from evidence_route import approval as _ap
+from evidence_route import audit as _au
 from evidence_route.bi import (
     build_bi_demo_server,
     normalize_bi_result,
 )
 from evidence_route.contracts import (
+    AgentName,
     EvidenceItem,
     ExecutionPlan,
     FinalResponse,
@@ -80,29 +83,16 @@ class TraceCollector:
         return max(0, int((time.monotonic_ns() - self._origin_ns) // 1_000_000))
 
     def record(
-        self,
-        *,
-        agent: Literal["legal", "bi", "receipt", "rules"] | None,
-        tool: str | None,
-        started_ms: int,
-        latency_ms: int,
-        status: str,
-        evidence_ids: Sequence[str] = (),
-        tokens_in: int = 0,
-        tokens_out: int = 0,
-    ) -> TraceStep:
+        self, *, agent: Literal["legal", "bi", "receipt", "rules"] | None, tool: str | None,
+        started_ms: int, latency_ms: int, status: str, evidence_ids: Sequence[str] = (),
+        tokens_in: int = 0, tokens_out: int = 0,
+    ) -> TraceStep:  # fmt: skip
         step = TraceStep(
-            trace_id=self.trace_id,
-            step=len(self._steps) + 1,
-            agent=agent,
-            tool=tool,
-            started_ms=max(0, started_ms),
-            latency_ms=max(0, latency_ms),
-            tokens_in=max(0, tokens_in),
-            tokens_out=max(0, tokens_out),
-            status=status,
-            evidence_ids=list(evidence_ids),
-        )
+            trace_id=self.trace_id, step=len(self._steps) + 1, agent=agent, tool=tool,
+            started_ms=max(0, started_ms), latency_ms=max(0, latency_ms),
+            tokens_in=max(0, tokens_in), tokens_out=max(0, tokens_out),
+            status=status, evidence_ids=list(evidence_ids),
+        )  # fmt: skip
         self._steps.append(step)
         return step
 
@@ -135,43 +125,25 @@ class RunSession:
         return cls(run_id=eff_run, trace_id=eff_trace, collector=TraceCollector(eff_trace))
 
     def finalize(
-        self,
-        response: FinalResponse,
-        verified_evidence: list[EvidenceItem],
-        states_visited: list[EngineState],
-        *,
-        verify_start: int,
-        plan: ExecutionPlan | None = None,
-        rule_outcomes: Sequence[RuleOutcome] = (),
-        record_prompt_leak_step: bool = False,
-    ) -> EngineRunResult:
-        """Record final trace steps for this session and return the EngineRunResult."""
+        self, response: FinalResponse, verified_evidence: list[EvidenceItem],
+        states_visited: list[EngineState], *, verify_start: int, plan: ExecutionPlan | None = None,
+        rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+    ) -> EngineRunResult:  # fmt: skip
         return finalize_run_result(
-            run_id=self.run_id,
-            trace_id=self.trace_id,
-            collector=self.collector,
-            verify_start=verify_start,
-            response=response,
-            verified_evidence=verified_evidence,
-            states_visited=states_visited,
-            plan=plan,
-            rule_outcomes=rule_outcomes,
+            run_id=self.run_id, trace_id=self.trace_id, collector=self.collector,
+            verify_start=verify_start, response=response, verified_evidence=verified_evidence,
+            states_visited=states_visited, plan=plan, rule_outcomes=rule_outcomes,
             record_prompt_leak_step=record_prompt_leak_step,
-        )
+        )  # fmt: skip
 
 
 def load_runtime_budgets(config_path: Path | str | None = None) -> dict[str, int]:
     """Read runtime execution budgets from configs/agents.yaml."""
     path = Path(config_path) if config_path is not None else DEFAULT_AGENTS_CONFIG_PATH
-    if not path.is_file():
-        return {"max_steps": _DEFAULT_MAX_STEPS, "tool_timeout_ms": _DEFAULT_TIMEOUT_MS}
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    budgets = raw.get("budgets") if isinstance(raw, dict) else {}
-    budgets = budgets if isinstance(budgets, dict) else {}
-    ms, to = (
-        budgets.get("max_steps", _DEFAULT_MAX_STEPS),
-        budgets.get("tool_timeout_ms", _DEFAULT_TIMEOUT_MS),
-    )
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    b = raw.get("budgets") if isinstance(raw, dict) else {}
+    b = b if isinstance(b, dict) else {}
+    ms, to = b.get("max_steps", _DEFAULT_MAX_STEPS), b.get("tool_timeout_ms", _DEFAULT_TIMEOUT_MS)
     return {
         "max_steps": int(ms) if isinstance(ms, int) and ms > 0 else 6,
         "tool_timeout_ms": int(to) if isinstance(to, int) and to > 0 else 10_000,
@@ -326,108 +298,124 @@ def scan_receipt_result_for_taint(
 
 def _record_leak_step(collector: TraceCollector, verify_start: int) -> None:
     collector.record(
-        agent=None,
-        tool=None,
-        started_ms=verify_start,
-        latency_ms=0,
-        status="blocked:output_leak_detected",
-        evidence_ids=[],
-    )
+        agent=None, tool=None, started_ms=verify_start, latency_ms=0,
+        status="blocked:output_leak_detected", evidence_ids=[],
+    )  # fmt: skip
 
 
 def apply_output_safety_gate(
-    *,
-    response: FinalResponse,
-    verified_evidence: list[EvidenceItem],
-    raw_assistant_texts: Sequence[str],
-    guard_verdict: GuardVerdict,
-    trace_id: str,
-    collector: TraceCollector,
-    verify_start: int,
-) -> tuple[FinalResponse, list[EvidenceItem]]:
-    """Run Layer 3 output safety check, blocking leaked responses and recording trace steps."""
-    out_safety = check_output_safety(
+    *, response: FinalResponse, verified_evidence: list[EvidenceItem],
+    raw_assistant_texts: Sequence[str], guard_verdict: GuardVerdict, trace_id: str,
+    collector: TraceCollector, verify_start: int,
+) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
+    out_s = check_output_safety(
         response, raw_assistant_texts=raw_assistant_texts, verdict=guard_verdict
     )
-    if out_safety.decision == "block" and response.reason_code != "prompt_leak_blocked":
-        response = FinalResponse(
-            status="abstained",
-            reason_code="prompt_leak_blocked",
-            claims=[],
-            clarification_question=None,
-            trace_id=trace_id,
-        )
-        verified_evidence = []
-    if out_safety.output_leak_detected and not any(
+    if out_s.decision == "block" and response.reason_code != "prompt_leak_blocked":
+        response, verified_evidence = FinalResponse(
+            status="abstained", reason_code="prompt_leak_blocked", claims=[],
+            clarification_question=None, trace_id=trace_id,
+        ), []  # fmt: skip
+    if out_s.output_leak_detected and not any(
         "output_leak" in s.status or "prompt_leak" in s.status for s in collector.steps()
     ):
         _record_leak_step(collector, verify_start)
     return response, verified_evidence
 
 
+_Inv = tuple[str, str, Mapping[str, Any], ToolResult]
+
+
+def replace_tool_results(sub: Mapping[str, ToolResult], invs: Sequence[_Inv],
+    clean: Sequence[ToolResult]) -> tuple[dict[str, ToolResult], list[_Inv]]:  # fmt: skip
+    return dict(zip(sub.keys(), clean, strict=True)), [
+        (a, t, ar, r) for (a, t, ar, _), r in zip(invs, clean, strict=True)]  # fmt: skip
+
+
+def _audit_agent(a: str | None) -> AgentName | None:
+    return a if (a == "legal" or a == "bi" or a == "receipt" or a == "rules") else None
+
+
+def _audit_outcome(r: ToolResult, st: str | None, skip: bool) -> _au.AuditToolOutcome:
+    if skip or (isinstance(r.data, Mapping) and r.data.get("skipped_by_binding") is True) or (
+        st is not None and st[:8] == "skipped:"):  # fmt: skip
+        return "skipped"
+    unauth = r.status == "error" and any(
+        w == "UNAUTHORIZED_TOOL_CALL" or w == "RECEIPT_NOT_ATTACHED_TO_REQUEST" for w in r.warnings
+    )
+    return "blocked" if ((st is not None and st[:8] == "blocked:") or unauth) else "executed"
+
+
+def build_audit_tool_calls(*, subtask_results: Mapping[str, ToolResult],
+    tool_invocations: Sequence[_Inv], plan: ExecutionPlan | None = None,
+    step_statuses: Mapping[str, str] | None = None, skipped_subtasks: Collection[str] = (),
+) -> tuple[_au.AuditToolCall, ...]:  # fmt: skip
+    sec, sts = _au.collect_audit_secrets(), step_statuses or {}
+    sids, calls, seen = list(subtask_results.keys()), list[_au.AuditToolCall](), set[str]()
+    for i, (ag, tl, ar, res) in enumerate(tool_invocations):
+        sid = sids[i] if i < len(sids) else f"t_{i + 1}"
+        seen.add(sid)
+        st = sts.get(sid)
+        out = _audit_outcome(res, st, sid in skipped_subtasks and (not st or st[:8] != "blocked:"))
+        calls.append(_au.AuditToolCall(subtask_id=sid, agent=_audit_agent(ag), tool=tl, outcome=out,
+            tool_status=res.status if out == "executed" else None,
+            sanitized_args=_au.scrub_audit_args(ar, secrets=sec)))  # fmt: skip
+    calls.extend(_au.AuditToolCall(subtask_id=t.subtask_id, agent=_audit_agent(t.agent),
+        tool=t.tool, outcome="skipped", sanitized_args=_au.scrub_audit_args(t.args, secrets=sec))
+        for t in (plan.subtasks if plan else ()) if t.subtask_id not in seen)  # fmt: skip
+    return tuple(calls)
+
+
+def apply_governance_if_enabled(gov: _ap.GovernanceHook | None, *, run_id: str, trace_id: str,
+    query: str, sanitized_query: str, attached_receipt_ids: Sequence[str],
+    guard_verdict: GuardVerdict, response: FinalResponse, verified_evidence: list[EvidenceItem],
+    subtask_results: Mapping[str, ToolResult] | None = None, tool_invocations: Sequence[_Inv] = (),
+    plan: ExecutionPlan | None = None, step_statuses: Mapping[str, str] | None = None,
+    skipped_subtasks: Collection[str] = (), reverify_clean_fn: _ap.ReverifyCleanFn | None = None,
+) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
+    if gov is None:
+        return response, verified_evidence
+    calls = build_audit_tool_calls(subtask_results=subtask_results or {}, plan=plan,
+        tool_invocations=tool_invocations, step_statuses=step_statuses,
+        skipped_subtasks=skipped_subtasks)  # fmt: skip
+    return gov.finalize_governance(_ap.GovernanceContext(run_id=run_id, trace_id=trace_id,
+        query=query, sanitized_query=sanitized_query, guard_verdict=guard_verdict,
+        attached_receipt_ids=tuple(attached_receipt_ids), final_response=response,
+        verified_evidence=tuple(verified_evidence), audit_tool_calls=calls,
+        tool_results=tuple(r for _, _, _, r in tool_invocations),
+        reverify_clean_fn=reverify_clean_fn))  # fmt: skip
+
+
 def finalize_run_result(
-    *,
-    run_id: str,
-    trace_id: str,
-    collector: TraceCollector,
-    verify_start: int,
-    response: FinalResponse,
-    verified_evidence: list[EvidenceItem],
-    states_visited: list[EngineState],
-    plan: ExecutionPlan | None = None,
-    rule_outcomes: Sequence[RuleOutcome] = (),
-    record_prompt_leak_step: bool = False,
-) -> EngineRunResult:
-    """Record rule/final trace steps and package the canonical EngineRunResult."""
-    verify_latency = collector.current_ms() - verify_start
-    if (
-        record_prompt_leak_step
-        and response.status == "abstained"
-        and response.reason_code == "prompt_leak_blocked"
-    ):
+    *, run_id: str, trace_id: str, collector: TraceCollector, verify_start: int,
+    response: FinalResponse, verified_evidence: list[EvidenceItem],
+    states_visited: list[EngineState], plan: ExecutionPlan | None = None,
+    rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+) -> EngineRunResult:  # fmt: skip
+    lat = collector.current_ms() - verify_start
+    if (record_prompt_leak_step and response.status == "abstained"
+            and response.reason_code == "prompt_leak_blocked"):  # fmt: skip
         _record_leak_step(collector, verify_start)
-    for outcome in rule_outcomes:
-        if outcome.rule_id is not None:
+    for o in rule_outcomes:
+        if o.rule_id is not None:
             collector.record(
-                agent="rules",
-                tool=outcome.rule_id,
-                started_ms=verify_start,
-                latency_ms=verify_latency,
-                status=outcome.status,
-                evidence_ids=[ev.evidence_id for ev in outcome.calc_evidence],
-            )
+                agent="rules", tool=o.rule_id, started_ms=verify_start, latency_ms=lat,
+                status=o.status, evidence_ids=[ev.evidence_id for ev in o.calc_evidence],
+            )  # fmt: skip
     collector.record(
-        agent=None,
-        tool=None,
-        started_ms=verify_start,
-        latency_ms=verify_latency,
-        status=response.status,
+        agent=None, tool=None, started_ms=verify_start, latency_ms=lat, status=response.status,
         evidence_ids=[ev.evidence_id for ev in verified_evidence],
-    )
+    )  # fmt: skip
     return EngineRunResult(
-        run_id=run_id,
-        trace_id=trace_id,
-        response=response,
-        trace=collector.steps(),
-        evidence=verified_evidence,
-        plan=plan,
-        states_visited=states_visited,
-    )
+        run_id=run_id, trace_id=trace_id, response=response, trace=collector.steps(),
+        evidence=verified_evidence, plan=plan, states_visited=states_visited,
+    )  # fmt: skip
 
 
 __all__ = [
-    "EngineRunResult",
-    "EngineState",
-    "RunSession",
-    "TraceCollector",
-    "apply_output_safety_gate",
-    "build_blocked_tool_result",
-    "build_default_mcp_pool",
-    "extract_receipt_untrusted_texts",
-    "finalize_run_result",
-    "format_tool_trace_status",
-    "load_runtime_budgets",
-    "record_budget_exceeded",
-    "resolve_run_and_trace_ids",
-    "scan_receipt_result_for_taint",
-]
+    "EngineRunResult", "EngineState", "RunSession", "TraceCollector", "apply_governance_if_enabled",
+    "apply_output_safety_gate", "build_audit_tool_calls", "build_blocked_tool_result",
+    "build_default_mcp_pool", "extract_receipt_untrusted_texts", "finalize_run_result",
+    "format_tool_trace_status", "load_runtime_budgets", "record_budget_exceeded",
+    "replace_tool_results", "resolve_run_and_trace_ids", "scan_receipt_result_for_taint",
+]  # fmt: skip
