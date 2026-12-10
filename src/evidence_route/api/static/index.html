@@ -16,9 +16,6 @@
       --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
       --font-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
       --font-serif: "Source Serif 4", Cambria, Georgia, serif;
-      --bg-canvas: var(--page); --bg-surface: var(--paper); --bg-inset: #F2F4F7; --ink-primary: var(--text); --ink-secondary: var(--mute); --ink-muted: var(--mute); --border-hairline: var(--line); --border-strong: #98A2B3; --accent-primary: var(--stamp); --accent-surface: #EEF2FF; --accent-ink: var(--ink);
-      --status-answered-ink: var(--ok); --status-answered-bg: #ECFDF3; --status-answered-border: #ABEFC6; --status-clarify-ink: var(--warn); --status-clarify-bg: #FFFAEB; --status-clarify-border: #F3D88C; --status-abstained-ink: var(--mute); --status-abstained-bg: #F2F4F7; --status-abstained-border: #D0D5DD;
-      --ev-rag-ink: var(--rag-t); --ev-rag-bg: var(--rag-bg); --ev-rag-border: #AFC8F8; --ev-bi-ink: var(--bi-t); --ev-bi-bg: var(--bi-bg); --ev-bi-border: #D1BFF5; --ev-rec-ink: var(--rec-t); --ev-rec-bg: var(--rec-bg); --ev-rec-border: #E8C97A; --ev-calc-ink: var(--calc-t); --ev-calc-bg: var(--calc-bg); --ev-calc-border: #8CD9CF; --radius-sm: 8px; --radius-md: 12px;
     }
     *, *::before, *::after { box-sizing: border-box; }
     html { background: var(--page); color: var(--text); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
@@ -59,104 +56,7 @@
     .run-cta { flex: 0 0 auto; align-self: stretch; padding: 12px 26px; }
     .error-bar { padding: 12px 16px; border-radius: 10px; border: 1px solid #FECDCA; background: #FEF3F2; color: var(--over); font-size: 15px; line-height: 1.5; }
     .shell { max-width: 1320px; margin: 0 auto; padding: 24px 32px 40px; }
-
-    .variant-guide {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 10px;
-      margin-bottom: 18px;
-    }
-
-    .variant-card {
-      text-align: left;
-      padding: 10px 12px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--radius-md);
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .variant-card:hover {
-      border-color: var(--border-strong);
-      background: #FAFBFD;
-    }
-
-    .variant-card[aria-pressed="true"] {
-      border-color: var(--accent-primary);
-      background: var(--accent-surface);
-      box-shadow: inset 3px 0 0 var(--accent-primary);
-    }
-
-    .variant-head {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: 650;
-      font-size: 14px;
-    }
-
-    .variant-code {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      border-radius: var(--radius-sm);
-      background: var(--ink-primary);
-      color: #FFFFFF;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
-    .variant-card[aria-pressed="true"] .variant-code {
-      background: var(--accent-primary);
-    }
-
-    .variant-desc {
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-      line-height: 1.4;
-    }
-
-    /* Section Containers */
-    .panel {
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--radius-md);
-      margin-bottom: 16px;
-    }
-
-    .panel-header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 11px 16px;
-      border-bottom: 1px solid var(--border-hairline);
-      background: #FAFBFD;
-      border-radius: var(--radius-md) var(--radius-md) 0 0;
-    }
-
-    .panel-title {
-      margin: 0;
-      font-size: 14.5px;
-      font-weight: 650;
-      color: var(--ink-primary);
-    }
-
-    .panel-note {
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-    }
-
-    .panel-body {
-      padding: 14px 16px;
-    }
+    .result-content { display: flex; flex-direction: column; gap: 20px; }
 
     /* Calculation Sheet & Waterfall */
     .calc-sheet { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); }
@@ -229,7 +129,7 @@
     .mk sup { font-size: 12px; font-weight: 700; margin-left: 3px; line-height: 0; }
     .mk-rec { background: var(--rec-bg); } .mk-rec sup { color: var(--rec-t); } .mk-rag { background: var(--rag-bg); } .mk-rag sup { color: var(--rag-t); }
     .mk-calc { background: var(--calc-bg); } .mk-calc sup { color: var(--calc-t); } .mk-bi { background: var(--bi-bg); } .mk-bi sup { color: var(--bi-t); }
-    .fn-chip { font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; border: 0; border-radius: 5px; padding: 0 6px; margin-left: 4px; cursor: pointer; vertical-align: 2px; }
+    .fn-chip { font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; border: 0; border-radius: 5px; padding: 0 7px; margin-left: 4px; cursor: pointer; vertical-align: 1px; }
     .fn-chip.mk-rec { color: var(--rec-t); } .fn-chip.mk-rag { color: var(--rag-t); } .fn-chip.mk-calc { color: var(--calc-t); } .fn-chip.mk-bi { color: var(--bi-t); }
     .mk.on, .fn-chip.on { box-shadow: 0 0 0 2px var(--text); text-decoration: underline; text-underline-offset: 3px; }
     .law-block { display: flex; flex-direction: column; gap: 10px; } .law-toggle { align-self: flex-start; background: none; border: 0; padding: 6px 0; color: var(--stamp); font-size: 15px; font-weight: 600; cursor: pointer; min-height: 44px; } .law-toggle:hover { text-decoration: underline; }
@@ -292,74 +192,32 @@
     .ev-foot-note { margin: 10px 10px 2px; font-size: 13px; line-height: 1.5; color: var(--mute); }
     .inspector-empty { color: var(--mute); font-size: 14px; margin: 8px 10px; line-height: 1.55; }
 
-    /* Raw JSON Panel */
-    .json-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
+    /* Evaluation Trace JSON Card */
+    .eval-json-card { margin-top: 20px; background: var(--paper); border: 1px solid #F0D58C; border-radius: 14px; overflow: hidden; }
+    .eval-json-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 14px 20px; background: #FFF7E0; border-bottom: 1px solid #F0D58C; }
+    .eval-json-head h2 { margin: 0; font-size: 16px; color: #6B4A06; }
+    .json-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .eval-json-body { padding: 16px 20px; }
+    .raw-json-pre { margin: 0; padding: 14px; border-radius: 10px; background: #F8F9FB; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; overflow: auto; max-height: 440px; color: var(--text); white-space: pre; }
+    .hidden { display: none !important; }
+    @media (max-width: 1099px) { .workbench { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 18px; } }
+    @media (max-width: 899px) { .workbench { grid-template-columns: 1fr; } .inspector-column { position: static; } }
+    @media (max-width: 640px) {
+      .container, .shell { padding-left: 14px; padding-right: 14px; }
+      .shell { padding-top: 16px; padding-bottom: 28px; }
+      .header-right { margin-left: 0; width: 100%; justify-content: space-between; }
+      .run-cta { width: 100%; }
+      .sheet-body { padding: 18px 16px 20px; }
+      .verdict-top { flex-direction: column; gap: 12px; }
+      .stamp-svg { width: 96px; height: 96px; align-self: flex-end; }
+      .result-headline { font-size: 26px; line-height: 1.28; }
+      .wf-fig { border-right: 0; border-bottom: 1px solid #EEF1F5; padding: 16px 12px 12px 52px; }
+      .ledger-table th, .ledger-table td { padding: 9px 12px; }
+      .ev-dl { grid-template-columns: 1fr; gap: 4px; }
+      .flow-section { padding: 14px; margin-top: 16px; }
+      .clarify-panel { padding: 16px; }
     }
-
-    .raw-json-pre {
-      margin: 0;
-      padding: 12px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-inset);
-      border: 1px solid var(--border-hairline);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      line-height: 1.48;
-      overflow: auto;
-      max-height: 440px;
-      color: var(--ink-primary);
-      white-space: pre;
-    }
-
-    .empty-state {
-      padding: 20px 16px;
-      color: var(--ink-secondary);
-      font-size: 14px;
-    }
-
-    .hidden {
-      display: none !important;
-    }
-
-    @media (max-width: 1020px) {
-      .workbench {
-        grid-template-columns: 1fr;
-      }
-
-      .inspector-column {
-        position: static;
-      }
-
-      .secondary-presets {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-
-    @media (max-width: 720px) {
-      .shell {
-        padding: 14px 12px 32px;
-      }
-
-      .variant-guide,
-      .flagship-grid,
-      .secondary-presets {
-        grid-template-columns: 1fr;
-      }
-
-      .inspector-dl {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      * {
-        transition: none !important;
-      }
-    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
 </head>
 <body>
@@ -426,7 +284,7 @@
           <div class="sheet-top"></div>
           <div class="sheet-body">
             <p id="result-empty" class="sheet-empty">Chọn một kịch bản mẫu ở trên hoặc nhập câu hỏi, sau đó bấm Kiểm chứng để xem kết luận kèm bằng chứng đối chiếu.</p>
-            <div id="result-content" class="hidden">
+            <div id="result-content" class="result-content hidden">
               <div class="verdict-top">
                 <div class="verdict-head-main">
                   <div class="status-row">
@@ -454,19 +312,6 @@
             </div>
           </div>
         </article>
-
-        <section class="panel" aria-label="Dữ liệu Trace JSON gốc">
-          <div class="panel-header">
-            <h2 class="panel-title">Trace JSON đã làm sạch (/v1/traces/{trace_id})</h2>
-            <div class="json-controls">
-              <button type="button" id="toggle-json-btn" class="btn-secondary" aria-expanded="false" disabled>Hiện Trace JSON</button>
-              <button type="button" id="copy-json-btn" class="btn-secondary hidden">Sao chép JSON</button>
-            </div>
-          </div>
-          <div id="raw-json-body" class="panel-body hidden">
-            <pre id="raw-json-pre" class="raw-json-pre"></pre>
-          </div>
-        </section>
       </div>
 
       <aside class="inspector-column ev-aside" aria-label="Bằng chứng">
@@ -503,6 +348,19 @@
       <div class="flow-scroll">
         <p id="flow-empty" class="flow-empty-note">Chọn kịch bản hoặc bấm Kiểm chứng để xem 4 vùng xử lý của lượt chạy.</p>
         <div id="flow-zones" class="flow-zones hidden"></div>
+      </div>
+    </section>
+
+    <section id="eval-json-panel" class="eval-json-card hidden" aria-label="Dữ liệu Trace JSON đã làm sạch">
+      <div class="eval-json-head">
+        <h2>Trace JSON đã làm sạch (/v1/traces/{trace_id})</h2>
+        <div class="json-controls">
+          <button type="button" id="toggle-json-btn" class="btn-secondary" aria-expanded="false" disabled>Hiện Trace JSON</button>
+          <button type="button" id="copy-json-btn" class="btn-secondary hidden">Sao chép JSON</button>
+        </div>
+      </div>
+      <div id="raw-json-body" class="eval-json-body hidden">
+        <pre id="raw-json-pre" class="raw-json-pre"></pre>
       </div>
     </section>
   </div>
@@ -571,6 +429,7 @@
         inspectorCount: document.getElementById("inspector-count"),
         inspectorDetail: document.getElementById("inspector-detail"),
         evGroups: document.getElementById("ev-groups"),
+        evalJsonPanel: document.getElementById("eval-json-panel"),
         toggleJsonBtn: document.getElementById("toggle-json-btn"),
         copyJsonBtn: document.getElementById("copy-json-btn"),
         rawJsonBody: document.getElementById("raw-json-body"),
@@ -670,6 +529,10 @@
           ? "Chế độ đánh giá: bật, " + state.variant
           : "Chế độ đánh giá: tắt";
         el.evalBar.classList.toggle("hidden", !state.evalMode);
+        el.evalJsonPanel.classList.toggle("hidden", !state.evalMode);
+        if (state.lastQueryResponse && state.lastQueryResponse.response) {
+          el.rawReason.classList.toggle("hidden", !state.evalMode);
+        }
       }
 
       function bindVariantSelector() {
@@ -988,7 +851,7 @@
         el.statusTag.textContent = meta.label;
         el.statusNote.textContent = claims.length > 0 ? claims.length + " khẳng định, " + supported + " có bằng chứng"
           : (status === "needs_clarification" ? (data.evidence || []).length + " bằng chứng đã thu thập, chờ bổ sung dữ kiện" : "Không phát sinh khẳng định suy đoán");
-        el.rawReason.textContent = "reason_code: " + (resp.reason_code || ""); el.rawReason.classList.toggle("hidden", !state.evalMode);
+        el.rawReason.textContent = "reason_code: " + (resp.reason_code || "") + " | biến thể " + (data.variant || state.variant); el.rawReason.classList.toggle("hidden", !state.evalMode);
         el.resultHeadline.textContent = REASON_HEADLINES[resp.reason_code] || meta.fallback;
         updateStamp(status, claims);
         const derived = claims.filter(function (c) { return c.kind === "derived"; });
@@ -1212,12 +1075,6 @@
         el.calcSheetSlot.replaceChildren(frag); el.calcSheetSlot.classList.toggle("hidden", el.calcSheetSlot.childNodes.length === 0);
       }
 
-      function syncResultEvalReason() {
-        if (state.lastQueryResponse && state.lastQueryResponse.response) {
-          el.rawReason.classList.toggle("hidden", !state.evalMode);
-        }
-      }
-
       function stopFlowReplay() {
         if (state.replayTimer) { clearTimeout(state.replayTimer); state.replayTimer = null; }
         el.replayLabel.textContent = "Phát lại lượt chạy";
@@ -1395,7 +1252,11 @@
       }
 
       async function renderRawJson(traceId) {
-        el.rawJsonPre.textContent = "Đang tải /v1/traces/" + traceId + "...";
+        if (state.lastTraceRecord && state.lastTraceRecord.trace_id === traceId) {
+          el.rawJsonPre.textContent = JSON.stringify(state.lastTraceRecord, null, 2);
+          return;
+        }
+        el.rawJsonPre.textContent = "Đang tải /v1/traces/" + traceId + "…";
         try {
           const fresh = await fetchTraceById(traceId);
           state.lastTraceRecord = fresh;
@@ -1542,7 +1403,6 @@
       el.evalToggleBtn.addEventListener("click", function () {
         state.evalMode = !state.evalMode;
         syncEvalHeader();
-        syncResultEvalReason();
       });
 
       el.toggleReceiptsBtn.addEventListener("click", function () {
