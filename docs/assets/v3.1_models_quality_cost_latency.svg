@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 450" width="980" height="450" role="img" aria-label="EvidenceRoute v3.1 multi-model comparison on dev_v3_check (exploratory)">
+  <style>
+    .bg { fill: #f8fafc; }
+    .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.2; rx: 10; }
+    .banner { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1.2; rx: 6; }
+    .title { font: 700 17px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #0f172a; }
+    .sub { font: 600 12px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #92400e; }
+    .h2 { font: 700 13.5px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #1e293b; }
+    .lbl { font: 600 12px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #334155; }
+    .num { font: 700 11.5px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #0f172a; }
+    .muted { font: 400 11px 'Segoe UI', system-ui, -apple-system, sans-serif; fill: #64748b; }
+    .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 3 3; }
+    .axis { stroke: #94a3b8; stroke-width: 1.2; }
+    .haiku-m { fill: #2563eb; }
+    .haiku-s { fill: #93c5fd; }
+    .local-m { fill: #059669; }
+    .local-s { fill: #6ee7b7; }
+    .p95 { fill: #cbd5e1; }
+  </style>
+
+  <rect class="bg" x="0" y="0" width="980" height="450" rx="12"/>
+  <text class="title" x="24" y="30">EvidenceRoute v3.1 (Wave B) — Cloud API vs Laptop-GPU Local 3B trên dev_v3_check (n = 129, 80 cụm)</text>
+
+  <rect class="banner" x="24" y="42" width="932" height="28"/>
+  <text class="sub" x="36" y="60">Nhãn phạm vi: dev (dev_v3_check), không niêm phong, mang tính thăm dò (R = 1, chế độ live). Grounded Claim Rate đạt 100.00% ở cả 4 cấu hình.</text>
+
+  <!-- Panel A: Task Success & Multi-Source + Cost -->
+  <rect class="card" x="24" y="84" width="470" height="344"/>
+  <text class="h2" x="40" y="108">A. Task Success toàn tập (n=129) &amp; Đa nguồn (n=75) kèm chi phí</text>
+  <text class="muted" x="40" y="125">Cột đậm: Toàn tập (129 ca) · Cột nhạt bên dưới: Lát đa nguồn (75 ca)</text>
+
+  <!-- X grid: 0%, 10%, 20%, 30%, 40%, 50% (scale: 1% = 5.6px, x0 = 170, max 50% = 450) -->
+  <line class="axis" x1="170" y1="142" x2="170" y2="365"/>
+  <line class="grid" x1="226" y1="142" x2="226" y2="365"/>
+  <line class="grid" x1="282" y1="142" x2="282" y2="365"/>
+  <line class="grid" x1="338" y1="142" x2="338" y2="365"/>
+  <line class="grid" x1="394" y1="142" x2="394" y2="365"/>
+  <line class="grid" x1="450" y1="142" x2="450" y2="365"/>
+  <text class="muted" x="164" y="382">0%</text>
+  <text class="muted" x="216" y="382">10%</text>
+  <text class="muted" x="272" y="382">20%</text>
+  <text class="muted" x="328" y="382">30%</text>
+  <text class="muted" x="384" y="382">40%</text>
+  <text class="muted" x="440" y="382">50%</text>
+
+  <!-- Row 1: Haiku M_v3 (36.43% -> 204px; MS 10.67% -> 59.8px) -->
+  <text class="lbl" x="38" y="164">Haiku 5.5 · M_v3</text>
+  <text class="muted" x="38" y="179">$0.1002 (253 calls)</text>
+  <rect class="haiku-m" x="170" y="150" width="204.0" height="16" rx="3"/>
+  <text class="num" x="380" y="163">36.43% (47/129)</text>
+  <rect class="haiku-s" x="170" y="169" width="59.8" height="11" rx="2"/>
+  <text class="muted" x="236" y="179">Đa nguồn: 10.67% (8/75)</text>
+
+  <!-- Row 2: Haiku S_v3 (38.76% -> 217.1px; MS 13.33% -> 74.6px) -->
+  <text class="lbl" x="38" y="218">Haiku 5.5 · S_v3</text>
+  <text class="muted" x="38" y="233">$0.1891 (318 calls)</text>
+  <rect class="haiku-m" x="170" y="204" width="217.1" height="16" rx="3" opacity="0.72"/>
+  <text class="num" x="393" y="217">38.76% (50/129)</text>
+  <rect class="haiku-s" x="170" y="223" width="74.6" height="11" rx="2"/>
+  <text class="muted" x="251" y="233">Đa nguồn: 13.33% (10/75)</text>
+
+  <!-- Row 3: Local 3B M_v3 (17.83% -> 99.8px; MS 9.33% -> 52.2px) -->
+  <text class="lbl" x="38" y="274">Llama 3.2 3B · M_v3</text>
+  <text class="muted" x="38" y="289">local, $0 (258 calls)</text>
+  <rect class="local-m" x="170" y="260" width="99.8" height="16" rx="3"/>
+  <text class="num" x="276" y="273">17.83% (23/129)</text>
+  <rect class="local-s" x="170" y="279" width="52.2" height="11" rx="2"/>
+  <text class="muted" x="228" y="289">Đa nguồn: 9.33% (7/75)</text>
+
+  <!-- Row 4: Local 3B S_v3 (6.98% -> 39.1px; MS 0.00% -> 2px) -->
+  <text class="lbl" x="38" y="330">Llama 3.2 3B · S_v3</text>
+  <text class="muted" x="38" y="345">local, $0 (147 calls)</text>
+  <rect class="local-m" x="170" y="316" width="39.1" height="16" rx="3" opacity="0.65"/>
+  <text class="num" x="216" y="329">6.98% (9/129)</text>
+  <rect class="local-s" x="170" y="335" width="2.0" height="11" rx="1"/>
+  <text class="muted" x="178" y="345">Đa nguồn: 0.00% (0/75)</text>
+
+  <text class="muted" x="40" y="406">Trên model 3B cục bộ: M_v3 vượt S_v3 +10.85 pp (95% CI [+3.73, +18.94] pp; đa nguồn +9.33 pp).</text>
+
+  <!-- Panel B: Live E2E Latency p50 / p95 & Reliability Diagnostics -->
+  <rect class="card" x="508" y="84" width="448" height="344"/>
+  <text class="h2" x="524" y="108">B. Độ trễ Live E2E p50 / p95 (giây) &amp; Chẩn đoán điều phối</text>
+  <text class="muted" x="524" y="125">Chỉ so chế độ live (API vs RTX A1000 4 GB @ 35–40 W, num_ctx 2048)</text>
+
+  <!-- X grid: 0s, 4s, 8s, 12s, 16s (scale: 1s = 15px, x0 = 655, max 16s = 895) -->
+  <line class="axis" x1="655" y1="142" x2="655" y2="330"/>
+  <line class="grid" x1="715" y1="142" x2="715" y2="330"/>
+  <line class="grid" x1="775" y1="142" x2="775" y2="330"/>
+  <line class="grid" x1="835" y1="142" x2="835" y2="330"/>
+  <line class="grid" x1="895" y1="142" x2="895" y2="330"/>
+  <text class="muted" x="650" y="347">0s</text>
+  <text class="muted" x="708" y="347">4s</text>
+  <text class="muted" x="768" y="347">8s</text>
+  <text class="muted" x="825" y="347">12s</text>
+  <text class="muted" x="885" y="347">16s</text>
+
+  <!-- Latency Row 1: Haiku M_v3 (p50=5.53s -> 83.0px, p95=10.08s -> 151.2px) -->
+  <text class="lbl" x="524" y="166">Haiku 5.5 · M_v3</text>
+  <rect class="p95" x="655" y="153" width="151.2" height="16" rx="3"/>
+  <rect class="haiku-m" x="655" y="153" width="83.0" height="16" rx="3"/>
+  <text class="num" x="812" y="166">5.53s / 10.08s</text>
+  <text class="muted" x="655" y="182">JSON lỗi: 0% · Handoff err: 0.00%</text>
+
+  <!-- Latency Row 2: Haiku S_v3 (p50=6.95s -> 104.3px, p95=13.62s -> 204.3px) -->
+  <text class="lbl" x="524" y="212">Haiku 5.5 · S_v3</text>
+  <rect class="p95" x="655" y="199" width="204.3" height="16" rx="3"/>
+  <rect class="haiku-m" x="655" y="199" width="104.3" height="16" rx="3" opacity="0.72"/>
+  <text class="num" x="865" y="212">6.95s / 13.62s</text>
+  <text class="muted" x="655" y="228">Handoff err: 0.66% · FRR: 1.19%</text>
+
+  <!-- Latency Row 3: Local 3B M_v3 (p50=7.56s -> 113.4px, p95=14.55s -> 218.3px) -->
+  <text class="lbl" x="524" y="258">Llama 3.2 3B · M_v3</text>
+  <rect class="p95" x="655" y="245" width="218.3" height="16" rx="3"/>
+  <rect class="local-m" x="655" y="245" width="113.4" height="16" rx="3"/>
+  <text class="num" x="878" y="258">7.56s / 14.55s</text>
+  <text class="muted" x="655" y="274">JSON cú pháp lỗi: 0% · Sanitizer sửa tool: 89.9% · Handoff: 3.2%</text>
+
+  <!-- Latency Row 4: Local 3B S_v3 (p50=1.89s -> 28.4px, p95=4.84s -> 72.6px) -->
+  <text class="lbl" x="524" y="304">Llama 3.2 3B · S_v3</text>
+  <rect class="p95" x="655" y="291" width="72.6" height="16" rx="3"/>
+  <rect class="local-m" x="655" y="291" width="28.4" height="16" rx="3" opacity="0.65"/>
+  <text class="num" x="734" y="304">1.89s / 4.84s*</text>
+  <text class="muted" x="655" y="320">*Dừng sớm do Handoff err 80.65% &amp; FRR 71.43%</text>
+
+  <rect x="524" y="362" width="12" height="10" class="local-m" rx="2"/>
+  <text class="muted" x="542" y="371">Độ trễ trung vị (p50)</text>
+  <rect x="670" y="362" width="12" height="10" class="p95" rx="2"/>
+  <text class="muted" x="688" y="371">Độ trễ đuôi (p95)</text>
+  <text class="muted" x="524" y="406">Tổng thời gian thực thi tích cực cục bộ (129 ca): M_v3 = 18.0 phút, S_v3 = 5.3 phút.</text>
+</svg>
