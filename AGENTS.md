@@ -20,7 +20,7 @@ Follow `docs/plans/2026-12-07-v3-plan.md`, `docs/plans/2026-12-06-v2.1-plan.md`,
 ## Directory Ownership
 - `src/evidence_route/contracts/` — frozen §4 Pydantic v2 models (`PolicyInput`, `PolicyDecision`, `GuardVerdict`, `ExtractedLegalSpan`, `LegalPassage`, `ErrorLayer`, etc.) and `LLMClient`
 - `src/evidence_route/mcp_servers/` — thin stdio MCP server entrypoints (`legal`, `receipt`)
-- `src/evidence_route/{shared,legal,bi,receipt,llm,rules,security,routing,planning,policy}/` — leaf & mid-tier v2.1 domain packages (strict one-way DAG)
+- `src/evidence_route/{ablation,audit,reconciliation,approval,shared,legal,bi,receipt,llm,rules,security,routing,planning,policy}/` — leaf & mid-tier domain packages (strict one-way DAG)
 - `src/evidence_route/orchestrator/` — core execution & verification (`engine`, `verify_pipeline`, `result_select`, `single_agent`, `single_agent_tools`, `runtime`, `mcp_pool`, `verifier`)
 - `src/evidence_route/api/` — FastAPI server (`127.0.0.1:8080`) and minimal trace UI
 - `configs/` — `agents.yaml` (`max_steps=8`, allowlists) and `bi_demo/` synthetic VND dataset
