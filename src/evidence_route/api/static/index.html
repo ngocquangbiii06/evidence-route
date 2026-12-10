@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
   <title>EvidenceRoute — Hỏi đáp có bằng chứng</title>
   <style>
     :root {
@@ -125,7 +126,7 @@
     .result-headline { margin: 0; font-size: 34px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 700; max-width: 19em; color: var(--text); }
     .stamp-svg { flex: none; transform: rotate(-9deg); opacity: 0.92; } .explanation-wrap { display: flex; flex-direction: column; gap: 16px; }
     .claim-p { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; } .claim-p-sub { font-size: 16px; line-height: 1.75; color: var(--text-2); }
-    .mk { font: inherit; font-weight: 600; color: var(--text); border: 0; border-radius: 4px; padding: 1px 5px; margin: 0 1px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+    .mk { display: inline; text-align: left; font: inherit; font-weight: 600; color: var(--text); border: 0; border-radius: 4px; padding: 1px 5px; margin: 0 1px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
     .mk sup { font-size: 12px; font-weight: 700; margin-left: 3px; line-height: 0; }
     .mk-rec { background: var(--rec-bg); } .mk-rec sup { color: var(--rec-t); } .mk-rag { background: var(--rag-bg); } .mk-rag sup { color: var(--rag-t); }
     .mk-calc { background: var(--calc-bg); } .mk-calc sup { color: var(--calc-t); } .mk-bi { background: var(--bi-bg); } .mk-bi sup { color: var(--bi-t); }
@@ -154,7 +155,7 @@
     .flow-zone[data-tone="green"] .flow-zone-head { color: #0B6B45; }
     .flow-zone-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
     .flow-wave-row { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; align-items: stretch; }
-    .flow-step { flex: 1 1 130px; min-width: 0; background: var(--paper); border-radius: 10px; padding: 9px 11px; border: 1px solid #E4E7EC; transition: opacity 0.25s, box-shadow 0.25s, border-color 0.25s; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+    .flow-step { flex: 1 1 150px; min-width: 0; background: var(--paper); border-radius: 10px; padding: 9px 11px; border: 1px solid #E4E7EC; transition: opacity 0.25s, box-shadow 0.25s, border-color 0.25s; display: flex; flex-direction: column; gap: 2px; text-align: left; }
     .flow-step-btn { cursor: pointer; font: inherit; color: inherit; }
     .flow-step-btn:hover { border-color: var(--ink); }
     .flow-step.dim { opacity: 0.32; }
@@ -566,7 +567,7 @@
           btn.setAttribute("data-preset-id", preset.preset_id);
           btn.setAttribute("aria-selected", state.activePresetId === preset.preset_id ? "true" : "false");
           btn.title = preset.description || "";
-          btn.textContent = preset.title;
+          btn.textContent = String(preset.title || "").replace(/\s*→\s*/g, " — ");
           btn.addEventListener("click", function () { applyPreset(preset, true); });
           frag.appendChild(btn);
         });
@@ -781,20 +782,28 @@
         p.className = extraClass ? "claim-p " + extraClass : "claim-p";
         const text = String(claim.text || ""), eids = Array.isArray(claim.evidence_ids) ? claim.evidence_ids : [];
         const used = [], matches = [], unmatched = [];
-        eids.forEach(function (eid) {
+        const candidates = eids.map(function (eid, order) {
           const tokens = evidenceMatchTokens(state.evidenceMap.get(eid));
+          return { eid: eid, order: order, tokens: tokens, maxLen: tokens.reduce(function (m, t) { return Math.max(m, t.length); }, 0) };
+        });
+        candidates.slice().sort(function (a, b) { return b.maxLen - a.maxLen || a.order - b.order; }).forEach(function (c) {
           let found = null;
-          for (let ti = 0; ti < tokens.length && !found; ti++) {
-            let pos = 0, tok = tokens[ti];
+          for (let ti = 0; ti < c.tokens.length && !found; ti++) {
+            let pos = 0, tok = c.tokens[ti];
             while ((pos = text.indexOf(tok, pos)) !== -1) {
               const end = pos + tok.length;
-              if (!used.some(function (u) { return pos < u[1] && end > u[0]; })) { found = { start: pos, end: end, text: tok, eid: eid }; break; }
-              pos = end;
+              const leftOk = pos === 0 || !/[0-9.,-]/.test(text[pos - 1]) || !/^[0-9-]/.test(tok);
+              const rightOk = end === text.length || !/[0-9A-Za-zÀ-ỹ]/.test(text[end]) || !/[0-9A-Za-zÀ-ỹ]$/.test(tok);
+              if (leftOk && rightOk && !used.some(function (u) { return pos < u[1] && end > u[0]; })) {
+                found = { start: pos, end: end, text: tok, eid: c.eid }; break;
+              }
+              pos += 1;
             }
           }
-          if (found) { used.push([found.start, found.end]); matches.push(found); } else unmatched.push(eid);
+          if (found) { used.push([found.start, found.end]); matches.push(found); } else unmatched.push(c);
         });
         matches.sort(function (a, b) { return a.start - b.start; });
+        unmatched.sort(function (a, b) { return a.order - b.order; });
         let cursor = 0;
         matches.forEach(function (m) {
           if (m.start > cursor) p.appendChild(document.createTextNode(text.slice(cursor, m.start)));
@@ -802,7 +811,7 @@
           cursor = m.end;
         });
         if (cursor < text.length) p.appendChild(document.createTextNode(text.slice(cursor)));
-        unmatched.forEach(function (eid) { p.appendChild(makeMarkBtn(eid, "", true)); });
+        unmatched.forEach(function (c) { p.appendChild(makeMarkBtn(c.eid, "", true)); });
         return p;
       }
       function updateStamp(status, claims) {
@@ -1157,7 +1166,13 @@
         const variant = traceRecord.variant || (queryData && queryData.variant) || "M";
         const guardItems = [], llmItems = [], agentSteps = [], detItems = [];
         const specialistAgents = [];
-        steps.forEach(function (st) { if (st.agent && st.agent !== "rules" && specialistAgents.indexOf(st.agent) === -1) specialistAgents.push(st.agent); });
+        let totalAgentSteps = 0;
+        steps.forEach(function (st) {
+          if (st.agent === "receipt" || st.agent === "legal" || st.agent === "bi") {
+            totalAgentSteps += 1;
+            if (specialistAgents.indexOf(st.agent) === -1) specialistAgents.push(st.agent);
+          }
+        });
 
         steps.forEach(function (st, idx) {
           const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
@@ -1175,7 +1190,7 @@
             const routedLbl = specialistAgents.length > 0 ? specialistAgents.map(function (a) { return AGENT_LABELS[a] || a; }).join(", ") : "Ngoài phạm vi";
             llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [] });
           } else if (st.status === "decomposed") {
-            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: agentSteps.length + " bước công cụ", outClass: "out-ok", evidenceIds: [] });
+            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [] });
           } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "abstained") {
             const stMeta = STATUS_META[st.status];
             const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || "verify, respond";
