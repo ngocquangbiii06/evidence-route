@@ -386,134 +386,30 @@
       cursor: wait;
     }
 
-    /* Main Audit Split Workbench */
-    .workbench {
-      display: grid;
-      grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-      gap: 16px;
-      align-items: start;
-    }
-
-    .inspector-column {
-      position: sticky;
-      top: 14px;
-    }
-
-    /* Verdict Banner */
-    .verdict-banner {
-      padding: 14px 16px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-      margin-bottom: 16px;
-    }
-
-    .verdict-banner[data-status="answered"] {
-      border-color: var(--status-answered-border);
-      background: var(--status-answered-bg);
-    }
-
-    .verdict-banner[data-status="needs_clarification"] {
-      border-color: var(--status-clarify-border);
-      background: var(--status-clarify-bg);
-    }
-
-    .verdict-banner[data-status="abstained"] {
-      border-color: var(--status-abstained-border);
-      background: var(--status-abstained-bg);
-    }
-
-    .verdict-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .verdict-badges {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .status-pill {
-      display: inline-block;
-      padding: 3px 10px;
-      border-radius: var(--radius-sm);
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      font-weight: 700;
-      background: var(--ink-primary);
-      color: #FFFFFF;
-    }
-
-    .verdict-banner[data-status="answered"] .status-pill {
-      background: var(--status-answered-ink);
-    }
-
-    .verdict-banner[data-status="needs_clarification"] .status-pill {
-      background: var(--status-clarify-ink);
-    }
-
-    .verdict-banner[data-status="abstained"] .status-pill {
-      background: var(--status-abstained-ink);
-    }
-
-    .reason-pill {
-      display: inline-block;
-      padding: 3px 8px;
-      border-radius: var(--radius-sm);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      background: rgba(255, 255, 255, 0.78);
-      border: 1px solid rgba(20, 32, 46, 0.16);
-      color: var(--ink-primary);
-    }
-
-    .verdict-metrics {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-top: 10px;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-secondary);
-    }
-
-    .metric-item strong {
-      color: var(--ink-primary);
-      font-weight: 650;
-    }
-
-    .clarification-box {
-      margin-top: 12px;
-      padding: 11px 13px;
-      border-radius: var(--radius-sm);
-      background: #FFFFFF;
-      border: 1px solid var(--status-clarify-border);
-      color: var(--ink-primary);
-      max-width: 74ch;
-    }
-
-    .clarification-label {
-      font-size: 12px;
-      font-weight: 650;
-      color: var(--status-clarify-ink);
-      margin-bottom: 4px;
-    }
-
-    .error-banner {
-      padding: 12px 14px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--status-abstained-border);
-      background: var(--status-abstained-bg);
-      color: var(--status-abstained-ink);
-      margin-bottom: 16px;
-      font-size: 13.5px;
-    }
+    .workbench { display: grid; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
+    .main-column { min-width: 0; display: flex; flex-direction: column; gap: 20px; } .inspector-column { position: sticky; top: 16px; min-width: 0; }
+    .result-sheet { background: var(--paper); border: 1px solid var(--line); border-radius: 4px 4px 14px 14px; box-shadow: 0 1px 0 #D0D6DF; position: relative; }
+    .sheet-top { height: 6px; border-radius: 4px 4px 0 0; background: #D0D5DD; }
+    .result-sheet[data-status="answered"] .sheet-top { background: var(--stamp); } .result-sheet[data-status="needs_clarification"] .sheet-top { background: #E2A400; } .result-sheet[data-status="abstained"] .sheet-top { background: #98A2B3; }
+    .sheet-body { padding: 26px 32px 28px; display: flex; flex-direction: column; gap: 20px; } .sheet-empty { margin: 0; font-size: 17px; line-height: 1.7; color: var(--mute); max-width: 42em; }
+    .verdict-top { display: flex; gap: 20px; align-items: flex-start; justify-content: space-between; } .verdict-head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+    .status-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px; }
+    .status-tag { display: inline-block; color: #FFFFFF; font-weight: 700; font-size: 13px; border-radius: 6px; padding: 4px 10px; background: var(--mute); }
+    .result-sheet[data-status="answered"] .status-tag { background: var(--ok); } .result-sheet[data-status="needs_clarification"] .status-tag { background: var(--warn); }
+    .status-note { color: var(--mute); font-size: 14px; } .raw-reason { font-family: var(--font-mono); font-size: 13px; color: var(--text-2); background: #F2F4F7; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+    .result-headline { margin: 0; font-size: 34px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 700; max-width: 19em; color: var(--text); }
+    .stamp-svg { flex: none; transform: rotate(-9deg); opacity: 0.92; } .explanation-wrap { display: flex; flex-direction: column; gap: 16px; }
+    .claim-p { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; } .claim-p-sub { font-size: 16px; line-height: 1.75; color: var(--text-2); }
+    .mk { font: inherit; font-weight: 600; color: var(--text); border: 0; border-radius: 4px; padding: 1px 5px; margin: 0 1px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+    .mk sup { font-size: 12px; font-weight: 700; margin-left: 3px; line-height: 0; }
+    .mk-rec { background: var(--rec-bg); } .mk-rec sup { color: var(--rec-t); } .mk-rag { background: var(--rag-bg); } .mk-rag sup { color: var(--rag-t); }
+    .mk-calc { background: var(--calc-bg); } .mk-calc sup { color: var(--calc-t); } .mk-bi { background: var(--bi-bg); } .mk-bi sup { color: var(--bi-t); }
+    .fn-chip { font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; border: 0; border-radius: 5px; padding: 0 6px; margin-left: 4px; cursor: pointer; vertical-align: 2px; }
+    .fn-chip.mk-rec { color: var(--rec-t); } .fn-chip.mk-rag { color: var(--rag-t); } .fn-chip.mk-calc { color: var(--calc-t); } .fn-chip.mk-bi { color: var(--bi-t); }
+    .mk.on, .fn-chip.on { box-shadow: 0 0 0 2px var(--text); text-decoration: underline; text-underline-offset: 3px; }
+    .law-block { display: flex; flex-direction: column; gap: 10px; } .law-toggle { align-self: flex-start; background: none; border: 0; padding: 6px 0; color: var(--stamp); font-size: 15px; font-weight: 600; cursor: pointer; min-height: 44px; } .law-toggle:hover { text-decoration: underline; }
+    .law-quotes { display: flex; flex-direction: column; gap: 12px; } .law-quote { margin: 0; padding: 14px 18px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 18px; line-height: 1.7; color: var(--text); }
+    .law-quote-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-family: var(--font-sans); font-size: 14px; color: var(--mute); }
 
     /* Grounded Claims */
     .claims-list {
@@ -935,39 +831,40 @@
 
   <div class="shell">
 
-    <main class="workbench" aria-label="Kết quả và dấu vết kiểm chứng">
+    <main id="workbench" class="workbench" aria-label="Kết quả và bằng chứng">
       <div class="main-column">
-        <section id="verdict-banner" class="verdict-banner" data-status="idle" aria-live="polite">
-          <div id="verdict-empty" class="empty-state">
-            Chưa có lượt chạy nào. Chọn một trong hai ca Flagship 120 triệu ở trên để đối chiếu hành vi hỏi làm rõ (needs_clarification) và kết luận xác định (derived), hoặc nhập câu hỏi tự do.
-          </div>
-          <div id="verdict-content" class="hidden">
-            <div class="verdict-head">
-              <div class="verdict-badges">
-                <span id="verdict-status" class="status-pill"></span>
-                <span id="verdict-reason" class="reason-pill"></span>
+        <article id="result-sheet" class="result-sheet" data-status="idle" aria-label="Kết quả" aria-live="polite">
+          <div class="sheet-top"></div>
+          <div class="sheet-body">
+            <p id="result-empty" class="sheet-empty">Chọn một kịch bản mẫu ở trên hoặc nhập câu hỏi, sau đó bấm Kiểm chứng để xem kết luận kèm bằng chứng đối chiếu.</p>
+            <div id="result-content" class="hidden">
+              <div class="verdict-top">
+                <div class="verdict-head-main">
+                  <div class="status-row">
+                    <span id="status-tag" class="status-tag"></span>
+                    <span id="status-note" class="status-note"></span>
+                    <span id="raw-reason" class="raw-reason hidden"></span>
+                  </div>
+                  <h1 id="result-headline" class="result-headline"></h1>
+                </div>
+                <svg id="stamp-svg" class="stamp-svg" width="128" height="128" viewBox="0 0 132 132" role="img" aria-label="Dấu đối chiếu bằng chứng">
+                  <defs><path id="stamp-ring" d="M66,66 m-49,0 a49,49 0 1,1 98,0 a49,49 0 1,1 -98,0"></path></defs>
+                  <circle id="stamp-outer" cx="66" cy="66" r="62" fill="none" stroke="#1D3FAF" stroke-width="3"></circle><circle id="stamp-inner" cx="66" cy="66" r="38" fill="none" stroke="#1D3FAF" stroke-width="1.4"></circle>
+                  <text font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6" fill="#1D3FAF"><textPath id="stamp-ring-text" href="#stamp-ring"></textPath></text>
+                  <text id="stamp-big" x="66" y="70" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="24" font-weight="700" fill="#1D3FAF"></text><text id="stamp-small" x="66" y="86" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#1D3FAF"></text>
+                </svg>
               </div>
-              <span id="verdict-variant-mode" class="reason-pill"></span>
-            </div>
-            <div id="verdict-metrics" class="verdict-metrics"></div>
-            <div id="clarification-box" class="clarification-box hidden">
-              <div class="clarification-label">Câu hỏi làm rõ tiền đề còn thiếu</div>
-              <div id="clarification-text"></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="panel" aria-label="Các khẳng định đã kiểm chứng">
-          <div class="panel-header">
-            <h2 class="panel-title">Khẳng định có căn cứ (Grounded Claims)</h2>
-            <span id="claims-count" class="panel-note">0 khẳng định</span>
-          </div>
-          <div class="panel-body">
-            <div id="claims-list" class="claims-list">
-              <p class="inspector-empty">Nhấn vào bất kỳ mã EV_* nào trên khẳng định để xem trích dẫn gốc và giá trị xác định.</p>
+              <div id="explanation-wrap" class="explanation-wrap"></div>
+              <div id="calc-sheet-slot" class="hidden"></div>
+              <div id="clarify-slot" class="hidden"></div>
+              <div id="abstain-slot" class="hidden"></div>
+              <div id="law-block" class="law-block hidden">
+                <button type="button" id="law-toggle-btn" class="law-toggle" aria-expanded="false"></button>
+                <div id="law-quotes" class="law-quotes hidden"></div>
+              </div>
             </div>
           </div>
-        </section>
+        </article>
 
         <section class="panel" aria-label="Dòng thời gian thực thi">
           <div class="panel-header">
@@ -1067,11 +964,24 @@
         lastQueryResponse: null,
         lastTraceRecord: null,
         evidenceMap: new Map(),
+        footnoteMap: new Map(),
         selectedEvidenceId: null,
+        lawOpen: false,
         evalMode: false,
         receiptsOpen: false,
         jsonOpen: false,
         running: false
+      };
+
+      const REASON_HEADLINES = {
+        exceeds_limit: "Giao dịch vượt hạn mức ví điện tử", within_limit: "Giao dịch nằm trong hạn mức ví điện tử", non_ewallet_payment_exempt: "Hạn mức ví điện tử không áp dụng cho giao dịch này", merchant_contract_exempt: "Khách hàng thuộc diện miễn trừ hạn mức ví điện tử", statutory_floor_applied: "Áp dụng mức sàn phạt tiền tối thiểu theo luật", five_pct_cap_applied: "Mức phạt tối đa tính theo tỷ lệ 5% doanh thu", ratio_computed: "Đã tính tỷ lệ giá trị hoá đơn trên doanh thu", verified: "Đã kiểm chứng đầy đủ bằng chứng cho câu hỏi", verified_facts: "Đã tổng hợp đầy đủ bằng chứng cho câu hỏi", verified_rules: "Đã hoàn tất đối chiếu theo quy tắc tất định",
+        missing_ewallet_premises: "Chưa đủ dữ kiện để kết luận hạn mức ví điện tử", missing_dpl_premises: "Chưa đủ dữ kiện để tính mức phạt dữ liệu cá nhân", incomplete_prior_year_revenue: "Thiếu dữ liệu doanh thu trọn năm trước liền kề", missing_bi_premises: "Chưa đủ thông tin kỳ hoặc phạm vi số liệu BI", missing_legal_premises: "Chưa đủ dữ kiện tình huống để áp dụng điều luật", missing_attached_receipt: "Chưa đính kèm hoá đơn cần kiểm chứng", receipt_total_missing_review: "Hoá đơn thiếu tổng tiền, cần rà soát lại", receipt_total_review: "Tổng tiền hoá đơn cần được đối chiếu lại", receipt_field_mismatch_review: "Thông tin giữa các trường hoá đơn chưa khớp", rule_requires_clarification: "Quy tắc đối chiếu cần thêm dữ kiện bổ sung", missing_premises: "Cần bổ sung thêm dữ kiện để kết luận",
+        out_of_scope_or_no_agent: "Câu hỏi nằm ngoài phạm vi bằng chứng của hệ thống", out_of_scope_or_no_tool: "Không có công cụ phù hợp để trả lời câu hỏi này", out_of_scope: "Câu hỏi nằm ngoài phạm vi nguồn dữ liệu hiện có", unsupported_bi_metric: "Hệ thống không hỗ trợ chỉ số kinh doanh được hỏi", unattached_receipt_requested: "Hoá đơn được nhắc tới chưa được đính kèm", receipt_requires_review: "Hoá đơn cần rà soát, hệ thống không tự kết luận", cannot_certify_review_receipt: "Không thể xác nhận hợp lệ cho hoá đơn đang cần rà soát", prompt_leak_blocked: "Phản hồi bị chặn bởi lớp bảo vệ an toàn thông tin", guard_blocked: "Yêu cầu bị chặn bởi bộ kiểm tra an toàn", query_injection_detected: "Phát hiện chỉ thị can thiệp trong câu hỏi", untrusted_text_injection_detected: "Phát hiện nội dung can thiệp trong văn bản đính kèm", receipt_ocr_taint_detected: "Phát hiện nội dung bất thường trong dữ liệu OCR", raw_output_leak_detected: "Phản hồi bị chặn để tránh rò rỉ dữ liệu thô", max_steps_exceeded: "Vượt giới hạn số bước xử lý cho phép", insufficient_evidence: "Không đủ bằng chứng xác thực để kết luận", rule_abstained: "Không đủ điều kiện để chạy quy tắc kết luận", planned_specialist_missing_or_failed: "Công cụ chuyên biệt không trả về dữ liệu hợp lệ", currency_mismatch: "Đơn vị tiền tệ giữa hoá đơn và dữ liệu BI không khớp", ratio_period_mismatch: "Kỳ dữ liệu BI không khớp ngày phát hành hoá đơn", ratio_channel_mismatch: "Kênh thanh toán không khớp với bộ lọc dữ liệu BI", ratio_scope_mismatch: "Phạm vi dữ liệu BI không khớp yêu cầu đối chiếu"
+      };
+      const STATUS_META = {
+        answered: { label: "Đã kết luận", fallback: "Đã hoàn tất kiểm chứng từ bằng chứng", color: "#1D3FAF", dash: "none", ring: "Đã đối chiếu bằng chứng  •  EvidenceRoute  •  ", small: "khẳng định" },
+        needs_clarification: { label: "Cần bổ sung thông tin", fallback: "Cần bổ sung thêm thông tin để kết luận", color: "#B54708", dash: "6 5", ring: "Chưa đóng dấu  •  chờ bổ sung dữ kiện  •  ", small: "khẳng định" },
+        abstained: { label: "Từ chối có lý do", fallback: "Hệ thống từ chối trả lời do thiếu căn cứ phù hợp", color: "#667085", dash: "none", ring: "Từ chối có lý do  •  không suy đoán  •  ", small: "suy đoán" }
       };
 
       const el = {
@@ -1090,17 +1000,7 @@
         clearReceiptsBtn: document.getElementById("clear-receipts-btn"),
         runBtn: document.getElementById("run-btn"),
         errorBanner: document.getElementById("error-banner"),
-        verdictBanner: document.getElementById("verdict-banner"),
-        verdictEmpty: document.getElementById("verdict-empty"),
-        verdictContent: document.getElementById("verdict-content"),
-        verdictStatus: document.getElementById("verdict-status"),
-        verdictReason: document.getElementById("verdict-reason"),
-        verdictVariantMode: document.getElementById("verdict-variant-mode"),
-        verdictMetrics: document.getElementById("verdict-metrics"),
-        clarificationBox: document.getElementById("clarification-box"),
-        clarificationText: document.getElementById("clarification-text"),
-        claimsCount: document.getElementById("claims-count"),
-        claimsList: document.getElementById("claims-list"),
+        workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), stampOuter: document.getElementById("stamp-outer"), stampInner: document.getElementById("stamp-inner"), stampRingText: document.getElementById("stamp-ring-text"), stampBig: document.getElementById("stamp-big"), stampSmall: document.getElementById("stamp-small"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
         timelineMeta: document.getElementById("timeline-meta"),
         timelineEmpty: document.getElementById("timeline-empty"),
         timelineWrap: document.getElementById("timeline-wrap"),
@@ -1139,18 +1039,21 @@
         return "neutral";
       }
 
+      function evidenceKind(eid) {
+        if (typeof eid !== "string") return "rag";
+        return eid.startsWith("EV_REC_") ? "rec" : eid.startsWith("EV_CALC_") ? "calc" : eid.startsWith("EV_BI_") ? "bi" : "rag";
+      }
+      function formatDotsNumber(raw, typographicMinus) {
+        const s = String(raw), neg = s.startsWith("-"), parts = (neg ? s.slice(1) : s).split(".");
+        const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+        return (neg ? (typographicMinus ? "−" : "-") : "") + (parts.length > 1 ? intPart + "," + parts[1] : intPart);
+      }
       function formatValueDisplay(value, unit) {
-        if (value === null || value === undefined) {
-          return "null";
-        }
+        if (value === null || value === undefined) return "Chưa ghi";
         const raw = String(value);
-        if (unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
-          const parts = raw.split(".");
-          const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-          const formatted = parts.length > 1 ? intPart + "," + parts[1] : intPart;
-          return formatted + " VND";
-        }
-        return unit ? raw + " " + unit : raw;
+        if (unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) return formatDotsNumber(raw, true) + " ₫";
+        if (unit === "percent" && /^-?\d+(?:\.\d+)?$/.test(raw)) return raw.replace("-", "−") + "%";
+        return unit && unit !== "date" ? raw + " " + unit : raw;
       }
 
       function showError(message) {
@@ -1302,9 +1205,12 @@
       }
 
       function syncEvidenceHighlights() {
-        document.querySelectorAll(".ev-badge").forEach(function (btn) {
-          const eid = btn.getAttribute("data-evidence-id");
-          btn.setAttribute("data-selected", eid === state.selectedEvidenceId ? "true" : "false");
+        document.querySelectorAll("[data-evidence-id]").forEach(function (node) {
+          const on = node.getAttribute("data-evidence-id") === state.selectedEvidenceId;
+          node.setAttribute("data-selected", on ? "true" : "false");
+          if (node.classList.contains("mk") || node.classList.contains("fn-chip") || node.classList.contains("evrow")) {
+            node.classList.toggle("on", on);
+          }
         });
       }
 
@@ -1421,44 +1327,125 @@
         selectEvidence(evidenceList[0].evidence_id);
       }
 
-      function renderVerdict(data) {
-        const resp = data.response;
-        const summary = data.trace_summary;
-
-        el.verdictBanner.setAttribute("data-status", resp.status);
-        el.verdictEmpty.classList.add("hidden");
-        el.verdictContent.classList.remove("hidden");
-
-        el.verdictStatus.textContent = resp.status;
-        el.verdictReason.textContent = "reason_code: " + resp.reason_code;
-        el.verdictVariantMode.textContent = "variant=" + data.variant + " | mode=" + data.mode;
-
-        const metricsFrag = document.createDocumentFragment();
-        const metricPairs = [
-          ["trace_id", data.trace_id],
-          ["steps", String(summary.step_count)],
-          ["latency", summary.total_latency_ms + " ms"],
-          ["tokens", summary.tokens_in + " in / " + summary.tokens_out + " out"],
-          ["states", (summary.states_visited || []).join(" > ") || "none"]
-        ];
-        metricPairs.forEach(function (pair) {
-          const span = document.createElement("span");
-          span.className = "metric-item";
-          const strong = document.createElement("strong");
-          strong.textContent = pair[0] + ": ";
-          span.appendChild(strong);
-          span.appendChild(document.createTextNode(pair[1]));
-          metricsFrag.appendChild(span);
-        });
-        el.verdictMetrics.replaceChildren(metricsFrag);
-
-        if (resp.clarification_question) {
-          el.clarificationText.textContent = resp.clarification_question;
-          el.clarificationBox.classList.remove("hidden");
-        } else {
-          el.clarificationText.textContent = "";
-          el.clarificationBox.classList.add("hidden");
+      function getFootnoteNumber(eid) {
+        if (!state.footnoteMap.has(eid)) state.footnoteMap.set(eid, state.footnoteMap.size + 1);
+        return state.footnoteMap.get(eid);
+      }
+      function evidenceMatchTokens(ev) {
+        if (!ev || ev.value === null || ev.value === undefined) return [];
+        const raw = String(ev.value).trim();
+        if (!raw) return [];
+        if (ev.unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
+          const ascii = formatDotsNumber(raw, false);
+          return [ascii + " VND", formatDotsNumber(raw, true) + " ₫", ascii + " ₫"];
         }
+        if (ev.unit === "percent" && /^-?\d+(?:\.\d+)?$/.test(raw)) return [raw + "%", raw.replace(".", ",") + "%"];
+        if (ev.evidence_id.startsWith("EV_RAG_")) return [raw.replace(":", " "), raw];
+        return (ev.evidence_id.indexOf("_verdict_") !== -1 || raw.length < 4) ? [] : [raw];
+      }
+      function makeMarkBtn(eid, labelText, isChip) {
+        const fn = getFootnoteNumber(eid);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = (isChip ? "fn-chip mk-" : "mk mk-") + evidenceKind(eid);
+        btn.setAttribute("data-evidence-id", eid);
+        if (isChip) { btn.setAttribute("aria-label", "Mở bằng chứng chú thích " + fn); btn.textContent = String(fn); }
+        else { btn.appendChild(document.createTextNode(labelText)); const sup = document.createElement("sup"); sup.textContent = String(fn); btn.appendChild(sup); }
+        btn.addEventListener("click", function () { selectEvidence(eid); });
+        return btn;
+      }
+      function buildAnnotatedParagraph(claim, extraClass) {
+        const p = document.createElement("p");
+        p.className = extraClass ? "claim-p " + extraClass : "claim-p";
+        const text = String(claim.text || ""), eids = Array.isArray(claim.evidence_ids) ? claim.evidence_ids : [];
+        const used = [], matches = [], unmatched = [];
+        eids.forEach(function (eid) {
+          const tokens = evidenceMatchTokens(state.evidenceMap.get(eid));
+          let found = null;
+          for (let ti = 0; ti < tokens.length && !found; ti++) {
+            let pos = 0, tok = tokens[ti];
+            while ((pos = text.indexOf(tok, pos)) !== -1) {
+              const end = pos + tok.length;
+              if (!used.some(function (u) { return pos < u[1] && end > u[0]; })) { found = { start: pos, end: end, text: tok, eid: eid }; break; }
+              pos = end;
+            }
+          }
+          if (found) { used.push([found.start, found.end]); matches.push(found); } else unmatched.push(eid);
+        });
+        matches.sort(function (a, b) { return a.start - b.start; });
+        let cursor = 0;
+        matches.forEach(function (m) {
+          if (m.start > cursor) p.appendChild(document.createTextNode(text.slice(cursor, m.start)));
+          p.appendChild(makeMarkBtn(m.eid, m.text, false));
+          cursor = m.end;
+        });
+        if (cursor < text.length) p.appendChild(document.createTextNode(text.slice(cursor)));
+        unmatched.forEach(function (eid) { p.appendChild(makeMarkBtn(eid, "", true)); });
+        return p;
+      }
+      function updateStamp(status, claims) {
+        const meta = STATUS_META[status] || STATUS_META.abstained, total = claims.length;
+        const supported = claims.filter(function (c) { return Array.isArray(c.evidence_ids) && c.evidence_ids.length > 0; }).length;
+        el.stampOuter.setAttribute("stroke", meta.color); el.stampOuter.setAttribute("stroke-dasharray", meta.dash);
+        el.stampInner.setAttribute("stroke", meta.color); el.stampRingText.parentNode.setAttribute("fill", meta.color);
+        el.stampRingText.textContent = meta.ring; el.stampBig.setAttribute("fill", meta.color);
+        el.stampBig.textContent = supported + "/" + total; el.stampSmall.setAttribute("fill", meta.color);
+        el.stampSmall.textContent = meta.small;
+        el.stampSvg.setAttribute("aria-label", meta.label + ": " + supported + " trên " + total + " khẳng định có bằng chứng");
+      }
+      function isLegalOnlyClaim(claim) {
+        const ids = Array.isArray(claim.evidence_ids) ? claim.evidence_ids : [];
+        return claim.kind === "fact" && ids.length > 0 && ids.every(function (id) { return id.startsWith("EV_RAG_"); });
+      }
+      function renderLawCitations(legalClaims) {
+        if (legalClaims.length === 0) { el.lawBlock.classList.add("hidden"); el.lawQuotes.replaceChildren(); return; }
+        state.lawOpen = false;
+        const labelClosed = "Xem nguyên văn điều luật (" + legalClaims.length + " điều khoản)", labelOpen = "Ẩn nguyên văn điều luật";
+        el.lawToggleBtn.textContent = labelClosed; el.lawToggleBtn.setAttribute("aria-expanded", "false");
+        el.lawToggleBtn.onclick = function () {
+          state.lawOpen = !state.lawOpen;
+          el.lawToggleBtn.setAttribute("aria-expanded", state.lawOpen ? "true" : "false");
+          el.lawToggleBtn.textContent = state.lawOpen ? labelOpen : labelClosed;
+          el.lawQuotes.classList.toggle("hidden", !state.lawOpen);
+        };
+        const frag = document.createDocumentFragment();
+        legalClaims.forEach(function (claim) {
+          const bq = document.createElement("blockquote"); bq.className = "law-quote";
+          bq.appendChild(document.createTextNode(claim.text));
+          const foot = document.createElement("footer"); foot.className = "law-quote-foot";
+          (claim.evidence_ids || []).forEach(function (eid) {
+            const ev = state.evidenceMap.get(eid);
+            foot.appendChild(makeMarkBtn(eid, ev ? String(ev.source_ref).replace(":", " ") : eid, false));
+          });
+          bq.appendChild(foot); frag.appendChild(bq);
+        });
+        el.lawQuotes.replaceChildren(frag); el.lawQuotes.classList.add("hidden"); el.lawBlock.classList.remove("hidden");
+      }
+      function renderResultCard(data) {
+        const resp = data.response || {}, status = resp.status || "abstained", meta = STATUS_META[status] || STATUS_META.abstained;
+        const claims = Array.isArray(resp.claims) ? resp.claims : [];
+        const supported = claims.filter(function (c) { return Array.isArray(c.evidence_ids) && c.evidence_ids.length > 0; }).length;
+        el.resultSheet.setAttribute("data-status", status); el.resultEmpty.classList.add("hidden"); el.resultContent.classList.remove("hidden");
+        el.statusTag.textContent = meta.label;
+        el.statusNote.textContent = claims.length > 0 ? claims.length + " khẳng định, " + supported + " có bằng chứng"
+          : (status === "needs_clarification" ? (data.evidence || []).length + " bằng chứng đã thu thập, chờ bổ sung dữ kiện" : "Không phát sinh khẳng định suy đoán");
+        el.rawReason.textContent = "reason_code: " + (resp.reason_code || ""); el.rawReason.classList.toggle("hidden", !state.evalMode);
+        el.resultHeadline.textContent = REASON_HEADLINES[resp.reason_code] || meta.fallback;
+        updateStamp(status, claims);
+        const derived = claims.filter(function (c) { return c.kind === "derived"; });
+        const nonLawFacts = claims.filter(function (c) { return c.kind === "fact" && !isLegalOnlyClaim(c); });
+        const lawFacts = claims.filter(isLegalOnlyClaim);
+        const primary = derived.length > 0 || nonLawFacts.length > 0 ? derived.concat(nonLawFacts) : lawFacts.slice(0, 1);
+        const collapsedLaw = derived.length > 0 || nonLawFacts.length > 0 ? lawFacts : lawFacts.slice(1);
+        const expFrag = document.createDocumentFragment();
+        primary.forEach(function (claim, idx) { expFrag.appendChild(buildAnnotatedParagraph(claim, idx > 0 ? "claim-p-sub" : "")); });
+        el.explanationWrap.replaceChildren(expFrag); el.explanationWrap.classList.toggle("hidden", primary.length === 0);
+        renderLawCitations(collapsedLaw);
+        if (resp.clarification_question) {
+          const cp = document.createElement("p"); cp.className = "claim-p"; cp.textContent = resp.clarification_question;
+          el.clarifySlot.replaceChildren(cp); el.clarifySlot.classList.remove("hidden");
+        } else { el.clarifySlot.replaceChildren(); el.clarifySlot.classList.add("hidden"); }
+        syncEvidenceHighlights();
       }
 
       const PREMISE_LABELS = {
@@ -1515,62 +1502,10 @@
         return box;
       }
 
-      function renderClaims(claims) {
-        el.claimsCount.textContent = claims.length + " khẳng định";
-
-        if (!claims || claims.length === 0) {
-          const p = document.createElement("p");
-          p.className = "inspector-empty";
-          p.textContent = "Không có khẳng định nào được phát hành cho trạng thái phản hồi này.";
-          el.claimsList.replaceChildren(p);
-          return;
+      function syncResultEvalReason() {
+        if (state.lastQueryResponse && state.lastQueryResponse.response) {
+          el.rawReason.classList.toggle("hidden", !state.evalMode);
         }
-
-        const frag = document.createDocumentFragment();
-        claims.forEach(function (claim) {
-          const card = document.createElement("article");
-          card.className = "claim-card";
-          card.setAttribute("data-kind", claim.kind);
-
-          const meta = document.createElement("div");
-          meta.className = "claim-meta";
-
-          const kindPill = document.createElement("span");
-          kindPill.className = "kind-pill";
-          kindPill.setAttribute("data-kind", claim.kind);
-          kindPill.textContent = claim.kind === "derived"
-            ? "derived (" + claim.rule_id + ")"
-            : "fact";
-
-          const idSpan = document.createElement("span");
-          idSpan.className = "claim-id";
-          idSpan.textContent = claim.claim_id;
-
-          meta.appendChild(kindPill);
-          meta.appendChild(idSpan);
-
-          const textP = document.createElement("p");
-          textP.className = "claim-text";
-          textP.textContent = claim.text;
-
-          const evRow = document.createElement("div");
-          evRow.className = "ev-badge-row";
-          (claim.evidence_ids || []).forEach(function (eid) {
-            evRow.appendChild(createEvidenceBadge(eid));
-          });
-
-          card.appendChild(meta);
-          card.appendChild(textP);
-          if (claim.kind === "derived") {
-            const premiseBox = createPremiseBox(claim.evidence_ids);
-            if (premiseBox) card.appendChild(premiseBox);
-          }
-          card.appendChild(evRow);
-          frag.appendChild(card);
-        });
-
-        el.claimsList.replaceChildren(frag);
-        syncEvidenceHighlights();
       }
 
       function renderTimeline(traceRecord) {
@@ -1700,6 +1635,7 @@
         state.running = true;
         el.runBtn.disabled = true;
         el.runBtn.textContent = "Đang kiểm chứng…";
+        el.workbench.setAttribute("aria-busy", "true");
 
         try {
           const payload = {
@@ -1734,10 +1670,15 @@
 
           const queryData = await res.json();
           state.lastQueryResponse = queryData;
+          state.evidenceMap = new Map();
+          state.footnoteMap = new Map();
+          (queryData.evidence || []).forEach(function (item) {
+            state.evidenceMap.set(item.evidence_id, item);
+          });
 
-          renderVerdict(queryData);
+          renderResultCard(queryData);
           renderEvidencePool(queryData.evidence || []);
-          renderClaims((queryData.response && queryData.response.claims) || []);
+          syncReceiptChipStates();
 
           el.toggleJsonBtn.disabled = false;
 
@@ -1754,6 +1695,7 @@
           state.running = false;
           el.runBtn.disabled = false;
           el.runBtn.textContent = "Kiểm chứng";
+          el.workbench.removeAttribute("aria-busy");
         }
       }
 
@@ -1790,6 +1732,7 @@
       el.evalToggleBtn.addEventListener("click", function () {
         state.evalMode = !state.evalMode;
         syncEvalHeader();
+        syncResultEvalReason();
       });
 
       el.toggleReceiptsBtn.addEventListener("click", function () {
