@@ -9,7 +9,7 @@ Instance `antigravity_2`, model `gemini-4-carbon`, `thought_level: "high"`. Repo
 (tạo worktree tạm hoặc checkout nhánh này ở root nếu root sạch; không tạo nhánh mới).
 Đọc: `AGENTS.md`, `docs/plans/2026-12-09-v3.1-plan.md`, `docs/plans/2026-12-10-handover-claude.md` (mục 4–5).
 Bước 1: `delegate_task` SONG SONG hai review, nội dung lấy NGUYÊN VĂN từ file này:
-- khối "Thread 1 — Astra review" → `providerInstanceId: "codex_a3c3dd2c-acb2-4953-91fc-44fd9535923f"` (Codex `full`),
+- khối "Thread 1 — Astra review" → `providerInstanceId: "codex_2"` ("Codex", dự phòng `"codex"`/dotai khi lỗi hoặc hết usage),
   `model: "gpt-6.2-astra"`, `target.options: { reasoningEffort: "xhigh" }`;
 - khối "Thread 2 — Neon review" → `providerInstanceId: "antigravity_2"`, `model: "gemini-4-neon"`, `target.options: { thought_level: "high" }`.
 Không gọi được một reviewer ⇒ ghi "chưa review độc lập" cho phần đó, báo người dùng, không tự review thay.

@@ -33,8 +33,8 @@
    ⇒ ghi định nghĩa hoặc đổi tên trước khi đưa cho người ngoài đọc.
 5. Điểm tuyệt đối 45%: cần một câu giải thích (benchmark khó, chấm nghiêm, BM25 + regex là trần, chưa có LLM trích luật P3).
 6. Nợ `tests/` (khoảng 20 file > 500 dòng); README quá dày số liệu (dời thống kê sang `docs/EVALUATION.md` lúc đóng gói).
-7. `docs/plans/2026-12-07-v3-plan.md` mục 5 và `docs/plans/T3_PROMPTS_v3.md` còn ghi `codex_2` và tự chuyển sang `dotai`
-   ⇒ trái Playbook (chỉ dùng Codex `full`, `dotai` đã tắt). Sửa khi dùng lại các file này.
+7. `docs/plans/2026-12-07-v3-plan.md` mục 5 và `docs/plans/T3_PROMPTS_v3.md`: theo Playbook cập nhật 2026-12-10, instance
+   Codex chính là `codex_2` ("Codex"), dự phòng `codex` ("dotai") khi `codex_2` lỗi hoặc hết usage (instance `full` cũ đã bỏ).
 8. Khoảng 42 worktree T3 cũ ở `~/.t3/worktrees/multi-agent-assistant`: dọn sau khi v3 merge (`git worktree prune`).
 
 ## 4. Quy ước trước đây chỉ nằm trong bộ nhớ của Claude
@@ -58,7 +58,7 @@ Chỉ các vai `claudeAgent` trong T3 mất đi.
 | Opus: viết plan, kiến trúc, review thiết kế | Carbon `high` viết; Astra `xhigh` + Neon `high` review 1 vòng | Người viết plan không review plan của mình |
 | S55: cổng, script, CI, PowerShell, hook | Neon `xhigh` (logic) hoặc Sol `high` / Hydrogen `xhigh` (cơ học) | |
 | Opus: audit nhãn mù, người giữ test, chấm lại mù | Thread **Gemini sạch** (Carbon `high`, chưa đọc `src/`) khi người soạn test là Astra | Ghi tên model chấm vào README |
-| Nhánh thứ 3 song song ban ngày | Codex `full` / Sol `high` | Trần `antigravity_2` giữ nguyên 2 luồng |
+| Nhánh thứ 3 song song ban ngày | `codex_2` ("Codex", dự phòng `codex`/dotai) / Sol `high` | Trần `antigravity_2` giữ nguyên 2 luồng |
 
 **Nếu Antigravity (`antigravity_2`) cho chọn `claude-opus-5-5`:** dùng nó cho các vai Opus ở bảng trên (viết plan, review
 thiết kế, audit nhãn mù, chấm lại mù) thay cho bản Gemini. Đó vẫn là họ Claude: không review code do Claude viết (W0-1/2,
