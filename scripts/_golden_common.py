@@ -83,10 +83,24 @@ def _canon_scalar(obj: Any) -> Any:
     raise TypeError(f"Cannot canonicalize {type(obj).__name__}.")
 
 
+_NO_DEFAULT = object()  # v3 contract fields left at their default stay out of v2 goldens
+_V3_DEFAULT_CONTRACT_FIELDS: dict[tuple[str, str], Any] = dict.fromkeys(
+    [("SubTask", "bindings"), ("ExecutionPlan", "rule_steps")], ()
+) | {("PolicyInput", k): () for k in ("mandatory_missing_keys", "optional_missing_keys")}
+_V3_DEFAULT_CONTRACT_FIELDS[("PolicyInput", "query_scope")] = "specific_transaction"
+
+
 def canon(obj: Any) -> Any:
     """Convert to plain JSON data: sets sorted, sequences kept in order, Decimal tagged."""
     if isinstance(obj, BaseModel):
-        return {name: canon(getattr(obj, name)) for name in type(obj).model_fields}
+        cls_name = type(obj).__name__
+        return {
+            name: canon(val)
+            for name in type(obj).model_fields
+            for val in (getattr(obj, name),)
+            if (tuple(val) if isinstance(val, list) else val)
+            != _V3_DEFAULT_CONTRACT_FIELDS.get((cls_name, name), _NO_DEFAULT)
+        }
     if isinstance(obj, set | frozenset):
         return sorted((canon(item) for item in obj), key=_sort_key)
     if isinstance(obj, Mapping):
@@ -316,9 +330,9 @@ def build_runner(variant: str, pool: Any, llm: Any) -> Any:
     from evidence_route.orchestrator.engine import OrchestratorEngine
     from evidence_route.orchestrator.single_agent import SingleAgentRunner
 
-    if variant in ("M_v2", "K_v2"):
-        return OrchestratorEngine(pool, variant="M" if variant == "M_v2" else "K", llm_client=llm)
-    if variant == "S_v2":
+    if variant in ("M_v2", "K_v2", "M_v3", "K_v3"):
+        return OrchestratorEngine(pool, variant="M" if variant[0] == "M" else "K", llm_client=llm)
+    if variant in ("S_v2", "S_v3"):
         return SingleAgentRunner(pool, llm_client=llm)
     raise ValueError(f"Unsupported variant {variant!r}.")
 

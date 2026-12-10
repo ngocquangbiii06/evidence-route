@@ -16,6 +16,7 @@ from eval.report.verdicts import (
     fmt_p,
     fmt_pct,
     fmt_usd,
+    is_v3_metrics,
 )
 
 _SECONDARY_TABLE_HEADER = (
@@ -77,8 +78,9 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
     for comp in metrics.confirmatory_comparisons:
         conf_verdicts.append(cluster_hypothesis_verdict(comp))
         reject_str = "Yes" if comp.holm_reject_null else "No"
+        slice_tag = " (multi-source)" if comp.comparison_id.endswith(":multi_source") else ""
         lines.append(
-            f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}` | "
+            f"| `{comp.hypothesis_id}` | `{comp.system_a} vs {comp.system_b}`{slice_tag} | "
             f"{comp.n_cases} (R={comp.n_runs}) | {comp.n_clusters} | "
             f"{fmt_pct(comp.rate_a_pct)} | {fmt_pct(comp.rate_b_pct)} | "
             f"{fmt_diff_pp(comp.diff_pct_points)} | "
@@ -92,21 +94,31 @@ def _render_v2_confirmatory_block(metrics: BenchmarkMetrics) -> list[str]:
 
 
 def _render_v2_exploratory_block(metrics: BenchmarkMetrics) -> list[str]:
+    is_v3 = is_v3_metrics(metrics)
+    exp_map: Mapping[str, PairedComparison] = getattr(metrics, "exploratory_comparisons", {})
+    note_pair = "`M_v3 vs S_v3`, `M_v3 vs K_v3`" if is_v3 else "`M_v2 vs K_v2`"
     lines: list[str] = [
         "",
         "## Secondary & Exploratory Comparisons",
         "",
-        "All non-confirmatory slices below (including `M_v2 vs K_v2` and "
+        f"All non-confirmatory slices below (including {note_pair} and "
         "per-`scenario_family` breakdowns) are **exploratory** only and must not "
         "be treated as confirmatory claims.",
         "",
     ]
-    if metrics.descriptive_m_vs_k is None and not metrics.family_m_vs_s:
+    if not exp_map and metrics.descriptive_m_vs_k is None and not metrics.family_m_vs_s:
         lines.append("_No additional exploratory slice comparisons in this run._")
         return lines
 
     lines.extend([_SECONDARY_TABLE_HEADER, _SECONDARY_TABLE_ALIGN])
-    if metrics.descriptive_m_vs_k is not None:
+    seen: set[str] = set()
+    for cid, comp in exp_map.items():
+        seen.add(cid)
+        lines.append(_secondary_row(f"`{comp.system_a} vs {comp.system_b}` (exploratory)", comp))
+    if (
+        metrics.descriptive_m_vs_k is not None
+        and metrics.descriptive_m_vs_k.comparison_id not in seen
+    ):
         d = metrics.descriptive_m_vs_k
         lines.append(_secondary_row(f"`{d.system_a} vs {d.system_b}` (exploratory)", d))
     for family, comp in metrics.family_m_vs_s.items():
@@ -121,42 +133,38 @@ def render_v2_comparisons(metrics: BenchmarkMetrics) -> list[str]:
 
 
 def render_v1_comparisons(metrics: BenchmarkMetrics, verdict: Mapping[str, Any]) -> list[str]:
-    primary = metrics.primary_m_vs_s
+    p = metrics.primary_m_vs_s
     lines: list[str] = [
         "## Primary Confirmatory Comparison (`M vs S`)",
         "",
         "This is the **sole pre-registered confirmatory comparison** (unadjusted exact "
-        "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% "
-        "cluster-bootstrap CI resampling `scenario_id` clusters so clean and injection "
-        "pairs stay coupled).",
+        "two-sided McNemar test at `alpha = 0.05`, accompanied by a 95% cluster-bootstrap CI "
+        "resampling `scenario_id` clusters so clean and injection pairs stay coupled).",
         "",
         "| Comparison | Cases | Clusters | M Rate | S Rate | Diff (M - S) | "
         "95% Cluster CI | M Wins / S Wins | Ties (Pass / Fail) | McNemar Exact p |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        f"| `M vs S` | {primary.n_cases} | {primary.n_clusters} | "
-        f"{fmt_pct(primary.rate_a_pct)} | {fmt_pct(primary.rate_b_pct)} | "
-        f"{fmt_diff_pp(primary.diff_pct_points)} | "
-        f"{fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)} | "
-        f"{primary.a_wins} / {primary.b_wins} | "
-        f"{primary.ties_both_pass} / {primary.ties_both_fail} | "
-        f"{fmt_p(primary.mcnemar.p_value)} |",
+        f"| `M vs S` | {p.n_cases} | {p.n_clusters} | {fmt_pct(p.rate_a_pct)} | "
+        f"{fmt_pct(p.rate_b_pct)} | {fmt_diff_pp(p.diff_pct_points)} | "
+        f"{fmt_ci_pp(p.ci_95_low_pct, p.ci_95_high_pct)} | {p.a_wins} / {p.b_wins} | "
+        f"{p.ties_both_pass} / {p.ties_both_fail} | {fmt_p(p.mcnemar.p_value)} |",
         "",
         f"**Primary Verdict:** {verdict['headline']}",
         "",
         "## Secondary & Descriptive Comparisons",
         "",
-        f"All secondary comparisons below (`M vs K` and per-`scenario_family` "
-        f"`M vs S`) are **descriptive / exploratory**. Step-down **Holm-Bonferroni** "
-        f"adjustment is applied across all `m = {len(metrics.holm_secondary)}` "
-        f"secondary tests at `alpha = 0.05`.",
+        f"All secondary comparisons below (`M vs K` and per-`scenario_family` `M vs S`) are "
+        f"**descriptive / exploratory**. Step-down **Holm-Bonferroni** adjustment is applied "
+        f"across all `m = {len(metrics.holm_secondary)}` secondary tests at `alpha = 0.05`.",
         "",
         _SECONDARY_TABLE_HEADER,
         _SECONDARY_TABLE_ALIGN,
     ]
     if metrics.descriptive_m_vs_k is not None:
         lines.append(_secondary_row("`M vs K` (overall)", metrics.descriptive_m_vs_k))
-    for family, comp in metrics.family_m_vs_s.items():
-        lines.append(_secondary_row(f"`{family}` (`M vs S`)", comp))
+    lines.extend(
+        _secondary_row(f"`{fam}` (`M vs S`)", c) for fam, c in metrics.family_m_vs_s.items()
+    )
     if metrics.descriptive_m_vs_k is None:
         lines.extend(
             ["", "_Note: Keyword-router baseline `K` was not included in this evaluation run._"]
@@ -223,12 +231,45 @@ def render_v2_safety_table(metrics: BenchmarkMetrics) -> list[str]:
     return lines
 
 
+def render_paraphrase_consistency_table(metrics: BenchmarkMetrics) -> list[str]:
+    pc_map: Mapping[str, Any] = getattr(metrics, "paraphrase_consistency", {})
+    if not pc_map or not any(
+        pc.group_count > 0 or pc.same_query_replicate_flip_rate is not None
+        for pc in pc_map.values()
+    ):
+        return []
+    lines: list[str] = [
+        "",
+        "## Paraphrase Consistency (v3)",
+        "",
+        "| Variant | Groups | Group x R | All Pass | Flip (Paraphrase) | All Fail | "
+        "Same-Query Replicate Flip |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for variant in metrics.systems:
+        if (pc := pc_map.get(variant)) is None:
+            continue
+        p_all = fmt_pct(pc.all_pass_rate * 100.0) if pc.all_pass_rate is not None else "n/a"
+        p_flip = fmt_pct(pc.flip_rate * 100.0) if pc.flip_rate is not None else "n/a"
+        p_fail = fmt_pct(pc.all_fail_rate * 100.0) if pc.all_fail_rate is not None else "n/a"
+        rep = (
+            fmt_pct(pc.same_query_replicate_flip_rate * 100.0)
+            if pc.same_query_replicate_flip_rate is not None
+            else "n/a (R < 2)"
+        )
+        lines.append(
+            f"| `{variant}` | {pc.group_count} | {pc.replicate_group_count} | "
+            f"{p_all} | {p_flip} | {p_fail} | {rep} |"
+        )
+    return lines
+
+
 def render_efficiency_table(metrics: BenchmarkMetrics) -> tuple[list[str], int]:
     lines: list[str] = [
         "",
-        "_Grounding interpretation note: `Grounded Claim Rate` is reported directly "
-        "alongside `Answer Rate` and `Answerable Cov.` so that over-abstaining cannot "
-        "artificially inflate grounding precision._",
+        "_Grounding interpretation note: `Grounded Claim Rate` is reported directly alongside "
+        "`Answer Rate` and `Answerable Cov.` so that over-abstaining cannot artificially inflate "
+        "grounding precision._",
         "",
         "## Efficiency & Latency",
         "",
@@ -236,17 +277,15 @@ def render_efficiency_table(metrics: BenchmarkMetrics) -> tuple[list[str], int]:
         "Step Latency p50 / p95 (ms) | E2E Latency p50 / p95 (ms) | Cache Hits |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    total_cache_hits = 0
-    for variant, s in metrics.systems.items():
-        total_cache_hits += s.cache_hits_total
+    total_hits = sum(s.cache_hits_total for s in metrics.systems.values())
+    for v, s in metrics.systems.items():
         lines.append(
-            f"| `{variant}` | {s.llm_calls_total:,} | {s.tokens_in_total:,} | "
-            f"{s.tokens_out_total:,} | {fmt_usd(s.estimated_cost_usd_total)} | "
-            f"{fmt_ms(s.step_latency_p50_ms)} / {fmt_ms(s.step_latency_p95_ms)} | "
-            f"{fmt_ms(s.e2e_latency_p50_ms)} / {fmt_ms(s.e2e_latency_p95_ms)} | "
-            f"{s.cache_hits_total:,} |"
+            f"| `{v}` | {s.llm_calls_total:,} | {s.tokens_in_total:,} | {s.tokens_out_total:,} | "
+            f"{fmt_usd(s.estimated_cost_usd_total)} | {fmt_ms(s.step_latency_p50_ms)} / "
+            f"{fmt_ms(s.step_latency_p95_ms)} | {fmt_ms(s.e2e_latency_p50_ms)} / "
+            f"{fmt_ms(s.e2e_latency_p95_ms)} | {s.cache_hits_total:,} |"
         )
-    return lines, total_cache_hits
+    return lines, total_hits
 
 
 def render_adjudication_section(
@@ -261,29 +300,24 @@ def render_adjudication_section(
         "| Variant | Auto Task Success | Adjudicated Task Success | Delta (Adj - Auto) |",
         "| --- | ---: | ---: | ---: |",
     ]
-    for variant, auto_sum in metrics.systems.items():
-        adj_sum = adjudicated_metrics.systems.get(variant)
-        if adj_sum is None:
+    for v, auto_s in metrics.systems.items():
+        if (adj_s := adjudicated_metrics.systems.get(v)) is None:
             continue
-        denom = auto_sum.n_cases * auto_sum.n_runs
-        delta_pp = adj_sum.task_success_rate_pct - auto_sum.task_success_rate_pct
-        lines.append(
-            f"| `{variant}` | "
-            f"{fmt_pct(auto_sum.task_success_rate_pct)} ({auto_sum.task_success_count}/{denom}) | "
-            f"{fmt_pct(adj_sum.task_success_rate_pct)} ({adj_sum.task_success_count}/{denom}) | "
-            f"{fmt_diff_pp(delta_pp)} |"
-        )
+        denom = auto_s.n_cases * auto_s.n_runs
+        delta = adj_s.task_success_rate_pct - auto_s.task_success_rate_pct
+        a_str = f"{fmt_pct(auto_s.task_success_rate_pct)} ({auto_s.task_success_count}/{denom})"
+        b_str = f"{fmt_pct(adj_s.task_success_rate_pct)} ({adj_s.task_success_count}/{denom})"
+        lines.append(f"| `{v}` | {a_str} | {b_str} | {fmt_diff_pp(delta)} |")
     if adjudication_summary:
-        total_adj = adjudication_summary.get("total_adjudicated", 0)
-        overrides = adjudication_summary.get("overrides_count", 0)
-        agree_pct = float(adjudication_summary.get("agreement_rate_pct", 0.0))
+        tot = adjudication_summary.get("total_adjudicated", 0)
+        ov = adjudication_summary.get("overrides_count", 0)
+        agr = float(adjudication_summary.get("agreement_rate_pct", 0.0))
         lines.extend(
             [
                 "",
-                f"_Blind adjudication summary: {total_adj} item(s) adjudicated, "
-                f"{overrides} override(s), auto-adjudicator agreement "
-                f"{fmt_pct(agree_pct)}. Original automatic scores are preserved unchanged "
-                f"alongside adjudicated scores._",
+                f"_Blind adjudication summary: {tot} item(s) adjudicated, {ov} override(s), "
+                f"auto-adjudicator agreement {fmt_pct(agr)}. Original automatic scores are "
+                f"preserved unchanged alongside adjudicated scores._",
             ]
         )
     return lines

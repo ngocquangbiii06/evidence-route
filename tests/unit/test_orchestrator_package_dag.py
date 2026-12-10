@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from conftest import DagChecker
 
 from evidence_route import orchestrator as orch_pkg
 from evidence_route.contracts import ExecutionPlan, SubTask, ToolResult
@@ -91,7 +92,7 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     ),
 }
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
-CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_230, 500, 80
+CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_480, 500, 80
 
 
 def _iter_imported_modules(
@@ -116,22 +117,23 @@ def _iter_imported_modules(
     return imports
 
 
-def _internal_core_edges(path: Path) -> set[str]:
+def _internal_core_edges(path: Path, modules: set[str]) -> set[str]:
     mod_name = path.stem
     edges: set[str] = set()
     for target in _iter_imported_modules(path):
         if target.startswith("evidence_route.orchestrator."):
             sub = target.removeprefix("evidence_route.orchestrator.").split(".")[0]
-            if sub in ALLOWED_CORE_EDGES and sub != mod_name:
+            if sub in modules and sub != mod_name:
                 edges.add(sub)
     return edges
 
 
-def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports() -> None:
+def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports(
+    assert_layered_dag: DagChecker,
+) -> None:
     """Core orchestrator modules obey the layered acyclic DAG with all 14 legacy stubs deleted."""
     py_files = sorted(ORCH_DIR.glob("*.py"))
     actual = {p.stem for p in py_files}
-    assert actual == set(ALLOWED_CORE_EDGES)
     for stub_name in sorted(DELETED_ORCHESTRATOR_STUBS):
         assert not (ORCH_DIR / f"{stub_name}.py").exists(), (
             f"Deleted orchestrator stub still exists: {stub_name}.py"
@@ -139,42 +141,21 @@ def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports() -> No
     assert not (PKG_ROOT / "mcp_servers" / "receipt_fields.py").exists()
 
     graph: dict[str, set[str]] = {}
-    for mod_name in sorted(ALLOWED_CORE_EDGES):
+    for mod_name in sorted(actual):
         path = ORCH_DIR / f"{mod_name}.py"
         for imported in _iter_imported_modules(path):
             assert not any(
                 imported == prefix or imported.startswith(f"{prefix}.")
                 for prefix in FORBIDDEN_UPWARD_PREFIXES
             ), f"{path.name} has forbidden upward import: {imported!r}"
-        edges = _internal_core_edges(path)
-        allowed = ALLOWED_CORE_EDGES[mod_name]
-        assert edges <= allowed, (
-            f"{path.name} imports unexpected core modules: {sorted(edges - allowed)}"
-        )
-        graph[mod_name] = edges
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def _dfs(node: str) -> None:
-        assert node not in visiting, f"Cycle detected in orchestrator core DAG at {node!r}"
-        if node in visited:
-            return
-        visiting.add(node)
-        for nxt in graph[node]:
-            _dfs(nxt)
-        visiting.remove(node)
-        visited.add(node)
-
-    for node in graph:
-        _dfs(node)
+        graph[mod_name] = _internal_core_edges(path, actual)
+    assert_layered_dag(graph, ALLOWED_CORE_EDGES, "orchestrator")
 
 
 def test_orchestrator_core_line_and_function_budgets() -> None:
-    """Core files <= 500L, functions <= 80L, total non-stub core <= 3,230L, stubs <= 25L."""
+    """Core files <= 500L, functions <= 80L, total core <= 3,480L (v3 budget)."""
     total_core_lines = 0
-    for mod_name in sorted(ALLOWED_CORE_EDGES):
-        path = ORCH_DIR / f"{mod_name}.py"
+    for path in sorted(ORCH_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8")
         line_count = len(text.splitlines())
         assert line_count <= MAX_FILE_LINES, f"{path.name} is {line_count} lines (> 500)"

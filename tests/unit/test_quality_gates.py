@@ -16,6 +16,7 @@ from tools import quality_gates as qg
 ROOT = Path(__file__).resolve().parents[2]
 GATES = ROOT / "tools" / "quality_gates.py"
 V2_COMMIT = "f6bdf8f"
+V21_COMMIT = "3721d17"  # v2.1.0 = main before v3; CI judges --base-ref main
 PYPROJECT = """[tool.ruff]
 line-length = 100
 
@@ -383,7 +384,7 @@ def test_base_ref_fails_loudly_on_invalid_ref_or_missing_baseline(repo: Path) ->
     assert "exists neither" in missing.stderr
 
 
-@pytest.mark.skipif(not has_commit(V2_COMMIT), reason="v2.0.0 commit is not available")
-def test_real_repo_passes_against_the_v2_baseline() -> None:
-    result = gate(ROOT, "check", "--base-ref", V2_COMMIT)
+@pytest.mark.skipif(not has_commit(V21_COMMIT), reason="v2.1.0 commit is not available")
+def test_real_repo_passes_against_the_v21_baseline() -> None:
+    result = gate(ROOT, "check", "--base-ref", V21_COMMIT)
     assert result.returncode == 0, result.stdout

@@ -2,40 +2,67 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
-from eval.metrics import BenchmarkMetrics, ClusterHypothesisComparison, PairedComparison
+from eval.metrics import (
+    BenchmarkMetrics,
+    ClusterHypothesisComparison,
+    PairedComparison,
+    V3BenchmarkMetrics,
+)
 from eval.report.models import CONFIRMATORY_SPECS, PRIMARY_ALPHA
 
-
-def fmt_pct(value: float) -> str:
-    return f"{value:.2f}%"
+_V3_ONLY_VARIANTS: frozenset[str] = frozenset({"M_v3", "S_v3", "K_v3"})
 
 
-def fmt_diff_pp(value: float) -> str:
-    return "0.00 pp" if value == 0.0 else f"{value:+.2f} pp"
+def is_v3_metrics(metrics: BenchmarkMetrics) -> bool:
+    return bool(set(metrics.systems.keys()) & _V3_ONLY_VARIANTS)
 
 
-def fmt_ci_pp(low: float, high: float) -> str:
-    return f"[{low:+.2f}, {high:+.2f}] pp"
+def validate_benchmark_metrics(raw: Any, *, schema_version: Any = None) -> BenchmarkMetrics:
+    if isinstance(raw, BenchmarkMetrics):
+        return raw
+    is_v3 = str(schema_version) == "3.0" or (
+        isinstance(raw, Mapping)
+        and (
+            "paraphrase_consistency" in raw
+            or "exploratory_comparisons" in raw
+            or (
+                isinstance(raw.get("systems"), Mapping)
+                and bool(set(raw["systems"]) & _V3_ONLY_VARIANTS)
+            )
+        )
+    )
+    return (V3BenchmarkMetrics if is_v3 else BenchmarkMetrics).model_validate(raw)
 
 
-def fmt_ci_pct(low: float, high: float) -> str:
-    return f"[{low:.2f}%, {high:.2f}%]"
+def fmt_pct(v: float) -> str:
+    return f"{v:.2f}%"
 
 
-def fmt_p(p_value: float) -> str:
-    if p_value == 0.0:
-        return "0.0000"
-    return f"{p_value:.2e}" if p_value < 0.0001 else f"{p_value:.4f}"
+def fmt_diff_pp(v: float) -> str:
+    return "0.00 pp" if v == 0.0 else f"{v:+.2f} pp"
+
+
+def fmt_ci_pp(lo: float, hi: float) -> str:
+    return f"[{lo:+.2f}, {hi:+.2f}] pp"
+
+
+def fmt_ci_pct(lo: float, hi: float) -> str:
+    return f"[{lo:.2f}%, {hi:.2f}%]"
+
+
+def fmt_p(p: float) -> str:
+    return "0.0000" if p == 0.0 else (f"{p:.2e}" if p < 0.0001 else f"{p:.4f}")
 
 
 def fmt_usd(amount: float) -> str:
     return f"${amount:.4f}"
 
 
-def fmt_ms(value: float) -> str:
-    return f"{value:.1f}"
+def fmt_ms(v: float) -> str:
+    return f"{v:.1f}"
 
 
 def _primary_positive_narrative(
@@ -113,25 +140,23 @@ def _primary_nonpositive_narrative(
     )
 
 
-def primary_verdict(
-    primary: PairedComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
-) -> dict[str, Any]:
+def primary_verdict(primary: PairedComparison, *, alpha: float = PRIMARY_ALPHA) -> dict[str, Any]:
     """Produce a strictly honest statistical verdict for the primary M vs S test."""
-    p_val = primary.mcnemar.p_value
-    p_str = fmt_p(p_val)
-    ci_str = fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct)
-    wins_str = (
-        f"discordant wins {primary.system_a}={primary.a_wins} vs "
-        f"{primary.system_b}={primary.b_wins}"
-    )
+    p = primary
+    p_val = p.mcnemar.p_value
+    wins_str = f"discordant wins {p.system_a}={p.a_wins} vs {p.system_b}={p.b_wins}"
     fn = (
         _primary_positive_narrative
         if primary.diff_pct_points > 0.0
         else _primary_nonpositive_narrative
     )
-    status, m_beats_s, headline, statement = fn(primary, alpha, p_str, ci_str, wins_str)
+    status, m_beats_s, headline, statement = fn(
+        primary,
+        alpha,
+        fmt_p(p_val),
+        fmt_ci_pp(primary.ci_95_low_pct, primary.ci_95_high_pct),
+        wins_str,
+    )
     return {
         "comparison_id": primary.comparison_id,
         "alpha": alpha,
@@ -222,13 +247,10 @@ def _cluster_narrative(
 
 
 def cluster_hypothesis_verdict(
-    comp: ClusterHypothesisComparison,
-    *,
-    alpha: float = PRIMARY_ALPHA,
+    comp: ClusterHypothesisComparison, *, alpha: float = PRIMARY_ALPHA
 ) -> dict[str, Any]:
     """Produce a strictly honest statistical verdict for a v2 confirmatory cluster hypothesis."""
-    raw_p = comp.permutation.p_value
-    adj_p = comp.holm_adjusted_p
+    raw_p, adj_p = comp.permutation.p_value, comp.holm_adjusted_p
     method_label = "exact" if comp.permutation.exact else f"MC ({comp.permutation.n_permutations})"
     status, a_beats_b, headline, statement = _cluster_narrative(
         comp,
@@ -277,7 +299,10 @@ def v2_primary_verdict(
     *,
     alpha: float = PRIMARY_ALPHA,
 ) -> dict[str, Any]:
-    """Derive v2 primary_verdict from registered primary cluster hypothesis H1 (M_v2 vs M_v1)."""
+    """Derive v2/v3 primary_verdict from registered primary cluster hypothesis H1."""
+    is_v3 = is_v3_metrics(metrics)
+    sys_a, sys_b = ("M_v3", "M_v2") if is_v3 else ("M_v2", "M_v1")
+    beats_key = "m_beats_v2_statistically" if is_v3 else "m_beats_v1_statistically"
     h1_comp = next((c for c in metrics.confirmatory_comparisons if c.hypothesis_id == "H1"), None)
     if h1_comp is not None:
         h1_verdict = cluster_hypothesis_verdict(h1_comp, alpha=alpha)
@@ -289,25 +314,25 @@ def v2_primary_verdict(
             "hypothesis_id": "H1",
             "status": _v2_primary_status(h1_comp, a_beats_b),
             "a_beats_b_statistically": a_beats_b,
-            "m_beats_v1_statistically": a_beats_b,
+            beats_key: a_beats_b,
         }
     return {
         "hypothesis_id": "H1",
-        "comparison_id": "H1:M_v2_vs_M_v1",
-        "system_a": "M_v2",
-        "system_b": "M_v1",
+        "comparison_id": f"H1:{sys_a}_vs_{sys_b}",
+        "system_a": sys_a,
+        "system_b": sys_b,
         "alpha": alpha,
         "is_confirmatory": False,
         "holm_family_size": len(CONFIRMATORY_SPECS),
         "status": "h1_not_evaluated",
         "a_beats_b_statistically": False,
-        "m_beats_v1_statistically": False,
+        beats_key: False,
         "diff_pct_points": 0.0,
         "raw_p_value": 1.0,
         "holm_adjusted_p": 1.0,
-        "headline": "Primary confirmatory hypothesis H1 (`M_v2 vs M_v1`) was not evaluated.",
+        "headline": f"Primary confirmatory hypothesis H1 (`{sys_a} vs {sys_b}`) was not evaluated.",
         "statement": (
-            "Primary confirmatory hypothesis H1 (M_v2 vs M_v1) was not evaluated in this "
+            f"Primary confirmatory hypothesis H1 ({sys_a} vs {sys_b}) was not evaluated in this "
             "variant subset."
         ),
     }

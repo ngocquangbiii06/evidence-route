@@ -1,0 +1,70 @@
+{
+  "variants": {
+    "M_v3": [
+      {
+        "rule": "w2_2a_bi_compare_periods_drift_restore",
+        "reason": "W2-2A restores compare_periods when LLM draft splits a 2-period delta/growth query into separate aggregate_metric subtasks",
+        "case_ids": [
+          "dev_tune_017"
+        ]
+      },
+      {
+        "rule": "w2_r1_dpl_filtered_segment_scope_and_premise",
+        "reason": "W2-1B removes redundant entity_scope requirement when bi_segment_filter is specified and W2-R1b (Opus P2-4) includes BI segment scope in DPL derived claims",
+        "case_ids": [
+          "dev_tune_051",
+          "dev_tune_052",
+          "dev_tune_055",
+          "dev_tune_056"
+        ]
+      },
+      {
+        "rule": "w2_1a_ungrounded_receipt_date_binding_guard",
+        "reason": "W2-1A sanitizer rejects ungrounded receipt-date period_bounds bindings when query states no receipt-relative period",
+        "case_ids": [
+          "dev_tune_063"
+        ]
+      }
+    ],
+    "S_v3": [
+      {
+        "rule": "w2_r1_dpl_filtered_segment_scope_in_claim",
+        "reason": "W2-R1b (Opus P2-4) includes explicit BI segment filter scope description in filtered DPL derived penalty claims",
+        "case_ids": [
+          "dev_tune_051",
+          "dev_tune_052",
+          "dev_tune_055",
+          "dev_tune_056"
+        ]
+      }
+    ],
+    "K_v3": [
+      {
+        "rule": "w2_r1_dpl_filtered_segment_scope_in_claim",
+        "reason": "W2-R1b (Opus P2-4) includes explicit BI segment filter scope description in filtered DPL derived penalty claims",
+        "case_ids": [
+          "dev_tune_051",
+          "dev_tune_052",
+          "dev_tune_055",
+          "dev_tune_056"
+        ]
+      },
+      {
+        "rule": "w2_1a_ungrounded_receipt_date_binding_guard",
+        "reason": "W2-1A sanitizer rejects ungrounded receipt-date period_bounds bindings when query states no receipt-relative period",
+        "case_ids": [
+          "dev_tune_063"
+        ]
+      },
+      {
+        "rule": "w2_1a_multi_intent_partial_rule_steps_merge",
+        "reason": "W2-1A merges missing deterministic (rule_id, receipt) RuleSteps into partial LLM drafts on multi-intent queries",
+        "case_ids": [
+          "dev_tune_068",
+          "dev_tune_069",
+          "dev_tune_071"
+        ]
+      }
+    ]
+  }
+}

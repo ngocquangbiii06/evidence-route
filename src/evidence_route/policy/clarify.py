@@ -6,12 +6,22 @@ import re
 from collections.abc import Sequence
 
 DEFAULT_CLARIFICATION_FALLBACK = (
-    "Thiếu dữ kiện cần thiết để kết luận. Vui lòng cung cấp thêm thông tin làm rõ."
+    "Thiếu dữ kiện cần thiết để kết luận. Vui lòng cung cấp thêm thông tin làm rõ?"
 )
 
 _RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 _SAFE_FIELD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}\Z")
 _PRIOR_YEAR_REVENUE_RE = re.compile(r"^prior_year_(\d{4})_revenue_vnd\Z")
+
+_PREMISE_KEY_ALIASES: dict[str, str] = {
+    "merchant_contract_exemption": "is_merchant_exempt",
+    "is_merchant_contract_exempt": "is_merchant_exempt",
+    "prior_monthly_spend_vnd": "monthly_prior_spend_vnd",
+    "essential_service": "is_essential_service",
+    "is_essential_service_category": "is_essential_service",
+    "ewallet_service_category": "is_essential_service",
+    "service_category": "is_essential_service",
+}
 
 _MISMATCH_FIELD_LABELS: dict[str, str] = {
     "subtotal": "Tạm tính",
@@ -46,6 +56,11 @@ _RECEIPT_PREMISE_TEMPLATES: dict[str, str] = {
         "{receipt_label} đang ở trạng thái review (cảnh báo total_missing, thiếu tổng tiền) "
         "nên không thể tự suy đoán tổng cuối từ tạm tính"
     ),
+    "receipt_total_review": (
+        "số tiền cần thanh toán trên hóa đơn gốc (hoặc gửi ảnh chứng từ rõ nét hơn) vì "
+        "{receipt_label} đang ở trạng thái review do số liệu cộng dòng và tổng tiền chưa "
+        "được xác minh khớp"
+    ),
 }
 
 _STATIC_PREMISE_CLAUSES: dict[str, str] = {
@@ -65,6 +80,10 @@ _STATIC_PREMISE_CLAUSES: dict[str, str] = {
         "nước, viễn thông, dịch vụ công...) áp dụng hạn mức bổ sung 300.000.000 VND/tháng "
         "theo V76 Điều 26 khoản 3 hay là hàng hóa, dịch vụ thông thường áp dụng hạn mức "
         "100.000.000 VND/tháng theo V76 Điều 26 khoản 1"
+    ),
+    "provider_essential_cap": (
+        "chính sách của tổ chức cung ứng ví có áp dụng mức trần bổ sung cho nhóm dịch vụ "
+        "thiết yếu theo V76 Điều 26 khoản 3 đối với tài khoản này hay không"
     ),
     "prior_year_2026_revenue_vnd": (
         "bổ sung doanh thu cả năm 2026 (hoặc xác nhận đánh giá theo năm vi phạm là năm 2026 "
@@ -159,6 +178,12 @@ _STATIC_PREMISE_CLAUSES: dict[str, str] = {
 }
 
 
+def canonicalize_premise_key(key: str) -> str:
+    """Normalize known premise key aliases onto their canonical premise key."""
+    cleaned = key.strip()
+    return _PREMISE_KEY_ALIASES.get(cleaned, cleaned)
+
+
 def _dedupe_clean(items: Sequence[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -171,6 +196,17 @@ def _dedupe_clean(items: Sequence[str]) -> list[str]:
         seen.add(cleaned)
         result.append(cleaned)
     return result
+
+
+def _dedupe_canonical(items: Sequence[str]) -> list[str]:
+    return _dedupe_clean([canonicalize_premise_key(raw) for raw in items if isinstance(raw, str)])
+
+
+def _as_question(text: str) -> str:
+    stripped = text.strip()
+    if not stripped or stripped[-1] == "?":
+        return stripped
+    return (stripped[:-1] if stripped[-1] == "." else stripped) + "?"
 
 
 def _format_receipt_label(attached_receipt_ids: Sequence[str]) -> str:
@@ -258,11 +294,12 @@ def _build_mismatch_sentence(mismatch_fields: Sequence[str], *, receipt_label: s
 
 
 def _clause_for_premise(key: str, *, receipt_label: str) -> str | None:
-    if (static := _STATIC_PREMISE_CLAUSES.get(key)) is not None:
+    canon = canonicalize_premise_key(key)
+    if (static := _STATIC_PREMISE_CLAUSES.get(canon)) is not None:
         return static
-    if (template := _RECEIPT_PREMISE_TEMPLATES.get(key)) is not None:
+    if (template := _RECEIPT_PREMISE_TEMPLATES.get(canon)) is not None:
         return template.format(receipt_label=receipt_label)
-    year_match = _PRIOR_YEAR_REVENUE_RE.fullmatch(key)
+    year_match = _PRIOR_YEAR_REVENUE_RE.fullmatch(canon)
     if year_match is not None:
         prior_year = year_match.group(1)
         return (
@@ -283,7 +320,7 @@ def _build_special_clarification(
         return (
             "Chưa có hóa đơn nào được đính kèm yêu cầu này nên hệ thống chưa thể đọc dữ liệu "
             "chứng từ. Vui lòng đính kèm hóa đơn hoặc cung cấp mã hóa đơn hợp lệ để hệ thống "
-            "kiểm tra."
+            "kiểm tra?"
         )
     if cleaned_premises == ["receipt_total"]:
         cap_receipt = _capitalize_first(receipt_label)
@@ -293,11 +330,13 @@ def _build_special_clarification(
             "cung cấp ảnh rõ hơn để xác nhận tổng tiền, chiết khấu và VAT."
         )
         if not cleaned_mismatches:
-            return base
+            return _as_question(base)
         mismatch_note = _build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label)
-        return f"{base} {mismatch_note}"
+        return _as_question(f"{base} {mismatch_note}")
     if not cleaned_premises and cleaned_mismatches:
-        return _build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label)
+        return _as_question(
+            _build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label)
+        )
     return None
 
 
@@ -309,7 +348,7 @@ def build_clarification_question(
     default_question: str | None = None,
 ) -> str:
     """Build a deterministic, rubric-friendly Vietnamese clarification question."""
-    cleaned_premises = _dedupe_clean(missing_premises)
+    cleaned_premises = _dedupe_canonical(missing_premises)
     cleaned_mismatches = _dedupe_clean(mismatch_fields)
     receipt_label = _format_receipt_label(attached_receipt_ids)
 
@@ -330,13 +369,13 @@ def build_clarification_question(
     if cleaned_mismatches:
         parts.append(_build_mismatch_sentence(cleaned_mismatches, receipt_label=receipt_label))
     if len(clauses) == 1:
-        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ {clauses[0]}.")
+        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ {clauses[0]}?")
     elif len(clauses) > 1:
         numbered = "; ".join(f"({idx}) {clause}" for idx, clause in enumerate(clauses, start=1))
-        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ: {numbered}.")
+        parts.append(f"Chưa đủ dữ kiện để kết luận chính xác. Vui lòng làm rõ: {numbered}?")
 
     if parts:
-        return " ".join(parts)
+        return _as_question(" ".join(parts))
 
     clean_default = default_question.strip() if isinstance(default_question, str) else ""
     return clean_default or DEFAULT_CLARIFICATION_FALLBACK
@@ -345,4 +384,5 @@ def build_clarification_question(
 __all__ = [
     "DEFAULT_CLARIFICATION_FALLBACK",
     "build_clarification_question",
+    "canonicalize_premise_key",
 ]

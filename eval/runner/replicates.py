@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
@@ -19,7 +21,7 @@ from eval.common.telemetry import (
     scrub_trace_steps,
 )
 from eval.datasets.schema import EvalCase
-from eval.grade import grade_case
+from eval.grade import RubricVersion, grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
 from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
 from eval.runner.isolation import (
@@ -63,6 +65,10 @@ class _ReplicateRunState:
     records_by_variant: dict[VariantName, list[CaseExecutionRecord]]
     execution_order: list[tuple[str, VariantName]]
     llm_client_label: str = ""
+    rubric_version: RubricVersion = "v2"
+    use_v2_bridge: bool = False
+    v2_checkout_dir: Path | None = None
+    v2_verify_tag: bool = True
 
 
 def _resolve_dataset_split(cases: Sequence[EvalCase]) -> str:
@@ -86,7 +92,9 @@ def _record_case_result(
     cache_hits: int,
     cost_usd: float,
 ) -> None:
-    grade = grade_case(case, result.response, result.trace, result.evidence)
+    grade = grade_case(
+        case, result.response, result.trace, result.evidence, rubric_version=state.rubric_version
+    )
     state.records_by_variant[variant].append(
         CaseExecutionRecord(
             case=case,
@@ -101,6 +109,9 @@ def _record_case_result(
     )
 
 
+_V3_IN_PROC_MAP: dict[str, str] = {"M_v3": "M", "S_v3": "S", "K_v3": "K"}
+
+
 async def _execute_in_process_case(
     state: _ReplicateRunState,
     variant: VariantName,
@@ -113,7 +124,9 @@ async def _execute_in_process_case(
     runner = (
         state.runner_factory(variant, state.effective_pool, counting_client)
         if state.runner_factory is not None
-        else _build_in_process_variant_runner(variant, state.effective_pool, counting_client)
+        else _build_in_process_variant_runner(
+            _V3_IN_PROC_MAP.get(variant, variant), state.effective_pool, counting_client
+        )
     )
     with counting_client.capture() as telemetry:
         try:
@@ -131,7 +144,7 @@ async def _execute_in_process_case(
 
 
 async def _execute_v1_bridge_case(
-    rep_v1_bridge: V1FreezeBridgeRunner,
+    rep_v1_bridge: Any,
     case: EvalCase,
     *,
     run_id: str,
@@ -203,7 +216,7 @@ async def _run_single_replicate_v1(
         if state.llm_client is None and isinstance(base_client, OpenAICompatLLMClient):
             await exit_stack.enter_async_context(base_client)
         shared_clients = {variant: counting_client for variant in state.variants}
-        await _run_replicate_cases(state, 1, shared_clients, {}, None)
+        await _run_replicate_cases(state, 1, shared_clients, {}, {})
     return label
 
 
@@ -251,48 +264,55 @@ def _build_v1_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> V1F
     )
 
 
+def _build_v2_bridge(state: _ReplicateRunState, variant_replay_dir: Path) -> Any:
+    bridge_mod = importlib.import_module("eval.version_bridge")
+    return bridge_mod.build_runner_bridge(
+        config=state.config,
+        repo_root=_REPO_ROOT,
+        effective_model=state.effective_model,
+        is_locked_test_run=state.is_locked_test_run,
+        replay_dir=variant_replay_dir,
+        checkout_dir=state.v2_checkout_dir,
+        verify_tag=state.v2_verify_tag,
+        environ=state.environ,
+    )
+
+
 async def _prepare_replicate_clients(
-    state: _ReplicateRunState,
-    isolated_replay_root: Path,
-    rep_num: int,
-    rep_stack: AsyncExitStack,
+    state: _ReplicateRunState, isolated_root: Path, rep_num: int, rep_stack: AsyncExitStack
 ) -> tuple[
     dict[VariantName, CountingLLMClient],
     dict[VariantName, CaseIsolatedReplayStore],
-    V1FreezeBridgeRunner | None,
+    dict[VariantName, Any],
 ]:
     cfg = state.config
-    rep_clients: dict[VariantName, CountingLLMClient] = {}
-    rep_stores: dict[VariantName, CaseIsolatedReplayStore] = {}
-    rep_v1_bridge: V1FreezeBridgeRunner | None = None
-
-    for variant in state.variants:
-        variant_replay_dir = isolated_replay_root / f"rep_{rep_num}" / variant
-        if variant == "M_v1" and state.runner_factory is None:
-            rep_v1_bridge = await rep_stack.enter_async_context(
-                _build_v1_bridge(state, variant_replay_dir)
-            )
+    clients: dict[VariantName, CountingLLMClient] = {}
+    stores: dict[VariantName, CaseIsolatedReplayStore] = {}
+    bridges: dict[VariantName, Any] = {}
+    for v in state.variants:
+        v_dir = isolated_root / f"rep_{rep_num}" / v
+        if state.runner_factory is None and (v == "M_v1" or (v == "M_v2" and state.use_v2_bridge)):
+            b = _build_v1_bridge(state, v_dir) if v == "M_v1" else _build_v2_bridge(state, v_dir)
+            bridges[v] = await rep_stack.enter_async_context(b)
             continue
-
-        variant_store = CaseIsolatedReplayStore(base_dir=variant_replay_dir)
+        v_store = CaseIsolatedReplayStore(base_dir=v_dir)
         if state.llm_client is not None:
-            variant_base, uses_store = await _clone_isolated_injected_client(
+            v_base, uses_store = await _clone_isolated_injected_client(
                 state.llm_client,
-                variant_store=variant_store,
+                variant_store=v_store,
                 mode=cfg.mode,
                 record_replay=cfg.record_replay,
                 shared_pacer=state.shared_pacer,
                 rep_stack=rep_stack,
             )
             if uses_store:
-                rep_stores[variant] = variant_store
-            rep_clients[variant] = CountingLLMClient(variant_base)
+                stores[v] = v_store
+            clients[v] = CountingLLMClient(v_base)
             continue
-
-        variant_base = build_locked_llm_client(
+        v_base = build_locked_llm_client(
             mode=cfg.mode,
             is_locked_test_run=state.is_locked_test_run,
-            replay_store=variant_store,
+            replay_store=v_store,
             pacer=state.shared_pacer,
             model=state.effective_model,
             prompt_version=cfg.prompt_version,
@@ -302,17 +322,16 @@ async def _prepare_replicate_clients(
             fallback_fn=state.fallback_fn,
             environ=state.environ,
         )
-        if isinstance(variant_base, OpenAICompatLLMClient):
-            await rep_stack.enter_async_context(variant_base)
+        if isinstance(v_base, OpenAICompatLLMClient):
+            await rep_stack.enter_async_context(v_base)
         state.active_secrets = merge_secrets(
-            state.active_secrets, extract_client_secrets(variant_base, environ=state.environ)
+            state.active_secrets, extract_client_secrets(v_base, environ=state.environ)
         )
         if not state.llm_client_label:
-            state.llm_client_label = scrub_secrets(repr(variant_base), secrets=state.active_secrets)
-        rep_stores[variant] = variant_store
-        rep_clients[variant] = CountingLLMClient(variant_base)
-
-    return rep_clients, rep_stores, rep_v1_bridge
+            state.llm_client_label = scrub_secrets(repr(v_base), secrets=state.active_secrets)
+        stores[v] = v_store
+        clients[v] = CountingLLMClient(v_base)
+    return clients, stores, bridges
 
 
 async def _run_replicate_cases(
@@ -320,33 +339,33 @@ async def _run_replicate_cases(
     rep_num: int,
     rep_clients: Mapping[VariantName, CountingLLMClient],
     rep_stores: Mapping[VariantName, CaseIsolatedReplayStore],
-    rep_v1_bridge: V1FreezeBridgeRunner | None,
+    rep_bridges: Mapping[VariantName, Any],
 ) -> None:
-    run_index = rep_num - 1
-    rep_suffix = f"_rep{rep_num}" if state.config.n_runs > 1 else ""
-    for case_idx, case in enumerate(state.cases):
-        offset = (rep_num - 1 + case_idx) % len(state.variants)
-        for variant in list(state.variants[offset:]) + list(state.variants[:offset]):
-            state.execution_order.append((case.case_id, variant))
-            run_id = f"eval_{variant.lower()}_{case.case_id}{rep_suffix}"
-            trace_id = f"trace_{variant.lower()}_{case.case_id}{rep_suffix}"
-            if variant in rep_stores:
-                rep_stores[variant].set_active_case(case.case_id)
-            if variant == "M_v1" and state.runner_factory is None:
-                assert rep_v1_bridge is not None
-                result, hits, cost = await _execute_v1_bridge_case(
-                    rep_v1_bridge,
+    run_index, suffix = rep_num - 1, (f"_rep{rep_num}" if state.config.n_runs > 1 else "")
+    for idx, case in enumerate(state.cases):
+        off = (rep_num - 1 + idx) % len(state.variants)
+        for v in [*state.variants[off:], *state.variants[:off]]:
+            state.execution_order.append((case.case_id, v))
+            rid, tid = (
+                f"eval_{v.lower()}_{case.case_id}{suffix}",
+                f"trace_{v.lower()}_{case.case_id}{suffix}",
+            )
+            if v in rep_stores:
+                rep_stores[v].set_active_case(case.case_id)
+            if v in rep_bridges:
+                res, hits, cost = await _execute_v1_bridge_case(
+                    rep_bridges[v],
                     case,
-                    run_id=run_id,
-                    trace_id=trace_id,
+                    run_id=rid,
+                    trace_id=tid,
                     active_secrets=state.active_secrets,
                 )
             else:
-                result, hits, cost = await _execute_in_process_case(
-                    state, variant, case, rep_clients[variant], run_id=run_id, trace_id=trace_id
+                res, hits, cost = await _execute_in_process_case(
+                    state, v, case, rep_clients[v], run_id=rid, trace_id=tid
                 )
             _record_case_result(
-                state, variant, case, result, run_index=run_index, cache_hits=hits, cost_usd=cost
+                state, v, case, res, run_index=run_index, cache_hits=hits, cost_usd=cost
             )
 
 
@@ -357,27 +376,23 @@ async def _run_isolated_replicates(
     verified_sha256: str | None,
     partial_json_path: Path | None,
 ) -> str:
-    """Execute v2 or multi-replicate runs with per-(replicate, variant) isolated replay dirs."""
-    configured_root = _validate_replicate_client_and_replay(state, replay_store)
+    root = _validate_replicate_client_and_replay(state, replay_store)
     if state.llm_client is not None:
         state.llm_client_label = scrub_secrets(repr(state.llm_client), secrets=state.active_secrets)
-
-    async with AsyncExitStack() as outer_stack:
-        isolated_root = (
-            Path(configured_root)
-            if configured_root is not None
+    async with AsyncExitStack() as outer:
+        iso_root = (
+            Path(root)
+            if root is not None
             else Path(
-                outer_stack.enter_context(
-                    tempfile.TemporaryDirectory(prefix="evidence_route_eval_rep_")
-                )
+                outer.enter_context(tempfile.TemporaryDirectory(prefix="evidence_route_eval_rep_"))
             )
         )
         for rep_num in range(1, state.config.n_runs + 1):
             async with AsyncExitStack() as rep_stack:
-                rep_clients, rep_stores, rep_v1_bridge = await _prepare_replicate_clients(
-                    state, isolated_root, rep_num, rep_stack
+                clients, stores, bridges = await _prepare_replicate_clients(
+                    state, iso_root, rep_num, rep_stack
                 )
-                await _run_replicate_cases(state, rep_num, rep_clients, rep_stores, rep_v1_bridge)
+                await _run_replicate_cases(state, rep_num, clients, stores, bridges)
             if partial_json_path is not None:
                 _write_replicate_checkpoint(
                     partial_json_path, state, rep_num=rep_num, manifest_sha256=verified_sha256

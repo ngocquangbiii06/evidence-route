@@ -17,20 +17,10 @@ from evidence_route.legal.polarity import (
     evaluate_legal_condition_polarity,
     normalize_polarity_query,
 )
-from evidence_route.rules.common import (
-    _PAYMENT_METHOD_LABELS,
-    RuleOutcome,
-    _format_bi_period_label,
-    _format_bi_scope_desc,
-    _format_decimal_plain,
-    _format_legal_ref,
-    _format_vnd,
-    _parse_premises,
-    _select_legal_evidence,
-    _strip_diacritics,
-    _validate_run_id,
-)
+from evidence_route.rules import common as _cm
+from evidence_route.rules.common import RuleOutcome
 from evidence_route.rules.receipt_helpers import _extract_receipt_fields
+from evidence_route.shared.untrusted_text import detect_and_strip_layer0
 
 _ENUM_POINT_RE = re.compile(r"^\s*([a-zđ])\)\s+", re.MULTILINE | re.IGNORECASE)
 _POLARITY_PROHIBITION_RE = re.compile(
@@ -66,7 +56,7 @@ def _format_single_legal_span_note(span: ExtractedLegalSpan, base_text: str) -> 
     if span.unit == "date" and isinstance(span.value, str):
         return f"ngày {span.value}" if span.value not in base_text else None
     if span.unit == "ratio" and isinstance(span.value, Decimal):
-        plain = _format_decimal_plain(span.value)
+        plain = _cm._format_decimal_plain(span.value)
         if plain in base_text:
             return None
         return f"tỷ lệ {plain}{_RATIO_FRACTIONS.get(span.value, '')}"
@@ -75,7 +65,7 @@ def _format_single_legal_span_note(span: ExtractedLegalSpan, base_text: str) -> 
         and isinstance(span.value, Decimal)
         and "tuổi" in span.quote_span.lower()
     ):
-        age_label = f"{_format_decimal_plain(span.value)} years"
+        age_label = f"{_cm._format_decimal_plain(span.value)} years"
         return age_label if age_label not in base_text else None
     return None
 
@@ -123,7 +113,7 @@ def _fact_claim(claim_id: str, text: str, evidence_ids: list[str]) -> Claim:
 
 
 def _build_cash_prohibition_claim(legal_result: ToolResult) -> tuple[Claim, str] | None:
-    d25k5 = _select_legal_evidence(
+    d25k5 = _cm._select_legal_evidence(
         legal_result, doc_prefix="V76", article="25", clauses=("5",), fallback_all=False
     )
     if not d25k5:
@@ -159,10 +149,10 @@ def _build_legal_fact_claims(
         if ev.evidence_id in seen_eids:
             continue
         seen_eids.add(ev.evidence_id)
-        ref_label = _format_legal_ref(ev.source_ref)
+        ref_label = _cm._format_legal_ref(ev.source_ref)
         quote = ev.quote.strip() if isinstance(ev.quote, str) and ev.quote.strip() else ""
         header = f"Theo {ref_label}"
-        if quote and "diem" not in _strip_diacritics(ref_label):
+        if quote and "diem" not in _cm._strip_diacritics(ref_label):
             if pts := _extract_quote_point_letters(quote):
                 header = f"Theo {ref_label}, điểm {', '.join(pts)}"
         text = f"{header}: {quote}" if quote else f"Căn cứ quy định tại {ref_label}."
@@ -177,6 +167,32 @@ def _build_legal_fact_claims(
     return claims
 
 
+def _tainted_text(val: object) -> bool:
+    if not isinstance(val, str) or not val:
+        return False
+    return any(detect_and_strip_layer0(val, untrusted_mode=True, collapse_newlines=False)[1:3])
+
+
+def _receipt_field_tainted(evs: Sequence[EvidenceItem], sfx: str, val: str | None) -> bool:
+    return _tainted_text(val) or any(
+        ev.evidence_id.endswith(sfx)
+        and (_tainted_text(ev.quote) or (val is None and _tainted_text(ev.value)))
+        for ev in evs
+    )
+
+
+def _safe_receipt_text_parts(
+    evs: Sequence[EvidenceItem], specs: Sequence[tuple[str, str | None, str]]
+) -> tuple[list[str], set[str]]:
+    parts, tainted = list[str](), set[str]()
+    for sfx, val, label in specs:
+        if _receipt_field_tainted(evs, sfx, val):
+            tainted.add(sfx)
+        elif val:
+            parts.append(f"{label} {val}")
+    return parts, tainted
+
+
 def _build_receipt_fact_claims(receipt_result: ToolResult) -> list[Claim]:
     if receipt_result.status != "ok" or not receipt_result.evidence:
         return []
@@ -184,38 +200,38 @@ def _build_receipt_fact_claims(receipt_result: ToolResult) -> list[Claim]:
     fields = _extract_receipt_fields(receipt_result)
     rid_label = fields.receipt_id or "đính kèm"
     parts: list[str] = [
-        f"{label} {_format_vnd(amount)}"
+        f"{label} {_cm._format_vnd(amount)}"
         for amount, label in (
-            (fields.total, "tổng tiền"),
-            (fields.subtotal, "tạm tính"),
-            (fields.discount, "giảm giá"),
-            (fields.vat, "thuế VAT"),
+            (fields.total, "tổng tiền"), (fields.subtotal, "tạm tính"),
+            (fields.discount, "giảm giá"), (fields.vat, "thuế VAT"),
         )
         if amount is not None
-    ]
-    parts.extend(
-        f"{label} {text_val}"
-        for text_val, label in (
-            (fields.issued_date, "ngày phát hành"),
-            (fields.seller_name, "đơn vị bán"),
-            (fields.tax_code, "mã số thuế"),
-        )
-        if text_val
+    ]  # fmt: skip
+    text_parts, tainted_sfxs = _safe_receipt_text_parts(
+        fields.evidence,
+        (
+            ("_date", fields.issued_date, "ngày phát hành"),
+            ("_seller_name", fields.seller_name, "đơn vị bán"),
+            ("_tax_code", fields.tax_code, "mã số thuế"),
+        ),
     )
-    if fields.payment_method is not None:
-        method_label = _PAYMENT_METHOD_LABELS.get(fields.payment_method, fields.payment_method)
-        parts.append(f"hình thức thanh toán {method_label}")
-    else:
+    parts.extend(text_parts)
+    if fields.payment_method is None:
         parts.append("chưa ghi nhận hình thức thanh toán (payment_method = null)")
+    elif _receipt_field_tainted(fields.evidence, "_payment_method", fields.payment_method):
+        tainted_sfxs.add("_payment_method")
+    else:
+        method_label = _cm._PAYMENT_METHOD_LABELS.get(fields.payment_method, fields.payment_method)
+        parts.append(f"hình thức thanh toán {method_label}")
 
-    if not parts:
+    eids = [
+        ev.evidence_id for ev in fields.evidence
+        if not any(ev.evidence_id.endswith(s) for s in tainted_sfxs)
+    ]  # fmt: skip
+    if not parts or not eids:
         return []
-    eids = [ev.evidence_id for ev in fields.evidence]
-    return [
-        _fact_claim(
-            f"fact_receipt_{rid_label}", f"Hóa đơn {rid_label}: " + ", ".join(parts) + ".", eids
-        )
-    ]
+    text = f"Hóa đơn {rid_label}: " + ", ".join(parts) + "."
+    return [_fact_claim(f"fact_receipt_{rid_label}", text, eids)]
 
 
 def _build_bi_describe_claims(bi_result: ToolResult, data: dict[str, Any]) -> list[Claim]:
@@ -240,9 +256,9 @@ def _build_bi_aggregate_claims(
     ev = bi_result.evidence[0]
     amount = ev.value if isinstance(ev.value, Decimal) else Decimal(0)
     obs_status = str(inner.get("status") or "observed")
-    scope_desc, _tag = _format_bi_scope_desc(bi_result)
+    scope_desc, _tag = _cm._format_bi_scope_desc(bi_result)
     scope_part = "" if scope_desc == "phân khúc BI" else f" ({scope_desc})"
-    val_fmt = _format_vnd(amount)
+    val_fmt = _cm._format_vnd(amount)
     if obs_status == "known_zero":
         text = (
             f"Tổng doanh thu {metric_id}{scope_part} là {val_fmt} "
@@ -277,20 +293,20 @@ def _build_bi_compare_claims(
     delta_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_delta")
     growth_val = _find_bi_decimal_by_suffix(bi_result.evidence, "_growth")
     cmp_scope = _resolve_compare_scope(bi_result, scope)
-    prev_lbl = _format_bi_period_label(cmp_scope.get("previous"))
-    curr_lbl = _format_bi_period_label(cmp_scope.get("current"))
+    prev_lbl = _cm._format_bi_period_label(cmp_scope.get("previous"))
+    curr_lbl = _cm._format_bi_period_label(cmp_scope.get("current"))
 
     bits: list[str] = []
     if prev_val is not None:
         prev_prefix = f"kỳ trước ({prev_lbl})" if prev_lbl else "kỳ trước"
-        bits.append(f"{prev_prefix} đạt {_format_vnd(prev_val)}")
+        bits.append(f"{prev_prefix} đạt {_cm._format_vnd(prev_val)}")
     if curr_val is not None:
         curr_prefix = f"kỳ hiện tại ({curr_lbl})" if curr_lbl else "kỳ hiện tại"
-        bits.append(f"{curr_prefix} đạt {_format_vnd(curr_val)}")
+        bits.append(f"{curr_prefix} đạt {_cm._format_vnd(curr_val)}")
     if delta_val is not None:
-        bits.append(f"chênh lệch {_format_vnd(delta_val)}")
+        bits.append(f"chênh lệch {_cm._format_vnd(delta_val)}")
     if growth_val is not None:
-        bits.append(f"tỷ lệ tăng trưởng {_format_decimal_plain(growth_val)}%")
+        bits.append(f"tỷ lệ tăng trưởng {_cm._format_decimal_plain(growth_val)}%")
     if not bits:
         return []
     eids = [ev.evidence_id for ev in bi_result.evidence]
@@ -338,10 +354,10 @@ def _build_bi_breakdown_claims(
     if overall_delta_ev is not None and isinstance(overall_delta_ev.value, Decimal):
         text = (
             f"Phân rã biến động doanh thu {metric_id} theo {dimension}: chênh lệch tổng "
-            f"{_format_vnd(overall_delta_ev.value)}"
+            f"{_cm._format_vnd(overall_delta_ev.value)}"
         )
         if overall_growth_ev is not None and isinstance(overall_growth_ev.value, Decimal):
-            text += f", tỷ lệ tăng trưởng {_format_decimal_plain(overall_growth_ev.value)}%"
+            text += f", tỷ lệ tăng trưởng {_cm._format_decimal_plain(overall_growth_ev.value)}%"
         claims.append(_fact_claim("fact_bi_breakdown_overall", f"{text}.", overall_eids))
 
     group_order, group_map = _collect_bi_breakdown_groups(bi_result.evidence)
@@ -353,9 +369,9 @@ def _build_bi_breakdown_claims(
             continue
         g_bits: list[str] = []
         if delta_item is not None and isinstance(delta_item.value, Decimal):
-            g_bits.append(f"chênh lệch {_format_vnd(delta_item.value)}")
+            g_bits.append(f"chênh lệch {_cm._format_vnd(delta_item.value)}")
         if contrib_item is not None and isinstance(contrib_item.value, Decimal):
-            g_bits.append(f"đóng góp ròng {_format_decimal_plain(contrib_item.value)}%")
+            g_bits.append(f"đóng góp ròng {_cm._format_decimal_plain(contrib_item.value)}%")
         claims.append(
             _fact_claim(
                 f"fact_bi_breakdown_group_{idx}",
@@ -398,8 +414,8 @@ def build_grounded_response_claims(
     query: str = "",
 ) -> list[Claim]:
     """Build deterministic Vietnamese fact and derived claims from verified results and rules."""
-    _validate_run_id(run_id)
-    parsed = _parse_premises(premises)
+    _cm._validate_run_id(run_id)
+    parsed = _cm._parse_premises(premises)
     results_list: list[ToolResult] = (
         list(tool_results.values()) if isinstance(tool_results, Mapping) else list(tool_results)
     )
@@ -424,7 +440,8 @@ def build_grounded_response_claims(
                 )
 
     for outcome in rule_outcomes:
-        if outcome.status == "ok":
+        has_calc = any(ev.agent == "rules" and ev.value is not None for ev in outcome.calc_evidence)
+        if outcome.status == "ok" and not outcome.missing_premises and has_calc:
             raw_claims.extend(outcome.derived_claims)
 
     # Deduplicate identical claims and guarantee unique sequential claim_id values.

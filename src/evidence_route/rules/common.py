@@ -27,26 +27,16 @@ _COVERAGE_QUOTE_RE = re.compile(r"coverage=\[([^,\]]+),\s*(\d{4}-\d{2}-\d{2})\)"
 _INVALID_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 _PAYMENT_METHOD_ALIASES: dict[str, str] = {
-    "e_wallet": "e_wallet",
-    "ewallet": "e_wallet",
-    "e-wallet": "e_wallet",
-    "vi dien tu": "e_wallet",
-    "bank_transfer": "bank_transfer",
-    "bank transfer": "bank_transfer",
-    "chuyen khoan": "bank_transfer",
-    "cash": "cash",
-    "tien mat": "cash",
-    "card": "card",
-    "the": "card",
-    "the ngan hang": "card",
-}
+    "e_wallet": "e_wallet", "ewallet": "e_wallet", "e-wallet": "e_wallet",
+    "vi dien tu": "e_wallet", "bank_transfer": "bank_transfer", "bank transfer": "bank_transfer",
+    "chuyen khoan": "bank_transfer", "cash": "cash", "tien mat": "cash",
+    "card": "card", "the": "card", "the ngan hang": "card",
+}  # fmt: skip
 
 _PAYMENT_METHOD_LABELS: dict[str, str] = {
-    "e_wallet": "ví điện tử (e_wallet)",
-    "bank_transfer": "chuyển khoản (bank_transfer)",
-    "cash": "tiền mặt (cash)",
-    "card": "thẻ (card)",
-}
+    "e_wallet": "ví điện tử (e_wallet)", "bank_transfer": "chuyển khoản (bank_transfer)",
+    "cash": "tiền mặt (cash)", "card": "thẻ (card)",
+}  # fmt: skip
 
 
 class RuleOutcome(ContractModel):
@@ -239,70 +229,80 @@ def _abstain_outcome(rule_id: str | None, reason_code: str) -> RuleOutcome:
 
 
 def _make_calc_evidence(
-    run_id: str,
-    rule_tag: str,
-    metric_key: str,
-    digest_input: str,
-    tool_name: str,
-    source_ref: str,
-    value: Decimal | str | None,
-    quote: str,
-    *,
-    unit: str | None = None,
-) -> EvidenceItem:
+    run_id: str, rule_tag: str, metric_key: str, digest_input: str, tool_name: str,
+    source_ref: str, value: Decimal | str | None, quote: str, *, unit: str | None = None,
+) -> EvidenceItem:  # fmt: skip
     return EvidenceItem(
-        evidence_id=_make_calc_evidence_id(rule_tag, metric_key, digest_input),
-        run_id=run_id,
-        agent="rules",
-        tool=tool_name,
-        source_ref=source_ref,
-        source_version=RULES_SOURCE_VERSION,
-        value=value,
-        unit=unit,
-        quote=quote,
-    )
+        evidence_id=_make_calc_evidence_id(rule_tag, metric_key, digest_input), run_id=run_id,
+        agent="rules", tool=tool_name, source_ref=source_ref, source_version=RULES_SOURCE_VERSION,
+        value=value, unit=unit, quote=quote,
+    )  # fmt: skip
 
 
 def _make_derived_claim(
-    rule_id: str, text: str, evidence_ids: Sequence[str], *, deduplicate: bool = True
-) -> Claim:
+    rule_id: str, text: str, evidence_ids: Sequence[str],
+    *, deduplicate: bool = True, scope_key: str | None = None,
+) -> Claim:  # fmt: skip
     eids = list(dict.fromkeys(evidence_ids)) if deduplicate else list(evidence_ids)
-    return Claim(
-        claim_id=f"claim_{rule_id}",
-        kind="derived",
-        text=text,
-        evidence_ids=eids,
-        rule_id=rule_id,
-    )
+    digest_src = scope_key if scope_key else "|".join(eids)
+    suffix = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:8] if digest_src else ""
+    claim_id = f"claim_{rule_id}_{suffix}" if suffix else f"claim_{rule_id}"
+    return Claim(claim_id=claim_id, kind="derived", text=text, evidence_ids=eids, rule_id=rule_id)
 
 
 _DOC_PREFIX_ALIASES: dict[str, tuple[str, ...]] = {
     "v76": ("v76", "76/vbhn-nhnn", "76/vbhn"),
     "l91": ("l91", "91/2025/qh15", "91/2025"),
 }
+_DOC_LEAD_WORDS = frozenset("luat thong tu nghi dinh vbhn so".split())
+
+
+def _matches_primary_doc(ref_folded: str, aliases: tuple[str, ...]) -> bool:
+    head = ref_folded.split(":", 1)[0] if ":" in ref_folded else ref_folded
+    if (idx := head.find("dieu ")) != -1:
+        head = head[:idx]
+    toks = head.split("(", 1)[0].strip().split()
+    while toks and toks[0] in _DOC_LEAD_WORDS:
+        toks = toks[1:]
+    return bool(toks) and toks[0] in aliases
 
 
 def _select_legal_evidence(
-    legal_result: ToolResult,
-    *,
-    doc_prefix: str,
-    article: str,
-    clauses: Sequence[str] = (),
-    fallback_all: bool = True,
-) -> list[EvidenceItem]:
+    legal_result: ToolResult, *, doc_prefix: str, article: str,
+    clauses: Sequence[str] = (), fallback_all: bool = True, fallback_doc: bool = False,
+) -> list[EvidenceItem]:  # fmt: skip
     doc_low = doc_prefix.lower()
     aliases = _DOC_PREFIX_ALIASES.get(doc_low, (doc_low,))
     art_pat = rf"\bdieu\s+{re.escape(article)}\b"
-    matched: list[EvidenceItem] = []
+    matched, same_doc = list[EvidenceItem](), list[EvidenceItem]()
     for ev in legal_result.evidence:
         ref_folded = _strip_diacritics(ev.source_ref)
-        if not any(a in ref_folded for a in aliases) or not re.search(art_pat, ref_folded):
+        if not _matches_primary_doc(ref_folded, aliases):
             continue
-        if not clauses or any(
-            re.search(rf"\bkhoan\s+{re.escape(c)}\b", ref_folded) for c in clauses
-        ):
+        same_doc.append(ev)
+        ref_main = ref_folded.split("(", 1)[0].split(";", 1)[0]
+        if not re.search(art_pat, ref_main):
+            continue
+        if not clauses or any(re.search(rf"\bkhoan\s+{re.escape(c)}\b", ref_main) for c in clauses):
             matched.append(ev)
-    return matched if matched else (list(legal_result.evidence) if fallback_all else [])
+    if matched:
+        return matched
+    if fallback_doc:
+        return same_doc
+    return list(legal_result.evidence) if fallback_all else []
+
+
+def _select_statute_evidence(
+    legal_result: ToolResult | None, run_id: str, *,
+    doc_prefix: str, article: str, clauses: Sequence[str] = (),
+) -> list[EvidenceItem]:  # fmt: skip
+    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
+        return []
+    evs = _select_legal_evidence(
+        legal_result, doc_prefix=doc_prefix, article=article, clauses=clauses,
+        fallback_all=False, fallback_doc=False,
+    )  # fmt: skip
+    return [ev for ev in evs if ev.run_id == run_id]
 
 
 def _extract_bi_coverage_bound(
@@ -312,8 +312,7 @@ def _extract_bi_coverage_bound(
     for container in (data, data.get("data")):
         cov = container.get("coverage") if isinstance(container, dict) else None
         if isinstance(cov, dict) and isinstance(cov.get(key), str):
-            val = cov[key].strip()
-            if val or not require_nonempty:
+            if (val := cov[key].strip()) or not require_nonempty:
                 return val
     for ev in bi_result.evidence:
         if ev.quote and (match := _COVERAGE_QUOTE_RE.search(ev.quote)):
@@ -330,14 +329,13 @@ def _extract_confirmed_slice_end(bi_result: ToolResult) -> str | None:
     if bi_result.status != "ok" or not isinstance(bi_result.data, dict):
         return None
     inner, scope = bi_result.data.get("data"), bi_result.data.get("scope")
-    if not (
-        isinstance(inner, dict) and inner.get("coverage_confirmed") and isinstance(scope, dict)
-    ):
+    if not (isinstance(inner, dict) and inner.get("coverage_confirmed")):
         return None
-    period = scope.get("period")
-    if isinstance(period, dict) and isinstance(period.get("end"), str):
-        return period["end"].strip()
-    return scope["end"].strip() if isinstance(scope.get("end"), str) else None
+    if not isinstance(scope, dict):
+        return None
+    p = scope.get("period")
+    src = p if isinstance(p, dict) and isinstance(p.get("end"), str) else scope
+    return src["end"].strip() if isinstance(src.get("end"), str) else None
 
 
 def _extract_bi_coverage_end(bi_result: ToolResult) -> tuple[str | None, str | None]:
@@ -372,8 +370,7 @@ def _extract_bi_scope(
     if not bi_result.evidence:
         return None
     raw_ref = bi_result.evidence[0].source_ref
-    if strip_fragment:
-        raw_ref = raw_ref.split("#", 1)[0]
+    raw_ref = raw_ref.split("#", 1)[0] if strip_fragment else raw_ref
     try:
         parsed_ref = json.loads(raw_ref)
     except (json.JSONDecodeError, TypeError):
@@ -383,53 +380,44 @@ def _extract_bi_scope(
 
 def _extract_bi_period_bounds(bi_result: ToolResult) -> tuple[str | None, str | None]:
     """Return (start, end) ISO bounds from a BI ToolResult scope or evidence source_ref."""
-    scope = _extract_bi_scope(bi_result, strip_fragment=True)
-    if scope is None:
+    if (scope := _extract_bi_scope(bi_result, strip_fragment=True)) is None:
         return None, None
     source = scope["period"] if isinstance(scope.get("period"), dict) else scope
-    raw_start, raw_end = source.get("start"), source.get("end")
-    start = raw_start.strip() if isinstance(raw_start, str) and raw_start.strip() else None
-    end = raw_end.strip() if isinstance(raw_end, str) and raw_end.strip() else None
+    raw_s, raw_e = source.get("start"), source.get("end")
+    start = raw_s.strip() if isinstance(raw_s, str) and raw_s.strip() else None
+    end = raw_e.strip() if isinstance(raw_e, str) and raw_e.strip() else None
     return start, end
 
 
 def _parse_iso_ymd(text: str | None) -> tuple[int, int, int] | None:
-    if not text:
-        return None
-    match = _ISO_DATE_RE.fullmatch(text.strip())
-    if match is None:
+    if not text or (match := _ISO_DATE_RE.fullmatch(text.strip())) is None:
         return None
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def _full_calendar_year(start: str | None, end: str | None) -> int | None:
     """Return calendar year YYYY iff [start, end) equals [YYYY-01-01, (YYYY+1)-01-01)."""
-    parsed_s, parsed_e = _parse_iso_ymd(start), _parse_iso_ymd(end)
-    if parsed_s is None or parsed_e is None:
+    ps, pe = _parse_iso_ymd(start), _parse_iso_ymd(end)
+    if ps is None or pe is None:
         return None
-    sy, sm, sd = parsed_s
-    ey, em, ed = parsed_e
-    return sy if (sm == 1 and sd == 1 and em == 1 and ed == 1 and ey == sy + 1) else None
+    return ps[0] if (ps[1:] == (1, 1) and pe[1:] == (1, 1) and pe[0] == ps[0] + 1) else None
 
 
 def _format_bi_period_label(period: Any) -> str | None:
     """Format a BI half-open period dict as 'tháng MM/YYYY', 'năm YYYY', or '[start, end)'."""
     if not isinstance(period, Mapping):
         return None
-    raw_start, raw_end = period.get("start"), period.get("end")
-    if not isinstance(raw_start, str) or not isinstance(raw_end, str):
+    rs, re_ = period.get("start"), period.get("end")
+    if not isinstance(rs, str) or not isinstance(re_, str):
         return None
-    start_s, end_s = raw_start.strip(), raw_end.strip()
+    start_s, end_s = rs.strip(), re_.strip()
     if not start_s or not end_s:
         return None
-
-    parsed_s, parsed_e = _parse_iso_ymd(start_s), _parse_iso_ymd(end_s)
-    if parsed_s is not None and parsed_e is not None:
-        sy, sm, sd = parsed_s
-        ey, em, ed = parsed_e
+    if (ps := _parse_iso_ymd(start_s)) is not None and (pe := _parse_iso_ymd(end_s)) is not None:
+        sy, sm, sd = ps
+        ey, em, ed = pe
         if sd == 1 and ed == 1:
-            next_y, next_m = (sy + 1, 1) if sm == 12 else (sy, sm + 1)
-            if (ey, em) == (next_y, next_m):
+            if (ey, em) == ((sy + 1, 1) if sm == 12 else (sy, sm + 1)):
                 return f"tháng {sm:02d}/{sy:04d}"
             if sm == 1 and em == 1 and ey == sy + 1:
                 return f"năm {sy:04d}"
@@ -438,30 +426,20 @@ def _format_bi_period_label(period: Any) -> str | None:
 
 def _format_bi_scope_desc(bi_result: ToolResult) -> tuple[str, str]:
     """Return (human_description, short_ref_tag) for a BI aggregate scope."""
-    scope = _extract_bi_scope(bi_result, strip_fragment=False)
-    if scope is None:
+    if (scope := _extract_bi_scope(bi_result, strip_fragment=False)) is None:
         return "phân khúc BI", "segment"
-
-    parts: list[str] = []
-    tags: list[str] = []
-    filters = scope.get("filters")
-    if isinstance(filters, dict) and filters:
-        filter_bits: list[str] = []
+    parts, tags = list[str](), list[str]()
+    if isinstance(filters := scope.get("filters"), dict) and filters:
+        fbits = []
         for key in sorted(filters):
-            raw_v = filters[key]
-            val_str = (
-                ",".join(str(item) for item in raw_v) if isinstance(raw_v, list) else str(raw_v)
-            )
-            filter_bits.append(f"{key}={val_str}")
-            tags.append(f"{key}_{val_str}")
-        parts.append("phân khúc " + ", ".join(filter_bits))
-
-    period = scope.get("period")
-    bounds = (
-        period if isinstance(period, dict) and period.get("start") and period.get("end") else scope
-    )
-    if bounds.get("start") and bounds.get("end"):
-        parts.append(f"giai đoạn [{bounds['start']}, {bounds['end']})")
-        tags.append(f"{bounds['start']}_{bounds['end']}")
-
+            rv = filters[key]
+            vs = ",".join(str(x) for x in rv) if isinstance(rv, list) else str(rv)
+            fbits.append(f"{key}={vs}")
+            tags.append(f"{key}_{vs}")
+        parts.append("phân khúc " + ", ".join(fbits))
+    p = scope.get("period")
+    b = p if isinstance(p, dict) and p.get("start") and p.get("end") else scope
+    if b.get("start") and b.get("end"):
+        parts.append(f"giai đoạn [{b['start']}, {b['end']})")
+        tags.append(f"{b['start']}_{b['end']}")
     return (" ".join(parts) if parts else "phân khúc BI"), ("_".join(tags) if tags else "segment")

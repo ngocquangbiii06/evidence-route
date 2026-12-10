@@ -33,9 +33,16 @@ def _load_fixture(receipt_id: str) -> dict[str, Any]:
 
 def test_validate_receipt_fixtures_passes_with_28_fixtures() -> None:
     summary = validate_receipt_fixtures(RECEIPTS_DIR)
-    assert summary["fixture_count"] == 28
-    assert summary["clean_count"] == 24
-    assert set(summary["review_fixtures"]) == {"r0009", "r0010", "r0019", "r0021"}
+    assert summary["fixture_count"] == 50
+    assert summary["clean_count"] == 44
+    assert set(summary["review_fixtures"]) == {
+        "r0009",
+        "r0010",
+        "r0019",
+        "r0021",
+        "r0050",
+        "r0053",
+    }
 
 
 @pytest.mark.parametrize("receipt_id", V2_RECEIPT_IDS)

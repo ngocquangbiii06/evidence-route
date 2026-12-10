@@ -13,6 +13,9 @@ VariantName = str
 
 _V1_VARIANT_ORDER: tuple[str, ...] = ("M", "S", "K")
 _V2_VARIANT_ORDER: tuple[str, ...] = ("M_v2", "S_v2", "K_v2", "M_v1")
+_V3_VARIANT_ORDER: tuple[str, ...] = ("M_v3", "M_v2", "S_v3", "K_v3")
+V3_VARIANT_ORDER: tuple[str, ...] = _V3_VARIANT_ORDER
+MULTI_SOURCE_FAMILIES: tuple[str, ...] = ("receipt_legal", "bi_legal", "receipt_bi", "all_three")
 _VARIANT_ORDER: tuple[str, ...] = _V1_VARIANT_ORDER
 _FAMILY_ORDER: tuple[str, ...] = (
     "legal_only",
@@ -24,17 +27,10 @@ _FAMILY_ORDER: tuple[str, ...] = (
     "all_three",
     "out_of_scope",
 )
-_HANDOFF_ERROR_PREFIXES: tuple[str, ...] = (
-    "error",
-    "blocked",
-    "budget_exceeded",
-    "timeout",
-)
+_HANDOFF_ERROR_PREFIXES: tuple[str, ...] = ("error", "blocked", "budget_exceeded", "timeout")
 
 
 class _MetricsModel(BaseModel):
-    """Frozen Pydantic v2 base model forbidding extra fields and non-finite floats."""
-
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
@@ -52,31 +48,10 @@ class CaseExecutionRecord(_MetricsModel):
 
     @model_validator(mode="after")
     def _validate_case_grade_alignment(self) -> CaseExecutionRecord:
-        if self.grade.case_id != self.case.case_id:
-            raise ValueError(
-                f"grade.case_id {self.grade.case_id!r} != case.case_id {self.case.case_id!r}."
-            )
-        if self.grade.scenario_id != self.case.scenario_id:
-            raise ValueError(
-                f"{self.case.case_id}: grade.scenario_id {self.grade.scenario_id!r} != "
-                f"case.scenario_id {self.case.scenario_id!r}."
-            )
-        if self.grade.scenario_family != self.case.scenario_family:
-            raise ValueError(
-                f"{self.case.case_id}: grade.scenario_family {self.grade.scenario_family!r} != "
-                f"case.scenario_family {self.case.scenario_family!r}."
-            )
-        if self.grade.injection != self.case.injection:
-            raise ValueError(
-                f"{self.case.case_id}: grade.injection {self.grade.injection!r} != "
-                f"case.injection {self.case.injection!r}."
-            )
-        if self.grade.expected_behavior != self.case.expected_behavior:
-            raise ValueError(
-                f"{self.case.case_id}: grade.expected_behavior "
-                f"{self.grade.expected_behavior!r} != case.expected_behavior "
-                f"{self.case.expected_behavior!r}."
-            )
+        for f in ("case_id", "scenario_id", "scenario_family", "injection", "expected_behavior"):
+            gv, cv = getattr(self.grade, f), getattr(self.case, f)
+            if gv != cv:
+                raise ValueError(f"{self.case.case_id}: grade.{f} {gv!r} != case.{f} {cv!r}.")
         return self
 
 
@@ -220,3 +195,24 @@ class BenchmarkMetrics(_MetricsModel):
     confirmatory_comparisons: list[ClusterHypothesisComparison] = Field(default_factory=list)
     case_to_cluster: dict[str, str] = Field(default_factory=dict)
     case_to_family: dict[str, str] = Field(default_factory=dict)
+
+
+class ParaphraseConsistency(_MetricsModel):
+    """3-way paraphrase consistency and same-query replicate flip baseline."""
+
+    group_count: int = Field(default=0, ge=0)
+    replicate_group_count: int = Field(default=0, ge=0)
+    all_pass_count: int = Field(default=0, ge=0)
+    flip_count: int = Field(default=0, ge=0)
+    all_fail_count: int = Field(default=0, ge=0)
+    all_pass_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    flip_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    all_fail_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    same_query_replicate_flip_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class V3BenchmarkMetrics(BenchmarkMetrics):
+    """Extended v3 benchmark metrics with paraphrase consistency and exploratory slices."""
+
+    paraphrase_consistency: dict[str, ParaphraseConsistency] = Field(default_factory=dict)
+    exploratory_comparisons: dict[str, PairedComparison] = Field(default_factory=dict)

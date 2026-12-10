@@ -54,6 +54,7 @@ jobs:
             BASE_REF="HEAD"
             REV_RANGE="HEAD~1..HEAD"
           fi
+          uv run --python 3.12 python scripts/build_leak_index.py --check
           uv run --python 3.12 python tools/quality_gates.py check
           uv run --python 3.12 python tools/quality_gates.py check --base-ref "$BASE_REF"
           uv run --python 3.12 python tools/quality_gates.py commits "$REV_RANGE"
@@ -62,10 +63,16 @@ jobs:
         run: |
           uv run --python 3.12 pytest -q
 
-      - name: G1 offline equivalence
+      - name: G1 offline equivalence (pre-declared diffs only)
         env:
           PYTHONHASHSEED: "1"
-        run: uv run --python 3.12 python scripts/golden_check.py --verify
+          ALLOW_DIFF: tests/golden/allow_diff.json
+        run: |
+          if [ -f "$ALLOW_DIFF" ]; then
+            uv run --python 3.12 python scripts/golden_check.py --verify --allow-diff "$ALLOW_DIFF"
+          else
+            uv run --python 3.12 python scripts/golden_check.py --verify
+          fi
 
       - name: G4 grading, taxonomy, metrics and report equivalence
         run: uv run --python 3.12 python scripts/grade_golden.py --verify

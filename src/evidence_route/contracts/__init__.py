@@ -1,5 +1,19 @@
 """Frozen §4 contract models and LLM protocol for EvidenceRoute."""
 
+from evidence_route.contracts.dataflow import (
+    ArgBinding,
+    BIBindingField,
+    BindingSourceField,
+    BindingTargetArg,
+    BindingTransform,
+    KnownRuleId,
+    PremiseNeed,
+    PremiseRequirementKind,
+    QueryScope,
+    ReceiptBindingField,
+    RuleInputSlot,
+    RuleStep,
+)
 from evidence_route.contracts.llm import (
     LLMClient,
     LLMMessage,
@@ -39,6 +53,11 @@ from evidence_route.contracts.models import (
 __all__ = [
     "AGENT_EVIDENCE_PREFIX",
     "AgentName",
+    "ArgBinding",
+    "BIBindingField",
+    "BindingSourceField",
+    "BindingTargetArg",
+    "BindingTransform",
     "Claim",
     "ClaimKind",
     "ContractModel",
@@ -51,6 +70,7 @@ __all__ = [
     "FinalResponse",
     "GuardDecisionKind",
     "GuardVerdict",
+    "KnownRuleId",
     "LLMClient",
     "LLMMessage",
     "LLMResponse",
@@ -62,7 +82,13 @@ __all__ = [
     "PolicyAction",
     "PolicyDecision",
     "PolicyInput",
+    "PremiseNeed",
+    "PremiseRequirementKind",
+    "QueryScope",
+    "ReceiptBindingField",
     "ResponseStatus",
+    "RuleInputSlot",
+    "RuleStep",
     "SpecialistAgentName",
     "SubTask",
     "ToolResult",

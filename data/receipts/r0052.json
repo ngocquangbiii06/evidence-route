@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0052",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Thái Hòa\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-03-15  Giờ: 09:15\nHọc phí học kỳ\nSL: 2  Đơn giá: 120.000.000đ  Thành tiền: 240.000.000đ\nTạm tính: 240.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 240.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Thái Hòa",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-03-15",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Học phí học kỳ",
+        "quantity": 2,
+        "unit_price": 120000000,
+        "amount": 240000000
+      }
+    ],
+    "subtotal": 240000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 240000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

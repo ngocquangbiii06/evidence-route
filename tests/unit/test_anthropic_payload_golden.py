@@ -85,7 +85,7 @@ def _payload_digest(payload: dict[str, Any]) -> str:
 
 
 CLOSED_DIGEST = "55ad752be880eefddcba4820544a538617dc669072ec40a3d403995cb282ac6d"
-OPEN_DIGEST = "7559be3c25291f8d1e1f92b465ea6ea2d16af567bf90d71720894519d1882e5b"
+OPEN_DIGEST = "e2b9205ea0fd46071f5710523517ebcb33508c56aa26b7e87f20f8b3c098201b"
 TURN1_DIGEST = "12dfcf7a79b1e6377342778a115259ff45e07c0079efd4284a015e691f1ef12b"
 TURN2_DIGEST = "ab3d2f77b5afef0e8286f155328bba0c0ebc9e88ba853ddb68ca3e68a3b7bdf9"
 
@@ -261,9 +261,9 @@ def test_multi_turn_tool_calling_and_replay_roundtrip_match_golden(tmp_path: Pat
         replies, _run_two_turn_tool_session, replay_store=store, clock=lambda: next(ticks)
     )
     assert len(captured) == 2 and k1 == (
-        "6efbf54373fca04405239c799debb58def26a65e514a9855c20b0339946bbd1a"
+        "335aa7c9deac0de47fb8412935d6b98ad906008c89294fb40a48b7aa381a7765"
     )
-    assert k2 == "7eadc4f68feea74839ec517f11108f9ffc333ec7125b565f93ee5477754e0ed6"
+    assert k2 == "3f295dff1e818ba4d7c125f004ceaeca68b825fc3357054f95214ec07623ef0f"
     turn1_msgs: list[dict[str, Any]] = [{"role": "user", "content": "Check r0001 vs law."}]
     turn2_msgs: list[dict[str, Any]] = [
         *turn1_msgs,

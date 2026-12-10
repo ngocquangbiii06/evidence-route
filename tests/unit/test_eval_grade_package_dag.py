@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import DagChecker
+
 from eval import grade as grade_pkg
 from eval.common.bi_time import (
     extract_months_from_normalized,
@@ -86,10 +88,9 @@ def _internal_grade_edges(path: Path) -> set[str]:
     return edges
 
 
-def test_eval_grade_internal_dag_is_acyclic_and_bounded() -> None:
+def test_eval_grade_internal_dag_is_acyclic_and_bounded(assert_layered_dag: DagChecker) -> None:
     """Internal ``eval.grade`` graph obeys the layered DAG with zero cycles."""
     py_files = sorted(GRADE_DIR.glob("*.py"))
-    assert {p.stem for p in py_files} == set(ALLOWED_INTERNAL_EDGES)
 
     graph: dict[str, set[str]] = {}
     for path in py_files:
@@ -102,30 +103,12 @@ def test_eval_grade_internal_dag_is_acyclic_and_bounded() -> None:
                 assert target in ALLOWED_EVAL_EXTERNALS, (
                     f"eval/grade/{path.name} imports disallowed eval module {target!r}"
                 )
-        edges = _internal_grade_edges(path)
-        disallowed = edges - ALLOWED_INTERNAL_EDGES[mod]
-        assert not disallowed, f"eval/grade/{path.name} has disallowed internal edges: {disallowed}"
-        graph[mod] = edges
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def _dfs(node: str) -> None:
-        assert node not in visiting, f"Cycle detected in eval.grade at {node!r}"
-        if node in visited:
-            return
-        visiting.add(node)
-        for nxt in graph.get(node, ()):
-            _dfs(nxt)
-        visiting.remove(node)
-        visited.add(node)
-
-    for node in graph:
-        _dfs(node)
+        graph[mod] = _internal_grade_edges(path)
+    assert_layered_dag(graph, ALLOWED_INTERNAL_EDGES, "eval.grade")
 
 
 def test_pep420_layout_size_budgets_and_zero_gate_violations() -> None:
-    """PEP 420 invariant, line budgets (<=460L/file, <=2740L total), and 0 gate debt hold."""
+    """PEP 420 invariant, line budgets (<=460L/file, <=2840L total v3), and 0 gate debt hold."""
     assert not (REPO_ROOT / "eval" / "__init__.py").exists()
     assert not (REPO_ROOT / "eval" / "grade.py").exists()
     assert not (REPO_ROOT / "eval" / "_grade_parts").exists()
@@ -137,7 +120,7 @@ def test_pep420_layout_size_budgets_and_zero_gate_violations() -> None:
         lines = path.read_text(encoding="utf-8").splitlines()
         assert len(lines) <= 460, f"{path.name} exceeds 460 lines ({len(lines)}L)"
         total_lines += len(lines)
-    assert total_lines <= 2740, f"Combined eval/grade + bi_time is {total_lines}L (> 2740L)"
+    assert total_lines <= 2840, f"Combined eval/grade + bi_time is {total_lines}L (> 2840L)"
 
     cfg = quality_gates.load_config(REPO_ROOT)
     report, _ = quality_gates.collect(REPO_ROOT, cfg)

@@ -1925,26 +1925,18 @@ def test_decomposer_upgrades_top_k_rejects_english_legal_queries_and_restores_pr
         intent="dpl_cross_border_penalty_cap",
         subtasks=[
             SubTask(
-                subtask_id="leg_1",
-                agent="legal",
-                tool="legal_lookup",
+                subtask_id="leg_1", agent="legal", tool="legal_lookup",
                 args={"query": cross_border_query, "top_k": 3},
             ),
             SubTask(
-                subtask_id="bi_1",
-                agent="bi",
-                tool="aggregate_metric",
+                subtask_id="bi_1", agent="bi", tool="aggregate_metric",
                 args={"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"},
             ),
         ],
         rule_id="dpl_cross_border_penalty_cap",
-    )
+    )  # fmt: skip
     client_a = _MockLLMClient(
-        LLMResponse(
-            parsed=draft_top_k.model_dump(mode="json"),
-            usage=usage,
-            model="test-model",
-        )
+        LLMResponse(parsed=draft_top_k.model_dump(mode="json"), usage=usage, model="test-model")
     )
     decomp_a = asyncio.run(
         Decomposer(llm_client=client_a).decompose(_DEV_BY_ID["dev_024"]["query"], ["legal", "bi"])
@@ -1954,8 +1946,7 @@ def test_decomposer_upgrades_top_k_rejects_english_legal_queries_and_restores_pr
     )
     assert "'top_k': 5" in client_a.calls[0]["messages"][0].content
     legal_a = [t for t in decomp_a.plan.subtasks if t.agent == "legal"]
-    assert len(legal_a) == 1
-    assert legal_a[0].args["top_k"] == 5
+    assert len(legal_a) == 1 and legal_a[0].args["top_k"] == 5
     passages_a = asyncio.run(
         backend.lookup(query=legal_a[0].args["query"], top_k=legal_a[0].args["top_k"])
     )
@@ -1967,41 +1958,32 @@ def test_decomposer_upgrades_top_k_rejects_english_legal_queries_and_restores_pr
         "in Vietnam 2026"
     )
     draft_en = ExecutionPlan(
-        intent="dpl_cross_border_penalty_cap",
+        intent="dpl_cross_border_penalty_cap", rule_id="dpl_cross_border_penalty_cap",
         subtasks=[
             SubTask(
-                subtask_id="leg_en",
-                agent="legal",
-                tool="legal_lookup",
+                subtask_id="leg_en", agent="legal", tool="legal_lookup",
                 args={"query": en_legal_q, "top_k": 3},
             ),
             SubTask(
-                subtask_id="bi_1",
-                agent="bi",
-                tool="aggregate_metric",
+                subtask_id="bi_1", agent="bi", tool="aggregate_metric",
                 args={"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"},
             ),
         ],
-        rule_id="dpl_cross_border_penalty_cap",
-    )
+    )  # fmt: skip
     client_en = _MockLLMClient(
-        LLMResponse(
-            parsed=draft_en.model_dump(mode="json"),
-            usage=usage,
-            model="test-model",
-        )
+        LLMResponse(parsed=draft_en.model_dump(mode="json"), usage=usage, model="test-model")
     )
     decomp_en = asyncio.run(
         Decomposer(llm_client=client_en).decompose(_DEV_BY_ID["dev_024"]["query"], ["legal", "bi"])
     )
     legal_en_restored = [t for t in decomp_en.plan.subtasks if t.agent == "legal"]
     assert 1 <= len(legal_en_restored) <= 3
-    assert all(t.args["query"] != en_legal_q for t in legal_en_restored)
-    assert all(t.args["top_k"] == 5 for t in legal_en_restored)
-    retrieved_refs_en: set[str] = set()
-    for lt in legal_en_restored:
-        passages = asyncio.run(backend.lookup(query=lt.args["query"], top_k=lt.args["top_k"]))
-        retrieved_refs_en.update(p.ref for p in passages if p.ref)
+    assert all(t.args["query"] != en_legal_q and t.args["top_k"] == 5 for t in legal_en_restored)
+    retrieved_refs_en = {
+        p.ref for lt in legal_en_restored
+        for p in asyncio.run(backend.lookup(query=lt.args["query"], top_k=lt.args["top_k"]))
+        if p.ref
+    }  # fmt: skip
     assert "L91:Điều 8 khoản 5" in retrieved_refs_en
 
     # (b2) Unaccented Vietnamese legal_lookup query is preserved (with top_k upgraded to 5).
@@ -2009,89 +1991,105 @@ def test_decomposer_upgrades_top_k_rejects_english_legal_queries_and_restores_pr
         "Muc phat tien toi da doi voi vi pham quy dinh chuyen du lieu ca nhan ra nuoc ngoai"
     )
     draft_vn_unaccented = ExecutionPlan(
-        intent="legal_lookup_only",
+        intent="legal_lookup_only", rule_id=None,
         subtasks=[
             SubTask(
-                subtask_id="leg_unaccented",
-                agent="legal",
-                tool="legal_lookup",
+                subtask_id="leg_unaccented", agent="legal", tool="legal_lookup",
                 args={"query": unaccented_vn_q, "top_k": 3},
             ),
         ],
-        rule_id=None,
+    )  # fmt: skip
+    client_vn = _MockLLMClient(
+        LLMResponse(parsed=draft_vn_unaccented.model_dump(mode="json"), usage=usage, model="t")
     )
-    client_vn_unaccented = _MockLLMClient(
-        LLMResponse(
-            parsed=draft_vn_unaccented.model_dump(mode="json"),
-            usage=usage,
-            model="test-model",
-        )
-    )
-    decomp_vn_unaccented = asyncio.run(
-        Decomposer(llm_client=client_vn_unaccented).decompose(
+    decomp_vn = asyncio.run(
+        Decomposer(llm_client=client_vn).decompose(
             "Cong ty vi pham chuyen du lieu ca nhan ra nuoc ngoai nam 2026 "
             "thi muc phat toi da la bao nhieu?",
             ["legal"],
         )
     )
-    legal_unaccented = [t for t in decomp_vn_unaccented.plan.subtasks if t.agent == "legal"]
+    legal_unaccented = [t for t in decomp_vn.plan.subtasks if t.agent == "legal"]
     assert len(legal_unaccented) == 1
-    assert legal_unaccented[0].args["query"] == unaccented_vn_q
-    assert legal_unaccented[0].args["top_k"] == 5
+    assert legal_unaccented[0].args == {"query": unaccented_vn_q, "top_k": 5}
 
     # (c) all_three LLM draft with only Jan 2026 BI revenue automatically gets prior-year 2025 BI.
     case30 = _DEV_BY_ID["dev_030"]
     draft_all_three = ExecutionPlan(
-        intent="all_three_partial_bi",
+        intent="all_three_partial_bi", rule_id="dpl_cross_border_penalty_cap",
         subtasks=[
             SubTask(
-                subtask_id="rec_1",
-                agent="receipt",
-                tool="receipt_get",
+                subtask_id="rec_1", agent="receipt", tool="receipt_get",
                 args={"receipt_id": case30["attached_receipt_ids"][0]},
             ),
             SubTask(
-                subtask_id="leg_1",
-                agent="legal",
-                tool="legal_lookup",
+                subtask_id="leg_1", agent="legal", tool="legal_lookup",
                 args={"query": cross_border_query, "top_k": 3},
             ),
             SubTask(
-                subtask_id="bi_jan",
-                agent="bi",
-                tool="aggregate_metric",
+                subtask_id="bi_jan", agent="bi", tool="aggregate_metric",
                 args={
-                    "metric_id": "Revenue",
-                    "start": "2026-01-01",
-                    "end": "2026-02-01",
+                    "metric_id": "Revenue", "start": "2026-01-01", "end": "2026-02-01",
                     "filters": {"Channel": ["EWallet"]},
                 },
             ),
         ],
-        rule_id="dpl_cross_border_penalty_cap",
-    )
+    )  # fmt: skip
     client_c = _MockLLMClient(
-        LLMResponse(
-            parsed=draft_all_three.model_dump(mode="json"),
-            usage=usage,
-            model="test-model",
-        )
+        LLMResponse(parsed=draft_all_three.model_dump(mode="json"), usage=usage, model="t")
     )
     decomp_c = asyncio.run(
         Decomposer(llm_client=client_c).decompose(
-            case30["query"],
-            ["legal", "bi", "receipt"],
+            case30["query"], ["legal", "bi", "receipt"],
             attached_receipt_ids=case30["attached_receipt_ids"],
         )
-    )
+    )  # fmt: skip
     assert len(decomp_c.plan.subtasks) <= 8
     bi_aggs_c = [
         t.args for t in decomp_c.plan.subtasks if t.agent == "bi" and t.tool == "aggregate_metric"
     ]
     assert {
-        "metric_id": "Revenue",
-        "start": "2026-01-01",
-        "end": "2026-02-01",
+        "metric_id": "Revenue", "start": "2026-01-01", "end": "2026-02-01",
         "filters": {"Channel": ["EWallet"]},
-    } in bi_aggs_c
+    } in bi_aggs_c  # fmt: skip
     assert {"metric_id": "Revenue", "start": "2025-01-01", "end": "2026-01-01"} in bi_aggs_c
+
+
+def test_w2_2a_decomposer_extract_and_policy_refinements() -> None:
+    dec = Decomposer()
+    cmp_r = asyncio.run(
+        dec.decompose(
+            "Doanh thu khu vực North từ tháng 01/2026 đến tháng 03/2026 biến động bao nhiêu?",
+            ["bi"],
+        )
+    )
+    assert len(cmp_r.plan.subtasks) == 1 and cmp_r.plan.subtasks[0].tool == "compare_periods"
+    c_args = cmp_r.plan.subtasks[0].args
+    assert c_args["previous_start"] == "2026-01-01" and c_args["current_start"] == "2026-03-01"
+    assert c_args["filters"] == {"Region": ["North"]}
+    all3 = asyncio.run(
+        dec.decompose(
+            "Hóa đơn r0001 có làm quá giới hạn tháng theo Điều 26 không, đồng thời so tổng "
+            "hóa đơn với doanh thu kênh EWallet tháng 01/2026 lấy %?",
+            ["receipt", "legal", "bi"], attached_receipt_ids=["r0001"],
+        )
+    )  # fmt: skip
+    assert [s.rule_id for s in all3.plan.rule_steps] == [
+        "ewallet_monthly_limit", "receipt_to_segment_revenue_ratio",
+    ]  # fmt: skip
+    assert all3.premises.missing_premise_keys == ()
+    for q in (
+        "Phiếu này có làm quá giới hạn tháng theo Điều 26 không?",
+        "Giao dịch trên có quá trần tháng theo V76 không?",
+        "Giao dịch trên có quá mức tháng theo Điều 26 không?",
+    ):
+        res_att = asyncio.run(
+            dec.decompose(q, ["receipt", "legal"], attached_receipt_ids=["r0001"])
+        )
+        assert res_att.plan.rule_id == "ewallet_monthly_limit" and len(res_att.plan.rule_steps) == 1
+    p_tx = extract_premises("Giao dịch trên có làm quá giới hạn tháng theo Điều 26 không?", [])
+    exp_tx = ("is_merchant_exempt", "monthly_prior_spend_vnd", "unattached_generic_receipt")
+    assert p_tx.missing_premise_keys == exp_tx
+    p_doc = extract_premises("Phiếu này có làm quá giới hạn tháng theo Điều 26 không?", [])
+    assert p_doc.mentions_unattached_receipt
+    assert "unattached_generic_receipt" in p_doc.missing_premise_keys

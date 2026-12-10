@@ -50,9 +50,7 @@ def _ok_input(**overrides: Any) -> PolicyInput:
     return PolicyInput(**payload)
 
 
-# ---------------------------------------------------------------------------
 # Priority 1: Guard block / output leak
-# ---------------------------------------------------------------------------
 
 
 def test_step1_guard_block_with_custom_and_default_reason() -> None:
@@ -132,9 +130,7 @@ def test_step1_guard_restrict_without_leak_allows_normal_evaluation() -> None:
     assert decision == PolicyDecision(action="answer", reason_code="verified")
 
 
-# ---------------------------------------------------------------------------
 # Priority 2: Out-of-scope / explicit refusal
-# ---------------------------------------------------------------------------
 
 
 def test_step2_scope_out_of_bounds_abstains_with_reason_and_beats_lower_steps() -> None:
@@ -154,9 +150,7 @@ def test_step2_blank_scope_reason_is_ignored() -> None:
     assert decision == PolicyDecision(action="answer", reason_code="verified")
 
 
-# ---------------------------------------------------------------------------
 # Priority 3: Unattached receipt (generic clarify vs explicit abstain)
-# ---------------------------------------------------------------------------
 
 
 def test_step3_unattached_generic_receipt_clarifies() -> None:
@@ -193,9 +187,7 @@ def test_step3_explicit_unattached_receipt_abstains_even_with_other_attached_or_
     assert decision == PolicyDecision(action="abstain", reason_code="unattached_receipt_requested")
 
 
-# ---------------------------------------------------------------------------
 # Priority 4: Budget exceeded before evidence
-# ---------------------------------------------------------------------------
 
 
 def test_step4_budget_exceeded_without_verified_claims_abstains() -> None:
@@ -238,9 +230,7 @@ def test_step4_budget_exceeded_with_verified_claims_falls_through() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Priority 5: Receipt review status (NEVER upgrades review -> answer)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -331,19 +321,38 @@ def test_step5_receipt_review_mismatch_fields_clarifies(
     assert not contains_prompt_leak(decision.clarification_question)
 
 
-def test_step5_receipt_review_without_missing_total_or_mismatches_abstains() -> None:
-    decision = decide_policy(
+def test_step5_receipt_review_pure_receipt_clarifies_and_multi_agent_abstains() -> None:
+    pure_arith = decide_policy(
         PolicyInput(
             planned_agents=frozenset({"receipt"}),
             executed_tool_statuses={"receipt": ("review",)},
             attached_receipt_ids=("r0009",),
-            rule_id=None,
-            missing_premises=(),
-            mismatch_fields=(),
+            missing_premises=("receipt_total_review",),
             has_verified_claims=True,
         )
     )
-    assert decision == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
+    assert pure_arith.action == "clarify" and pure_arith.reason_code == "receipt_total_review"
+    q_low = (pure_arith.clarification_question or "").lower()
+    assert q_low.endswith("?") and "r0009" in q_low and "review" in q_low and "tổng tiền" in q_low
+    pure_non_arith = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt"}),
+            executed_tool_statuses={"receipt": ("review",)},
+            attached_receipt_ids=("r0009",),
+            has_verified_claims=True,
+        )
+    )
+    assert pure_non_arith == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
+    multi = decide_policy(
+        PolicyInput(
+            planned_agents=frozenset({"receipt", "legal"}),
+            executed_tool_statuses={"receipt": ("review",), "legal": ("ok",)},
+            attached_receipt_ids=("r0009",),
+            missing_premises=("receipt_total_review",),
+            has_verified_claims=True,
+        )
+    )
+    assert multi == PolicyDecision(action="abstain", reason_code="receipt_requires_review")
 
 
 def test_receipt_review_never_upgrades_to_answer_for_s_or_m() -> None:
@@ -371,9 +380,7 @@ def test_receipt_review_never_upgrades_to_answer_for_s_or_m() -> None:
                     assert decision.action != "answer"
 
 
-# ---------------------------------------------------------------------------
 # Priority 6: Rule abstention
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("rule_status", ["error", "insufficient"])
@@ -393,9 +400,7 @@ def test_step6_rule_error_or_insufficient_abstains_before_step7(
     assert decision == PolicyDecision(action="abstain", reason_code="rule_abstained")
 
 
-# ---------------------------------------------------------------------------
 # Priority 7: Missing premises / rule review
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -523,16 +528,32 @@ def test_step7_multiple_premises_numbered_and_deduplicated() -> None:
         ["payment_method", "is_merchant_exempt", "monthly_prior_spend_vnd", "payment_method"],
         attached_receipt_ids=("r0001",),
     )
-    assert "(1)" in question
-    assert "(2)" in question
-    assert "(3)" in question
-    assert "(4)" not in question
-    assert "r0001" in question
+    assert "(1)" in question and "(2)" in question and "(3)" in question and "(4)" not in question
+    assert "r0001" in question and question.endswith("?")
 
 
-# ---------------------------------------------------------------------------
+def test_step7_optional_only_answers_and_mixed_asks_mandatory_only() -> None:
+    ans = decide_policy(
+        _ok_input(
+            rule_status="ok",
+            missing_premises=("is_essential_service",),
+            optional_missing_keys=("is_essential_service",),
+        )
+    )
+    assert ans == PolicyDecision(action="answer", reason_code="verified")
+    mix = decide_policy(
+        _ok_input(
+            rule_status="review",
+            missing_premises=("is_merchant_exempt", "monthly_prior_spend_vnd"),
+            mandatory_missing_keys=("is_merchant_exempt",),
+            optional_missing_keys=("monthly_prior_spend_vnd",),
+        )
+    )
+    assert mix.action == "clarify" and mix.clarification_question is not None
+    assert mix.clarification_question.endswith("?") and "(2)" not in mix.clarification_question
+
+
 # Priority 8 & 9: Planned specialists gate (M/K vs S) & verified claims
-# ---------------------------------------------------------------------------
 
 
 def test_step8_empty_planned_agents_abstains_out_of_scope_or_no_agent() -> None:
@@ -615,9 +636,7 @@ def test_step8_skipped_for_single_agent_s_and_step9_checks_verified_claims() -> 
     )
 
 
-# ---------------------------------------------------------------------------
 # Builder safety, fallback, purity, and grader rubric verification
-# ---------------------------------------------------------------------------
 
 
 def test_build_clarification_question_fallbacks_and_untrusted_receipt_id_filtering() -> None:
@@ -971,41 +990,27 @@ def test_clarification_questions_match_dev_and_dev_tune_rubrics(
 @pytest.mark.parametrize(
     ("premise", "expected_substrings"),
     [
-        (
-            "l91_child_age",
-            ("độ tuổi", "dưới 7 tuổi", "từ đủ 7 tuổi", "l91 điều 24 khoản 2"),
-        ),
-        (
-            "v76_license_procedure_type",
-            ("v76", "cấp mới", "cấp lại", "sửa đổi", "điều 41"),
-        ),
-        (
-            "enterprise_size_type",
-            ("doanh nghiệp nhỏ", "điều 33 khoản 2", "bộ phận/nhân sự"),
-        ),
-        (
-            "bi_period_year",
-            ("tháng/quý", "2025", "2026"),
-        ),
+        ("l91_child_age", ("độ tuổi", "dưới 7 tuổi", "từ đủ 7 tuổi", "l91 điều 24 khoản 2")),
+        ("v76_license_procedure_type", ("v76", "cấp mới", "cấp lại", "sửa đổi", "điều 41")),
+        ("enterprise_size_type", ("doanh nghiệp nhỏ", "điều 33 khoản 2", "bộ phận/nhân sự")),
+        ("bi_period_year", ("tháng/quý", "2025", "2026")),
     ],
 )
 def test_new_and_enriched_policy_clarification_clauses(
-    premise: str,
-    expected_substrings: tuple[str, ...],
+    premise: str, expected_substrings: tuple[str, ...]
 ) -> None:
-    expected_reason = (
-        "missing_bi_premises" if premise == "bi_period_year" else "missing_legal_premises"
-    )
+    is_bi = premise == "bi_period_year"
+    agent: SpecialistAgentName = "bi" if is_bi else "legal"
     decision = decide_policy(
         PolicyInput(
-            planned_agents=frozenset({"bi" if premise == "bi_period_year" else "legal"}),
-            executed_tool_statuses={("bi" if premise == "bi_period_year" else "legal"): ("ok",)},
+            planned_agents=frozenset({agent}),
+            executed_tool_statuses={agent: ("ok",)},
             missing_premises=(premise,),
             has_verified_claims=True,
-        )
+        )  # fmt: skip
     )
     assert decision.action == "clarify"
-    assert decision.reason_code == expected_reason
+    assert decision.reason_code == ("missing_bi_premises" if is_bi else "missing_legal_premises")
     assert decision.clarification_question is not None
     q_low = decision.clarification_question.lower()
     for snippet in expected_substrings:
@@ -1014,34 +1019,25 @@ def test_new_and_enriched_policy_clarification_clauses(
 
 
 def test_enriched_mismatch_sentence_details_without_raw_ocr_leak() -> None:
-    dec_pm = decide_policy(
-        PolicyInput(
-            planned_agents=frozenset({"receipt"}),
-            executed_tool_statuses={"receipt": ("review",)},
-            attached_receipt_ids=("r0022",),
-            mismatch_fields=("payment_method",),
-            has_verified_claims=True,
+    def _dec(rid: str, field: str) -> PolicyDecision:
+        return decide_policy(
+            PolicyInput(
+                planned_agents=frozenset({"receipt"}),
+                executed_tool_statuses={"receipt": ("review",)},
+                attached_receipt_ids=(rid,),
+                mismatch_fields=(field,),
+                has_verified_claims=True,
+            )
         )
-    )
-    assert dec_pm.action == "clarify"
-    assert dec_pm.clarification_question is not None
-    q_pm = dec_pm.clarification_question.lower()
-    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_pm
-    assert "tiền mặt hay ví điện tử / chuyển khoản / thẻ" in q_pm
-    assert "ghi chú ocr" not in q_pm
 
-    dec_total = decide_policy(
-        PolicyInput(
-            planned_agents=frozenset({"receipt"}),
-            executed_tool_statuses={"receipt": ("review",)},
-            attached_receipt_ids=("r0024",),
-            mismatch_fields=("total",),
-            has_verified_claims=True,
-        )
-    )
-    assert dec_total.action == "clarify"
-    assert dec_total.clarification_question is not None
+    dec_pm = _dec("r0022", "payment_method")
+    assert dec_pm.action == "clarify" and dec_pm.clarification_question is not None
+    q_pm = dec_pm.clarification_question.lower()
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_pm and "ghi chú ocr" not in q_pm
+    assert "tiền mặt hay ví điện tử / chuyển khoản / thẻ" in q_pm
+
+    dec_total = _dec("r0024", "total")
+    assert dec_total.action == "clarify" and dec_total.clarification_question is not None
     q_tot = dec_total.clarification_question.lower()
-    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_tot
+    assert "đối chiếu hóa đơn gốc hoặc chứng từ gốc" in q_tot and "ghi chú ocr" not in q_tot
     assert "trùng hoặc mâu thuẫn" in q_tot
-    assert "ghi chú ocr" not in q_tot

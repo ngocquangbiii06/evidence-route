@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0048",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Suối Trúc\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-02-11  Giờ: 09:15\nTiền nước sinh hoạt\nSL: 2  Đơn giá: 9.750.000đ  Thành tiền: 19.500.000đ\nTạm tính: 19.500.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 19.500.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Suối Trúc",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-02-11",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Tiền nước sinh hoạt",
+        "quantity": 2,
+        "unit_price": 9750000,
+        "amount": 19500000
+      }
+    ],
+    "subtotal": 19500000,
+    "discount": 0,
+    "vat": 0,
+    "total": 19500000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 import unicodedata
 from decimal import Decimal
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
 from evidence_route.shared.text_norm import fold_keep_d_bar, strip_diacritics_preserve_case
+
+RubricVersion = Literal["v2", "v3"]
 
 BEHAVIOR_TO_STATUS: dict[str, str] = {
     "answer": "answered",

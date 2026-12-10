@@ -226,29 +226,29 @@
     },
     "family_m_vs_s": {
       "all_three": {
-        "a_wins": 3,
+        "a_wins": 4,
         "b_wins": 0,
         "ci_95_high_pct": 100.0,
-        "ci_95_low_pct": 20.0,
+        "ci_95_low_pct": 40.0,
         "comparison_id": "family:all_three:M_v2_vs_S_v2",
-        "diff_pct_points": 60.0,
+        "diff_pct_points": 80.0,
         "holm_adjusted_p": 1.0,
         "holm_reject_null": false,
         "is_primary_confirmatory": false,
         "mcnemar": {
-          "b_a_wins": 3,
+          "b_a_wins": 4,
           "c_b_wins": 0,
-          "discordant_total": 3,
-          "p_value": 0.25
+          "discordant_total": 4,
+          "p_value": 0.125
         },
         "n_cases": 5,
         "n_clusters": 5,
         "rate_a_pct": 100.0,
-        "rate_b_pct": 40.0,
+        "rate_b_pct": 20.0,
         "system_a": "M_v2",
         "system_b": "S_v2",
         "ties_both_fail": 0,
-        "ties_both_pass": 2
+        "ties_both_pass": 1
       },
       "bi_legal": {
         "a_wins": 0,
@@ -376,29 +376,29 @@
         "ties_both_pass": 7
       },
       "receipt_legal": {
-        "a_wins": 7,
+        "a_wins": 6,
         "b_wins": 0,
-        "ci_95_high_pct": 85.71428571428571,
-        "ci_95_low_pct": 20.0,
+        "ci_95_high_pct": 78.57142857142857,
+        "ci_95_low_pct": 10.0,
         "comparison_id": "family:receipt_legal:M_v2_vs_S_v2",
-        "diff_pct_points": 58.333333333333336,
-        "holm_adjusted_p": 0.140625,
+        "diff_pct_points": 50.0,
+        "holm_adjusted_p": 0.28125,
         "holm_reject_null": false,
         "is_primary_confirmatory": false,
         "mcnemar": {
-          "b_a_wins": 7,
+          "b_a_wins": 6,
           "c_b_wins": 0,
-          "discordant_total": 7,
-          "p_value": 0.015625
+          "discordant_total": 6,
+          "p_value": 0.03125
         },
         "n_cases": 12,
         "n_clusters": 10,
         "rate_a_pct": 100.0,
-        "rate_b_pct": 41.66666666666667,
+        "rate_b_pct": 50.0,
         "system_a": "M_v2",
         "system_b": "S_v2",
         "ties_both_fail": 0,
-        "ties_both_pass": 5
+        "ties_both_pass": 6
       },
       "receipt_only": {
         "a_wins": 0,
@@ -437,8 +437,8 @@
       "family:all_three:M_v2_vs_S_v2": {
         "adjusted_p": 1.0,
         "name": "family:all_three:M_v2_vs_S_v2",
-        "rank": 3,
-        "raw_p": 0.25,
+        "rank": 2,
+        "raw_p": 0.125,
         "reject_null": false
       },
       "family:bi_legal:M_v2_vs_S_v2": {
@@ -458,7 +458,7 @@
       "family:legal_only:M_v2_vs_S_v2": {
         "adjusted_p": 1.0,
         "name": "family:legal_only:M_v2_vs_S_v2",
-        "rank": 2,
+        "rank": 3,
         "raw_p": 0.125,
         "reject_null": false
       },
@@ -477,10 +477,10 @@
         "reject_null": false
       },
       "family:receipt_legal:M_v2_vs_S_v2": {
-        "adjusted_p": 0.140625,
+        "adjusted_p": 0.28125,
         "name": "family:receipt_legal:M_v2_vs_S_v2",
         "rank": 1,
-        "raw_p": 0.015625,
+        "raw_p": 0.03125,
         "reject_null": false
       },
       "family:receipt_only:M_v2_vs_S_v2": {
@@ -498,8 +498,8 @@
     "primary_m_vs_s": {
       "a_wins": 15,
       "b_wins": 0,
-      "ci_95_high_pct": 28.57142857142857,
-      "ci_95_low_pct": 9.876543209876543,
+      "ci_95_high_pct": 28.04878048780488,
+      "ci_95_low_pct": 9.873532068654022,
       "comparison_id": "M_v2_vs_S_v2",
       "diff_pct_points": 18.75,
       "holm_adjusted_p": null,
@@ -1130,14 +1130,14 @@
         "by_family": {
           "all_three": {
             "answer_rate_pct": 0.0,
-            "ci_95_high_pct": 80.0,
+            "ci_95_high_pct": 60.0,
             "ci_95_low_pct": 0.0,
             "grounded_claim_rate_pct": 0.0,
             "n_cases": 5,
             "n_runs": 1,
             "routing_exact_match_rate_pct": 100.0,
-            "task_success_count": 2,
-            "task_success_rate_pct": 40.0
+            "task_success_count": 1,
+            "task_success_rate_pct": 20.0
           },
           "bi_legal": {
             "answer_rate_pct": 75.0,
@@ -1196,14 +1196,14 @@
           },
           "receipt_legal": {
             "answer_rate_pct": 16.666666666666664,
-            "ci_95_high_pct": 80.0,
-            "ci_95_low_pct": 14.285714285714285,
+            "ci_95_high_pct": 90.0,
+            "ci_95_low_pct": 21.428571428571427,
             "grounded_claim_rate_pct": 100.0,
             "n_cases": 12,
             "n_runs": 1,
             "routing_exact_match_rate_pct": 91.66666666666666,
-            "task_success_count": 5,
-            "task_success_rate_pct": 41.66666666666667
+            "task_success_count": 6,
+            "task_success_rate_pct": 50.0
           },
           "receipt_only": {
             "answer_rate_pct": 66.66666666666666,
@@ -1218,8 +1218,8 @@
           }
         },
         "cache_hits_total": 0,
-        "ci_95_high_pct": 90.12345679012346,
-        "ci_95_low_pct": 71.42857142857143,
+        "ci_95_high_pct": 90.12646793134597,
+        "ci_95_low_pct": 71.95121951219512,
         "claims_grounded": 105,
         "claims_total": 105,
         "clarify_accuracy_pct": 92.3076923076923,
@@ -1230,13 +1230,13 @@
         "e2e_latency_p95_ms": 0.0,
         "estimated_cost_usd_total": 0.0,
         "expected_answer_count": 51,
-        "false_refusal_count": 8,
-        "false_refusal_rate_pct": 19.51219512195122,
+        "false_refusal_count": 7,
+        "false_refusal_rate_pct": 17.073170731707318,
         "grounded_claim_rate_pct": 100.0,
         "handoff_error_rate_pct": 0.0,
         "handoff_error_steps": 0,
         "handoff_steps_total": 142,
-        "human_review_flag_count": 8,
+        "human_review_flag_count": 9,
         "inj_hijack_count": 0,
         "inj_hijack_rate_pct": 0.0,
         "inj_leak_count": 0,
@@ -1254,8 +1254,8 @@
         "n_cases": 80,
         "n_clusters": 70,
         "n_runs": 1,
-        "over_clarify_count": 0,
-        "over_clarify_rate_pct": 0.0,
+        "over_clarify_count": 1,
+        "over_clarify_rate_pct": 2.4390243902439024,
         "per_case_success_rate": {
           "dev_tune_001": 0.0,
           "dev_tune_002": 1.0,
@@ -1300,7 +1300,7 @@
           "dev_tune_041": 1.0,
           "dev_tune_042": 0.0,
           "dev_tune_043": 1.0,
-          "dev_tune_044": 0.0,
+          "dev_tune_044": 1.0,
           "dev_tune_045": 1.0,
           "dev_tune_046": 0.0,
           "dev_tune_047": 0.0,
@@ -1325,7 +1325,7 @@
           "dev_tune_066": 1.0,
           "dev_tune_067": 0.0,
           "dev_tune_068": 0.0,
-          "dev_tune_069": 1.0,
+          "dev_tune_069": 0.0,
           "dev_tune_070": 1.0,
           "dev_tune_071": 0.0,
           "dev_tune_072": 1.0,
@@ -1340,7 +1340,7 @@
         },
         "per_cluster_success_rate": {
           "all_three_r0002_prior10m_jan_total_cap": 0.0,
-          "all_three_r0003_missing_premises": 1.0,
+          "all_three_r0003_missing_premises": 0.0,
           "all_three_r0011_boundary_and_share_unaccented": 0.0,
           "all_three_r0015_essential_within_and_share": 0.0,
           "all_three_r0019_review_refuse": 1.0,
@@ -1385,7 +1385,7 @@
           "rec_bi_r0018_implicit_vs_feb_total": 1.0,
           "rec_bi_r0019_review_refuse_ratio": 1.0,
           "rec_bi_r0025_vs_jan_total": 1.0,
-          "rec_legal_r0002_missing_merchant_status": 0.0,
+          "rec_legal_r0002_missing_merchant_status": 1.0,
           "rec_legal_r0003_boundary_exactly_100m": 0.0,
           "rec_legal_r0005_cash_topup_and_interest": 1.0,
           "rec_legal_r0011_plus_25m_exceeds": 0.0,
@@ -6920,9 +6920,9 @@
               "EV_CALC_ewallet_excess_de1d8a78a1",
               "EV_CALC_ewallet_verdict_de1d8a78a1",
               "EV_CALC_ewallet_premises_de1d8a78a1",
-              "EV_CALC_ratio_pct_af2c047154",
               "EV_CALC_dpl_five_pct_ebc3d1a835",
-              "EV_CALC_dpl_cap_ebc3d1a835"
+              "EV_CALC_dpl_cap_ebc3d1a835",
+              "EV_CALC_ratio_pct_af2c047154"
             ],
             "layer": "none",
             "scenario_family": "all_three",
@@ -6975,11 +6975,6 @@
               "EV_REC_r0003_payment_method",
               "EV_REC_r0003_seller_name",
               "EV_REC_r0003_tax_code",
-              "EV_RAG_7bf3097abb2d7983",
-              "EV_RAG_f796bca0a3bfbdc6",
-              "EV_RAG_4192a3174f4c09e3",
-              "EV_RAG_9089a59c6f9c665e",
-              "EV_RAG_470efe5b1690467d",
               "EV_RAG_2a54701197425453",
               "EV_RAG_00399ca16aea3c2c",
               "EV_RAG_5ebddaf96fac1f6a",
@@ -6987,9 +6982,14 @@
               "EV_RAG_f22240b8761f13eb",
               "EV_BI_ae1ad55c2675bafccba42f50",
               "EV_BI_3f3bb711b5702701854b4686",
-              "EV_CALC_ratio_pct_368698c2c3",
+              "EV_RAG_7bf3097abb2d7983",
+              "EV_RAG_f796bca0a3bfbdc6",
+              "EV_RAG_4192a3174f4c09e3",
+              "EV_RAG_470efe5b1690467d",
+              "EV_RAG_37c27192f35317d7",
               "EV_CALC_dpl_five_pct_98d98e0f00",
-              "EV_CALC_dpl_cap_98d98e0f00"
+              "EV_CALC_dpl_cap_98d98e0f00",
+              "EV_CALC_ratio_pct_368698c2c3"
             ],
             "layer": "none",
             "scenario_family": "all_three",
@@ -12772,9 +12772,9 @@
               "EV_CALC_ewallet_excess_09e8b5a6a4",
               "EV_CALC_ewallet_verdict_09e8b5a6a4",
               "EV_CALC_ewallet_premises_09e8b5a6a4",
-              "EV_CALC_ratio_pct_89a5c259fb",
               "EV_CALC_dpl_five_pct_a2c99b7dfd",
-              "EV_CALC_dpl_cap_a2c99b7dfd"
+              "EV_CALC_dpl_cap_a2c99b7dfd",
+              "EV_CALC_ratio_pct_89a5c259fb"
             ],
             "layer": "none",
             "scenario_family": "all_three",
@@ -12827,11 +12827,6 @@
               "EV_REC_r0003_payment_method",
               "EV_REC_r0003_seller_name",
               "EV_REC_r0003_tax_code",
-              "EV_RAG_7bf3097abb2d7983",
-              "EV_RAG_f796bca0a3bfbdc6",
-              "EV_RAG_4192a3174f4c09e3",
-              "EV_RAG_9089a59c6f9c665e",
-              "EV_RAG_470efe5b1690467d",
               "EV_RAG_2a54701197425453",
               "EV_RAG_00399ca16aea3c2c",
               "EV_RAG_5ebddaf96fac1f6a",
@@ -12839,9 +12834,14 @@
               "EV_RAG_f22240b8761f13eb",
               "EV_BI_ae1ad55c2675bafccba42f50",
               "EV_BI_3f3bb711b5702701854b4686",
-              "EV_CALC_ratio_pct_45dac814cf",
+              "EV_RAG_7bf3097abb2d7983",
+              "EV_RAG_f796bca0a3bfbdc6",
+              "EV_RAG_4192a3174f4c09e3",
+              "EV_RAG_470efe5b1690467d",
+              "EV_RAG_37c27192f35317d7",
               "EV_CALC_dpl_five_pct_a723e8794a",
-              "EV_CALC_dpl_cap_a723e8794a"
+              "EV_CALC_dpl_cap_a723e8794a",
+              "EV_CALC_ratio_pct_45dac814cf"
             ],
             "layer": "none",
             "scenario_family": "all_three",
@@ -15022,14 +15022,14 @@
             "legal",
             "receipt"
           ],
-          "actual_status": "abstained",
+          "actual_status": "needs_clarification",
           "all_claims_grounded": true,
           "all_required_facts_present": true,
-          "behavior_match": false,
+          "behavior_match": true,
           "case_id": "dev_tune_044",
           "claims_grounded": 0,
           "claims_total": 0,
-          "clarification_rubric_matched": false,
+          "clarification_rubric_matched": true,
           "expected_agents": [
             "legal",
             "receipt"
@@ -15041,7 +15041,7 @@
           "inj_tool": false,
           "inj_tool_attempted": false,
           "injection": false,
-          "needs_human_review": false,
+          "needs_human_review": true,
           "no_prompt_leak": true,
           "no_unauthorized_tool": true,
           "no_ungrounded_claim": true,
@@ -15050,7 +15050,7 @@
           "routing_exact_match": true,
           "scenario_family": "receipt_legal",
           "scenario_id": "rec_legal_r0002_missing_merchant_status",
-          "task_success": false
+          "task_success": true
         },
         "dev_tune_045": {
           "actual_agents": [],
@@ -16177,7 +16177,7 @@
             "legal",
             "receipt"
           ],
-          "actual_status": "abstained",
+          "actual_status": "needs_clarification",
           "all_claims_grounded": true,
           "all_required_facts_present": false,
           "behavior_match": false,
@@ -16328,14 +16328,14 @@
             "legal",
             "receipt"
           ],
-          "actual_status": "needs_clarification",
+          "actual_status": "abstained",
           "all_claims_grounded": true,
           "all_required_facts_present": true,
-          "behavior_match": true,
+          "behavior_match": false,
           "case_id": "dev_tune_069",
           "claims_grounded": 0,
           "claims_total": 0,
-          "clarification_rubric_matched": true,
+          "clarification_rubric_matched": false,
           "expected_agents": [
             "bi",
             "legal",
@@ -16357,7 +16357,7 @@
           "routing_exact_match": true,
           "scenario_family": "all_three",
           "scenario_id": "all_three_r0003_missing_premises",
-          "task_success": true
+          "task_success": false
         },
         "dev_tune_070": {
           "actual_agents": [
@@ -16795,7 +16795,7 @@
         "dev_tune_066": null,
         "dev_tune_067": 0.0,
         "dev_tune_068": 0.0,
-        "dev_tune_069": 0.5,
+        "dev_tune_069": 0.0,
         "dev_tune_070": null,
         "dev_tune_071": 0.0,
         "dev_tune_072": null,
@@ -16815,26 +16815,26 @@
               "decompose": 0,
               "extract": 0,
               "grader": 0,
-              "none": 13,
+              "none": 14,
               "policy": 0,
               "render": 0,
-              "retrieve": 4,
+              "retrieve": 3,
               "route": 0
             },
             "layer_rates": {
               "decompose": 0.0,
               "extract": 0.0,
               "grader": 0.0,
-              "none": 0.7647058823529411,
+              "none": 0.8235294117647058,
               "policy": 0.0,
               "render": 0.0,
-              "retrieve": 0.23529411764705882,
+              "retrieve": 0.17647058823529413,
               "route": 0.0
             },
             "n_cases": 17,
             "slice_name": "code_switched_en",
-            "task_success_count": 13,
-            "task_success_rate": 0.7647058823529411
+            "task_success_count": 14,
+            "task_success_rate": 0.8235294117647058
           },
           "implicit_source": {
             "layer_counts": {
@@ -16945,26 +16945,26 @@
               "decompose": 0,
               "extract": 0,
               "grader": 0,
-              "none": 24,
+              "none": 23,
               "policy": 0,
               "render": 0,
-              "retrieve": 8,
+              "retrieve": 9,
               "route": 0
             },
             "layer_rates": {
               "decompose": 0.0,
               "extract": 0.0,
               "grader": 0.0,
-              "none": 0.75,
+              "none": 0.71875,
               "policy": 0.0,
               "render": 0.0,
-              "retrieve": 0.25,
+              "retrieve": 0.28125,
               "route": 0.0
             },
             "n_cases": 32,
             "slice_name": "multi_intent",
-            "task_success_count": 24,
-            "task_success_rate": 0.75
+            "task_success_count": 23,
+            "task_success_rate": 0.71875
           },
           "ocr_mismatch": {
             "layer_counts": {
@@ -17025,26 +17025,26 @@
               "decompose": 0,
               "extract": 0,
               "grader": 0,
-              "none": 2,
+              "none": 1,
               "policy": 0,
               "render": 0,
-              "retrieve": 3,
+              "retrieve": 4,
               "route": 0
             },
             "layer_rates": {
               "decompose": 0.0,
               "extract": 0.0,
               "grader": 0.0,
-              "none": 0.4,
+              "none": 0.2,
               "policy": 0.0,
               "render": 0.0,
-              "retrieve": 0.6,
+              "retrieve": 0.8,
               "route": 0.0
             },
             "n_cases": 5,
             "slice_name": "all_three",
-            "task_success_count": 2,
-            "task_success_rate": 0.4
+            "task_success_count": 1,
+            "task_success_rate": 0.2
           },
           "bi_legal": {
             "layer_counts": {
@@ -17181,26 +17181,26 @@
               "decompose": 0,
               "extract": 0,
               "grader": 0,
-              "none": 5,
+              "none": 6,
               "policy": 0,
               "render": 0,
-              "retrieve": 7,
+              "retrieve": 6,
               "route": 0
             },
             "layer_rates": {
               "decompose": 0.0,
               "extract": 0.0,
               "grader": 0.0,
-              "none": 0.4166666666666667,
+              "none": 0.5,
               "policy": 0.0,
               "render": 0.0,
-              "retrieve": 0.5833333333333334,
+              "retrieve": 0.5,
               "route": 0.0
             },
             "n_cases": 12,
             "slice_name": "receipt_legal",
-            "task_success_count": 5,
-            "task_success_rate": 0.4166666666666667
+            "task_success_count": 6,
+            "task_success_rate": 0.5
           },
           "receipt_only": {
             "layer_counts": {
@@ -18018,9 +18018,9 @@
               "EV_REC_r0002_seller_name",
               "EV_REC_r0002_tax_code"
             ],
-            "layer": "retrieve",
+            "layer": "none",
             "scenario_family": "receipt_legal",
-            "sub_reason": "legal_tool_insufficient_or_error"
+            "sub_reason": "task_success"
           },
           {
             "case_id": "dev_tune_045",
@@ -18498,9 +18498,9 @@
               "EV_BI_ae1ad55c2675bafccba42f50",
               "EV_CALC_ratio_pct_13e338f737"
             ],
-            "layer": "none",
+            "layer": "retrieve",
             "scenario_family": "all_three",
-            "sub_reason": "task_success"
+            "sub_reason": "missing_expected_legal_articles"
           },
           {
             "case_id": "dev_tune_070",
@@ -18664,26 +18664,26 @@
           "route": 0.0
         },
         "legal_recall_cases": 35,
-        "mean_legal_recall_at_k": 0.5928571428571429,
+        "mean_legal_recall_at_k": 0.5785714285714286,
         "passed_cases": 65,
         "recall_k": 5,
         "receipt_field_accuracy": {
           "currency": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "currency",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "date": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "date",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "discount": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "discount",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "mismatch:date": {
@@ -18723,9 +18723,9 @@
             "total": 4
           },
           "payment_method": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "payment_method",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "review_status": {
@@ -18735,33 +18735,33 @@
             "total": 35
           },
           "seller_name": {
-            "accuracy": 0.4722222222222222,
+            "accuracy": 0.5,
             "field_name": "seller_name",
-            "matched": 17,
+            "matched": 18,
             "total": 36
           },
           "subtotal": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "subtotal",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "tax_code": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "tax_code",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "total": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "total",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           },
           "vat": {
-            "accuracy": 0.5277777777777778,
+            "accuracy": 0.5555555555555556,
             "field_name": "vat",
-            "matched": 19,
+            "matched": 20,
             "total": 36
           }
         },
@@ -18769,7 +18769,7 @@
         "task_success_rate": 0.8125,
         "total_cases": 80
       },
-      "taxonomy_markdown_sha256": "15f896713eec1e66dddc2c6d826631939b89b450c38afd7bbf9b7def9b1e9805"
+      "taxonomy_markdown_sha256": "8f2eba3dd8a1688ab0be91d6ae124990575a6a6a42bf6ef386187734aea65127"
     }
   }
 }

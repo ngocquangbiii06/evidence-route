@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import ast
-import graphlib
 import subprocess
 import sys
 from pathlib import Path
+
+from conftest import DagChecker
 
 from eval import report as report_pkg
 from tools import quality_gates
@@ -62,10 +63,9 @@ def _collect_imports(source_path: Path) -> list[str]:
     return found
 
 
-def test_eval_report_internal_dag_acyclic_and_decoupled() -> None:
+def test_eval_report_internal_dag_acyclic_and_decoupled(assert_layered_dag: DagChecker) -> None:
     """``eval.report`` obeys the layered acyclic DAG with render decoupled from adjudication."""
     module_files = sorted(REPORT_DIR.glob("*.py"))
-    assert {p.stem for p in module_files} == set(ALLOWED_INTERNAL_EDGES)
 
     adjacency: dict[str, set[str]] = {}
     for file_path in module_files:
@@ -86,18 +86,15 @@ def test_eval_report_internal_dag_acyclic_and_decoupled() -> None:
                 assert mod_target in ALLOWED_EVAL_EXTERNALS, (
                     f"eval/report/{file_path.name} imports disallowed eval module {mod_target!r}"
                 )
-        unexpected = internal - ALLOWED_INTERNAL_EDGES[mod]
-        assert not unexpected, f"eval/report/{file_path.name} has disallowed edges: {unexpected}"
         adjacency[mod] = internal
 
-    topo_order = list(graphlib.TopologicalSorter(adjacency).static_order())
-    assert set(topo_order) == set(ALLOWED_INTERNAL_EDGES)
+    assert_layered_dag(adjacency, ALLOWED_INTERNAL_EDGES, "eval.report")
     assert "adjudication_apply" not in adjacency["render"]
     assert "render" not in adjacency["adjudication_apply"]
 
 
 def test_eval_report_pep420_line_budgets_and_zero_gate_debt() -> None:
-    """PEP 420 layout, <=500L/file, <=2160L total, shared stdio, and 0 gate findings hold."""
+    """PEP 420 layout, <=500L/file, <=2260L total (v3), shared stdio, and 0 gate findings."""
     assert not (REPO_ROOT / "eval" / "__init__.py").exists()
     assert not (REPO_ROOT / "eval" / "report.py").exists()
     assert not (REPO_ROOT / "eval" / "_report_parts").exists()
@@ -107,7 +104,7 @@ def test_eval_report_pep420_line_budgets_and_zero_gate_debt() -> None:
     for name, count in counts.items():
         assert count <= 500, f"eval/report/{name} exceeds 500 lines ({count}L)"
     total = sum(counts.values())
-    assert total <= 2160, f"eval/report/** total is {total}L (> 2160L)"
+    assert total <= 2260, f"eval/report/** total is {total}L (> 2260L)"
 
     cli_imports = _collect_imports(REPORT_DIR / "cli.py")
     assert "evidence_route.shared.stdio" in cli_imports

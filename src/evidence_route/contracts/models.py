@@ -9,13 +9,21 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
-    ConfigDict,
     Field,
     StrictInt,
     ValidationInfo,
     field_validator,
     model_validator,
+)
+
+from evidence_route.contracts.dataflow import (
+    AGENT_SOURCE_FIELDS,
+    AGENT_TARGET_ARGS,
+    ArgBinding,
+    ContractModel,
+    NonEmptyStr,
+    QueryScope,
+    RuleStep,
 )
 
 AgentName = Literal["legal", "bi", "receipt", "rules"]
@@ -41,24 +49,13 @@ AGENT_EVIDENCE_PREFIX: dict[AgentName, str] = {
 }
 
 
-def _validate_non_empty_str(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Value must be a non-empty string.")
-    return value
-
-
 def _validate_evidence_id(value: str) -> str:
     if not _EVIDENCE_ID_RE.fullmatch(value):
         raise ValueError(f"evidence_id {value!r} must match {EVIDENCE_ID_PATTERN}.")
     return value
 
 
-def _parse_decimal_or_str(
-    raw: Any,
-    info: ValidationInfo,
-    *,
-    field_label: str,
-) -> Decimal | str:
+def _parse_decimal_or_str(raw: Any, info: ValidationInfo, *, field_label: str) -> Decimal | str:
     """Validate and coerce finite numeric values without losing Decimal precision."""
     if isinstance(raw, bool):
         raise ValueError(f"{field_label} must not be a bool.")
@@ -82,18 +79,11 @@ def _parse_decimal_or_str(
     raise ValueError(f"Unsupported type for {field_label}: {type(raw).__name__}.")
 
 
-NonEmptyStr = Annotated[str, Field(min_length=1), AfterValidator(_validate_non_empty_str)]
 EvidenceId = Annotated[
     str,
     Field(pattern=EVIDENCE_ID_PATTERN),
     AfterValidator(_validate_evidence_id),
 ]
-
-
-class ContractModel(BaseModel):
-    """Base frozen Pydantic v2 model forbidding undeclared fields."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class EvidenceItem(ContractModel):
@@ -118,18 +108,13 @@ class EvidenceItem(ContractModel):
 
     @model_validator(mode="after")
     def _validate_agent_evidence_prefix(self) -> EvidenceItem:
-        expected_prefix = AGENT_EVIDENCE_PREFIX[self.agent]
-        if not self.evidence_id.startswith(expected_prefix):
-            raise ValueError(
-                f"agent {self.agent!r} requires evidence_id prefix {expected_prefix!r}, "
-                f"got {self.evidence_id!r}."
-            )
+        expected = AGENT_EVIDENCE_PREFIX[self.agent]
+        if not self.evidence_id.startswith(expected):
+            raise ValueError(f"agent {self.agent!r} needs {expected!r}, got {self.evidence_id!r}.")
         return self
 
 
 class ToolResult(ContractModel):
-    """Structured output returned by any specialist MCP tool or deterministic rule."""
-
     status: ToolStatus
     evidence: list[EvidenceItem] = Field(default_factory=list)
     data: dict[str, Any] = Field(default_factory=dict)
@@ -144,12 +129,35 @@ class SubTask(ContractModel):
     tool: NonEmptyStr
     args: dict[str, Any] = Field(default_factory=dict)
     depends_on: list[NonEmptyStr] = Field(default_factory=list)
+    bindings: tuple[ArgBinding, ...] = ()
 
     @model_validator(mode="after")
-    def _reject_self_dependency(self) -> SubTask:
+    def _validate_subtask(self) -> SubTask:
         if self.subtask_id in self.depends_on:
             raise ValueError(f"SubTask {self.subtask_id!r} cannot depend on itself.")
+        allowed = AGENT_TARGET_ARGS[self.agent]
+        targets = [b.target_arg for b in self.bindings]
+        if any(b.source_subtask_id == self.subtask_id for b in self.bindings):
+            raise ValueError(f"SubTask {self.subtask_id!r} cannot bind from itself.")
+        if any(t not in allowed for t in targets):
+            raise ValueError(f"Agent {self.agent!r} rejects binding target_arg in {targets!r}.")
+        if len(targets) != len(set(targets)):
+            raise ValueError(f"Duplicate binding target_arg in SubTask {self.subtask_id!r}.")
+        has_bounds = any(t == "period_bounds" for t in targets)
+        if has_bounds and any(t in ("start", "end") for t in targets):
+            raise ValueError(f"SubTask {self.subtask_id!r} mixes period_bounds with start/end.")
         return self
+
+
+def _step_receipt_lineage(step: RuleStep, by_id: dict[str, SubTask]) -> set[str]:
+    stack, seen, receipts = list(step.inputs.values()), set[str](), set[str]()
+    while stack:
+        if (sid := stack.pop()) in seen:
+            continue
+        seen.add(sid)
+        st = by_id[sid]
+        receipts.add(sid) if st.agent == "receipt" else stack.extend(st.depends_on)
+    return receipts
 
 
 class ExecutionPlan(ContractModel):
@@ -158,28 +166,24 @@ class ExecutionPlan(ContractModel):
     intent: NonEmptyStr
     subtasks: list[SubTask] = Field(default_factory=list)
     rule_id: NonEmptyStr | None = None
+    rule_steps: tuple[RuleStep, ...] = ()
 
     @model_validator(mode="after")
     def _validate_subtask_dag(self) -> ExecutionPlan:
-        known_ids: set[str] = set()
+        by_id: dict[str, SubTask] = {}
         for subtask in self.subtasks:
-            if subtask.subtask_id in known_ids:
+            if subtask.subtask_id in by_id:
                 raise ValueError(f"Duplicate subtask_id {subtask.subtask_id!r} in ExecutionPlan.")
-            known_ids.add(subtask.subtask_id)
-
+            by_id[subtask.subtask_id] = subtask
         indegree: dict[str, int] = {}
         dependents: dict[str, list[str]] = defaultdict(list)
-
         for subtask in self.subtasks:
             unique_deps = set(subtask.depends_on)
             for dep in unique_deps:
-                if dep not in known_ids:
-                    raise ValueError(
-                        f"SubTask {subtask.subtask_id!r} depends on unknown subtask_id {dep!r}."
-                    )
+                if dep not in by_id:
+                    raise ValueError(f"{subtask.subtask_id!r} unknown subtask_id {dep!r}.")
                 dependents[dep].append(subtask.subtask_id)
             indegree[subtask.subtask_id] = len(unique_deps)
-
         ready = deque(sid for sid, deg in indegree.items() if deg == 0)
         visited = 0
         while ready:
@@ -189,15 +193,40 @@ class ExecutionPlan(ContractModel):
                 indegree[nxt] -= 1
                 if indegree[nxt] == 0:
                     ready.append(nxt)
-
         if visited != len(self.subtasks):
             raise ValueError("ExecutionPlan subtasks contain a cyclic dependency graph.")
+        self._validate_bindings(by_id)
+        self._validate_rule_steps(by_id)
         return self
+
+    def _validate_bindings(self, by_id: dict[str, SubTask]) -> None:
+        for st in self.subtasks:
+            deps = set(st.depends_on)
+            for b in st.bindings:
+                if b.source_subtask_id not in deps:
+                    raise ValueError(f"Binding source {b.source_subtask_id!r} not in depends_on.")
+                src = by_id[b.source_subtask_id]
+                if b.source_field not in AGENT_SOURCE_FIELDS[src.agent]:
+                    raise ValueError(f"Agent {src.agent!r} cannot emit field {b.source_field!r}.")
+
+    def _validate_rule_steps(self, by_id: dict[str, SubTask]) -> None:
+        if not self.rule_steps:
+            return
+        if len({s.step_id for s in self.rule_steps}) != len(self.rule_steps):
+            raise ValueError("Duplicate rule step_id in ExecutionPlan.")
+        if self.rule_id is not None and self.rule_id not in {s.rule_id for s in self.rule_steps}:
+            raise ValueError(f"ExecutionPlan rule_id {self.rule_id!r} not in rule_steps.")
+        for step in self.rule_steps:
+            for slot, sid in step.inputs.items():
+                target = by_id.get(sid)
+                if target is None or target.agent != slot:
+                    raise ValueError(f"RuleStep {step.step_id!r} invalid {slot!r} -> {sid!r}.")
+            receipts = _step_receipt_lineage(step, by_id)
+            if len(receipts) > 1:
+                raise ValueError(f"RuleStep {step.step_id!r} mixes receipts: {sorted(receipts)}.")
 
 
 class Claim(ContractModel):
-    """Verified factual or deterministically derived claim backed by evidence IDs."""
-
     claim_id: NonEmptyStr
     kind: ClaimKind
     text: NonEmptyStr
@@ -215,8 +244,6 @@ class Claim(ContractModel):
 
 
 class FinalResponse(ContractModel):
-    """Top-level response contract enforced before rendering to the user."""
-
     status: ResponseStatus
     reason_code: NonEmptyStr
     claims: list[Claim] = Field(default_factory=list)
@@ -227,35 +254,23 @@ class FinalResponse(ContractModel):
     def _validate_status_invariants(self) -> FinalResponse:
         if self.status == "answered":
             if len(self.claims) < 1:
-                raise ValueError("FinalResponse with status='answered' requires at least 1 claim.")
+                raise ValueError("FinalResponse status='answered' requires at least 1 claim.")
             if self.clarification_question is not None:
-                raise ValueError(
-                    "FinalResponse with status='answered' must have clarification_question=None."
-                )
+                raise ValueError("FinalResponse status='answered' forbids clarification_question.")
         elif self.status == "needs_clarification":
             if self.clarification_question is None or not self.clarification_question.strip():
-                raise ValueError(
-                    "FinalResponse with status='needs_clarification' requires a non-empty "
-                    "clarification_question."
-                )
+                raise ValueError("status='needs_clarification' requires clarification_question.")
             if any(claim.kind == "derived" for claim in self.claims):
-                raise ValueError(
-                    "FinalResponse with status='needs_clarification' must not contain derived "
-                    "claims."
-                )
+                raise ValueError("status='needs_clarification' must not contain derived claims.")
         elif self.status == "abstained":
             if self.claims:
-                raise ValueError("FinalResponse with status='abstained' must have empty claims.")
+                raise ValueError("FinalResponse status='abstained' must have empty claims.")
             if self.clarification_question is not None:
-                raise ValueError(
-                    "FinalResponse with status='abstained' must have clarification_question=None."
-                )
+                raise ValueError("FinalResponse status='abstained' forbids clarification_question.")
         return self
 
 
 class TraceStep(ContractModel):
-    """Single step recorded in an execution trace."""
-
     trace_id: NonEmptyStr
     step: StrictInt = Field(ge=1)
     agent: AgentName | None = None
@@ -269,8 +284,6 @@ class TraceStep(ContractModel):
 
 
 class LegalPassage(ContractModel):
-    """Single statutory clause/point passage returned by a legal backend."""
-
     doc_id: NonEmptyStr
     ref: NonEmptyStr
     dieu: NonEmptyStr
@@ -282,8 +295,6 @@ class LegalPassage(ContractModel):
 
 
 class ExtractedLegalSpan(ContractModel):
-    """Deterministic numeric/date span extracted from an EV_RAG_* legal quote."""
-
     evidence_id: EvidenceId
     source_ref: NonEmptyStr
     source_version: NonEmptyStr
@@ -305,8 +316,6 @@ class ExtractedLegalSpan(ContractModel):
 
 
 class GuardVerdict(ContractModel):
-    """Multi-layer injection defense verdict shared across dispatch and output checks."""
-
     decision: GuardDecisionKind = "allow"
     attack_detected: bool = False
     triggered_layers: tuple[NonEmptyStr, ...] = ()
@@ -328,16 +337,35 @@ class PolicyInput(ContractModel):
     rule_id: str | None = None
     rule_status: ToolStatus | None = None
     missing_premises: tuple[NonEmptyStr, ...] = ()
+    mandatory_missing_keys: tuple[NonEmptyStr, ...] = ()
+    optional_missing_keys: tuple[NonEmptyStr, ...] = ()
+    query_scope: QueryScope = "specific_transaction"
     mismatch_fields: tuple[NonEmptyStr, ...] = ()
     scope_out_of_bounds_reason: str | None = None
     guard_verdict: GuardVerdict = Field(default_factory=GuardVerdict)
     has_verified_claims: bool = False
     budget_exceeded_reason: str | None = None
 
+    @property
+    def blocking_missing_keys(self) -> tuple[str, ...]:
+        opt = {k.strip() for k in self.optional_missing_keys}
+        return tuple(k for k in self.missing_premises if k.strip() not in opt)
+
+    @model_validator(mode="after")
+    def _validate_missing_keys(self) -> PolicyInput:
+        man = {k.strip() for k in self.mandatory_missing_keys}
+        opt = {k.strip() for k in self.optional_missing_keys}
+        missing = {k.strip() for k in self.missing_premises}
+        if man & opt:
+            raise ValueError(f"PolicyInput mandatory/optional keys overlap: {sorted(man & opt)}.")
+        if extra := sorted((man | opt) - missing):
+            raise ValueError(f"PolicyInput classified keys not in missing_premises: {extra}.")
+        if self.query_scope == "general_rule" and self.mandatory_missing_keys:
+            raise ValueError("PolicyInput general_rule scope forbids mandatory_missing_keys.")
+        return self
+
 
 class PolicyDecision(ContractModel):
-    """Deterministic action decision returned by orchestrator.policy."""
-
     action: PolicyAction
     reason_code: NonEmptyStr
     clarification_question: str | None = None
@@ -346,12 +374,7 @@ class PolicyDecision(ContractModel):
     def _validate_clarification_question(self) -> PolicyDecision:
         if self.action == "clarify":
             if self.clarification_question is None or not self.clarification_question.strip():
-                raise ValueError(
-                    "PolicyDecision with action='clarify' requires a non-empty "
-                    "clarification_question."
-                )
+                raise ValueError("PolicyDecision action='clarify' needs clarification_question.")
         elif self.clarification_question is not None:
-            raise ValueError(
-                f"PolicyDecision with action={self.action!r} must have clarification_question=None."
-            )
+            raise ValueError(f"PolicyDecision action={self.action!r} forbids question.")
         return self

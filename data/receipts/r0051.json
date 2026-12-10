@@ -1,0 +1,33 @@
+{
+  "receipt_id": "r0051",
+  "synthetic": true,
+  "scenario_note": "Bản tổng hợp đối soát.",
+  "ocr_text": "Mai Vàng\nHÓA ĐƠN BÁN HÀNG\nNgày: 2026-01-12  Giờ: 09:15\nGói dịch vụ\nSL: 2  Đơn giá: 23.000.000đ  Thành tiền: 46.000.000đ\nTạm tính: 46.000.000đ\nGiảm giá: 0đ\nVAT: 0đ\nTổng cộng: 46.000.000đ\nHình thức thanh toán: Ví điện tử\nTiền tệ: VND\n",
+  "receipt": {
+    "schema_version": "1.0",
+    "seller": {
+      "name": "Mai Vàng",
+      "address": null,
+      "phone": null,
+      "tax_code": null
+    },
+    "issued_at": {
+      "date": "2026-01-12",
+      "time": "09:15"
+    },
+    "items": [
+      {
+        "name": "Gói dịch vụ",
+        "quantity": 2,
+        "unit_price": 23000000,
+        "amount": 46000000
+      }
+    ],
+    "subtotal": 46000000,
+    "discount": 0,
+    "vat": 0,
+    "total": 46000000,
+    "currency": "VND",
+    "payment_method": "e_wallet"
+  }
+}

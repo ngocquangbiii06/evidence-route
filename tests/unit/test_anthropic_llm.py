@@ -374,7 +374,7 @@ def test_unknown_model_emits_pricing_warning_and_returns_none_cost() -> None:
             model="claude-unknown-pricing-test",
             client=fake,
         )
-    assert llm.prompt_version == "v2"
+    assert llm.prompt_version == "v3"
     assert llm.data_version == "v2"
     resp = asyncio.run(llm.complete([LLMMessage(role="user", content="hi")]))
     assert resp.usage.tokens_in == 1000
@@ -382,14 +382,14 @@ def test_unknown_model_emits_pricing_warning_and_returns_none_cost() -> None:
     assert resp.usage.cost_usd is None
 
 
-def test_known_model_defaults_to_v2_without_pricing_warning() -> None:
+def test_known_model_defaults_to_v3_prompt_without_pricing_warning() -> None:
     import warnings
 
     fake = _FakeClient([])
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         llm = AnthropicLLMClient(api_key="test-key", model=MODEL, client=fake)
-    assert llm.prompt_version == "v2"
+    assert llm.prompt_version == "v3"
     assert llm.data_version == "v2"
     assert not any("_PRICING" in str(w.message) for w in caught)
 
