@@ -4,10 +4,10 @@
 > (`2026-12-09-v3.1-plan.md`) khi mở thread Orchestrator mới. Chỉ chứa quy ước kỹ thuật; không có thông tin cá nhân.
 
 ## 1. Trạng thái lúc bàn giao
-- `feat/v3` xong W0–W4, tag `v3-freeze` (`41ea787`), HEAD `e5288da`; **chờ người dùng merge vào `main`** (merge commit,
-  không squash), tag `v3.0.0`, tạo Release. Hook pre-push chặn push lên `main`: người dùng tự merge qua PR trên GitHub.
-- Plan kế tiếp: `docs/plans/2026-12-09-v3.1-plan.md` (nhánh `docs/v3.1-plan`, chưa push) — gộp v3.1 + v3.2:
-  Wave A ablation trên Haiku, Wave B nhiều model + model cục bộ Ollama. Viết khi v3 đang ở W2 ⇒ phải đối chiếu lại với `main`.
+- v3 đã merge vào `main` (PR #4, merge commit `4a9c5ff`), tag `v3.0.0`, Release đã tạo (2026-12-10). Hook pre-push chặn
+  push lên `main`: người dùng tự merge qua PR trên GitHub (merge commit, không squash).
+- Plan kế tiếp: `docs/plans/2026-12-09-v3.1-plan.md` (nhánh `docs/v3.1-plan`) — gộp v3.1 + v3.2:
+  Wave A ablation trên Haiku, Wave B nhiều model + model cục bộ Ollama. Đã đối chiếu với `main@4a9c5ff`; chờ review 1 vòng.
 - Đã tiêu cho API live: ước tính khoảng $5–6 (v1 $0,29; v2 $1,44; v3 gồm các lượt `dev_v3` ~$0,54/lượt và `test_v3` $2,60).
   Số thật xem ở Claude Console; plan v3.1 dự kiến thêm ≤ $4.
 
@@ -71,9 +71,8 @@ Sol viết ⇒ Gemini review. Không họ nào review sản phẩm của chính 
 `sync-playbook.ps1`) để bỏ `claudeAgent` khỏi vai mặc định.
 
 ## 6. Thứ tự việc tiếp theo
-1. Người dùng merge `feat/v3`, tag `v3.0.0`, Release; sửa câu CV ở mục 2 (Fast Lane, ≤ 3 file).
-2. Orchestrator (Carbon) đối chiếu plan v3.1 với `main` (số dòng, tên hàm, ngân sách), sửa mục 5 plan theo bảng thay vai ở trên,
-   gửi Astra `xhigh` + Neon `high` review 1 vòng, rồi chạy Wave A → Wave B (theo plan).
+1. Xong: merge v3, tag `v3.0.0`, Release. Sửa câu CV ở mục 2: PR nhỏ `docs/v3-post-release` (Fast Lane, ≤ 3 file).
+2. Plan v3.1 đã đối chiếu `main`; gửi Astra `xhigh` + Neon `high` review 1 vòng, Carbon gộp, người dùng duyệt, rồi chạy W0 → Wave A ‖ Wave B.
 3. v3.3: cổng duyệt của người, audit log, kịch bản đối soát (theo `docs/plans/2026-12-08-roadmap-flagship.md`).
    Người dùng tự viết tay một tính năng nhỏ (rule đối soát) và các ADR bằng lời của mình.
 4. v3.4 (OCR ảnh thật), v3.5 (truy hồi lai), tập niêm phong tổng kết, đóng gói (demo replay lên một cloud, README một trang, video).
