@@ -76,6 +76,16 @@ def _ablation_arg_type(raw: str) -> str:
     return name
 
 
+def _positive_float_arg(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Invalid number: {raw!r}.") from exc
+    if not value > 0 or value == float("inf"):
+        raise argparse.ArgumentTypeError("--llm-timeout-seconds must be a finite number > 0.")
+    return value
+
+
 def _int_range_arg(raw: str, *, lo: int, hi: int | None, err: str) -> int:
     try:
         value = int(raw)
@@ -104,6 +114,17 @@ def _add_ablation_and_llm_flags(parser: argparse.ArgumentParser) -> None:
             "Ablation arm applied to M_v3 (allows --variants M_v3 alone): "
             f"{', '.join(ABLATION_ARM_NAMES)}. Use '--ablation=-calib' or '--ablation calib'."
         ),
+    )
+    add(
+        "--llm-timeout-seconds",
+        type=_positive_float_arg,
+        default=None,
+        help="HTTP timeout per LLM request in seconds (default: client default, 30 s).",
+    )
+    add(
+        "--local-only",
+        action="store_true",
+        help="Refuse live LLM calls unless LLM_PROVIDER=openai and LLM_BASE_URL is loopback.",
     )
 
 
@@ -229,6 +250,8 @@ def parse_args(
         record_replay=bool(ns.record_replay),
         v1_worktree_dir=ns.v1_worktree_dir,
         ablation=ns.ablation,
+        llm_timeout_seconds=ns.llm_timeout_seconds,
+        local_only=bool(ns.local_only),
     )
 
 

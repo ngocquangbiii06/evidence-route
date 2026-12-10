@@ -249,6 +249,8 @@ class EvalRunnerConfig(BaseModel):
     v2_ref: str = Field(default="v2.1.0", min_length=1)
     rubric_version: Literal["auto", "v2", "v3"] = "auto"
     ablation: AblationArm | None = None
+    llm_timeout_seconds: float | None = Field(default=None, gt=0)
+    local_only: bool = False
 
     @field_validator("mode", mode="before")
     @classmethod

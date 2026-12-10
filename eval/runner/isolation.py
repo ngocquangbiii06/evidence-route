@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from eval.common.telemetry import CaseIsolatedReplayStore, CountingLLMClient
 from eval.metrics import VariantName
@@ -21,6 +22,7 @@ from eval.runner.config import (
 from evidence_route.contracts import FinalResponse, LLMClient, TraceStep
 from evidence_route.llm import (
     DEFAULT_DATA_VERSION,
+    DEFAULT_HTTP_TIMEOUT_SECONDS,
     DEFAULT_PROMPT_VERSION,
     LOCKED_TEMPERATURE,
     FallbackFn,
@@ -52,6 +54,18 @@ def is_locked_test_path(dataset_path: Path) -> bool:
     return False
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _require_local_only_endpoint(provider: str, base_url: str | None) -> None:
+    parsed = urlsplit((base_url or "").strip())
+    on_loopback = parsed.scheme in {"http", "https"} and parsed.hostname in _LOOPBACK_HOSTS
+    if provider != "openai" or not on_loopback:
+        raise ValueError(
+            "--local-only requires LLM_PROVIDER=openai and an http(s) loopback LLM_BASE_URL."
+        )
+
+
 def build_locked_llm_client(
     *,
     mode: EvalMode = "offline",
@@ -69,6 +83,8 @@ def build_locked_llm_client(
     record_replay: bool = False,
     fallback_fn: FallbackFn | None = None,
     environ: Mapping[str, str] | None = None,
+    timeout_seconds: float | None = None,
+    local_only: bool = False,
 ) -> LLMClient:
     """Build one shared LLM client with pinned sampling settings and single-provider guarantees."""
     effective_mode = mode.strip().lower()
@@ -82,6 +98,8 @@ def build_locked_llm_client(
 
     env = environ if environ is not None else os.environ
     provider = resolve_llm_provider(model or env.get("LLM_MODEL"), env)
+    if local_only and effective_mode == "live":
+        _require_local_only_endpoint(provider, base_url or env.get("LLM_BASE_URL"))
     resolved_api_key = (
         api_key if api_key is not None else resolve_llm_api_key(provider, env)
     ).strip()
@@ -115,6 +133,7 @@ def build_locked_llm_client(
         fallback_fn=effective_fallback,
         pacer=resolved_pacer,
         environ=env,
+        timeout_seconds=timeout_seconds or DEFAULT_HTTP_TIMEOUT_SECONDS,
     )
 
 

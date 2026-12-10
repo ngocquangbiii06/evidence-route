@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
@@ -110,6 +111,22 @@ def _record_case_result(
 
 
 _V3_IN_PROC_MAP: dict[str, str] = {"M_v3": "M", "S_v3": "S", "K_v3": "K"}
+_FATAL_LLM_ERROR_RE = re.compile(
+    r"credit balance|out of credits|insufficient[_ ]quota|quota exceeded|exceeded your current "
+    r"quota|billing|payment required|api error 40[123]\b|invalid[_ ]api[_ ]key|incorrect api "
+    r"key|invalid x-api-key|authentication[_ ]error|permission[_ ]error|unauthorized",
+    re.IGNORECASE,
+)
+
+
+class FatalLLMProviderError(RuntimeError):
+    """Non-recoverable quota/credit/billing/auth failure that aborts the whole evaluation run."""
+
+
+def _raise_if_fatal_llm_error(exc: BaseException, secrets: Sequence[str]) -> None:
+    if isinstance(exc, LLMClientError) and _FATAL_LLM_ERROR_RE.search(str(exc)):
+        detail = scrub_secrets(str(exc), secrets=secrets)
+        raise FatalLLMProviderError(f"Aborting run on non-recoverable LLM error: {detail}") from exc
 
 
 async def _execute_in_process_case(
@@ -137,6 +154,7 @@ async def _execute_in_process_case(
                 trace_id=trace_id,
             )
         except (TimeoutError, LLMClientError, RuntimeError) as exc:
+            _raise_if_fatal_llm_error(exc, state.active_secrets)
             result = _build_error_run_result(
                 run_id=run_id, trace_id=trace_id, exc=exc, secrets=state.active_secrets
             )
@@ -160,6 +178,7 @@ async def _execute_v1_bridge_case(
         )
         return result, rep_v1_bridge.last_cache_hits, rep_v1_bridge.last_cost_usd
     except (TimeoutError, LLMClientError, RuntimeError) as exc:
+        _raise_if_fatal_llm_error(exc, active_secrets)
         result = _build_error_run_result(
             run_id=run_id, trace_id=trace_id, exc=exc, secrets=active_secrets
         )
@@ -204,6 +223,8 @@ async def _run_single_replicate_v1(
             record_replay=cfg.record_replay,
             fallback_fn=state.fallback_fn,
             environ=state.environ,
+            timeout_seconds=cfg.llm_timeout_seconds,
+            local_only=cfg.local_only,
         )
 
     counting_client = CountingLLMClient(base_client)
@@ -321,6 +342,8 @@ async def _prepare_replicate_clients(
             record_replay=cfg.record_replay,
             fallback_fn=state.fallback_fn,
             environ=state.environ,
+            timeout_seconds=cfg.llm_timeout_seconds,
+            local_only=cfg.local_only,
         )
         if isinstance(v_base, OpenAICompatLLMClient):
             await rep_stack.enter_async_context(v_base)
