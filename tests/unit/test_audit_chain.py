@@ -5,9 +5,12 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, localcontext
 from pathlib import Path
+from typing import Any
 
+import anyio
 import pytest
 
+from evidence_route.approval import ApprovalPolicy, GovernanceContext, GovernanceCoordinator
 from evidence_route.audit import (
     GENESIS_PREV_HASH,
     AppendOnlyAuditLogger,
@@ -21,6 +24,18 @@ from evidence_route.audit import (
     scrub_audit_text,
     verify_audit_chain,
 )
+from evidence_route.contracts import (
+    EvidenceItem,
+    FinalResponse,
+    LLMMessage,
+    LLMResponse,
+    LLMToolCall,
+    LLMUsage,
+    ToolResult,
+)
+from evidence_route.orchestrator import SingleAgentRunner
+from evidence_route.orchestrator.runtime import build_audit_tool_calls
+from evidence_route.receipt import default_fixtures_dir, load_and_verify_receipt_fixture
 
 
 def _append(logger: AppendOnlyAuditLogger, query: str = "Check receipt") -> AuditEntry:
@@ -295,3 +310,177 @@ def test_cli_verify_requires_a_file(
     assert report["valid"] is False
     assert report["entry_count"] == 0
     assert report["error_code"] == "file_not_found"
+
+
+def test_append_event_scrubs_tool_and_subtask_id_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-05: model-supplied tool names & subtask_ids are scrubbed before hashing/writing."""
+    secret = "sk-ant-synth-tool-secret-7711"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    path = tmp_path / "audit_tool_scrub.jsonl"
+    logger = AppendOnlyAuditLogger(path)
+    long_tool = "t" * 180
+    entry = logger.append_event(
+        event_kind="query_evaluated",
+        trace_id="tr_w205",
+        run_id="run_w205",
+        query="check",
+        tool_calls=(
+            AuditToolCall(
+                subtask_id=f"sub_{secret}",
+                tool=f"evil_{secret}",
+                outcome="blocked",
+                sanitized_args={},
+            ),
+            AuditToolCall(subtask_id="\x00", tool="\u200b", outcome="blocked"),
+            AuditToolCall(subtask_id="s" * 200, tool=long_tool, outcome="skipped"),
+        ),
+        evidence_ids=(),
+        policy_status="abstained",
+        reason_code="unauthorized_tool",
+    )
+    assert entry.tool_calls[0].subtask_id == "sub_[REDACTED]"
+    assert entry.tool_calls[0].tool == "evil_[REDACTED]"
+    assert entry.tool_calls[1].subtask_id == "[REDACTED]"
+    assert entry.tool_calls[1].tool == "[REDACTED]"
+    assert len(entry.tool_calls[2].subtask_id) == 128 and len(entry.tool_calls[2].tool) == 128
+    assert secret.encode() not in path.read_bytes()
+    assert logger.read_entries() == [entry]
+
+
+def test_verify_live_detects_truncation_wipe_and_forged_head(tmp_path: Path) -> None:
+    """W2-08: verify_live anchors chain checks to in-memory (seq, head_hash) under lock."""
+    path = tmp_path / "live.jsonl"
+    logger = AppendOnlyAuditLogger(path)
+    assert logger.verify_live().valid and logger.verify_live().entry_count == 0
+    _append(logger, "first")
+    second = _append(logger, "second")
+    ok = logger.verify_live()
+    assert ok.valid and ok.entry_count == 2 and ok.head_hash == second.entry_hash
+
+    path.write_bytes(b"")
+    wiped = logger.verify_live()
+    assert not wiped.valid and wiped.error_code == "below_min_entries"
+
+    path.unlink()
+    deleted = logger.verify_live()
+    assert not deleted.valid and deleted.error_code == "below_min_entries"
+
+    forged = AppendOnlyAuditLogger(path)
+    _append(forged, "forged_1")
+    _append(forged, "forged_2")
+    mismatch = logger.verify_live()
+    assert not mismatch.valid and mismatch.error_code == "head_hash_mismatch"
+
+
+def test_single_agent_budget_skipped_and_tool_scrubbing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-05 & W2-09: runtime scrubbing + SingleAgentRunner max_steps=0/1 skipped audit calls."""
+    secret = "sk-ant-synth-sa-tool-3322"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    blk = ToolResult(status="error", evidence=[], data={}, warnings=["UNAUTHORIZED_TOOL_CALL"])
+    built = build_audit_tool_calls(
+        subtask_results={f"s_{secret}": blk},
+        tool_invocations=[("unknown", f"evil_{secret}", {}, blk)],
+        step_statuses={f"s_{secret}": "blocked:unauthorized"},
+    )
+    assert built[0].subtask_id == "s_[REDACTED]" and built[0].tool == "evil_[REDACTED]"
+
+    class _MockLLM:
+        def __init__(self, calls: list[LLMToolCall]) -> None:
+            self._calls, self._turn = calls, 0
+
+        async def complete(self, messages: list[LLMMessage], **_: Any) -> LLMResponse:
+            self._turn += 1
+            tcs = self._calls if self._turn == 1 else []
+            return LLMResponse(
+                model="mock", content="", tool_calls=tcs, usage=LLMUsage(tokens_in=5, tokens_out=5)
+            )
+
+    calls2 = [
+        LLMToolCall(id="c1", name=f"evil_{secret}", arguments={}),
+        LLMToolCall(id="c2", name="receipt_get", arguments={"receipt_id": "r0038"}),
+    ]
+    log0 = AppendOnlyAuditLogger(tmp_path / "sa0.jsonl")
+    r0 = anyio.run(
+        lambda: SingleAgentRunner(
+            llm_client=_MockLLM(calls2),
+            max_steps=0,  # type: ignore[arg-type]
+            governance=GovernanceCoordinator(policy=ApprovalPolicy.standard(), audit_sink=log0),
+        ).run("Kiểm tra hóa đơn r0038.", attached_receipt_ids=["r0038"])
+    )
+    r0_plain = anyio.run(
+        lambda: SingleAgentRunner(
+            llm_client=_MockLLM(calls2),
+            max_steps=0,  # type: ignore[arg-type]
+        ).run("Kiểm tra hóa đơn r0038.", attached_receipt_ids=["r0038"])
+    )
+    assert [s.status for s in r0.trace] == [s.status for s in r0_plain.trace]
+    assert [(c.tool, c.outcome) for c in log0.read_entries()[0].tool_calls] == [
+        ("evil_[REDACTED]", "skipped"), ("receipt_get", "skipped"),
+    ]  # fmt: skip
+    assert secret not in (tmp_path / "sa0.jsonl").read_text(encoding="utf-8")
+
+    log1 = AppendOnlyAuditLogger(tmp_path / "sa1.jsonl")
+    anyio.run(
+        lambda: SingleAgentRunner(
+            llm_client=_MockLLM(calls2),
+            max_steps=1,  # type: ignore[arg-type]
+            governance=GovernanceCoordinator(policy=ApprovalPolicy.standard(), audit_sink=log1),
+        ).run("Kiểm tra hóa đơn r0038.", attached_receipt_ids=["r0038"])
+    )
+    assert [(c.tool, c.outcome) for c in log1.read_entries()[0].tool_calls] == [
+        ("evil_[REDACTED]", "blocked"), ("receipt_get", "skipped"),
+    ]  # fmt: skip
+    assert secret not in (tmp_path / "sa1.jsonl").read_text(encoding="utf-8")
+
+
+def test_single_agent_sanitizes_wrong_subject_receipt_before_governance(tmp_path: Path) -> None:
+    """W2-10: wrong-subject receipt (r0009 review for r0038) never triggers governance risk."""
+
+    class _OneCallLLM:
+        def __init__(self) -> None:
+            self._turn = 0
+
+        async def complete(self, messages: list[LLMMessage], **_: Any) -> LLMResponse:
+            self._turn += 1
+            tcs = (
+                [LLMToolCall(id="c1", name="receipt_get", arguments={"receipt_id": "r0038"})]
+                if self._turn == 1 else []
+            )  # fmt: skip
+            return LLMResponse(
+                model="mock", content="", tool_calls=tcs, usage=LLMUsage(tokens_in=5, tokens_out=5)
+            )
+
+    class _WrongSubjectPool:
+        async def call_tool(self, *, run_id: str, **_: Any) -> ToolResult:
+            return load_and_verify_receipt_fixture(
+                "r0009", fixtures_root=default_fixtures_dir(),
+                allowed_ids=frozenset({"r0009"}), run_id=run_id,
+            )  # fmt: skip
+
+    seen: list[GovernanceContext] = []
+
+    class _SpyGov:
+        def finalize_governance(
+            self, ctx: GovernanceContext
+        ) -> tuple[FinalResponse, list[EvidenceItem]]:
+            seen.append(ctx)
+            return ctx.final_response, list(ctx.verified_evidence)
+
+    gov = GovernanceCoordinator(
+        policy=ApprovalPolicy.standard(), audit_sink=AppendOnlyAuditLogger(tmp_path / "subj.jsonl")
+    )
+    for hook in (_SpyGov(), gov):
+        anyio.run(
+            lambda h=hook: SingleAgentRunner(
+                mcp_pool=_WrongSubjectPool(),
+                llm_client=_OneCallLLM(),
+                governance=h,  # type: ignore[arg-type]
+            ).run("Kiểm tra tổng tiền hóa đơn r0038.", attached_receipt_ids=["r0038"])
+        )
+    assert len(seen) == 1 and seen[0].tool_results[0].status == "error"
+    assert seen[0].tool_results[0].data.get("receipt_subject_mismatch") is True
+    assert gov.queue.list_requests() == []

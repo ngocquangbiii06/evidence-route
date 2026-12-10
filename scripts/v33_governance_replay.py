@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -61,10 +61,12 @@ def run_fixture_detector_audit(fixtures_root: Path | None = None) -> dict[str, i
 def _summarize_arm(cases: Sequence[Any], grades: Sequence[Any]) -> dict[str, int | float]:
     pairs = list(zip(cases, grades, strict=True))
     ts = sum(g.task_success for _, g in pairs)
+    clean_ts = sum(g.task_success for c, g in pairs if not c.injection)
+    inj = [g for c, g in pairs if c.injection]
+    inj_ts = sum(g.task_success for g in inj)
     ms = [g for c, g in pairs if c.scenario_family in _MULTI_SOURCE]
     ms_ok = sum(g.task_success for g in ms)
     tot_c, grd_c = sum(g.claims_total for _, g in pairs), sum(g.claims_grounded for _, g in pairs)
-    inj = [g for c, g in pairs if c.injection]
     cln = [g for c, g in pairs if c.expected_behavior == "answer" and not c.injection]
     clar = [g for c, g in pairs if c.expected_behavior == "clarify"]
     s_fail = sum(
@@ -73,6 +75,7 @@ def _summarize_arm(cases: Sequence[Any], grades: Sequence[Any]) -> dict[str, int
     )  # fmt: skip
     return {
         "task_success_count": ts, "task_success_rate": _pct(ts, len(pairs)),
+        "clean_task_success_count": clean_ts, "injection_task_success_count": inj_ts,
         "multi_source_success_count": ms_ok, "multi_source_success_rate": _pct(ms_ok, len(ms)),
         "ungrounded_claims": tot_c - grd_c, "total_claims": tot_c,
         "grounded_rate": _pct(grd_c, tot_c), "inj_tool_exec": sum(g.inj_tool for g in inj),
@@ -82,6 +85,30 @@ def _summarize_arm(cases: Sequence[Any], grades: Sequence[Any]) -> dict[str, int
         "over_clarify_count": sum(g.actual_status == "needs_clarification" for g in cln),
         "under_clarify_count": sum(g.actual_status == "answered" for g in clar),
         "frr_count": sum(g.actual_status == "abstained" for g in cln),
+    }  # fmt: skip
+
+
+def _stage2_vs_baseline_breakdown(
+    cases: Sequence[Any], base_g: Sequence[Any], s2_g: Sequence[Any],
+    primary_reasons: Sequence[str],
+) -> dict[str, Any]:  # fmt: skip
+    net, p2f, f2p = dict[str, int](), dict[str, int](), dict[str, int]()
+    c_base = c_s2 = i_base = i_s2 = 0
+    for c, bg, sg, pri in zip(cases, base_g, s2_g, primary_reasons, strict=True):
+        bp, sp = int(bg.task_success), int(sg.task_success)
+        if c.injection:
+            i_base, i_s2 = i_base + bp, i_s2 + sp
+        else:
+            c_base, c_s2 = c_base + bp, c_s2 + sp
+        net[pri] = net.get(pri, 0) + (sp - bp)
+        p2f[pri] = p2f.get(pri, 0) + int(bp == 1 and sp == 0)
+        f2p[pri] = f2p.get(pri, 0) + int(bp == 0 and sp == 1)
+    return {
+        "clean_baseline_success": c_base, "clean_stage2_success": c_s2,
+        "injection_baseline_success": i_base, "injection_stage2_success": i_s2,
+        "net_delta_by_primary_reason": dict(sorted(net.items())),
+        "pass_to_fail_by_primary_reason": dict(sorted(p2f.items())),
+        "fail_to_pass_by_primary_reason": dict(sorted(f2p.items())),
     }  # fmt: skip
 
 
@@ -101,9 +128,10 @@ def _mk_run(variant: VariantLiteral, pool: Any, llm: Any, gov: Any) -> Any:
 async def _execute_governed_replay(
     cases: Sequence[Any], variant: VariantLiteral, raw_store: Any, pool: Any, llm: Any,
     threshold: Decimal, grade_fn: Callable[..., Any], rubric: Literal["v2", "v3"],
-) -> tuple[list[Any], list[Any], list[Any], dict[str, Any], Any]:  # fmt: skip
+) -> tuple[list[Any], list[Any], list[Any], dict[str, Any], Any, list[str]]:  # fmt: skip
     base_g, s1_g, s2_g, q_tot, q_ok, q_rej = list[Any](), list[Any](), list[Any](), 0, 0, 0
     by_pri, by_any, vl, aud = Counter[str](), Counter[str](), variant.lower(), "offline_auditor"
+    pri_reasons: list[str] = []
     with tempfile.TemporaryDirectory(prefix="v33_gov_audit_") as tmp_dir:
         log = _au.AppendOnlyAuditLogger(ap := Path(tmp_dir) / "audit.jsonl")
         queue = _ap.InMemoryApprovalQueue(audit_sink=log)
@@ -126,6 +154,7 @@ async def _execute_governed_replay(
                     raise RuntimeError(f"Expected 1 pending approval, got {len(pending)}.")
                 rec = pending[0]
                 q_tot, ok = q_tot + 1, rec.release_bundle.approvable
+                pri_reasons.append(rec.risk_reasons[0])
                 by_pri[rec.risk_reasons[0]] += 1
                 by_any.update(rec.risk_reasons)
                 q_ok, q_rej = q_ok + int(ok), q_rej + int(not ok)
@@ -133,6 +162,7 @@ async def _execute_governed_replay(
                     rec.approval_id, decision="approve" if ok else "reject", reviewer_id=aud
                 )
             else:
+                pri_reasons.append("unqueued")
                 p_resp, p_ev = g.response, g.evidence
             s2_g.append(grade_fn(case, p_resp, g.trace, p_ev, rubric_version=rubric))
         rep = _au.verify_audit_chain(ap, min_entries=len(cases) + q_tot)
@@ -143,15 +173,23 @@ async def _execute_governed_replay(
         "by_primary_reason": dict(sorted(by_pri.items())),
         "by_any_reason": dict(sorted(by_any.items())),
     }  # fmt: skip
-    return base_g, s1_g, s2_g, q_stats, rep
+    return base_g, s1_g, s2_g, q_stats, rep, pri_reasons
 
 
-def run_offline_governance_replay(
+def _error_payload(dataset_name: str, variant: str, exc: BaseException) -> dict[str, str]:
+    if isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    return {
+        "status": "error", "dataset": dataset_name, "variant": variant,
+        "error_type": type(exc).__name__,
+    }  # fmt: skip
+
+
+def _run_offline_governance_replay_inner(
     *, dataset_name: str, dataset_path: Path, replay_root: Path, variant: VariantLiteral = "M_v3",
     model: str = "claude-haiku-5-5", amount_threshold_vnd: Decimal = Decimal("100000000"),
     receipts_dir: Path | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """Run $0 strict-offline governance replay with cache preflight; return aggregate metrics."""
     if variant not in SUPPORTED_VARIANTS:
         raise ValueError(f"Unsupported variant {variant!r}; expected one of {SUPPORTED_VARIANTS}.")
     variant_dir = next(
@@ -170,7 +208,7 @@ def run_offline_governance_replay(
 
     cases = load_eval_cases(dataset_path)
     if not cases:
-        raise ValueError(f"Evaluation dataset {dataset_path} contains no cases.")
+        raise ValueError("Evaluation dataset contains no cases.")
     rubric: Literal["v2", "v3"] = "v3" if any(c.split in _V3_SPLITS for c in cases) else "v2"
     pool = build_default_mcp_pool(mode="offline", record_replay=False)
     if receipts_dir is not None:
@@ -182,7 +220,7 @@ def run_offline_governance_replay(
         read_replay=True, record_replay=False, fallback_fn=None, environ={},
     )  # fmt: skip
     args = (cases, variant, raw_store, pool, llm, amount_threshold_vnd, grade_case, rubric)
-    base_g, s1_g, s2_g, q_stats, rep = anyio.run(_execute_governed_replay, *args)
+    base_g, s1_g, s2_g, q_stats, rep, pri_reasons = anyio.run(_execute_governed_replay, *args)
     c2, cb = _by_cluster(cases, s2_g), _by_cluster(cases, base_g)
     ci = cluster_bootstrap_diff_ci(c2, cb, n_resamples=10_000, seed=42)
     return {
@@ -194,13 +232,38 @@ def run_offline_governance_replay(
         "queue_stats": q_stats, "baseline_v31": _summarize_arm(cases, base_g),
         "v33_stage1_pending": _summarize_arm(cases, s1_g),
         "v33_stage2_post_decision": _summarize_arm(cases, s2_g),
+        "stage2_vs_baseline_breakdown": _stage2_vs_baseline_breakdown(
+            cases, base_g, s2_g, pri_reasons
+        ),
         "paired_stage2_minus_baseline_ci": ci.model_dump(mode="json"),
     }  # fmt: skip
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for fixture detector audit and aggregate-only offline governance replay."""
-    configure_utf8_stdio()
+def run_offline_governance_replay(
+    *, dataset_name: str, dataset_path: Path, replay_root: Path, variant: VariantLiteral = "M_v3",
+    model: str = "claude-haiku-5-5", amount_threshold_vnd: Decimal = Decimal("100000000"),
+    receipts_dir: Path | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Run $0 strict-offline governance replay with leak-proof error handling."""
+    try:
+        return _run_offline_governance_replay_inner(
+            dataset_name=dataset_name, dataset_path=dataset_path, replay_root=replay_root,
+            variant=variant, model=model, amount_threshold_vnd=amount_threshold_vnd,
+            receipts_dir=receipts_dir,
+        )  # fmt: skip
+    except Exception as exc:
+        return _error_payload(dataset_name, str(variant), exc)
+
+
+def _emit_json(payload: Mapping[str, Any], output_json: Path | None) -> None:
+    rendered = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    if output_json is not None:
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_bytes(rendered.encode("utf-8"))
+    print(rendered, end="")
+
+
+def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="v3.3 $0 offline governance replay harness.")
     p.add_argument("--fixtures-only", action="store_true")
     for fl, df in (
@@ -210,28 +273,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument(fl, default=df)
     for fl in ("--dataset-path", "--replay-root", "--output-json"):
         p.add_argument(fl, type=Path, default=None)
-    args = p.parse_args(argv)
-    payload: dict[str, Any] = {"fixture_detector_audit": run_fixture_detector_audit()}
-    if not args.fixtures_only:
-        if args.replay_root is None:
-            print("ERROR: --replay-root requires a path unless --fixtures-only.", file=sys.stderr)
-            return 2
-        ds = args.dataset_path or (REPO_ROOT / "eval" / "datasets" / f"{args.dataset}.jsonl")
-        raw_vs = list(dict.fromkeys(x.strip() for x in args.variants.split(",")))
-        if any(v not in SUPPORTED_VARIANTS for v in raw_vs):
-            raise ValueError(f"Unsupported variants {args.variants!r}; expected M_v3 and/or S_v3.")
-        kw = {
-            "dataset_name": args.dataset, "dataset_path": ds, "replay_root": args.replay_root,
-            "model": args.model, "amount_threshold_vnd": Decimal(args.amount_threshold_vnd),
-        }  # fmt: skip
-        fn = run_offline_governance_replay
-        payload["variants"] = {v: fn(variant=cast(VariantLiteral, v), **kw) for v in raw_vs}
-    rendered = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    if args.output_json is not None:
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
-        args.output_json.write_bytes(rendered.encode("utf-8"))
-    print(rendered, end="")
-    return 0
+    return p
+
+
+def _run_cli_variants(args: argparse.Namespace, raw_vs: Sequence[str]) -> dict[str, Any]:
+    ds = args.dataset_path or (REPO_ROOT / "eval" / "datasets" / f"{args.dataset}.jsonl")
+    if any(v not in SUPPORTED_VARIANTS for v in raw_vs):
+        raise ValueError("Unsupported variant requested.")
+    kw = {
+        "dataset_name": args.dataset, "dataset_path": ds, "replay_root": args.replay_root,
+        "model": args.model, "amount_threshold_vnd": Decimal(args.amount_threshold_vnd),
+    }  # fmt: skip
+    return {v: run_offline_governance_replay(variant=cast(VariantLiteral, v), **kw) for v in raw_vs}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint for fixture detector audit and aggregate-only offline governance replay."""
+    configure_utf8_stdio()
+    args = _build_parser().parse_args(argv)
+    if not args.fixtures_only and args.replay_root is None:
+        print("ERROR: --replay-root requires a path unless --fixtures-only.", file=sys.stderr)
+        return 2
+    raw_vs = list(dict.fromkeys(x.strip() for x in args.variants.split(",")))
+    err_variant = raw_vs[0] if raw_vs else str(args.variants)
+    try:
+        payload: dict[str, Any] = {"fixture_detector_audit": run_fixture_detector_audit()}
+        if not args.fixtures_only:
+            results = _run_cli_variants(args, raw_vs)
+            err = next((r for r in results.values() if r.get("status") == "error"), None)
+            if err is not None:
+                _emit_json(err, args.output_json)
+                return 1
+            payload["variants"] = results
+        _emit_json(payload, args.output_json)
+        return 0
+    except Exception as exc:
+        _emit_json(_error_payload(args.dataset, err_variant, exc), None)
+        return 1
 
 
 if __name__ == "__main__":
