@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import decimal
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -255,6 +256,7 @@ def test_reconciliation_models_and_helpers() -> None:
     )  # fmt: skip
     for overrides in (
         {"total_evidence_id": "EV_REC_r0099_total"},
+        {"total_evidence_id": "EV_REC_r0038_seller_name"},
         {"total_evidence_id": "EV_BI_ledger_0001"},
         {"issued_date": "2026-02-30"},
         {"total_vnd": Decimal("NaN")},
@@ -281,6 +283,50 @@ def test_reconciliation_models_and_helpers() -> None:
         ReconciliationResult(status="matched", matched_entry_id="L1", delta_vnd=Decimal("0"))
 
 
+def test_reconciliation_r2_and_r4_invariants() -> None:
+    """Verify R2 claim/delta invariants and R4 context-independent 29-digit Decimal precision."""
+    ev0 = make_reconciliation_calc_evidence(
+        run_id="run_rec", receipt_id="r0038", entry_id="L1", delta_vnd=Decimal("0"), quote="q"
+    )
+    with pytest.raises(ValidationError):
+        ReconciliationResult(
+            status="amount_mismatch", matched_entry_id="L1", delta_vnd=Decimal("0"),
+            calc_evidence=(ev0,), derived_claim=_recon_claim(ev0.evidence_id),
+        )  # fmt: skip
+    ev5 = make_reconciliation_calc_evidence(
+        run_id="run_rec", receipt_id="r0038", entry_id="L1", delta_vnd=Decimal("50000"), quote="q"
+    )
+    for bad_eids in (
+        ["EV_REC_r0038_total", "EV_BI_ledger_0001"],
+        ["EV_BI_ledger_0001", ev5.evidence_id],
+        ["EV_REC_r0038_total", ev5.evidence_id],
+    ):
+        bad_claim = Claim(
+            claim_id="c_bad", kind="derived", text="bad",
+            evidence_ids=bad_eids, rule_id=RULE_BANK_RECEIPT_RECONCILIATION,
+        )  # fmt: skip
+        with pytest.raises(ValidationError):
+            ReconciliationResult(
+                status="amount_mismatch", matched_entry_id="L1", delta_vnd=Decimal("50000"),
+                calc_evidence=(ev5,), derived_claim=bad_claim,
+            )  # fmt: skip
+    d1, d2 = Decimal("12345678901234567890123456781"), Decimal("12345678901234567890123456782")
+    f1, f2 = Decimal("12345678901234567890123456.781"), Decimal("12345678901234567890123456.782")
+    with decimal.localcontext() as ctx:
+        ctx.prec = 6
+        assert format_vnd_amount(d1) != format_vnd_amount(d2)
+        assert format_vnd_amount(d1) == "12.345.678.901.234.567.890.123.456.781 VND"
+        assert format_vnd_amount(f1) != format_vnd_amount(f2)
+        assert format_vnd_amount(f1).endswith(",781 VND")
+        h_d1 = make_reconciliation_calc_evidence(
+            run_id="r", receipt_id="r0038", entry_id="L1", delta_vnd=d1, quote="q"
+        ).evidence_id
+        h_d2 = make_reconciliation_calc_evidence(
+            run_id="r", receipt_id="r0038", entry_id="L1", delta_vnd=d2, quote="q"
+        ).evidence_id
+        assert h_d1 != h_d2
+
+
 def test_reconciliation_extractor_stub_and_sample_fixture() -> None:
     """Verify receipt extractor, NotImplementedError stub, and 7-scenario ledger fixture."""
     fixtures_root = default_fixtures_dir()
@@ -291,6 +337,23 @@ def test_reconciliation_extractor_stub_and_sample_fixture() -> None:
     assert snap is not None and snap.receipt_id == "r0038"
     assert snap.total_vnd == Decimal("48000000") and snap.payment_method == "bank_transfer"
     assert extract_receipt_recon_snapshot(ToolResult(status="review", evidence=[], data={})) is None
+    # R1: extractor requires finite Decimal EV_REC_*_total matching data['total'] and unit
+    ev_tot = next(e for e in r38.evidence if e.evidence_id == "EV_REC_r0038_total")
+    for bad_ev, bad_data in (
+        (ev_tot.model_copy(update={"value": None}), dict(r38.data)),
+        (ev_tot.model_copy(update={"value": "48000000"}), dict(r38.data)),
+        (ev_tot, {**r38.data, "total": "47000000"}),
+        (ev_tot.model_copy(update={"unit": "USD"}), {**r38.data, "currency": "VND"}),
+        (ev_tot.model_copy(update={"unit": ""}), {**r38.data, "currency": "VND"}),
+    ):
+        bad_tr = ToolResult(status="ok", evidence=[bad_ev], data=bad_data)
+        assert extract_receipt_recon_snapshot(bad_tr) is None
+    ev_none_unit = ev_tot.model_copy(update={"unit": None})
+    data_no_total = {k: v for k, v in r38.data.items() if k != "total"}
+    ok_snap = extract_receipt_recon_snapshot(
+        ToolResult(status="ok", evidence=[ev_none_unit], data=data_no_total)
+    )
+    assert ok_snap is not None and ok_snap.total_vnd == Decimal("48000000")
 
     assert USER_AUTHORED_RULE_IMPLEMENTED is False
     with pytest.raises(NotImplementedError):

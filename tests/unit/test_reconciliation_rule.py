@@ -169,9 +169,15 @@ def test_extract_receipt_recon_snapshot(status: Literal["ok", "review", "error"]
         unit="VND",
     )
     data = RECEIPT.model_dump(exclude={"total_vnd", "total_evidence_id"})
-    data["total"] = "1"  # The total evidence takes precedence over the data payload.
+    data["total"] = str(RECEIPT.total_vnd)
     result = ToolResult(status=status, evidence=[evidence], data=data)
     assert extract_receipt_recon_snapshot(result) == (RECEIPT if status == "ok" else None)
+    assert (
+        extract_receipt_recon_snapshot(
+            ToolResult(status=status, evidence=[evidence], data={**data, "total": "1"})
+        )
+        is None
+    )
 
 
 def test_bank_ledger_sample_covers_all_scenarios() -> None:
