@@ -16,8 +16,9 @@ import evidence_route.audit.models as models
 from evidence_route.audit.models import AuditScalar, AuditVerificationReport
 from evidence_route.contracts import ResponseStatus
 
-_SENSITIVE_KEYS = {"ocr", "rawocr", "authorization", "passwd"}
-_SENSITIVE_PARTS = ("ocrtext", "apikey", "secret", "token", "password")
+_SENSITIVE_PARTS = (
+    "rawocr", "ocr", "apikey", "authorization", "secret", "token", "password", "passwd",
+)  # fmt: skip
 _SCALAR_TYPES = (str, int, Decimal, type(None))
 
 
@@ -26,7 +27,7 @@ def collect_audit_secrets(extra_secrets: Sequence[str] = ()) -> tuple[str, ...]:
         os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("LLM_API_KEY", ""),
         os.environ.get("OPENAI_API_KEY", ""), *extra_secrets,
     )  # fmt: skip
-    trimmed = {s for item in candidates if len(s := item.strip()) >= 6}
+    trimmed = {s for item in candidates if len(s := _clean_text(item).strip()) >= 6}
     return tuple(sorted(trimmed, key=len, reverse=True))
 
 
@@ -37,33 +38,42 @@ def _clean_text(text: str) -> str:
 
 def scrub_audit_text(text: str, *, secrets: Sequence[str] = (), max_len: int = 2048) -> str:
     text = _clean_text(text)
-    normalized = {_clean_text(secret) for secret in secrets if len(secret) >= 6}
-    for secret in sorted(normalized - {""}, key=lambda secret: (-len(secret), secret)):
+    normalized = {s for secret in secrets if len(s := _clean_text(secret).strip()) >= 6}
+    for secret in sorted(normalized, key=lambda secret: (-len(secret), secret)):
         text = text.replace(secret, "[REDACTED]")
     return text[:max_len]
 
 
 def _scrub_scalar(value: AuditScalar | Decimal, secrets: Sequence[str]) -> AuditScalar:
     if isinstance(value, Decimal):
-        value = format(value.normalize(), "f")
+        if not value.is_finite():
+            return None
+        if value == 0:
+            return "0"
+        if abs(value.adjusted()) > 256:
+            return scrub_audit_text(str(value)[:256], secrets=secrets, max_len=256)
+        value = format(value, "f")
+        if "." in value:
+            value = value.rstrip("0").rstrip(".")
     if isinstance(value, str):
         return scrub_audit_text(value, secrets=secrets, max_len=256)
     return value
 
 
 def scrub_audit_args(
-    raw_args: Mapping[str, Any] | None, *, secrets: Sequence[str] = ()
+    raw_args: Mapping[Any, Any] | None, *, secrets: Sequence[str] = ()
 ) -> dict[str, AuditScalar | list[AuditScalar]]:
     """Keep flat JSON-safe arguments and discard nested content in its entirety."""
     result: dict[str, AuditScalar | list[AuditScalar]] = {}
     for key, value in (raw_args or {}).items():
-        compact = _clean_text(key).lower().replace("_", "").replace("-", "")
-        if compact in _SENSITIVE_KEYS or any(part in compact for part in _SENSITIVE_PARTS):
+        key_str = key if isinstance(key, str) else str(key)
+        compact = "".join(ch for ch in _clean_text(key_str).lower() if ch.isalnum())
+        if any(part in compact for part in _SENSITIVE_PARTS):
             continue
-        key = scrub_audit_text(key, secrets=secrets, max_len=256)
+        key = scrub_audit_text(key_str, secrets=secrets, max_len=256)
         if isinstance(value, _SCALAR_TYPES):
             result[key] = _scrub_scalar(value, secrets)
-        elif isinstance(value, list):
+        elif isinstance(value, list | tuple):
             scalars = (item for item in value if isinstance(item, _SCALAR_TYPES))
             result[key] = [_scrub_scalar(item, secrets) for item in scalars]
     return result
@@ -164,7 +174,12 @@ class AppendOnlyAuditLogger:
             calls.append(call.model_copy(update={"sanitized_args": args}))
         if approval_decision is not None:
             note = scrub_audit_text(approval_decision.note_sanitized, secrets=self._secrets)
-            approval_decision = approval_decision.model_copy(update={"note_sanitized": note})
+            reviewer = scrub_audit_text(
+                approval_decision.reviewer_id, secrets=self._secrets, max_len=256
+            ).strip()
+            approval_decision = approval_decision.model_copy(
+                update={"reviewer_id": reviewer or "[REDACTED]", "note_sanitized": note}
+            )
         sanitized_query = scrub_audit_text(query, secrets=self._secrets)
         with self._lock:
             if self._write_failed:
@@ -179,6 +194,7 @@ class AppendOnlyAuditLogger:
             )  # fmt: skip
             entry = entry.model_copy(update={"entry_hash": compute_entry_hash(entry)})
             line = canonical_entry_line_bytes(entry) + b"\n"
+            self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("ab") as stream:
                 self._write_failed = True
                 stream.write(line)

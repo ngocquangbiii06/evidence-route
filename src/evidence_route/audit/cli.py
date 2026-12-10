@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from evidence_route.audit.chain import verify_audit_chain
+from evidence_route.audit.models import AuditVerificationReport
 
 
 def run_cli(argv: Sequence[str] | None = None) -> int:
@@ -13,9 +14,12 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     verify.add_argument("--expected-head-hash", dest="head")
     verify.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    report = verify_audit_chain(
-        args.path, min_entries=args.min_entries, expected_head_hash=args.head
-    )
+    if args.path.is_file():
+        report = verify_audit_chain(
+            args.path, min_entries=args.min_entries, expected_head_hash=args.head
+        )
+    else:
+        report = AuditVerificationReport(valid=False, entry_count=0, error_code="file_not_found")
     summary = f"Audit chain invalid ({report.error_code})"
     if report.valid:
         summary = f"Audit chain valid ({report.entry_count} entries, head {report.head_hash})"

@@ -3,7 +3,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -15,8 +15,10 @@ from evidence_route.audit import (
     AuditEntry,
     AuditIntegrityError,
     AuditToolCall,
+    collect_audit_secrets,
     run_cli,
     scrub_audit_args,
+    scrub_audit_text,
     verify_audit_chain,
 )
 
@@ -55,6 +57,15 @@ def test_reopen_recovers_sequence_and_head(tmp_path: Path) -> None:
     assert (second.seq, second.prev_hash) == (2, first.entry_hash)
     assert reopened.read_entries() == [first, second]
     assert verify_audit_chain(path, min_entries=2, expected_head_hash=second.entry_hash).valid
+
+
+def test_first_append_creates_parent_directories(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "audit" / "log.jsonl"
+    logger = AppendOnlyAuditLogger(path)
+    assert not path.parent.exists()
+    entry = _append(logger)
+    assert verify_audit_chain(path, min_entries=1, expected_head_hash=entry.entry_hash).valid
+    assert logger.read_entries() == [entry]
 
 
 @pytest.mark.parametrize(
@@ -136,8 +147,63 @@ def test_scrubs_flat_args_and_drops_nested_content() -> None:
     }  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "key", ["receipt_raw_ocr", "ocr text", "api.key", "authorization_header", "db_passwd"]
+)
+def test_scrub_args_drops_compound_sensitive_keys(key: str) -> None:
+    assert scrub_audit_args({key: "sensitive", "receipt_id": "r0001"}) == {"receipt_id": "r0001"}
+
+
+@pytest.mark.parametrize(
+    ("number", "expected"),
+    [
+        ("NaN", None),
+        ("sNaN", None),
+        ("-Infinity", None),
+        ("-0.00", "0"),
+        ("1E+10000", "1E+10000"),
+        ("1E-10000", "1E-10000"),
+        ("123456789012345678901234567890.0100", "123456789012345678901234567890.01"),
+    ],
+)
+def test_scrub_args_preserves_finite_decimal_precision(number: str, expected: str | None) -> None:
+    with localcontext() as context:
+        context.prec = 5
+        assert scrub_audit_args({"amount": Decimal(number)}) == {"amount": expected}
+
+
+def test_scrub_args_coerces_non_string_keys() -> None:
+    assert scrub_audit_args({7: "kept"}) == {"7": "kept"}
+
+
+def test_scrub_args_preserves_tuple_scalars() -> None:
+    args = {"values": (Decimal("1.20"), True, None, "text", {"name": "nested"}, ("nested",))}
+    assert scrub_audit_args(args) == {"values": ["1.2", True, None, "text"]}
+
+
+def test_collect_secrets_checks_length_after_cleaning(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", " " + "\u200b" * 5 + "a ")
+    monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    secrets = (" my-secret-val ", "\x00\x00\x00\x00\x00a")
+    assert collect_audit_secrets(secrets) == ("my-secret-val",)
+
+
+def test_scrub_text_checks_secret_length_after_cleaning() -> None:
+    secrets = (" my-secret-val ", "\x00\x00\x00\x00\x00a")
+    assert scrub_audit_text("a my-secret-val", secrets=secrets) == "a [REDACTED]"
+
+
+@pytest.mark.parametrize(
+    ("reviewer", "expected_reviewer"),
+    [
+        ("  before extra-secret after  ", "before [REDACTED] after"),
+        ("\x00", "[REDACTED]"),
+        ("r" * 300, "r" * 256),
+    ],
+)
 def test_env_and_extra_secrets_redacted_before_persistence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reviewer: str, expected_reviewer: str
 ) -> None:
     path = tmp_path / "audit.jsonl"
     monkeypatch.setenv("ANTHROPIC_API_KEY", " demo-secret ")
@@ -153,13 +219,14 @@ def test_env_and_extra_secrets_redacted_before_persistence(
         ),),
         evidence_ids=(), policy_status="answered", reason_code="verified",
         approval_decision=AuditApprovalDecision(
-            approval_id="approve", decision="approved", reviewer_id="reviewer",
+            approval_id="approve", decision="approved", reviewer_id=reviewer,
             note_sanitized="before other-value after",
         ),
     )  # fmt: skip
     assert entry.sanitized_query == "\u00e9 [REDACTED] and [REDACTED]"
     assert entry.tool_calls[0].sanitized_args == {"[REDACTED]": ["a[REDACTED]b"]}
     assert entry.approval_decision is not None
+    assert entry.approval_decision.reviewer_id == expected_reviewer
     assert entry.approval_decision.note_sanitized == "before [REDACTED] after"
     raw = path.read_bytes()
     for secret in (b"demo-secret", b"other-value", b"extra-secret", b"ocr_text"):
@@ -212,3 +279,19 @@ def test_cli_valid_and_tampered(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert run_cli(["verify", str(path), "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["valid"] is False and report["error_code"] == "non_canonical_bytes"
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_cli_verify_requires_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], directory: bool
+) -> None:
+    path = tmp_path / "audit.jsonl"
+    if directory:
+        path.mkdir()
+    assert run_cli(["verify", str(path)]) == 1
+    assert capsys.readouterr().out.strip() == "Audit chain invalid (file_not_found)"
+    assert run_cli(["verify", str(path), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["valid"] is False
+    assert report["entry_count"] == 0
+    assert report["error_code"] == "file_not_found"
