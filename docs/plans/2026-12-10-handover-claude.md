@@ -60,6 +60,11 @@ Chỉ các vai `claudeAgent` trong T3 mất đi.
 | Opus: audit nhãn mù, người giữ test, chấm lại mù | Thread **Gemini sạch** (Carbon `high`, chưa đọc `src/`) khi người soạn test là Astra | Ghi tên model chấm vào README |
 | Nhánh thứ 3 song song ban ngày | Codex `full` / Sol `high` | Trần `antigravity_2` giữ nguyên 2 luồng |
 
+**Nếu Antigravity (`antigravity_2`) cho chọn `claude-opus-5-5`:** dùng nó cho các vai Opus ở bảng trên (viết plan, review
+thiết kế, audit nhãn mù, chấm lại mù) thay cho bản Gemini. Đó vẫn là họ Claude: không review code do Claude viết (W0-1/2,
+W1-C, W2-R1c của v3). Opus dùng chung quota và trần 2 luồng ban ngày của `antigravity_2`; gặp `Verification Required` thì
+dừng như Playbook. Ghi rõ host trong README và Handoff (ví dụ `claude-opus-5-5 qua Antigravity`).
+
 **Luật khác họ, không có Claude:** code do Gemini viết ⇒ Astra (OpenAI) review; dữ liệu do Astra soạn ⇒ Gemini audit/chấm;
 Sol viết ⇒ Gemini review. Không họ nào review sản phẩm của chính họ. Hết quota một họ mà không còn họ khác ⇒ ghi
 "chưa review độc lập" và dừng chờ người dùng. Người dùng cập nhật Playbook §5 (`~/.agents/GLOBAL_AGENTS.md`, rồi chạy
