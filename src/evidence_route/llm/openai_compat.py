@@ -41,8 +41,9 @@ def _extract_scrubbed_http_error(
     if isinstance(payload, Mapping):
         err_obj = payload.get("error")
         if isinstance(err_obj, Mapping):
-            raw_msg = err_obj.get("message") or err_obj.get("code") or ""
-            detail = str(raw_msg)
+            code = str(err_obj.get("code") or err_obj.get("type") or "").strip()
+            msg = str(err_obj.get("message") or "").strip()
+            detail = f"{code}: {msg}" if (code and msg and code != msg) else (msg or code)
         elif err_obj is not None:
             detail = str(err_obj)
     if not detail:
@@ -266,8 +267,13 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
                 ) from None
 
             if response.status_code in _base.RETRYABLE_STATUS_CODES:
+                error_msg = _extract_scrubbed_http_error(response, secrets=secrets)
+                if (
+                    response.status_code == 429
+                    and error_msg.partition(": ")[2].partition(":")[0] == "insufficient_quota"
+                ):
+                    raise LLMClientError(error_msg)
                 if attempt >= self.max_retries:
-                    error_msg = _extract_scrubbed_http_error(response, secrets=secrets)
                     if response.status_code == 429:
                         raise LLMRateLimitError(
                             f"{error_msg} (exhausted {self.max_retries} retries)"

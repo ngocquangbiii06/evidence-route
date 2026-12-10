@@ -93,6 +93,7 @@ def _validate_live_constraints(
     if cfg.llm_timeout_seconds is not None and (
         not isinstance(inner, OpenAICompatLLMClient)
         or inner.timeout_seconds != cfg.llm_timeout_seconds
+        or inner._external_http_client is not None
     ):
         raise ValueError(
             "--llm-timeout-seconds in live runs requires an OpenAICompatLLMClient matching timeout."
