@@ -323,7 +323,8 @@ def create_app(*, mode: str | None = None, mcp_pool: MCPToolPool | None = None,
     @fastapi_app.exception_handler(RequestValidationError)
     async def _validation_err(_req: Request, exc: RequestValidationError) -> JSONResponse:
         sec = collect_runtime_secrets()
-        items = [{"type": str(e.get("type", "validation_error")), "loc": list(e.get("loc", ())),
+        items = [{"type": str(e.get("type", "validation_error")),
+            "loc": sanitize_trace_data(list(e.get("loc", ())), secrets=sec),
             "msg": sanitize_trace_data(str(e.get("msg", "Invalid input.")), secrets=sec)}
             for e in exc.errors()]  # fmt: skip
         return JSONResponse(status_code=422, content={"detail": items})
