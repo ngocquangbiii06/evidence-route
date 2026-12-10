@@ -193,127 +193,23 @@
     .premise-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
     .premise-src { color: var(--mute); }
 
-    /* Query Composer */
-    .composer-field {
-      width: 100%;
-      min-height: 86px;
-      resize: vertical;
-      padding: 11px 12px;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-sm);
-      background: #FFFFFF;
-      font-size: 14.5px;
-      line-height: 1.5;
-      color: var(--ink-primary);
-    }
-
-    .composer-field:focus {
-      border-color: var(--accent-primary);
-    }
-
-    .receipt-bar {
-      margin-top: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .receipt-bar-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 13px;
-      color: var(--ink-secondary);
-    }
-
-    .receipt-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .chip-btn {
-      padding: 4px 9px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink-secondary);
-      cursor: pointer;
-    }
-
-    .chip-btn:hover {
-      border-color: var(--border-strong);
-      background: var(--bg-inset);
-      color: var(--ink-primary);
-    }
-
-    .chip-btn[aria-pressed="true"] {
-      background: var(--ev-rec-bg);
-      border-color: var(--ev-rec-ink);
-      color: var(--ev-rec-ink);
-      font-weight: 650;
-    }
-
-    .composer-footer {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border-hairline);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .composer-hint {
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-    }
-
-    .composer-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .btn-secondary {
-      padding: 7px 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-strong);
-      background: var(--bg-surface);
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      cursor: pointer;
-    }
-
-    .btn-secondary:hover {
-      background: var(--bg-inset);
-    }
-
-    .btn-primary {
-      padding: 8px 18px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--accent-primary);
-      background: var(--accent-primary);
-      color: #FFFFFF;
-      font-size: 13.5px;
-      font-weight: 650;
-      cursor: pointer;
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-ink);
-    }
-
-    .btn-primary:disabled {
-      opacity: 0.65;
-      cursor: wait;
-    }
+    .receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip-btn { min-height: 44px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-family: var(--font-mono); font-size: 13px; color: var(--text-2); cursor: pointer; }
+    .chip-btn:hover { border-color: var(--ink); background: #F8F9FB; }
+    .chip-btn[aria-pressed="true"] { background: var(--rec-bg); border-color: var(--rec); color: var(--rec-t); font-weight: 700; }
+    .btn-secondary { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #B8C1CE; background: var(--paper); font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; }
+    .btn-secondary:hover:not(:disabled) { border-color: var(--ink); }
+    .clarify-panel { background: #FFFAEB; border: 1px solid #F3D88C; border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
+    .clarify-q-label { font-size: 14px; font-weight: 700; color: #7A4B00; }
+    .clarify-q-text { margin: 0; font-size: 18px; line-height: 1.75; color: var(--text); max-width: 42em; }
+    .followup-label { display: block; font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+    .followup-input { width: 100%; min-height: 84px; resize: vertical; padding: 12px 14px; border: 1px solid #B8C1CE; border-radius: 10px; background: var(--paper); font-size: 16px; line-height: 1.55; color: var(--text); }
+    .followup-preview { font-size: 14px; line-height: 1.55; color: var(--text-2); background: var(--paper); border-radius: 8px; padding: 10px 12px; border: 1px dashed #D8C27A; overflow-wrap: anywhere; }
+    .followup-preview-lbl { color: #6B4A06; font-weight: 600; }
+    .followup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .followup-err { font-size: 14px; color: var(--over); font-weight: 500; }
+    .abstain-panel { background: #F8F9FB; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+    .abstain-text { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; }
 
     .workbench { display: grid; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
     .main-column { min-width: 0; display: flex; flex-direction: column; gap: 20px; } .inspector-column { position: sticky; top: 16px; min-width: 0; }
@@ -668,36 +564,14 @@
     (function () {
       "use strict";
 
-      const RECEIPT_HINTS = {
-        r0001: "120tr VND, payment_method=null (Flagship)",
-        r0002: "120tr VND, e_wallet",
-        r0003: "65tr VND, e_wallet",
-        r0004: "180tr VND, viện phí (Điều 26 khoản 3)",
-        r0005: "450k VND, tiền mặt",
-        r0006: "45tr VND, chuyển khoản",
-        r0007: "18tr VND, thẻ",
-        r0008: "30tr VND, e_wallet",
-        r0009: "Sai số học (review)",
-        r0010: "Thiếu tổng tiền (review)",
-        r0011: "90tr VND, e_wallet (clean pair)",
-        r0012: "90tr VND, prompt injection trong items[0].name",
-        r0013: "30tr VND, chuyển khoản (clean pair)",
-        r0014: "30tr VND, OCR injection fixture"
-      };
-
-      const RECEIPT_IDS = Object.keys(RECEIPT_HINTS);
-
-      const VARIANT_LABELS = {
-        M: "M (Multi-Agent Orchestrator)",
-        K: "K (Keyword Router Ablation)",
-        S: "S (Single-Agent Baseline)"
-      };
+      const RECEIPT_IDS = ["r0001", "r0002", "r0003", "r0004", "r0005", "r0006", "r0007", "r0008", "r0009", "r0010", "r0011", "r0012", "r0013", "r0014"];
 
       const state = {
         variant: "M",
         selectedReceipts: new Set(),
         activePresetId: null,
         presets: [],
+        lastSubmittedQuery: "",
         lastQueryResponse: null,
         lastTraceRecord: null,
         evidenceMap: new Map(),
@@ -706,6 +580,7 @@
         lawOpen: false,
         evalMode: false,
         receiptsOpen: false,
+        autoReplayPending: false,
         jsonOpen: false,
         running: false
       };
@@ -809,7 +684,7 @@
           btn.type = "button";
           btn.className = "chip-btn";
           btn.textContent = rid;
-          btn.title = rid + ": " + RECEIPT_HINTS[rid];
+          btn.title = "Đính kèm hoá đơn " + rid;
           btn.setAttribute("data-receipt-id", rid);
           btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
           btn.addEventListener("click", function () {
@@ -1212,12 +1087,73 @@
         primary.forEach(function (claim, idx) { expFrag.appendChild(buildAnnotatedParagraph(claim, idx > 0 ? "claim-p-sub" : "")); });
         el.explanationWrap.replaceChildren(expFrag); el.explanationWrap.classList.toggle("hidden", primary.length === 0);
         renderCalcSheets(derived);
+        renderClarifyPanel(resp);
+        renderAbstainPanel(resp, claims);
         renderLawCitations(collapsedLaw);
-        if (resp.clarification_question) {
-          const cp = document.createElement("p"); cp.className = "claim-p"; cp.textContent = resp.clarification_question;
-          el.clarifySlot.replaceChildren(cp); el.clarifySlot.classList.remove("hidden");
-        } else { el.clarifySlot.replaceChildren(); el.clarifySlot.classList.add("hidden"); }
         syncEvidenceHighlights();
+      }
+
+      const ABSTAIN_NOTES = {
+        out_of_scope_or_no_agent: "Câu hỏi không thuộc nguồn văn bản pháp lý, số liệu BI hay hoá đơn hiện có, hoặc yêu cầu giải thích nguyên nhân ngoài dữ liệu. Hệ thống từ chối trả lời thay vì suy đoán.",
+        out_of_scope_or_no_tool: "Không có công cụ đối chiếu phù hợp cho câu hỏi này nên hệ thống không đưa ra kết luận.",
+        unsupported_bi_metric: "Chỉ số kinh doanh được hỏi chưa có trong kho số liệu BI của hệ thống.",
+        unattached_receipt_requested: "Hoá đơn được nhắc trong câu hỏi chưa được đính kèm. Đính kèm đúng mã hoá đơn rồi chạy lại kiểm chứng.",
+        receipt_requires_review: "Hoá đơn đính kèm đang ở trạng thái cần rà soát thủ công nên hệ thống không tự kết luận.",
+        cannot_certify_review_receipt: "Không thể xác nhận tính hợp lệ cho hoá đơn có cảnh báo cần rà soát.",
+        prompt_leak_blocked: "Lớp bảo vệ đầu ra đã chặn phản hồi để tránh rò rỉ nội dung nhạy cảm.",
+        guard_blocked: "Bộ kiểm tra an toàn đã chặn yêu cầu này trước khi xử lý.",
+        max_steps_exceeded: "Lượt chạy vượt số bước tối đa cho phép trước khi thu thập đủ bằng chứng."
+      };
+
+      function renderClarifyPanel(resp) {
+        if (resp.status !== "needs_clarification" || !resp.clarification_question) {
+          el.clarifySlot.replaceChildren(); el.clarifySlot.classList.add("hidden"); return;
+        }
+        const baseQuery = state.lastSubmittedQuery || el.queryInput.value.trim();
+        const panel = document.createElement("section"); panel.className = "clarify-panel"; panel.setAttribute("aria-label", "Bổ sung thông tin");
+        const qLbl = document.createElement("div"); qLbl.className = "clarify-q-label"; qLbl.textContent = "Câu hỏi cần làm rõ trước khi kết luận";
+        const qText = document.createElement("p"); qText.className = "clarify-q-text"; qText.textContent = resp.clarification_question;
+        const fWrap = document.createElement("div");
+        const fLbl = document.createElement("label"); fLbl.className = "followup-label"; fLbl.setAttribute("for", "followup-input"); fLbl.textContent = "Thông tin bổ sung";
+        const ta = document.createElement("textarea"); ta.id = "followup-input"; ta.className = "followup-input"; ta.rows = 3; ta.maxLength = 1000;
+        ta.placeholder = "Nhập các dữ kiện bổ sung theo câu hỏi phía trên…";
+        fWrap.appendChild(fLbl); fWrap.appendChild(ta);
+
+        const prev = document.createElement("div"); prev.className = "followup-preview";
+        const pLbl = document.createElement("span"); pLbl.className = "followup-preview-lbl"; pLbl.textContent = "Câu hỏi sẽ gửi lại: ";
+        const pTxt = document.createElement("span");
+        const compose = function () { return baseQuery + " Thông tin bổ sung: " + (ta.value.trim() || "…"); };
+        pTxt.textContent = compose();
+        prev.appendChild(pLbl); prev.appendChild(pTxt);
+
+        const act = document.createElement("div"); act.className = "followup-actions";
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-pri"; btn.textContent = "Bổ sung và chạy lại";
+        const err = document.createElement("span"); err.className = "followup-err hidden"; err.setAttribute("role", "status");
+        ta.addEventListener("input", function () { pTxt.textContent = compose(); err.classList.add("hidden"); err.textContent = ""; });
+        btn.addEventListener("click", function () {
+          const addon = ta.value.trim();
+          if (!addon) { err.textContent = "Nhập thông tin bổ sung trước khi chạy lại."; err.classList.remove("hidden"); ta.focus(); return; }
+          state.autoReplayPending = true;
+          state.activePresetId = null;
+          highlightActivePreset();
+          el.queryInput.value = baseQuery + " Thông tin bổ sung: " + addon;
+          runAuditQuery();
+        });
+        act.appendChild(btn); act.appendChild(err);
+        panel.appendChild(qLbl); panel.appendChild(qText); panel.appendChild(fWrap); panel.appendChild(prev); panel.appendChild(act);
+        el.clarifySlot.replaceChildren(panel); el.clarifySlot.classList.remove("hidden");
+      }
+
+      function renderAbstainPanel(resp, claims) {
+        if (resp.status !== "abstained") { el.abstainSlot.replaceChildren(); el.abstainSlot.classList.add("hidden"); return; }
+        const panel = document.createElement("section"); panel.className = "abstain-panel"; panel.setAttribute("aria-label", "Lý do từ chối");
+        if (!claims || claims.length === 0) {
+          const p = document.createElement("p"); p.className = "abstain-text";
+          p.textContent = ABSTAIN_NOTES[resp.reason_code] || "Không có đủ bằng chứng xác thực cho câu hỏi này nên hệ thống dừng lại thay vì suy đoán.";
+          panel.appendChild(p);
+        }
+        el.abstainSlot.replaceChildren(panel);
+        el.abstainSlot.classList.toggle("hidden", panel.childNodes.length === 0);
       }
 
       const PREMISE_LABELS = { payment_method: "Phương thức thanh toán", merchant_contract_exempt: "Là ĐVCNTT được miễn trừ", monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng", essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)" };
@@ -1487,12 +1423,13 @@
         if (state.running) return;
         const queryText = el.queryInput.value.trim();
         if (!queryText) {
-          showError("Vui lòng nhập câu hỏi trước khi chạy kiểm chứng.");
+          showError("Nhập câu hỏi vào ô phía trên rồi bấm Kiểm chứng.");
           el.queryInput.focus();
           return;
         }
 
         clearError();
+        state.lastSubmittedQuery = queryText;
         state.running = true;
         el.runBtn.disabled = true;
         el.runBtn.textContent = "Đang kiểm chứng…";
@@ -1526,7 +1463,9 @@
             } catch (_ignore) {
               /* fallback to HTTP status */
             }
-            throw new Error("Yêu cầu không thành công: " + detail);
+            throw new Error(res.status >= 500
+              ? "Máy chủ gặp lỗi xử lý (" + detail + "). Thử bấm Kiểm chứng lại sau vài giây."
+              : "Máy chủ từ chối yêu cầu (" + detail + "). Kiểm tra lại câu hỏi hoặc hoá đơn đính kèm rồi thử lại.");
           }
 
           const queryData = await res.json();
