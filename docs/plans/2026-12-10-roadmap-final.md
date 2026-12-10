@@ -3,7 +3,7 @@ Ngân sách API cứng cho toàn bộ phần còn lại: ~$7,77 (số dư credit
 Thứ tự:
 1. v3.1 (+3.2): plan `2026-12-09-v3.1-plan.md`; ngân sách ≤ $1,50.
 2. UI mới (song song, $0): spec ở nhánh `docs/ui-v3-spec` (thư mục `docs/design/`); Neon dựng trên nhánh `feat/ui` cắt từ `main` sau khi v3.1 merge + spec; phạm vi `src/evidence_route/api/static/`; không chiếm quá 2 luồng `antigravity_2`.
-3. v3.3: cổng người duyệt (hàng đợi theo mức rủi ro), nhật ký kiểm toán chỉ ghi thêm, rule đối soát (người dùng tự viết tay, agent chỉ review); ≤ $0,50.
+3. v3.3: cổng người duyệt (hàng đợi theo mức rủi ro), nhật ký kiểm toán chỉ ghi thêm, rule đối soát (người dùng tự viết tay, agent chỉ review), kèm backlog từ A-3: lọc bề mặt / gắn cờ duyệt cho trường văn bản tự do của chứng từ (`EV_REC_*_seller_name`) khi chứa chuỗi nghi injection để không echo nguyên văn vào claim `fact`; ≤ $0,50.
 4. v3.5 (làm TRƯỚC v3.4): embedding chạy cục bộ + vector search + truy hồi lai BM25+vector, so sánh bằng replay; ≤ $0,50.
 5. v3.4: OCR ảnh hoá đơn thật chạy cục bộ, vùng ảnh làm bằng chứng; ≤ $0,50.
 6. Test niêm phong tổng kết: bản mới vs `M_v3` vs `S_v3`, R = 3 (~$2,30; thiếu tiền thì bỏ `S_v3`), soạn bởi thread sạch khác họ.
