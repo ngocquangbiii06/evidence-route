@@ -28,6 +28,7 @@ from eval.common.telemetry import (
     scrub_text_secrets,
 )
 from eval.version_bridge_worker import BRIDGE_CONFIG_ENV, isolate_worker_sys_path
+from evidence_route.llm import LLMClientError
 from evidence_route.orchestrator.engine import EngineRunResult
 
 V2_FREEZE_TAG = "v2.1.0"
@@ -310,7 +311,10 @@ class VersionBridgeRunner:
         if payload.get("ok") is False:
             kind = str(payload.get("error_type") or "WorkerError")
             msg = self._scrub(str(payload.get("error") or ""))
-            raise RuntimeError(f"v2.1 bridge failed ({kind}): {msg}")
+            err_cls = (
+                LLMClientError if kind in {"LLMClientError", "LLMRateLimitError"} else RuntimeError
+            )
+            raise err_cls(f"v2.1 bridge failed ({kind}): {msg}")
         return payload
 
     async def probe_worker(self) -> dict[str, Any]:

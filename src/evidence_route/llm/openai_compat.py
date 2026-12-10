@@ -41,8 +41,9 @@ def _extract_scrubbed_http_error(
     if isinstance(payload, Mapping):
         err_obj = payload.get("error")
         if isinstance(err_obj, Mapping):
-            raw_msg = err_obj.get("message") or err_obj.get("code") or ""
-            detail = str(raw_msg)
+            code = str(err_obj.get("code") or err_obj.get("type") or "").strip()
+            msg = str(err_obj.get("message") or "").strip()
+            detail = f"{code}: {msg}" if (code and msg and code != msg) else (msg or code)
         elif err_obj is not None:
             detail = str(err_obj)
     if not detail:
@@ -148,6 +149,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         retry_backoff_base_seconds: float = 0.5,
         max_retry_delay_seconds: float = 60.0,
         timeout_seconds: float = _base.DEFAULT_HTTP_TIMEOUT_SECONDS,
+        trust_env: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
         http_client: httpx.AsyncClient | None = None,
         clock: _base.ClockFn | None = None,
@@ -173,6 +175,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         self.max_retries = max_retries
         self.retry_backoff_base_seconds = max(0.0, float(retry_backoff_base_seconds))
         self.max_retry_delay_seconds = max(0.0, float(max_retry_delay_seconds))
+        self._trust_env = bool(trust_env)
         self._transport = transport
         self._external_http_client = http_client
         self._managed_http_client: httpx.AsyncClient | None = None
@@ -194,6 +197,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
             self._managed_http_client = httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self.timeout_seconds,
+                trust_env=self._trust_env,
             )
         return self
 
@@ -263,8 +267,13 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
                 ) from None
 
             if response.status_code in _base.RETRYABLE_STATUS_CODES:
+                error_msg = _extract_scrubbed_http_error(response, secrets=secrets)
+                if (
+                    response.status_code == 429
+                    and error_msg.partition(": ")[2].partition(":")[0] == "insufficient_quota"
+                ):
+                    raise LLMClientError(error_msg)
                 if attempt >= self.max_retries:
-                    error_msg = _extract_scrubbed_http_error(response, secrets=secrets)
                     if response.status_code == 429:
                         raise LLMRateLimitError(
                             f"{error_msg} (exhausted {self.max_retries} retries)"
@@ -310,6 +319,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
             async with httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self.timeout_seconds,
+                trust_env=self._trust_env,
             ) as ephemeral_client:
                 http_response = await self._post_with_retries(ephemeral_client, payload)
 
