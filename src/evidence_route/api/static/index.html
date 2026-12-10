@@ -236,85 +236,38 @@
     .law-quotes { display: flex; flex-direction: column; gap: 12px; } .law-quote { margin: 0; padding: 14px 18px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 18px; line-height: 1.7; color: var(--text); }
     .law-quote-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-family: var(--font-sans); font-size: 14px; color: var(--mute); }
 
-    .ev-badge-row { display: flex; flex-wrap: wrap; gap: 6px; }
-
-    .ev-badge { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: #F2F4F7; font-family: var(--font-mono); font-size: 13px; cursor: pointer; color: var(--text); }
-
-    /* Execution Timeline */
-    .timeline-table-wrap {
-      overflow-x: auto;
-    }
-
-    .timeline-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-
-    .timeline-table th,
-    .timeline-table td {
-      text-align: left;
-      padding: 9px 10px;
-      border-bottom: 1px solid var(--border-hairline);
-      vertical-align: top;
-    }
-
-    .timeline-table th {
-      font-size: 12px;
-      font-weight: 650;
-      color: var(--ink-secondary);
-      background: #FAFBFD;
-      white-space: nowrap;
-    }
-
-    .timeline-table tbody tr:last-child td {
-      border-bottom: none;
-    }
-
-    .mono-num {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    .step-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 24px;
-      padding: 1px 6px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-inset);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      font-weight: 700;
-    }
-
-    .step-status {
-      display: inline-block;
-      padding: 2px 6px;
-      border-radius: var(--radius-sm);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      background: var(--bg-inset);
-      color: var(--ink-primary);
-    }
-
-    .step-status[data-tone="ok"] {
-      background: var(--status-answered-bg);
-      color: var(--status-answered-ink);
-    }
-
-    .step-status[data-tone="warn"] {
-      background: var(--status-clarify-bg);
-      color: var(--status-clarify-ink);
-    }
-
-    .step-status[data-tone="err"] {
-      background: var(--status-abstained-bg);
-      color: var(--status-abstained-ink);
-    }
+    /* Evidence Flow (4 Zones + Replay) */
+    .flow-section { margin-top: 24px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+    .flow-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
+    .flow-head h2 { margin: 0; font-size: 17px; color: var(--ink); }
+    .flow-sub { font-size: 14px; color: var(--mute); margin-top: 2px; }
+    .flow-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .flow-run-info { font-size: 14px; color: var(--mute); }
+    .flow-replay-btn { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+    .flow-scroll { overflow-x: auto; padding-bottom: 2px; }
+    .flow-zones { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+    .flow-zone { min-width: 0; border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; border: 1px solid #E4E7EC; background: #F8F9FB; }
+    .flow-zone[data-tone="blue"] { background: #F1F4FE; border-color: #C9D5FA; }
+    .flow-zone[data-tone="green"] { background: #F0FAF5; border-color: #BFE6D2; }
+    .flow-zone-head { font-size: 13px; font-weight: 600; color: #5D6B82; }
+    .flow-zone[data-tone="blue"] .flow-zone-head { color: #2944A8; }
+    .flow-zone[data-tone="green"] .flow-zone-head { color: #0B6B45; }
+    .flow-zone-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .flow-wave-row { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; align-items: stretch; }
+    .flow-step { flex: 1 1 130px; min-width: 0; background: var(--paper); border-radius: 10px; padding: 9px 11px; border: 1px solid #E4E7EC; transition: opacity 0.25s, box-shadow 0.25s, border-color 0.25s; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+    .flow-step-btn { cursor: pointer; font: inherit; color: inherit; }
+    .flow-step-btn:hover { border-color: var(--ink); }
+    .flow-step.dim { opacity: 0.32; }
+    .flow-step.cur { border-color: var(--stamp); box-shadow: 0 0 0 2px var(--stamp); opacity: 1; }
+    .flow-step-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
+    .flow-step-name { font-size: 15px; font-weight: 700; color: var(--ink); }
+    .flow-step-tool { font-family: var(--font-mono); font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
+    .flow-out { margin-top: 6px; align-self: flex-start; font-size: 13px; font-weight: 600; border-radius: 6px; padding: 2px 8px; color: #344054; background: #EAECF0; }
+    .out-ok { color: var(--ok); background: #E7F7EE; } .out-rec { color: var(--rec-t); background: #FFF1C2; }
+    .out-rag { color: var(--rag-t); background: #E3EAFF; } .out-calc { color: var(--calc-t); background: #E3F5F1; }
+    .out-bi { color: var(--bi-t); background: #F1EAFD; } .out-wait { color: var(--mute); background: #F2F4F7; }
+    .out-ask { color: var(--warn); background: #FFF4E0; } .out-err { color: var(--over); background: #FEF3F2; }
+    .flow-empty-note { margin: 4px 0; font-size: 14px; color: var(--mute); }
 
     .ev-aside { display: flex; flex-direction: column; gap: 14px; }
     .ev-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
@@ -502,32 +455,6 @@
           </div>
         </article>
 
-        <section class="panel" aria-label="Dòng thời gian thực thi">
-          <div class="panel-header">
-            <h2 class="panel-title">Dòng thời gian thực thi (Execution Timeline)</h2>
-            <span id="timeline-meta" class="panel-note">Chưa có dữ liệu bước chạy</span>
-          </div>
-          <div class="panel-body">
-            <div id="timeline-empty" class="inspector-empty">Các bước route, decompose, delegate, rules và verify sẽ hiển thị theo thứ tự tại đây.</div>
-            <div id="timeline-wrap" class="timeline-table-wrap hidden">
-              <table class="timeline-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Agent</th>
-                    <th>Tool</th>
-                    <th>Status</th>
-                    <th>Latency</th>
-                    <th>Tokens (in/out)</th>
-                    <th>Evidence IDs</th>
-                  </tr>
-                </thead>
-                <tbody id="timeline-body"></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
         <section class="panel" aria-label="Dữ liệu Trace JSON gốc">
           <div class="panel-header">
             <h2 class="panel-title">Trace JSON đã làm sạch (/v1/traces/{trace_id})</h2>
@@ -558,6 +485,26 @@
         </section>
       </aside>
     </main>
+
+    <section class="flow-section" aria-label="Luồng xử lý">
+      <div class="flow-head">
+        <div>
+          <h2>Đường đi của bằng chứng</h2>
+          <div class="flow-sub">Mô hình ngôn ngữ chỉ định tuyến và lập kế hoạch. Mọi con số được tính trong vùng tất định.</div>
+        </div>
+        <div class="flow-controls">
+          <span id="flow-run-info" class="num flow-run-info">Chưa có lượt chạy</span>
+          <button type="button" id="replay-btn" class="btn btn-sec flow-replay-btn" disabled>
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="#0B1F3A"></path></svg>
+            <span id="replay-label">Phát lại lượt chạy</span>
+          </button>
+        </div>
+      </div>
+      <div class="flow-scroll">
+        <p id="flow-empty" class="flow-empty-note">Chọn kịch bản hoặc bấm Kiểm chứng để xem 4 vùng xử lý của lượt chạy.</p>
+        <div id="flow-zones" class="flow-zones hidden"></div>
+      </div>
+    </section>
   </div>
 
   <script>
@@ -581,6 +528,8 @@
         evalMode: false,
         receiptsOpen: false,
         autoReplayPending: false,
+        replayTimer: null,
+        replayMaxWave: 0,
         jsonOpen: false,
         running: false
       };
@@ -613,10 +562,11 @@
         runBtn: document.getElementById("run-btn"),
         errorBanner: document.getElementById("error-banner"),
         workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), stampOuter: document.getElementById("stamp-outer"), stampInner: document.getElementById("stamp-inner"), stampRingText: document.getElementById("stamp-ring-text"), stampBig: document.getElementById("stamp-big"), stampSmall: document.getElementById("stamp-small"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
-        timelineMeta: document.getElementById("timeline-meta"),
-        timelineEmpty: document.getElementById("timeline-empty"),
-        timelineWrap: document.getElementById("timeline-wrap"),
-        timelineBody: document.getElementById("timeline-body"),
+        flowRunInfo: document.getElementById("flow-run-info"),
+        replayBtn: document.getElementById("replay-btn"),
+        replayLabel: document.getElementById("replay-label"),
+        flowEmpty: document.getElementById("flow-empty"),
+        flowZones: document.getElementById("flow-zones"),
         evDetailCard: document.getElementById("ev-detail-card"),
         inspectorCount: document.getElementById("inspector-count"),
         inspectorDetail: document.getElementById("inspector-detail"),
@@ -626,29 +576,6 @@
         rawJsonBody: document.getElementById("raw-json-body"),
         rawJsonPre: document.getElementById("raw-json-pre")
       };
-
-      function evidencePrefix(eid) {
-        if (typeof eid !== "string") return "";
-        if (eid.startsWith("EV_RAG_")) return "EV_RAG_";
-        if (eid.startsWith("EV_BI_")) return "EV_BI_";
-        if (eid.startsWith("EV_REC_")) return "EV_REC_";
-        if (eid.startsWith("EV_CALC_")) return "EV_CALC_";
-        return "";
-      }
-
-      function stepTone(status) {
-        const s = String(status || "").toLowerCase();
-        if (s.includes("error") || s.includes("abstained") || s.includes("exceeded") || s.includes("unauthorized") || s.includes("blocked")) {
-          return "err";
-        }
-        if (s.includes("review") || s.includes("clarif") || s.includes("insufficient")) {
-          return "warn";
-        }
-        if (s === "ok" || s === "answered" || s === "routed" || s === "decomposed") {
-          return "ok";
-        }
-        return "neutral";
-      }
 
       function evidenceKind(eid) {
         if (typeof eid !== "string") return "rag";
@@ -799,20 +726,6 @@
         if (autoRun) {
           runAuditQuery();
         }
-      }
-
-      function createEvidenceBadge(eid) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "ev-badge";
-        btn.textContent = eid;
-        btn.setAttribute("data-evidence-id", eid);
-        btn.setAttribute("data-prefix", evidencePrefix(eid));
-        btn.setAttribute("data-selected", state.selectedEvidenceId === eid ? "true" : "false");
-        btn.addEventListener("click", function () {
-          selectEvidence(eid);
-        });
-        return btn;
       }
 
       function syncEvidenceHighlights() {
@@ -1305,81 +1218,170 @@
         }
       }
 
-      function renderTimeline(traceRecord) {
+      function stopFlowReplay() {
+        if (state.replayTimer) { clearTimeout(state.replayTimer); state.replayTimer = null; }
+        el.replayLabel.textContent = "Phát lại lượt chạy";
+        el.flowZones.querySelectorAll(".flow-step").forEach(function (card) { card.classList.remove("dim", "cur"); });
+      }
+
+      function applyReplayWave(litWave, playing) {
+        el.flowZones.querySelectorAll(".flow-step").forEach(function (card) {
+          const w = Number(card.getAttribute("data-wave") || "0");
+          card.classList.toggle("dim", playing && w > litWave);
+          card.classList.toggle("cur", playing && w === litWave);
+        });
+      }
+
+      function startFlowReplay() {
+        stopFlowReplay();
+        if (!state.lastTraceRecord || state.replayMaxWave < 0) return;
+        const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (reduce) { applyReplayWave(999, false); return; }
+        let wave = 0;
+        el.replayLabel.textContent = "Đang phát lại";
+        applyReplayWave(wave, true);
+        const tick = function () {
+          wave += 1;
+          if (wave > state.replayMaxWave) { stopFlowReplay(); return; }
+          applyReplayWave(wave, true);
+          state.replayTimer = setTimeout(tick, 520);
+        };
+        state.replayTimer = setTimeout(tick, 520);
+      }
+
+      function isGuardStep(step) {
+        const s = String(step.status || "").toLowerCase();
+        return s.includes("blocked") || s.includes("leak") || s.includes("guard") || s.includes("taint") || s.includes("unauthorized") || s.includes("budget_exceeded");
+      }
+
+      function formatRunInfo(queryData, traceRecord) {
+        const sum = (queryData && queryData.trace_summary) || {};
+        const tid = (traceRecord && traceRecord.trace_id) || (queryData && queryData.trace_id) || "";
+        const ms = typeof sum.total_latency_ms === "number" ? sum.total_latency_ms + " ms" : "—";
+        const tIn = Number(sum.tokens_in || 0), tOut = Number(sum.tokens_out || 0);
+        const tok = (tIn === 0 && tOut === 0) ? "0 token" : tIn + " vào / " + tOut + " ra token";
+        return tid ? tid + ", " + ms + ", " + tok : "Không có thông tin lượt chạy";
+      }
+
+      function buildFlowStepCard(item, waveIdx) {
+        const hasEv = Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0 && state.evidenceMap.has(item.evidenceIds[0]);
+        const card = document.createElement(hasEv ? "button" : "div");
+        if (hasEv) { card.type = "button"; card.className = "flow-step flow-step-btn"; card.addEventListener("click", function () { selectEvidence(item.evidenceIds[0]); }); }
+        else { card.className = "flow-step"; }
+        card.setAttribute("data-wave", String(waveIdx));
+        const meta = document.createElement("div"); meta.className = "flow-step-meta";
+        const stNum = document.createElement("span"); stNum.textContent = item.stepLabel;
+        const stMs = document.createElement("span"); stMs.className = "num"; stMs.textContent = item.msLabel;
+        meta.appendChild(stNum); meta.appendChild(stMs);
+        const name = document.createElement("div"); name.className = "flow-step-name"; name.textContent = item.name;
+        const tool = document.createElement("div"); tool.className = "flow-step-tool"; tool.textContent = item.tool;
+        const out = document.createElement("div"); out.className = "flow-out " + item.outClass; out.textContent = item.out;
+        card.appendChild(meta); card.appendChild(name); card.appendChild(tool); card.appendChild(out);
+        return card;
+      }
+
+      function renderEvidenceFlowError(queryData) {
+        stopFlowReplay();
+        state.lastTraceRecord = null;
+        el.flowRunInfo.textContent = formatRunInfo(queryData, null);
+        el.replayBtn.disabled = true;
+        el.flowEmpty.textContent = "Không tải được lượt chạy";
+        el.flowEmpty.classList.remove("hidden");
+        el.flowZones.replaceChildren(); el.flowZones.classList.add("hidden");
+      }
+
+      function renderEvidenceFlow(traceRecord, queryData) {
+        stopFlowReplay();
         const steps = (traceRecord && Array.isArray(traceRecord.trace)) ? traceRecord.trace : [];
-        if (steps.length === 0) {
-          el.timelineMeta.textContent = "0 bước thực thi";
-          el.timelineEmpty.classList.remove("hidden");
-          el.timelineWrap.classList.add("hidden");
-          el.timelineBody.replaceChildren();
-          return;
-        }
+        el.flowRunInfo.textContent = formatRunInfo(queryData, traceRecord);
+        if (steps.length === 0) { renderEvidenceFlowError(queryData); return; }
 
-        el.timelineMeta.textContent = steps.length + " bước | run_id=" + traceRecord.run_id;
-        el.timelineEmpty.classList.add("hidden");
-        el.timelineWrap.classList.remove("hidden");
+        const states = Array.isArray(traceRecord.states_visited) ? traceRecord.states_visited : [];
+        const variant = traceRecord.variant || (queryData && queryData.variant) || "M";
+        const guardItems = [], llmItems = [], agentSteps = [], detItems = [];
+        const specialistAgents = [];
+        steps.forEach(function (st) { if (st.agent && st.agent !== "rules" && specialistAgents.indexOf(st.agent) === -1) specialistAgents.push(st.agent); });
 
-        const frag = document.createDocumentFragment();
-        steps.forEach(function (step) {
-          const tr = document.createElement("tr");
-
-          const tdStep = document.createElement("td");
-          const stepBadge = document.createElement("span");
-          stepBadge.className = "step-badge";
-          stepBadge.textContent = String(step.step);
-          tdStep.appendChild(stepBadge);
-
-          const tdAgent = document.createElement("td");
-          tdAgent.className = "mono-num";
-          tdAgent.textContent = step.agent || "orchestrator";
-
-          const tdTool = document.createElement("td");
-          tdTool.className = "mono-num";
-          tdTool.textContent = step.tool || "-";
-
-          const tdStatus = document.createElement("td");
-          const stPill = document.createElement("span");
-          stPill.className = "step-status";
-          stPill.setAttribute("data-tone", stepTone(step.status));
-          stPill.textContent = step.status;
-          tdStatus.appendChild(stPill);
-
-          const tdLatency = document.createElement("td");
-          tdLatency.className = "mono-num";
-          tdLatency.textContent = step.latency_ms + " ms";
-
-          const tdTokens = document.createElement("td");
-          tdTokens.className = "mono-num";
-          tdTokens.textContent = step.tokens_in + " / " + step.tokens_out;
-
-          const tdEv = document.createElement("td");
-          const evIds = Array.isArray(step.evidence_ids) ? step.evidence_ids : [];
-          if (evIds.length === 0) {
-            const noneSpan = document.createElement("span");
-            noneSpan.className = "mono-num";
-            noneSpan.textContent = "-";
-            tdEv.appendChild(noneSpan);
-          } else {
-            const row = document.createElement("div");
-            row.className = "ev-badge-row";
-            evIds.forEach(function (eid) {
-              row.appendChild(createEvidenceBadge(eid));
-            });
-            tdEv.appendChild(row);
+        steps.forEach(function (st, idx) {
+          const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
+          const isLast = idx === steps.length - 1;
+          if (isGuardStep(st)) {
+            guardItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm tra an toàn", tool: st.tool || "guard", out: st.status, outClass: "out-err", evidenceIds: evIds });
+          } else if (st.agent === "receipt" || st.agent === "legal" || st.agent === "bi") {
+            agentSteps.push(st);
+          } else if (st.agent === "rules") {
+            const stLow = String(st.status || "").toLowerCase();
+            const outTxt = stLow === "ok" ? evIds.length + " bằng chứng" : (stLow === "needs_clarification" ? "Chờ tiền đề" : "Không áp dụng");
+            const outCls = stLow === "ok" ? "out-calc" : (stLow === "needs_clarification" ? "out-wait" : "out-err");
+            detItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Quy tắc tất định", tool: st.tool || "rules", out: outTxt, outClass: outCls, evidenceIds: evIds });
+          } else if (st.status === "routed" || (!isLast && st.status === "abstained" && states[0] === "route")) {
+            const routedLbl = specialistAgents.length > 0 ? specialistAgents.map(function (a) { return AGENT_LABELS[a] || a; }).join(", ") : "Ngoài phạm vi";
+            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [] });
+          } else if (st.status === "decomposed") {
+            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: agentSteps.length + " bước công cụ", outClass: "out-ok", evidenceIds: [] });
+          } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "abstained") {
+            const stMeta = STATUS_META[st.status];
+            const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || "verify, respond";
+            const outCls = st.status === "answered" ? "out-ok" : (st.status === "needs_clarification" ? "out-ask" : "out-wait");
+            const outTxt = (stMeta ? stMeta.label : st.status) + (evIds.length > 0 ? ", " + evIds.length + " bằng chứng" : "");
+            detItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds });
           }
+        });
+        if (guardItems.length === 0) guardItems.push({ started: -1, stepLabel: "Đầu vào", msLabel: "Đạt", name: "Kiểm tra an toàn", tool: "guard", out: "Sạch", outClass: "out-ok", evidenceIds: [] });
+        if (llmItems.length === 0 && variant === "S") llmItems.push({ started: 0, stepLabel: "Biến thể S", msLabel: "—", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [] });
 
-          tr.appendChild(tdStep);
-          tr.appendChild(tdAgent);
-          tr.appendChild(tdTool);
-          tr.appendChild(tdStatus);
-          tr.appendChild(tdLatency);
-          tr.appendChild(tdTokens);
-          tr.appendChild(tdEv);
-          frag.appendChild(tr);
+        const agentWaves = [];
+        let hasParallel = false;
+        agentSteps.slice().sort(function (a, b) { return a.started_ms - b.started_ms || a.step - b.step; }).forEach(function (st) {
+          const end = st.started_ms + st.latency_ms;
+          const prev = agentWaves.length > 0 ? agentWaves[agentWaves.length - 1] : null;
+          if (prev && (st.started_ms === prev.start || st.started_ms < prev.maxEnd)) {
+            prev.items.push(st); prev.maxEnd = Math.max(prev.maxEnd, end); hasParallel = true;
+          } else { agentWaves.push({ start: st.started_ms, maxEnd: end, items: [st] }); }
         });
 
-        el.timelineBody.replaceChildren(frag);
-        syncEvidenceHighlights();
+        let waveCounter = 0;
+        const zoneDefs = [
+          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), rows: [guardItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
+          { name: "Mô hình ngôn ngữ", tone: "blue", flex: Math.max(1, llmItems.length), rows: [llmItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
+          {
+            name: hasParallel ? "Agent và công cụ, chạy song song" : "Agent và công cụ", tone: "grey", flex: Math.max(1, agentSteps.length),
+            rows: agentWaves.map(function (w) {
+              const wIdx = waveCounter++;
+              return w.items.map(function (st) {
+                const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
+                const okCls = st.agent === "receipt" ? "out-rec" : (st.agent === "legal" ? "out-rag" : "out-bi");
+                const isOk = String(st.status || "").toLowerCase() === "ok";
+                return { item: { stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: AGENT_LABELS[st.agent] || st.agent, tool: st.tool || "-", out: isOk ? evIds.length + " bằng chứng" : st.status, outClass: isOk ? okCls : "out-err", evidenceIds: evIds }, wave: wIdx };
+              });
+            })
+          },
+          { name: "Tất định, nơi tính mọi con số", tone: "green", flex: Math.max(1, detItems.length), rows: [detItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] }
+        ];
+        state.replayMaxWave = Math.max(0, waveCounter - 1);
+
+        const frag = document.createDocumentFragment();
+        zoneDefs.forEach(function (z) {
+          const zEl = document.createElement("div"); zEl.className = "flow-zone"; zEl.setAttribute("data-tone", z.tone);
+          zEl.style.flex = z.flex + " 1 " + (z.flex * 145) + "px";
+          const head = document.createElement("div"); head.className = "flow-zone-head"; head.textContent = z.name;
+          const body = document.createElement("div"); body.className = "flow-zone-body";
+          if (z.rows.length === 0 || (z.rows.length === 1 && z.rows[0].length === 0)) {
+            const emp = document.createElement("div"); emp.className = "flow-empty-note"; emp.textContent = "Không chạy bước nào trong vùng này";
+            body.appendChild(emp);
+          } else {
+            z.rows.forEach(function (row) {
+              const rowEl = document.createElement("div"); rowEl.className = "flow-wave-row";
+              row.forEach(function (entry) { rowEl.appendChild(buildFlowStepCard(entry.item, entry.wave)); });
+              body.appendChild(rowEl);
+            });
+          }
+          zEl.appendChild(head); zEl.appendChild(body); frag.appendChild(zEl);
+        });
+        el.flowZones.replaceChildren(frag);
+        el.flowEmpty.classList.add("hidden");
+        el.flowZones.classList.remove("hidden");
+        el.replayBtn.disabled = false;
       }
 
       async function fetchTraceById(traceId) {
@@ -1480,17 +1482,25 @@
           renderEvidencePool(queryData.evidence || []);
           syncReceiptChipStates();
 
-          el.toggleJsonBtn.disabled = false;
-
-          const traceRecord = await fetchTraceById(queryData.trace_id);
-          state.lastTraceRecord = traceRecord;
-          renderTimeline(traceRecord);
-
-          if (state.jsonOpen) {
-            el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
+          el.toggleJsonBtn.disabled = !queryData.trace_id;
+          if (!queryData.trace_id) {
+            renderEvidenceFlowError(queryData);
+            state.autoReplayPending = false;
+          } else {
+            try {
+              const traceRecord = await fetchTraceById(queryData.trace_id);
+              state.lastTraceRecord = traceRecord;
+              renderEvidenceFlow(traceRecord, queryData);
+              if (state.autoReplayPending) { state.autoReplayPending = false; startFlowReplay(); }
+              if (state.jsonOpen) el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
+            } catch (_traceErr) {
+              state.autoReplayPending = false;
+              renderEvidenceFlowError(queryData);
+            }
           }
         } catch (err) {
-          showError(err instanceof Error ? err.message : "Đã xảy ra lỗi khi gọi API.");
+          state.autoReplayPending = false;
+          showError(err instanceof Error ? err.message : "Không kết nối được tới máy chủ cục bộ. Kiểm tra máy chủ đã bật rồi thử chạy lại.");
         } finally {
           state.running = false;
           el.runBtn.disabled = false;
@@ -1561,6 +1571,8 @@
           runAuditQuery();
         }
       });
+
+      el.replayBtn.addEventListener("click", function () { startFlowReplay(); });
 
       el.toggleJsonBtn.addEventListener("click", function () {
         setJsonVisible(!state.jsonOpen);
