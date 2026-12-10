@@ -17,10 +17,12 @@ from eval.runner.config import (
     DEFAULT_VARIANTS,
     EvalRunBundle,
     EvalRunnerConfig,
+    _parse_variant_tokens,
     _validate_runner_paths,
-    parse_variants,
+    _validate_variant_family,
 )
 from eval.runner.execute import run_evaluation_sync
+from evidence_route.ablation import ABLATION_ARM_NAMES
 from evidence_route.llm import scrub_secrets
 from evidence_route.shared.stdio import configure_utf8_stdio
 
@@ -58,9 +60,20 @@ def _default_mode_from_env(environ: Mapping[str, str] | None = None) -> str:
 
 def _variants_arg_type(raw: str) -> list[VariantName]:
     try:
-        return parse_variants(raw)
+        return _parse_variant_tokens(raw)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _ablation_arg_type(raw: str) -> str:
+    name = raw.strip()
+    if name != "full" and not name.startswith("-"):
+        name = f"-{name}"
+    if name not in ABLATION_ARM_NAMES:
+        raise argparse.ArgumentTypeError(
+            f"Unknown ablation arm {raw!r}; expected one of {', '.join(ABLATION_ARM_NAMES)}."
+        )
+    return name
 
 
 def _int_range_arg(raw: str, *, lo: int, hi: int | None, err: str) -> int:
@@ -79,6 +92,19 @@ def _bootstrap_arg_type(raw: str) -> int:
 
 def _runs_arg_type(raw: str) -> int:
     return _int_range_arg(raw, lo=1, hi=10, err="--runs must be between 1 and 10.")
+
+
+def _add_ablation_and_llm_flags(parser: argparse.ArgumentParser) -> None:
+    add = parser.add_argument
+    add(
+        "--ablation",
+        type=_ablation_arg_type,
+        default=None,
+        help=(
+            "Ablation arm applied to M_v3 (allows --variants M_v3 alone): "
+            f"{', '.join(ABLATION_ARM_NAMES)}. Use '--ablation=-calib' or '--ablation calib'."
+        ),
+    )
 
 
 def _build_parser(default_mode: str) -> argparse.ArgumentParser:
@@ -153,6 +179,7 @@ def _build_parser(default_mode: str) -> argparse.ArgumentParser:
             "replays under <replay_dir>/rep_{r}/{variant}/."
         ),
     )
+    _add_ablation_and_llm_flags(parser)
     for flag, help_text in _OPTIONAL_PATH_FLAGS:
         add(flag, type=Path, default=None, help=help_text)
     return parser
@@ -180,6 +207,7 @@ def parse_args(
             adjudication_out=ns.adjudication_out,
             adjudication_key_out=ns.adjudication_key_out,
         )
+        _validate_variant_family(set(ns.variants), ablation=ns.ablation)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -200,6 +228,7 @@ def parse_args(
         replay_dir=ns.replay_dir,
         record_replay=bool(ns.record_replay),
         v1_worktree_dir=ns.v1_worktree_dir,
+        ablation=ns.ablation,
     )
 
 

@@ -15,6 +15,7 @@ from eval.metrics import (
     V3BenchmarkMetrics,
     VariantName,
 )
+from evidence_route.ablation import AblationArm
 from evidence_route.contracts import LLMClient
 from evidence_route.llm import DEFAULT_DATA_VERSION, DEFAULT_PROMPT_VERSION
 from evidence_route.orchestrator.engine import EngineRunResult
@@ -122,7 +123,9 @@ def _tokenize_variants(raw: str | Sequence[str]) -> list[str]:
     raise ValueError(f"Unsupported variants value type: {type(raw).__name__}.")
 
 
-def _validate_variant_family(seen: set[str]) -> None:
+def _validate_variant_family(seen: set[str], *, ablation: str | None = None) -> None:
+    if ablation is not None and "M_v3" not in seen:
+        raise ValueError(f"--ablation {ablation!r} requires the 'M_v3' variant.")
     has_v1, has_v3_only, has_v2 = (
         bool(seen & _V1_VALID_VARIANTS),
         bool(seen & _V3_ONLY_VARIANTS),
@@ -133,6 +136,8 @@ def _validate_variant_family(seen: set[str]) -> None:
     if has_v3_only and bool(seen & _V2_ONLY_VARIANTS):
         raise ValueError(f"Cannot mix v2 and v3 variants in one evaluation run: {sorted(seen)}.")
     if has_v3_only:
+        if ablation is not None and seen == {"M_v3"}:
+            return
         if "M_v3" not in seen or not (seen & _V3_COMPARATORS):
             raise ValueError("v3 variants require 'M_v3' and a comparator ('M_v2'/'S_v3'/'K_v3').")
         return
@@ -147,8 +152,14 @@ def _validate_variant_family(seen: set[str]) -> None:
         raise ValueError(f"Variants must include 'M' and 'S'; missing {missing_required}.")
 
 
-def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
+def parse_variants(raw: str | Sequence[str], *, ablation: str | None = None) -> list[VariantName]:
     """Parse and validate a comma-separated string or sequence of v1, v2, or v3 system variants."""
+    ordered = _parse_variant_tokens(raw)
+    _validate_variant_family(set(ordered), ablation=ablation)
+    return ordered
+
+
+def _parse_variant_tokens(raw: str | Sequence[str]) -> list[VariantName]:
     ordered: list[VariantName] = []
     seen: set[str] = set()
     for token in _tokenize_variants(raw):
@@ -161,7 +172,6 @@ def parse_variants(raw: str | Sequence[str]) -> list[VariantName]:
             raise ValueError(f"Duplicate variant {token!r} in variants list.")
         seen.add(token)
         ordered.append(cast(VariantName, token))
-    _validate_variant_family(seen)
     return ordered
 
 
@@ -238,6 +248,7 @@ class EvalRunnerConfig(BaseModel):
     m_v2_source: Literal["auto", "tag", "current"] = "auto"
     v2_ref: str = Field(default="v2.1.0", min_length=1)
     rubric_version: Literal["auto", "v2", "v3"] = "auto"
+    ablation: AblationArm | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -247,7 +258,12 @@ class EvalRunnerConfig(BaseModel):
     @field_validator("variants", mode="before")
     @classmethod
     def _validate_variants(cls, value: Any) -> list[VariantName]:
-        return parse_variants(value)
+        return _parse_variant_tokens(value)
+
+    @model_validator(mode="after")
+    def _validate_variant_family_for_ablation(self) -> EvalRunnerConfig:
+        _validate_variant_family(set(self.variants), ablation=self.ablation)
+        return self
 
     @model_validator(mode="after")
     def _validate_adjudication_paths(self) -> EvalRunnerConfig:
