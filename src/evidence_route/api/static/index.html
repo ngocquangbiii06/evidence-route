@@ -158,111 +158,40 @@
       padding: 14px 16px;
     }
 
-    /* Presets Strip with Flagship 120M Focus */
-    .flagship-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-      margin-bottom: 12px;
-    }
-
-    .preset-btn {
-      text-align: left;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--radius-md);
-      padding: 12px 14px;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      transition: border-color 120ms ease, background-color 120ms ease;
-    }
-
-    .preset-btn:hover {
-      border-color: var(--border-strong);
-      background: #FAFBFD;
-    }
-
-    .preset-btn[data-active="true"] {
-      border-color: var(--accent-primary);
-      background: var(--accent-surface);
-    }
-
-    .preset-flagship {
-      border-width: 1.5px;
-      border-left-width: 4px;
-    }
-
-    .preset-flagship[data-expected="needs_clarification"] {
-      border-left-color: var(--status-clarify-ink);
-    }
-
-    .preset-flagship[data-expected="answered"] {
-      border-left-color: var(--status-answered-ink);
-    }
-
-    .preset-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .preset-badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: var(--radius-sm);
-      font-size: 11.5px;
-      font-family: var(--font-mono);
-      font-weight: 600;
-      background: var(--bg-inset);
-      color: var(--ink-primary);
-    }
-
-    .preset-badge[data-expected="needs_clarification"] {
-      background: var(--status-clarify-bg);
-      color: var(--status-clarify-ink);
-    }
-
-    .preset-badge[data-expected="answered"] {
-      background: var(--status-answered-bg);
-      color: var(--status-answered-ink);
-    }
-
-    .preset-badge[data-expected="abstained"] {
-      background: var(--status-abstained-bg);
-      color: var(--status-abstained-ink);
-    }
-
-    .preset-receipt-tag {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--ev-rec-ink);
-      background: var(--ev-rec-bg);
-      border: 1px solid var(--ev-rec-border);
-      padding: 1px 6px;
-      border-radius: var(--radius-sm);
-    }
-
-    .preset-title {
-      font-size: 14px;
-      font-weight: 650;
-      color: var(--ink-primary);
-    }
-
-    .preset-desc {
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-      line-height: 1.42;
-    }
-
-    .secondary-presets {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-    }
+    /* Calculation Sheet & Waterfall */
+    .calc-sheet { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); }
+    .calc-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; align-items: baseline; padding: 14px 18px; border-bottom: 1px solid var(--line); background: #F8F9FB; }
+    .calc-head h2 { margin: 0; font-size: 16px; color: var(--ink); }
+    .calc-note { font-size: 13px; color: var(--calc-t); }
+    .calc-split { display: flex; flex-wrap: wrap; align-items: stretch; }
+    .wf-fig { flex: 1 1 320px; min-width: 0; margin: 0; padding: 18px 18px 14px 62px; border-right: 1px solid #EEF1F5; }
+    .wf-plot { position: relative; height: 220px; border-bottom: 1.5px solid #667085; }
+    .wf-tick-line { position: absolute; left: 0; right: 0; border-top: 1px solid #EEF1F5; }
+    .wf-tick-lbl { position: absolute; left: -58px; width: 50px; text-align: right; font-size: 13px; color: var(--mute); }
+    .wf-cols { position: absolute; inset: 0; display: flex; gap: 16px; padding: 0 8px; }
+    .wf-col { flex: 1; position: relative; min-width: 0; }
+    .wf-bar { position: absolute; left: 0; right: 0; border-radius: 3px 3px 0 0; }
+    .wf-bar-prior { background: #98A2B3; } .wf-bar-rec { background: var(--rec); border-radius: 3px; }
+    .wf-bar-cum { background: var(--calc); } .wf-bar-over { background: repeating-linear-gradient(135deg, #B42318 0 6px, #D9473B 6px 12px); }
+    .wf-val { position: absolute; left: -6px; right: -6px; text-align: center; font-size: 13px; font-weight: 700; white-space: nowrap; }
+    .wf-labels { display: flex; gap: 16px; padding: 8px 8px 0; }
+    .wf-lbl { flex: 1; min-width: 0; text-align: center; font-size: 13px; line-height: 1.35; color: var(--text-2); }
+    .wf-limit-line { position: absolute; left: 0; right: 0; border-top: 2px dashed var(--stamp); }
+    .wf-limit-lbl { position: absolute; left: 4px; font-size: 13px; font-weight: 700; color: var(--stamp); background: var(--paper); padding: 0 4px; }
+    .ledger-wrap { flex: 1 1 300px; min-width: 0; overflow-x: auto; }
+    .ledger-table { width: 100%; border-collapse: collapse; font-size: 15px; color: var(--text); }
+    .ledger-table caption { text-align: left; font-size: 14px; color: var(--mute); padding: 14px 18px 6px; }
+    .ledger-table th, .ledger-table td { padding: 10px 18px; border-bottom: 1px solid #EEF1F5; vertical-align: top; }
+    .ledger-table th { text-align: left; font-weight: 500; } .ledger-table td { text-align: right; }
+    .ledger-formula { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
+    .ledger-total th, .ledger-total td { font-weight: 700; border-top: 3px double var(--ink); border-bottom: 0; padding: 12px 18px; }
+    .ledger-total td { font-size: 18px; }
+    .ledger-total[data-tone="over"] { background: #FEF3F2; } .ledger-total[data-tone="over"] td { color: var(--over); }
+    .ledger-total[data-tone="ok"] { background: #ECFDF3; } .ledger-total[data-tone="ok"] td { color: var(--ok); }
+    .premise-band { padding: 14px 18px; border-top: 1px solid var(--line); background: #F8FAFC; font-size: 14px; color: var(--text-2); }
+    .premise-band-title { font-weight: 700; color: var(--ink); margin-bottom: 6px; }
+    .premise-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+    .premise-src { color: var(--mute); }
 
     /* Query Composer */
     .composer-field {
@@ -411,92 +340,7 @@
     .law-quotes { display: flex; flex-direction: column; gap: 12px; } .law-quote { margin: 0; padding: 14px 18px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 18px; line-height: 1.7; color: var(--text); }
     .law-quote-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-family: var(--font-sans); font-size: 14px; color: var(--mute); }
 
-    /* Grounded Claims */
-    .claims-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .claim-card {
-      padding: 12px 14px;
-      border: 1px solid var(--border-hairline);
-      border-radius: var(--radius-sm);
-      background: #FFFFFF;
-    }
-
-    .claim-card[data-kind="derived"] {
-      border-left: 3px solid var(--ev-calc-ink);
-    }
-
-    .claim-card[data-kind="fact"] {
-      border-left: 3px solid var(--accent-primary);
-    }
-
-    .claim-meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .kind-pill {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: var(--radius-sm);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      font-weight: 650;
-    }
-
-    .kind-pill[data-kind="fact"] {
-      background: var(--accent-surface);
-      color: var(--accent-ink);
-    }
-
-    .kind-pill[data-kind="derived"] {
-      background: var(--ev-calc-bg);
-      color: var(--ev-calc-ink);
-    }
-
-    .claim-id {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--ink-muted);
-    }
-
-    .claim-text {
-      margin: 0 0 9px;
-      max-width: 74ch;
-      line-height: 1.55;
-      color: var(--ink-primary);
-    }
-
-    .premise-box {
-      margin: 0 0 10px;
-      padding: 8px 12px;
-      max-width: 74ch;
-      border-left: 3px solid var(--accent-primary);
-      background: var(--accent-surface);
-      color: var(--accent-ink);
-      font-size: 0.9em;
-    }
-
-    .premise-box ul {
-      margin: 4px 0 0;
-      padding-left: 18px;
-    }
-
-    .premise-source {
-      color: var(--ink-muted);
-    }
-
-    .ev-badge-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .ev-badge-row { display: flex; flex-wrap: wrap; gap: 6px; }
 
     .ev-badge { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: #F2F4F7; font-family: var(--font-mono); font-size: 13px; cursor: pointer; color: var(--text); }
 
@@ -1367,6 +1211,7 @@
         const expFrag = document.createDocumentFragment();
         primary.forEach(function (claim, idx) { expFrag.appendChild(buildAnnotatedParagraph(claim, idx > 0 ? "claim-p-sub" : "")); });
         el.explanationWrap.replaceChildren(expFrag); el.explanationWrap.classList.toggle("hidden", primary.length === 0);
+        renderCalcSheets(derived);
         renderLawCitations(collapsedLaw);
         if (resp.clarification_question) {
           const cp = document.createElement("p"); cp.className = "claim-p"; cp.textContent = resp.clarification_question;
@@ -1375,58 +1220,147 @@
         syncEvidenceHighlights();
       }
 
-      const PREMISE_LABELS = {
-        payment_method: "Phương thức thanh toán",
-        merchant_contract_exempt: "Là ĐVCNTT được miễn trừ",
-        monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng",
-        essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)"
-      };
-      const PREMISE_VALUES = {
-        e_wallet: "ví điện tử cá nhân",
-        bank_transfer: "chuyển khoản",
-        card: "thẻ",
-        cash: "tiền mặt",
-        other: "khác",
-        true: "có",
-        false: "không"
-      };
-      const PREMISE_SOURCES = {
-        user_stated: "người dùng khai",
-        receipt: "từ hóa đơn",
-        receipt_inferred: "suy từ hóa đơn"
-      };
+      const PREMISE_LABELS = { payment_method: "Phương thức thanh toán", merchant_contract_exempt: "Là ĐVCNTT được miễn trừ", monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng", essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)" };
+      const PREMISE_VALUES = { e_wallet: "ví điện tử cá nhân", bank_transfer: "chuyển khoản", card: "thẻ", cash: "tiền mặt", other: "khác", true: "có", false: "không" };
+      const PREMISE_SOURCES = { user_stated: "người dùng khai", receipt: "từ hoá đơn", receipt_inferred: "suy từ hoá đơn" };
+      const RULE_TITLES = { ewallet_monthly_limit: "Phiếu tính hạn mức ví điện tử", dpl_cross_border_penalty_cap: "Phiếu tính mức phạt tối đa", receipt_to_segment_revenue_ratio: "Phiếu tính tỷ lệ doanh thu" };
 
-      function createPremiseBox(evidenceIds) {
-        const premiseItem = (evidenceIds || [])
-          .map(function (eid) { return state.evidenceMap.get(eid); })
-          .find(function (item) {
-            return item && item.evidence_id.indexOf("_premises_") !== -1 && item.quote;
-          });
-        if (!premiseItem) return null;
-
-        const box = document.createElement("div");
-        box.className = "premise-box";
-        const title = document.createElement("strong");
-        title.textContent = "Tiền đề dùng để kết luận";
-        box.appendChild(title);
-
-        const list = document.createElement("ul");
-        premiseItem.quote.split("; ").forEach(function (part) {
-          const match = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
-          if (!match) return;
-          const value = match[1] === "monthly_prior_spend_vnd"
-            ? Number(match[2]).toLocaleString("vi-VN") + " VND"
-            : (PREMISE_VALUES[match[2]] || match[2]);
-          const li = document.createElement("li");
-          li.textContent = (PREMISE_LABELS[match[1]] || match[1]) + ": " + value + " ";
-          const source = document.createElement("span");
-          source.className = "premise-source";
-          source.textContent = "(" + (PREMISE_SOURCES[match[3]] || match[3]) + ")";
-          li.appendChild(source);
-          list.appendChild(li);
+      function parsePremiseParts(evidenceIds) {
+        const item = (evidenceIds || []).map(function (id) { return state.evidenceMap.get(id); }).find(function (ev) { return ev && ev.evidence_id.indexOf("_premises_") !== -1 && ev.quote; });
+        if (!item) return [];
+        const out = [];
+        item.quote.split("; ").forEach(function (part) {
+          const m = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
+          if (m) out.push({ key: m[1], raw: m[2], src: m[3] });
         });
-        box.appendChild(list);
-        return box;
+        return out;
+      }
+
+      function formatCompactTr(n) {
+        const v = n / 1e6;
+        return (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(".", ",")) + " tr";
+      }
+
+      function buildPremiseBand(parts) {
+        if (parts.length === 0) return null;
+        const band = document.createElement("div"); band.className = "premise-band";
+        const title = document.createElement("div"); title.className = "premise-band-title"; title.textContent = "Tiền đề dùng để kết luận";
+        const ul = document.createElement("ul"); ul.className = "premise-list";
+        parts.forEach(function (p) {
+          const li = document.createElement("li");
+          const val = p.key === "monthly_prior_spend_vnd" && /^-?\d+(?:\.\d+)?$/.test(p.raw) ? formatDotsNumber(p.raw, true) + " ₫" : (PREMISE_VALUES[p.raw] || p.raw);
+          li.appendChild(document.createTextNode((PREMISE_LABELS[p.key] || p.key) + ": " + val + " "));
+          const src = document.createElement("span"); src.className = "premise-src"; src.textContent = "(" + (PREMISE_SOURCES[p.src] || p.src) + ")";
+          li.appendChild(src); ul.appendChild(li);
+        });
+        band.appendChild(title); band.appendChild(ul);
+        return band;
+      }
+
+      function buildWaterfallFigure(priorNum, recTotals, cumEv, excessEv, limitEv) {
+        const bars = [];
+        if (priorNum !== null) bars.push({ label: "Đã chi trước (khai báo)", from: 0, to: priorNum, val: formatCompactTr(priorNum), cls: "wf-bar-prior", color: "#344054" });
+        const singleRec = recTotals.length === 1 ? recTotals[0] : null;
+        if (singleRec) {
+          const rv = Number(singleRec.value), rid = singleRec.evidence_id.split("_")[2] || "";
+          const canStack = priorNum !== null && cumEv && Number(cumEv.value) >= priorNum;
+          bars.push({ label: rid ? "Hoá đơn " + rid : "Hoá đơn", from: canStack ? priorNum : 0, to: canStack ? Number(cumEv.value) : rv, val: formatCompactTr(rv), cls: "wf-bar-rec", color: "#7A4B00" });
+        }
+        if (cumEv) bars.push({ label: "Tổng chi tháng", from: 0, to: Number(cumEv.value), val: formatCompactTr(Number(cumEv.value)), cls: "wf-bar-cum", color: "#0B5F55" });
+        if (excessEv) bars.push({ label: "Phần vượt", from: 0, to: Number(excessEv.value), val: formatCompactTr(Number(excessEv.value)), cls: "wf-bar-over", color: "#B42318" });
+        if (bars.length < 2) return null;
+        const limitNum = limitEv ? Number(limitEv.value) : null;
+        const maxVal = Math.max.apply(null, bars.map(function (b) { return b.to; }).concat(limitNum ? [limitNum] : [1]));
+        const H = 220, nice = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].map(function (x) { return x * 1e6; });
+        const step = nice.find(function (x) { return x >= (maxVal * 1.18) / 3; }) || nice[nice.length - 1];
+        const vmax = step * 3, px = function (v) { return Math.round((v / vmax) * H); };
+        const fig = document.createElement("figure"); fig.className = "wf-fig"; fig.setAttribute("aria-label", "Biểu đồ thác nước các giá trị từ bằng chứng");
+        const plot = document.createElement("div"); plot.className = "wf-plot";
+        [1, 2, 3].forEach(function (i) {
+          const y = px(step * i);
+          const line = document.createElement("div"); line.className = "wf-tick-line"; line.style.bottom = y + "px";
+          const lbl = document.createElement("span"); lbl.className = "wf-tick-lbl num"; lbl.style.bottom = (y - 8) + "px"; lbl.textContent = formatCompactTr(step * i);
+          plot.appendChild(line); plot.appendChild(lbl);
+        });
+        const cols = document.createElement("div"); cols.className = "wf-cols";
+        const labels = document.createElement("div"); labels.className = "wf-labels";
+        bars.forEach(function (b) {
+          const col = document.createElement("div"); col.className = "wf-col";
+          const bar = document.createElement("div"); bar.className = "wf-bar " + b.cls;
+          const bFrom = px(b.from), bTo = px(b.to);
+          bar.style.bottom = bFrom + "px"; bar.style.height = Math.max(bTo - bFrom, 3) + "px";
+          const vEl = document.createElement("div"); vEl.className = "wf-val num"; vEl.style.color = b.color; vEl.style.bottom = (Math.max(bTo, bFrom + 3) + 6) + "px"; vEl.textContent = b.val;
+          col.appendChild(bar); col.appendChild(vEl); cols.appendChild(col);
+          const lEl = document.createElement("div"); lEl.className = "wf-lbl"; lEl.textContent = b.label; labels.appendChild(lEl);
+        });
+        plot.appendChild(cols);
+        if (limitNum !== null) {
+          const ly = px(limitNum);
+          const lLine = document.createElement("div"); lLine.className = "wf-limit-line"; lLine.style.bottom = (ly - 1) + "px";
+          const lLbl = document.createElement("span"); lLbl.className = "wf-limit-lbl num"; lLbl.style.bottom = (ly + 4) + "px"; lLbl.textContent = "Hạn mức " + formatCompactTr(limitNum);
+          plot.appendChild(lLine); plot.appendChild(lLbl);
+        }
+        fig.appendChild(plot); fig.appendChild(labels);
+        return fig;
+      }
+
+      function renderCalcSheets(derivedClaims) {
+        if (!derivedClaims || derivedClaims.length === 0) { el.calcSheetSlot.replaceChildren(); el.calcSheetSlot.classList.add("hidden"); return; }
+        const frag = document.createDocumentFragment();
+        derivedClaims.forEach(function (claim) {
+          const evs = (claim.evidence_ids || []).map(function (id) { return state.evidenceMap.get(id); }).filter(Boolean);
+          const calcEvs = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_CALC_") && ev.evidence_id.indexOf("_premises_") === -1; });
+          const premises = parsePremiseParts(claim.evidence_ids);
+          if (calcEvs.length === 0 && premises.length === 0) return;
+
+          const sec = document.createElement("section"); sec.className = "calc-sheet"; sec.setAttribute("aria-label", "Phiếu tính");
+          const head = document.createElement("div"); head.className = "calc-head";
+          const h2 = document.createElement("h2"); h2.textContent = RULE_TITLES[claim.rule_id] || "Phiếu tính tất định";
+          const note = document.createElement("span"); note.className = "calc-note";
+          note.appendChild(document.createTextNode("Do quy tắc "));
+          const rCode = document.createElement("span"); rCode.className = "mono"; rCode.textContent = claim.rule_id || "rules";
+          note.appendChild(rCode); note.appendChild(document.createTextNode(" tính, mô hình ngôn ngữ không chạm vào số"));
+          head.appendChild(h2); head.appendChild(note); sec.appendChild(head);
+
+          const split = document.createElement("div"); split.className = "calc-split";
+          const isEwallet = claim.rule_id === "ewallet_monthly_limit";
+          const priorPart = premises.find(function (p) { return p.key === "monthly_prior_spend_vnd" && /^\d+(?:\.\d+)?$/.test(p.raw); });
+          const priorNum = priorPart ? Number(priorPart.raw) : null;
+          const recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
+          const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
+          const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
+          const limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1) && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
+          const wf = isEwallet && cumEv ? buildWaterfallFigure(priorNum, recTotals, cumEv, excessEv, limitEv) : null;
+          if (wf) split.appendChild(wf);
+
+          const wrap = document.createElement("div"); wrap.className = "ledger-wrap";
+          const table = document.createElement("table"); table.className = "ledger-table";
+          const cap = document.createElement("caption"); cap.textContent = wf ? "Bảng số của biểu đồ" : "Chi tiết tính toán tất định";
+          const tbody = document.createElement("tbody");
+          const rows = [];
+          if (isEwallet && priorNum !== null) rows.push({ label: "Đã chi qua ví trước đó", eid: null, val: formatDotsNumber(priorPart.raw, true) + " ₫", quote: "" });
+          if (isEwallet) recTotals.forEach(function (ev) { rows.push({ label: evidenceTitles(ev).full, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: "" }); });
+          const numericCalcs = calcEvs.filter(function (ev) { return ev.unit !== null && ev.value !== null; });
+          const otherCalcs = calcEvs.filter(function (ev) { return !(ev.unit !== null && ev.value !== null); });
+          otherCalcs.concat(numericCalcs).forEach(function (ev) { rows.push({ label: evidenceTitles(ev).short, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: ev.quote || "" }); });
+          const verdictEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_verdict_") !== -1; });
+          const tone = verdictEv && verdictEv.value === "exceeds_limit" ? "over" : (verdictEv && verdictEv.value === "within_limit" ? "ok" : "");
+          rows.forEach(function (r, idx) {
+            const tr = document.createElement("tr");
+            if (idx === rows.length - 1) { tr.className = "ledger-total"; if (tone) tr.setAttribute("data-tone", tone); }
+            const th = document.createElement("th"); th.setAttribute("scope", "row"); th.appendChild(document.createTextNode(r.label));
+            if (r.eid) th.appendChild(makeMarkBtn(r.eid, "", true));
+            if (r.quote) { const q = document.createElement("span"); q.className = "ledger-formula"; q.textContent = r.quote; th.appendChild(q); }
+            const td = document.createElement("td"); td.className = "num"; td.textContent = r.val;
+            tr.appendChild(th); tr.appendChild(td); tbody.appendChild(tr);
+          });
+          table.appendChild(cap); table.appendChild(tbody); wrap.appendChild(table); split.appendChild(wrap);
+          sec.appendChild(split);
+          const pBand = buildPremiseBand(premises);
+          if (pBand) sec.appendChild(pBand);
+          frag.appendChild(sec);
+        });
+        el.calcSheetSlot.replaceChildren(frag); el.calcSheetSlot.classList.toggle("hidden", el.calcSheetSlot.childNodes.length === 0);
       }
 
       function syncResultEvalReason() {
