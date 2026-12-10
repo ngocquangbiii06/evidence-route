@@ -66,9 +66,9 @@ class ReceiptReconSnapshot(_c.ContractModel):
 
     @model_validator(mode="after")
     def _check_evidence_binding(self) -> ReceiptReconSnapshot:
-        parts = self.total_evidence_id.split("_")
-        if self.total_evidence_id[:7] != "EV_REC_" or len(parts) < 3 or parts[2] != self.receipt_id:
-            raise ValueError(f"total_evidence_id must match EV_REC_{self.receipt_id}_*.")
+        expected = f"EV_REC_{self.receipt_id}_total"
+        if self.total_evidence_id != expected:
+            raise ValueError(f"total_evidence_id must equal {expected!r}.")
         return self
 
 
@@ -93,12 +93,20 @@ class ReconciliationResult(_c.ContractModel):
         claim, rule = self.derived_claim, RULE_BANK_RECEIPT_RECONCILIATION
         if not _opt_str(self.matched_entry_id) or self.delta_vnd is None:
             raise ValueError(f"status={self.status!r} requires matched_entry_id and delta_vnd.")
+        if self.status == "amount_mismatch" and self.delta_vnd == Decimal("0"):
+            raise ValueError("status='amount_mismatch' requires non-zero delta_vnd.")
         if len(self.calc_evidence) != 1 or self.calc_evidence[0].agent != "rules":
             raise ValueError(f"status={self.status!r} requires 1 rules calc_evidence item.")
-        if self.calc_evidence[0].value != self.delta_vnd or self.clarification_question is not None:
+        calc = self.calc_evidence[0]
+        if calc.value != self.delta_vnd or self.clarification_question is not None:
             raise ValueError("calc_evidence.value must match delta_vnd without clarification.")
         if claim is None or claim.kind != "derived" or claim.rule_id != rule:
             raise ValueError("matched/amount_mismatch requires a derived reconciliation claim.")
+        eids = claim.evidence_ids
+        has_rec = any(eid[:7] == "EV_REC_" for eid in eids)
+        has_bi = any(eid[:6] == "EV_BI_" for eid in eids)
+        if not any(eid == calc.evidence_id for eid in eids) or not has_rec or not has_bi:
+            raise ValueError("derived_claim must cite calc_evidence[0], EV_REC_*, and EV_BI_*.")
 
     @model_validator(mode="after")
     def _validate_status_invariants(self) -> ReconciliationResult:
@@ -116,13 +124,32 @@ class ReconciliationResult(_c.ContractModel):
         return self
 
 
+def _exact_decimal_str(val: Decimal) -> str:
+    """Exact canonical decimal string via as_tuple(), independent of context precision."""
+    sign, digits, exp = val.as_tuple()
+    raw = "".join(str(d) for d in digits).lstrip("0")
+    if not raw or not isinstance(exp, int):
+        return "0"
+    if exp >= 0:
+        mag = raw + ("0" * exp)
+    else:
+        split = len(raw) + exp
+        int_p = raw[:split] if split > 0 else "0"
+        frac = (raw[split:] if split > 0 else ("0" * -split) + raw).rstrip("0")
+        mag = f"{int_p}.{frac}" if frac else int_p
+    return f"-{mag}" if sign else mag
+
+
 def format_vnd_amount(amount: Decimal) -> str:
     """Format finite Decimal as Vietnamese VND ('.' thousands, ',' fraction)."""
-    val = _parse_finite_decimal(amount, strict=True)
-    if val == 0:
+    exact = _exact_decimal_str(_parse_finite_decimal(amount, strict=True))
+    if exact == "0":
         return "0 VND"
-    int_p, dot, frac = format(abs(val).normalize(), "f").partition(".")
-    grouped = ("-" if val < 0 else "") + f"{int(int_p):,}".replace(",", ".")
+    neg = exact[0] == "-"
+    int_p, dot, frac = (exact[1:] if neg else exact).partition(".")
+    rem = len(int_p) % 3
+    groups = ([int_p[:rem]] if rem else []) + [int_p[i : i + 3] for i in range(rem, len(int_p), 3)]
+    grouped = ("-" if neg else "") + ".".join(groups)
     return f"{grouped},{frac} VND" if dot and frac else f"{grouped} VND"
 
 
@@ -133,7 +160,7 @@ def make_reconciliation_calc_evidence(
     if not _opt_str(receipt_id) or not _opt_str(entry_id):
         raise ValueError("receipt_id and entry_id must be non-empty strings.")
     delta = _parse_finite_decimal(delta_vnd, strict=True)
-    d_str = "0" if delta == 0 else format(delta.normalize(), "f")
+    d_str = _exact_decimal_str(delta)
     raw = json.dumps([run_id, receipt_id, entry_id, d_str], ensure_ascii=False).encode("utf-8")
     return _c.EvidenceItem(
         evidence_id=f"EV_CALC_recon_{hashlib.sha256(raw).hexdigest()[:24]}", run_id=run_id,
@@ -141,6 +168,19 @@ def make_reconciliation_calc_evidence(
         source_ref=f"reconcile:{receipt_id}:{entry_id}",
         source_version=RECONCILIATION_SOURCE_VERSION, value=delta, unit="VND", quote=quote,
     )  # fmt: skip
+
+
+def _total_ev_matches(ev: _c.EvidenceItem, data: Mapping[str, Any], currency: str) -> bool:
+    if not isinstance(ev.value, Decimal) or not ev.value.is_finite():
+        return False
+    if ev.unit is not None and _opt_str(ev.unit) != currency:
+        return False
+    if (data_total := data.get("total")) is None:
+        return True
+    try:
+        return ev.value == _parse_finite_decimal(data_total)
+    except ValueError:
+        return False
 
 
 def extract_receipt_recon_snapshot(result: _c.ToolResult) -> ReceiptReconSnapshot | None:
@@ -152,11 +192,14 @@ def extract_receipt_recon_snapshot(result: _c.ToolResult) -> ReceiptReconSnapsho
     total_ev = next((ev for ev in result.evidence if ev.evidence_id == expected), None)
     if rid is None or total_ev is None:
         return None
-    total_raw = total_ev.value if total_ev.value is not None else result.data.get("total")
     currency = _opt_str(result.data.get("currency")) or _opt_str(total_ev.unit) or "VND"
+    if not _total_ev_matches(total_ev, result.data, currency) or not isinstance(
+        total_ev.value, Decimal
+    ):
+        return None
     try:
         return ReceiptReconSnapshot(
-            receipt_id=rid, total_vnd=_parse_finite_decimal(total_raw), currency=currency,
+            receipt_id=rid, total_vnd=total_ev.value, currency=currency,
             issued_date=_opt_str(result.data.get("issued_date")),
             payment_method=_opt_str(result.data.get("payment_method")),
             total_evidence_id=total_ev.evidence_id,
