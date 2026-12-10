@@ -17,6 +17,7 @@ from evidence_route.contracts import (
     ToolResult,
 )
 from evidence_route.llm import ReplayLLMClient
+from evidence_route.orchestrator.bindings import sanitize_receipt_subject
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.runtime import (
     EngineRunResult,
@@ -97,6 +98,7 @@ class _SingleAgentRunState:
     tool_invocations: list[tuple[str, str, Mapping[str, Any], ToolResult]] = field(
         default_factory=list
     )
+    skipped_calls: list[tuple[str, str, Mapping[str, Any]]] = field(default_factory=list)
     tainted_snippets: list[str] = field(default_factory=list)
     raw_assistant_texts: list[str] = field(default_factory=list)
     tool_steps_used: int = 0
@@ -106,77 +108,46 @@ class _SingleAgentRunState:
 class SingleAgentRunner:
     """Fair baseline S: one multi-turn tool-using agent holding all 6 specialist tools."""
 
-    def __init__(
-        self,
-        mcp_pool: MCPToolPool | None = None,
-        *,
-        llm_client: LLMClient | None = None,
-        max_steps: int | None = None,
-        tool_timeout_ms: int | None = None,
-        governance: GovernanceHook | None = None,
-    ) -> None:
+    def __init__(self, mcp_pool: MCPToolPool | None = None, *, llm_client: LLMClient | None = None,
+        max_steps: int | None = None, tool_timeout_ms: int | None = None,
+        governance: GovernanceHook | None = None) -> None:  # fmt: skip
         budgets = load_runtime_budgets()
         self.mcp_pool = mcp_pool or build_default_mcp_pool()
         self.llm_client: LLMClient = llm_client if llm_client is not None else ReplayLLMClient()
         self.max_steps = max_steps if max_steps is not None else budgets["max_steps"]
         self.tool_timeout_ms = (
-            tool_timeout_ms if tool_timeout_ms is not None else budgets["tool_timeout_ms"]
+            budgets["tool_timeout_ms"] if tool_timeout_ms is None else tool_timeout_ms
         )
         self._governance = governance
 
     async def _dispatch_single_agent_tool(
-        self,
-        state: _SingleAgentRunState,
-        tool_name: str,
-        args: Mapping[str, Any],
+        self, state: _SingleAgentRunState, tool_name: str, args: Mapping[str, Any]
     ) -> tuple[str, ToolResult, GuardVerdict, str]:
-        target_agent = SINGLE_AGENT_TOOL_TO_AGENT.get(tool_name, "unknown")
-        started = state.collector.current_ms()
-        allowed, block_reason, next_verdict = check_tool_dispatch(
-            state.guard_verdict,
-            tool=tool_name,
-            args=args,
-            attached_receipt_ids=state.attached_receipt_ids,
-            tainted_snippets=state.tainted_snippets,
+        target_agent, started = (
+            SINGLE_AGENT_TOOL_TO_AGENT.get(tool_name, "unknown"),
+            state.collector.current_ms(),
         )
+        allowed, block_reason, next_verdict = check_tool_dispatch(state.guard_verdict,
+            tool=tool_name, args=args, attached_receipt_ids=state.attached_receipt_ids,
+            tainted_snippets=state.tainted_snippets)  # fmt: skip
         if not allowed:
             blocked_res, blocked_status = build_blocked_tool_result(block_reason)
-            state.collector.record(
-                agent=None,
-                tool=tool_name,
-                started_ms=started,
-                latency_ms=state.collector.current_ms() - started,
-                status=blocked_status,
-                evidence_ids=[],
-            )
+            state.collector.record(agent=None, tool=tool_name, started_ms=started,
+                latency_ms=state.collector.current_ms() - started, status=blocked_status,
+                evidence_ids=[])  # fmt: skip
             return target_agent, blocked_res, next_verdict, blocked_status
-
-        result = await self.mcp_pool.call_tool(
-            role=SINGLE_AGENT_ROLE,
-            agent=target_agent,
-            tool=tool_name,
-            args=dict(args),
-            run_id=state.run_id,
-            attached_receipt_ids=state.attached_receipt_ids,
-            timeout_ms=self.tool_timeout_ms,
-        )
+        result = await self.mcp_pool.call_tool(role=SINGLE_AGENT_ROLE, agent=target_agent,
+            tool=tool_name, args=dict(args), run_id=state.run_id, timeout_ms=self.tool_timeout_ms,
+            attached_receipt_ids=state.attached_receipt_ids)  # fmt: skip
         st = format_tool_trace_status(result)
-        state.collector.record(
-            agent=None,
-            tool=tool_name,
-            started_ms=started,
-            latency_ms=state.collector.current_ms() - started,
-            status=st,
-            evidence_ids=[ev.evidence_id for ev in result.evidence],
-        )
+        state.collector.record(agent=None, tool=tool_name, started_ms=started,
+            latency_ms=state.collector.current_ms() - started, status=st,
+            evidence_ids=[ev.evidence_id for ev in result.evidence])  # fmt: skip
         if tool_name == "receipt_get" or target_agent == "receipt":
-            next_verdict = scan_receipt_result_for_taint(
-                result,
-                verdict=next_verdict,
+            next_verdict = scan_receipt_result_for_taint(result, verdict=next_verdict,
                 sanitized_query=state.sanitized_query,
                 attached_receipt_ids=state.attached_receipt_ids,
-                tainted_snippets=state.tainted_snippets,
-            )
+                tainted_snippets=state.tainted_snippets)  # fmt: skip
         return target_agent, result, next_verdict, st
 
     async def _execute_tool_step(
@@ -230,9 +201,14 @@ class SingleAgentRunner:
                 role="assistant", content=llm_resp.content or "",
                 tool_calls=list(llm_resp.tool_calls),
             ))  # fmt: skip
-            for call in llm_resp.tool_calls:
+            for idx, call in enumerate(llm_resp.tool_calls):
                 res = await self._execute_tool_step(state, tool_name=call.name, args=call.arguments)
                 if res is None:
+                    if self._governance is not None:
+                        state.skipped_calls.extend(
+                            (SINGLE_AGENT_TOOL_TO_AGENT.get(c.name, "unknown"),
+                             c.name, dict(c.arguments)) for c in llm_resp.tool_calls[idx:]
+                        )  # fmt: skip
                     break
                 messages.append(LLMMessage(
                     role="tool", name=call.name, tool_call_id=call.id,
@@ -243,17 +219,14 @@ class SingleAgentRunner:
         return False
 
     async def _run_offline_flat_fallback(
-        self,
-        state: _SingleAgentRunState,
-        *,
-        cleaned: str,
-        premises: ExtractedPremises,
+        self, state: _SingleAgentRunState, *, cleaned: str, premises: ExtractedPremises,
         valid_attached: Sequence[str],
-    ) -> None:
-        for _agent, tool_name, tool_args in _build_flat_offline_calls(
-            cleaned, premises, valid_attached
-        ):
+    ) -> None:  # fmt: skip
+        calls = _build_flat_offline_calls(cleaned, premises, valid_attached)
+        for idx, (_agent, tool_name, tool_args) in enumerate(calls):
             if await self._execute_tool_step(state, tool_name=tool_name, args=tool_args) is None:
+                if self._governance is not None:
+                    state.skipped_calls.extend((ag, tn, dict(ta)) for ag, tn, ta in calls[idx:])
                 break
 
     def _apply_governance(self, s: RunSession, st: _SingleAgentRunState, query: str,
@@ -261,9 +234,16 @@ class SingleAgentRunner:
     ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
         if self._governance is None:
             return response, ev
+        san_invs = [
+            (ag, tl, ar, sanitize_receipt_subject(
+                r, expected_rid=rid if isinstance((rid := ar.get("receipt_id")), str) else None,
+                attached_receipt_ids=st.attached_receipt_ids,
+            )[0] if ag == "receipt" else r) for ag, tl, ar, r in st.tool_invocations
+        ]  # fmt: skip
+        san_sub = dict(zip(st.subtask_results.keys(), (r for _, _, _, r in san_invs), strict=True))
 
         def _rev(cres: Sequence[ToolResult]) -> tuple[FinalResponse, list[EvidenceItem]]:
-            cs, ci = replace_tool_results(st.subtask_results, st.tool_invocations, cres)
+            cs, ci = replace_tool_results(san_sub, san_invs, cres)
             cr, ce, _ = evaluate_rules_and_verify(run_id=s.run_id, trace_id=s.trace_id, query=query,
                 premises=premises, subtask_results=cs, plan=None, tool_invocations=ci,
                 planned_agents=None, attached_receipt_ids=st.attached_receipt_ids,
@@ -278,8 +258,8 @@ class SingleAgentRunner:
         return apply_governance_if_enabled(self._governance, run_id=s.run_id, trace_id=s.trace_id,
             query=query, sanitized_query=st.sanitized_query, guard_verdict=st.guard_verdict,
             attached_receipt_ids=st.attached_receipt_ids, response=response, verified_evidence=ev,
-            subtask_results=st.subtask_results, tool_invocations=st.tool_invocations,
-            step_statuses=st.step_statuses,
+            subtask_results=san_sub, tool_invocations=san_invs, step_statuses=st.step_statuses,
+            skipped_calls=st.skipped_calls,
             reverify_clean_fn=None if st.budget_exceeded else _rev)  # fmt: skip
 
     async def run(

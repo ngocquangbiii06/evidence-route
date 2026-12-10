@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from evidence_route import approval as _ap
@@ -20,9 +21,7 @@ from evidence_route import audit as _au
 from evidence_route import contracts as _c
 from evidence_route import reconciliation as _rc
 from evidence_route.api import schemas as _sc
-from evidence_route.api.trace_store import TraceStore as TraceStore
-from evidence_route.api.trace_store import collect_runtime_secrets
-from evidence_route.api.trace_store import sanitize_trace_data as sanitize_trace_data
+from evidence_route.api.trace_store import TraceStore, collect_runtime_secrets, sanitize_trace_data
 from evidence_route.llm import build_default_llm_client
 from evidence_route.orchestrator.engine import OrchestratorEngine, build_default_mcp_pool
 from evidence_route.orchestrator.mcp_pool import MCPToolPool
@@ -34,16 +33,11 @@ from evidence_route.reconciliation import rule as _recon_rule
 
 CURATED_DEMO_PRESETS = _sc.CURATED_DEMO_PRESETS
 SERVICE_NAME, SERVICE_VERSION = _sc.SERVICE_NAME, _sc.SERVICE_VERSION
-DemoPreset = _sc.DemoPreset
-DemoPresetsResponse = _sc.DemoPresetsResponse
-HealthResponse = _sc.HealthResponse
-QueryRequest = _sc.QueryRequest
-QueryResponse = _sc.QueryResponse
-StoredTraceRecord = _sc.StoredTraceRecord
+DemoPreset, DemoPresetsResponse = _sc.DemoPreset, _sc.DemoPresetsResponse
+HealthResponse, QueryRequest = _sc.HealthResponse, _sc.QueryRequest
+QueryResponse, StoredTraceRecord = _sc.QueryResponse, _sc.StoredTraceRecord
 TraceSummary = _sc.TraceSummary
-
-DEFAULT_HOST, DEFAULT_PORT = "127.0.0.1", 8080
-DEFAULT_MODE: Literal["offline", "live"] = "offline"
+DEFAULT_HOST, DEFAULT_PORT, DEFAULT_MODE = "127.0.0.1", 8080, "offline"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
 INDEX_CSP_HEADER = (
@@ -79,12 +73,17 @@ class _GovRuntime:
     gov: _ap.GovernanceCoordinator | None = None
     queue: _ap.InMemoryApprovalQueue | None = None
     audit_path: Path | None = None
-    pending: dict[str, _sc.StoredTraceRecord] = field(default_factory=dict)
+    audit_logger: _au.AppendOnlyAuditLogger | None = None
+    max_pending: int = 1024
+    pending: OrderedDict[str, _sc.StoredTraceRecord] = field(default_factory=OrderedDict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def stash(self, rec: _sc.StoredTraceRecord) -> None:
         if rec.response.status == "pending_approval":
             with self.lock:
+                if rec.trace_id not in self.pending:
+                    while len(self.pending) >= self.max_pending:
+                        self.pending.popitem(last=False)
                 self.pending[rec.trace_id] = rec
 
     def resolve(self, store: TraceStore, rec: _ap.ApprovalRequestRecord,
@@ -104,7 +103,9 @@ class _GovRuntime:
         return store.upsert_resolved(upd, secrets=collect_runtime_secrets())
 
 
-def _resolve_gov(pol: _ap.ApprovalPolicy | None, audit_path: Path | str | None) -> _GovRuntime:
+def _resolve_gov(
+    pol: _ap.ApprovalPolicy | None, audit_path: Path | str | None, *, max_pending: int = 1024
+) -> _GovRuntime:
     if pol is None:
         raw = os.environ.get("EVIDENCE_ROUTE_APPROVAL_POLICY", "").strip().lower()
         if raw == "standard":
@@ -114,12 +115,12 @@ def _resolve_gov(pol: _ap.ApprovalPolicy | None, audit_path: Path | str | None) 
     raw_p = os.environ.get("EVIDENCE_ROUTE_AUDIT_LOG_PATH", "").strip()
     ep = Path(audit_path) if audit_path is not None else (Path(raw_p) if raw_p else None)
     if pol is None and ep is None:
-        return _GovRuntime()
+        return _GovRuntime(max_pending=max_pending)
     sink = _au.AppendOnlyAuditLogger(ep) if ep is not None else None
     q = _ap.InMemoryApprovalQueue(audit_sink=sink)
     p = pol or _ap.ApprovalPolicy.disabled()
-    return _GovRuntime(gov=_ap.GovernanceCoordinator(policy=p, queue=q, audit_sink=sink),
-        queue=q, audit_path=ep)  # fmt: skip
+    return _GovRuntime(gov=_ap.GovernanceCoordinator(policy=p, queue=q, audit_sink=sink), queue=q,
+        audit_path=ep, audit_logger=sink, max_pending=max_pending)  # fmt: skip
 
 
 async def _execute_query(request: _sc.QueryRequest, mode: _sc.ApiMode, deps: _LazyRuntimeDeps,
@@ -219,31 +220,35 @@ def _execute_reconcile(req: _sc.ReconcileRequest, mode: _sc.ApiMode, store: Trac
             ledger_entries=snaps, tolerance_vnd=req.tolerance_vnd,
             max_date_window_days=req.max_date_window_days)  # fmt: skip
     except NotImplementedError:
-        raise HTTPException(
-            status_code=501,
-            detail="Reconciliation rule is pending user-authored implementation (W-User).",
-        ) from None
+        msg = "Reconciliation rule is pending user-authored implementation (W-User)."
+        raise HTTPException(status_code=501, detail=msg) from None
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from None
+        detail = sanitize_trace_data(str(exc), secrets=collect_runtime_secrets())
+        raise HTTPException(status_code=422, detail=detail) from None
     resp, ev = _apply_recon_gov(gov_rt, run_id, trace_id, req, rec_res, rr, levs,
         *_recon_to_resp(run_id, trace_id, rr, rec_res, levs))  # fmt: skip
     steps = [_c.TraceStep(trace_id=trace_id, step=1, agent="rules",
         tool=_rc.RULE_BANK_RECEIPT_RECONCILIATION, started_ms=0, latency_ms=0, tokens_in=0,
         tokens_out=0, status=resp.status, evidence_ids=[e.evidence_id for e in ev])]  # fmt: skip
+    sec = collect_runtime_secrets()
     stored = store.put(_sc.StoredTraceRecord(trace_id=trace_id, run_id=run_id, variant="M",
         mode=mode, response=resp, trace=steps, evidence=ev, states_visited=["verify", "respond"]),
-        secrets=collect_runtime_secrets())  # fmt: skip
+        secrets=sec)  # fmt: skip
     gov_rt.stash(stored)
-    return _sc.ReconcileResponse(trace_id=stored.trace_id, run_id=stored.run_id,
+    ok = stored.response.status == "answered"
+    l_amt = next((s.amount_vnd for s in snaps if s.entry_id == rr.matched_entry_id), None)
+    raw_out = _sc.ReconcileResponse(trace_id=stored.trace_id, run_id=stored.run_id,
         receipt_id=req.receipt_id, reconciliation_status=rr.status,
-        matched_entry_id=rr.matched_entry_id, delta_vnd=rr.delta_vnd,
+        matched_entry_id=rr.matched_entry_id if ok else None,
+        receipt_total_vnd=snap.total_vnd if ok else None,
+        ledger_amount_vnd=l_amt if ok else None, delta_vnd=rr.delta_vnd if ok else None,
         response=stored.response, evidence=stored.evidence)  # fmt: skip
+    return _sc.ReconcileResponse.model_validate(sanitize_trace_data(raw_out, secrets=sec))
 
 
 def _scrub_detail(rec: _ap.ApprovalRequestRecord) -> _sc.ApprovalDetailResponse:
-    return _sc.ApprovalDetailResponse.model_validate(
-        sanitize_trace_data(_sc.build_approval_detail(rec), secrets=collect_runtime_secrets())
-    )
+    raw = sanitize_trace_data(_sc.build_approval_detail(rec), secrets=collect_runtime_secrets())
+    return _sc.ApprovalDetailResponse.model_validate(raw)
 
 
 def _execute_decide(approval_id: str, request: _sc.ApprovalDecisionRequest, mode: _sc.ApiMode,
@@ -291,9 +296,9 @@ def _register_governance_routes(
 
     @app_.get("/v1/audit/verify", response_model=_sc.AuditVerifyResponse)
     async def verify_audit() -> _sc.AuditVerifyResponse:
-        if gov_rt.audit_path is None:
+        if gov_rt.audit_logger is None:
             raise HTTPException(status_code=404, detail="Audit log is not configured.")
-        return _sc.AuditVerifyResponse(**_au.verify_audit_chain(gov_rt.audit_path).model_dump())
+        return _sc.AuditVerifyResponse(**gov_rt.audit_logger.verify_live().model_dump())
 
     @app_.post("/v1/reconcile", response_model=_sc.ReconcileResponse)
     async def reconcile(request: _sc.ReconcileRequest) -> _sc.ReconcileResponse:
@@ -307,12 +312,21 @@ def create_app(*, mode: str | None = None, mcp_pool: MCPToolPool | None = None,
     resolved_mode: _sc.ApiMode = _resolve_mode(mode)
     trace_store = TraceStore(max_entries=trace_max_entries)
     deps, gov_rt = _LazyRuntimeDeps(resolved_mode, mcp_pool, llm_client), _resolve_gov(
-        approval_policy, audit_log_path)  # fmt: skip
+        approval_policy, audit_log_path, max_pending=max(16, trace_max_entries * 4))  # fmt: skip
     fastapi_app = FastAPI(title=SERVICE_NAME, version=SERVICE_VERSION,
         description="Evidence-grounded Vietnamese legal, BI, and receipt workstation.")  # fmt: skip
     st = fastapi_app.state
     st.mode, st.trace_store, st.governance = resolved_mode, trace_store, gov_rt.gov
     st.approval_queue, st.audit_log_path = gov_rt.queue, gov_rt.audit_path
+    st.pending_traces = gov_rt.pending
+
+    @fastapi_app.exception_handler(RequestValidationError)
+    async def _validation_err(_req: Request, exc: RequestValidationError) -> JSONResponse:
+        sec = collect_runtime_secrets()
+        items = [{"type": str(e.get("type", "validation_error")), "loc": list(e.get("loc", ())),
+            "msg": sanitize_trace_data(str(e.get("msg", "Invalid input.")), secrets=sec)}
+            for e in exc.errors()]  # fmt: skip
+        return JSONResponse(status_code=422, content={"detail": items})
 
     @fastapi_app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def serve_index() -> HTMLResponse:
@@ -359,8 +373,9 @@ def _resolve_bind_port() -> int:
 
 
 def main() -> None:
-    uvicorn.run(create_app(mode=_resolve_mode()), host=_resolve_bind_host(),
-        port=_resolve_bind_port())  # fmt: skip
+    uvicorn.run(
+        create_app(mode=_resolve_mode()), host=_resolve_bind_host(), port=_resolve_bind_port()
+    )
 
 
 app = create_app()

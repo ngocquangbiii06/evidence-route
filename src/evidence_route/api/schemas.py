@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from decimal import Decimal
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from evidence_route import approval as _ap
 from evidence_route import contracts as _c
@@ -27,6 +28,40 @@ PresetCategory = Literal[
 _RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 
 
+def _to_decimal(raw: object) -> Decimal:
+    if isinstance(raw, Decimal):
+        return raw
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw.bit_length() <= 64:
+        return Decimal(raw)
+    if isinstance(raw, str) and 0 < len(s := raw.strip()) <= 64:
+        try:
+            return Decimal(s)
+        except InvalidOperation:
+            pass
+    raise ValueError("Invalid decimal amount.")
+
+
+def _parse_bounded_vnd(raw: object) -> Decimal:
+    val = _to_decimal(raw)
+    exp = val.as_tuple().exponent if val.is_finite() else None
+    if not isinstance(exp, int) or abs(val.adjusted()) > 18 or exp < -4:
+        raise ValueError("Amount must be finite with magnitude <= 1e18 and <= 4 decimal places.")
+    return val
+
+
+def _validate_api_iso_date(raw: str) -> str:
+    if len(raw) != 10 or raw[4] != "-" or raw[7] != "-":
+        raise ValueError("booking_date must use YYYY-MM-DD format.")
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        raise ValueError("booking_date must be a valid YYYY-MM-DD date.") from None
+
+
+BoundedVndDecimal = Annotated[Decimal, BeforeValidator(_parse_bounded_vnd)]
+ApiIsoDateStr = Annotated[str, AfterValidator(_validate_api_iso_date)]
+
+
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -41,23 +76,17 @@ class QueryRequest(_StrictModel):
     @field_validator("query")
     @classmethod
     def _validate_non_blank_query(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
+        if not (stripped := value.strip()):
             raise ValueError("query must contain non-whitespace characters.")
         return stripped
 
     @field_validator("attached_receipt_ids")
     @classmethod
     def _validate_and_dedupe_receipt_ids(cls, values: list[str]) -> list[str]:
-        deduped: list[str] = []
-        seen: set[str] = set()
         for item in values:
             if not isinstance(item, str) or not _RECEIPT_ID_RE.fullmatch(item):
-                raise ValueError(f"Invalid receipt_id {item!r}; expected pattern ^r[0-9]{{4}}$.")
-            if item not in seen:
-                seen.add(item)
-                deduped.append(item)
-        return deduped
+                raise ValueError("Invalid receipt_id; expected pattern ^r[0-9]{4}$.")
+        return list(dict.fromkeys(values))
 
 
 class DemoPreset(_StrictModel):
@@ -167,8 +196,8 @@ class AuditVerifyResponse(_StrictModel):
 
 class ReconcileLedgerRowInput(_StrictModel):
     entry_id: _c.NonEmptyStr
-    booking_date: _rc.IsoDateStr
-    amount_vnd: _rc.FiniteDecimal
+    booking_date: ApiIsoDateStr
+    amount_vnd: BoundedVndDecimal
     channel: _c.NonEmptyStr
     reference_receipt_id: str | None = None
 
@@ -181,14 +210,14 @@ class ReconcileLedgerRowInput(_StrictModel):
 class ReconcileRequest(_StrictModel):
     receipt_id: str
     ledger_entries: list[ReconcileLedgerRowInput] = Field(default_factory=list, max_length=200)
-    tolerance_vnd: _rc.FiniteDecimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    tolerance_vnd: BoundedVndDecimal = Field(default=Decimal("0"), ge=Decimal("0"))
     max_date_window_days: int = Field(default=3, ge=0, le=365)
 
     @field_validator("receipt_id")
     @classmethod
     def _val_rid(cls, v: str) -> str:
         if not isinstance(v, str) or not _RECEIPT_ID_RE.fullmatch(v):
-            raise ValueError(f"Invalid receipt_id {v!r}; expected pattern ^r[0-9]{{4}}$.")
+            raise ValueError("Invalid receipt_id; expected pattern ^r[0-9]{4}$.")
         return v
 
 
@@ -198,6 +227,8 @@ class ReconcileResponse(_StrictModel):
     receipt_id: str
     reconciliation_status: _rc.ReconciliationStatus
     matched_entry_id: str | None = None
+    receipt_total_vnd: Decimal | None = None
+    ledger_amount_vnd: Decimal | None = None
     delta_vnd: Decimal | None = None
     response: _c.FinalResponse
     evidence: list[_c.EvidenceItem]

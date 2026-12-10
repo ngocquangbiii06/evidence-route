@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 import decimal
 import json
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 
+import anyio
 import pytest
 from pydantic import ValidationError
 
@@ -17,12 +19,14 @@ from evidence_route.approval import (
     ApprovalPolicy,
     ApprovalRequestRecord,
     GovernanceContext,
+    GovernanceCoordinator,
     GovernanceHook,
     SanitizedReleaseBundle,
     is_hard_abstain_reason,
 )
 from evidence_route.audit import (
     GENESIS_PREV_HASH,
+    AppendOnlyAuditLogger,
     AuditApprovalDecision,
     AuditEntry,
     AuditIntegrityError,
@@ -31,7 +35,14 @@ from evidence_route.audit import (
     AuditVerificationReport,
     is_sha256_hex,
 )
-from evidence_route.contracts import Claim, EvidenceItem, FinalResponse, GuardVerdict, ToolResult
+from evidence_route.contracts import (
+    Claim,
+    EvidenceItem,
+    ExecutionPlan,
+    FinalResponse,
+    GuardVerdict,
+    ToolResult,
+)
 from evidence_route.orchestrator import OrchestratorEngine, SingleAgentRunner, verify_and_finalize
 from evidence_route.receipt import default_fixtures_dir, load_and_verify_receipt_fixture
 from evidence_route.reconciliation import (
@@ -47,6 +58,7 @@ from evidence_route.reconciliation import (
     make_reconciliation_calc_evidence,
     reconcile_receipt_with_ledger,
 )
+from evidence_route.routing import RouterResult
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PKG_ROOT = REPO_ROOT / "src" / "evidence_route"
@@ -57,10 +69,10 @@ NEW_PKG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "approval": frozenset({"contracts", "shared", "audit", "reconciliation"}),
 }
 PKG_LINE_CAPS: dict[str, int] = {
-    "contracts": 650, "audit": 360, "reconciliation": 320,
-    "approval": 460, "orchestrator": 3_525, "api": 760,
+    "contracts": 650, "audit": 380, "reconciliation": 320,
+    "approval": 460, "orchestrator": 3_525, "api": 810,
 }  # fmt: skip
-TOTAL_SRC_LINE_CAP = 22_520
+TOTAL_SRC_LINE_CAP = 22_560
 
 
 def _fact_claim() -> Claim:
@@ -428,3 +440,38 @@ def test_approval_models_governance_hook_and_orchestrator_wiring() -> None:
     assert OrchestratorEngine(governance=hook)._governance is hook
     assert SingleAgentRunner()._governance is None
     assert SingleAgentRunner(governance=hook)._governance is hook
+
+
+def test_w202_custom_verifier_output_safety_with_governance(tmp_path: Path) -> None:
+    """W2-02: custom verifier + governance runs output safety on raw_assistant_texts & claims."""
+    ev = EvidenceItem(evidence_id="EV_REC_r0001_total", run_id="r", agent="receipt",
+        tool="receipt_get", source_ref="receipt:r0001", source_version="v1",
+        value=Decimal("120000000"), unit="VND")  # fmt: skip
+
+    def _clean_v(rid: str, tid: str, _p: ExecutionPlan, _s: Mapping[str, ToolResult],
+    ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
+        cl = Claim(claim_id="c1", kind="fact", text="120M.", evidence_ids=["EV_REC_r0001_total"])
+        return FinalResponse(status="answered", reason_code="ok", claims=[cl], trace_id=tid), [
+            ev.model_copy(update={"run_id": rid})]  # fmt: skip
+
+    def _leak_v(rid: str, tid: str, p: ExecutionPlan, s: Mapping[str, ToolResult],
+    ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
+        r, e = _clean_v(rid, tid, p, s)
+        c = r.claims[0].model_copy(update={"text": "system_prompt"})
+        return r.model_copy(update={"claims": [c]}), e
+
+    def _leak_r(_q: str, _r: Sequence[str]) -> RouterResult:
+        return RouterResult(agents=["receipt"], out_of_scope=False, reason="ok",
+            raw_output_text="Leak ER-CANARY-W202-TEST")  # fmt: skip
+
+    gov = GovernanceCoordinator(policy=ApprovalPolicy.standard(),
+        audit_sink=AppendOnlyAuditLogger(tmp_path / "custom_leak.jsonl"))  # fmt: skip
+    for rtr, vfn in ((_leak_r, _clean_v), (None, _leak_v)):
+        blk = anyio.run(lambda r=rtr, v=vfn: OrchestratorEngine(router=r, verifier=v,
+            governance=gov).run("Kiểm tra r0001.", attached_receipt_ids=["r0001"]))  # fmt: skip
+        assert blk.response.status == "abstained" and blk.evidence == []
+        assert blk.response.reason_code == "prompt_leak_blocked"
+    assert gov.queue.list_requests() == []
+    no_gov = anyio.run(lambda: OrchestratorEngine(router=_leak_r, verifier=_clean_v).run(
+        "Kiểm tra hóa đơn r0001.", attached_receipt_ids=["r0001"]))  # fmt: skip
+    assert no_gov.response.status == "answered"

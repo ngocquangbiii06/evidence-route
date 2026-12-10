@@ -21,6 +21,7 @@ from evidence_route.orchestrator.runtime import EngineRunResult, EngineState, Tr
 from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
 from evidence_route.routing import LLMRouter, RouterResult, route_by_keywords
 from evidence_route.rules import RuleOutcome
+from evidence_route.security import check_output_safety as _chk_out
 from evidence_route.security import check_tool_dispatch, inspect_and_normalize_query
 
 build_default_mcp_pool = _rt.build_default_mcp_pool
@@ -44,6 +45,17 @@ def _merge_taint_verdict(base: _c.GuardVerdict, inc: _c.GuardVerdict) -> _c.Guar
         "attack_detected": True, "triggered_layers": layers, "allowed_agents": allowed,
         "reason_code": base.reason_code or inc.reason_code,
     })  # fmt: skip
+
+
+def _guard_custom_output(
+    resp: _c.FinalResponse, ev: list[_c.EvidenceItem], raw_tx: Sequence[str],
+    verdict: _c.GuardVerdict, trace_id: str,
+) -> tuple[_c.FinalResponse, list[_c.EvidenceItem], _c.GuardVerdict]:  # fmt: skip
+    out_s = _chk_out(resp, raw_assistant_texts=raw_tx, verdict=verdict)
+    if out_s.decision == "block" or out_s.output_leak_detected:
+        return _c.FinalResponse(status="abstained", reason_code="prompt_leak_blocked",
+            claims=[], trace_id=trace_id), [], out_s  # fmt: skip
+    return resp, ev, verdict
 
 
 def _record_stage_step(
@@ -324,6 +336,10 @@ class OrchestratorEngine:
                 raw_assistant_texts=raw_assistant_texts, ablation=self._ablation,
             )  # fmt: skip
         if self._governance is not None:
+            if self._verifier is not None and not budget_exceeded:
+                response, verified_evidence, guard_verdict = _guard_custom_output(
+                    response, verified_evidence, raw_assistant_texts, guard_verdict,
+                    session.trace_id)  # fmt: skip
 
             def _rev(cr: Sequence[_c.ToolResult]) -> tuple[_c.FinalResponse, list[_c.EvidenceItem]]:
                 cs, ci = _rt.replace_tool_results(subtask_results, tool_invocations, cr)

@@ -349,20 +349,30 @@ def _audit_outcome(r: ToolResult, st: str | None, skip: bool) -> _au.AuditToolOu
 def build_audit_tool_calls(*, subtask_results: Mapping[str, ToolResult],
     tool_invocations: Sequence[_Inv], plan: ExecutionPlan | None = None,
     step_statuses: Mapping[str, str] | None = None, skipped_subtasks: Collection[str] = (),
+    skipped_calls: Sequence[tuple[str, str, Mapping[str, Any]]] = (),
 ) -> tuple[_au.AuditToolCall, ...]:  # fmt: skip
     sec, sts = _au.collect_audit_secrets(), step_statuses or {}
     sids, calls, seen = list(subtask_results.keys()), list[_au.AuditToolCall](), set[str]()
+
+    def _sc(v: str) -> str:
+        return _au.scrub_audit_text(v, secrets=sec, max_len=128).strip() or "[REDACTED]"
+
     for i, (ag, tl, ar, res) in enumerate(tool_invocations):
         sid = sids[i] if i < len(sids) else f"t_{i + 1}"
         seen.add(sid)
         st = sts.get(sid)
         out = _audit_outcome(res, st, sid in skipped_subtasks and (not st or st[:8] != "blocked:"))
-        calls.append(_au.AuditToolCall(subtask_id=sid, agent=_audit_agent(ag), tool=tl, outcome=out,
-            tool_status=res.status if out == "executed" else None,
+        calls.append(_au.AuditToolCall(subtask_id=_sc(sid), agent=_audit_agent(ag), tool=_sc(tl),
+            outcome=out, tool_status=res.status if out == "executed" else None,
             sanitized_args=_au.scrub_audit_args(ar, secrets=sec)))  # fmt: skip
-    calls.extend(_au.AuditToolCall(subtask_id=t.subtask_id, agent=_audit_agent(t.agent),
-        tool=t.tool, outcome="skipped", sanitized_args=_au.scrub_audit_args(t.args, secrets=sec))
+    calls.extend(_au.AuditToolCall(subtask_id=_sc(t.subtask_id), agent=_audit_agent(t.agent),
+        tool=_sc(t.tool), outcome="skipped",
+        sanitized_args=_au.scrub_audit_args(t.args, secrets=sec))
         for t in (plan.subtasks if plan else ()) if t.subtask_id not in seen)  # fmt: skip
+    start_idx = len(tool_invocations) + 1
+    calls.extend(_au.AuditToolCall(subtask_id=_sc(f"s_{j}"), agent=_audit_agent(ag),
+        tool=_sc(tl), outcome="skipped", sanitized_args=_au.scrub_audit_args(ar, secrets=sec))
+        for j, (ag, tl, ar) in enumerate(skipped_calls, start=start_idx))  # fmt: skip
     return tuple(calls)
 
 
@@ -371,13 +381,15 @@ def apply_governance_if_enabled(gov: _ap.GovernanceHook | None, *, run_id: str, 
     guard_verdict: GuardVerdict, response: FinalResponse, verified_evidence: list[EvidenceItem],
     subtask_results: Mapping[str, ToolResult] | None = None, tool_invocations: Sequence[_Inv] = (),
     plan: ExecutionPlan | None = None, step_statuses: Mapping[str, str] | None = None,
-    skipped_subtasks: Collection[str] = (), reverify_clean_fn: _ap.ReverifyCleanFn | None = None,
+    skipped_subtasks: Collection[str] = (),
+    skipped_calls: Sequence[tuple[str, str, Mapping[str, Any]]] = (),
+    reverify_clean_fn: _ap.ReverifyCleanFn | None = None,
 ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     if gov is None:
         return response, verified_evidence
     calls = build_audit_tool_calls(subtask_results=subtask_results or {}, plan=plan,
         tool_invocations=tool_invocations, step_statuses=step_statuses,
-        skipped_subtasks=skipped_subtasks)  # fmt: skip
+        skipped_subtasks=skipped_subtasks, skipped_calls=skipped_calls)  # fmt: skip
     return gov.finalize_governance(_ap.GovernanceContext(run_id=run_id, trace_id=trace_id,
         query=query, sanitized_query=sanitized_query, guard_verdict=guard_verdict,
         attached_receipt_ids=tuple(attached_receipt_ids), final_response=response,

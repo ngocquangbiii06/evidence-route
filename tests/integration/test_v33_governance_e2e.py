@@ -311,63 +311,103 @@ def test_audit_tamper_detection_and_zero_ocr_or_secret_leak(
         audit_path.write_bytes(b" " + audit_path.read_bytes())
         bad_v = client.get("/v1/audit/verify").json()
         assert bad_v["valid"] is False and bad_v["failed_line"] == 1 and bad_v["error_code"]
+        audit_path.write_bytes(b"")  # W2-08: wiping to 0 bytes fails live verification
+        wiped_v = client.get("/v1/audit/verify").json()
+        assert wiped_v["valid"] is False and wiped_v["error_code"] == "below_min_entries"
 
 
 def test_reconcile_endpoint_501_validation_and_mismatch_governance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = create_app(
-        mode="offline",
-        approval_policy=ApprovalPolicy.standard(),
-        audit_log_path=tmp_path / "recon_audit.jsonl",
-    )
-    row = {
-        "entry_id": "LED_20260121_001",
-        "booking_date": "2026-01-21",
-        "amount_vnd": "47950000",
-        "channel": "BankTransfer",
-        "reference_receipt_id": "r0038",
-    }
+    secret = "sk-ant-synth-recon-422-8877"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+    app = create_app(mode="offline", approval_policy=ApprovalPolicy.standard(),
+        audit_log_path=tmp_path / "recon_audit.jsonl")  # fmt: skip
+    row = {"entry_id": "LED_20260121_001", "booking_date": "2026-01-21", "amount_vnd": "47950000",
+           "channel": "BankTransfer", "reference_receipt_id": "r0038"}  # fmt: skip
     with TestClient(app) as client:
-        assert client.post("/v1/reconcile", json={"receipt_id": "bad"}).status_code == 422
-        assert (
-            client.post(
-                "/v1/reconcile", json={"receipt_id": "r0038", "tolerance_vnd": "-1"}
-            ).status_code
-            == 422
-        )
+        for bad_body in (
+            {"receipt_id": f"bad_{secret}"}, {"receipt_id": "r0038", "tolerance_vnd": "-1"},
+            {"receipt_id": "r0038", "tolerance_vnd": "1e19"},
+            {"receipt_id": "r0038", "tolerance_vnd": "0.00001"},
+            {"receipt_id": "r0038", "ledger_entries": [{**row, "amount_vnd": "1e100000"}]},
+            {"receipt_id": "r0038", "ledger_entries": [{**row, "amount_vnd": "1e-5"}]},
+            {"receipt_id": "r0038", "ledger_entries": [{**row, "amount_vnd": f"bad_{secret}"}]},
+            {"receipt_id": "r0038", "ledger_entries": [{**row, "booking_date": f"2026-{secret}"}]},
+        ):  # fmt: skip
+            r422 = client.post("/v1/reconcile", json=bad_body)
+            assert r422.status_code == 422 and secret not in r422.text
+            assert all("input" not in e and "ctx" not in e for e in r422.json()["detail"])
         assert client.post("/v1/reconcile", json={"receipt_id": "r9999"}).status_code == 404
         assert client.post("/v1/reconcile", json={"receipt_id": "r0009"}).status_code == 422
-        assert (
-            client.post(
-                "/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]}
-            ).status_code
-            == 501
-        )
-
+        r501 = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]})
+        assert r501.status_code == 501
         monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _dummy_mismatch_rule)
         rec = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]})
         assert rec.status_code == 200
         body = rec.json()
-        assert body["reconciliation_status"] == "amount_mismatch"
-        assert Decimal(str(body["delta_vnd"])) == Decimal("50000")
+        assert body["reconciliation_status"] == "amount_mismatch" and body["evidence"] == []
+        assert body["matched_entry_id"] is None and body["delta_vnd"] is None
+        assert body["receipt_total_vnd"] is None and body["ledger_amount_vnd"] is None
         assert body["response"]["status"] == "pending_approval"
         assert body["response"]["reason_code"] == "reconciliation_mismatch"
-        assert body["evidence"] == []
-
         aid = client.get("/v1/approvals").json()["items"][0]["approval_id"]
-        dec = client.post(
-            f"/v1/approvals/{aid}/decide",
-            json={"decision": "approve", "reviewer_id": "fin_lead", "note": "Bank fee variance"},
-        )
+        dec = client.post(f"/v1/approvals/{aid}/decide", json={"decision": "approve",
+            "reviewer_id": "fin_lead", "note": "Bank fee variance"})  # fmt: skip
         assert dec.status_code == 200 and dec.json()["resolved_response"]["status"] == "answered"
-        eids = [
-            ev["evidence_id"]
-            for ev in client.get(f"/v1/traces/{body['trace_id']}").json()["evidence"]
-        ]
-        assert "EV_REC_r0038_total" in eids
-        assert any(e.startswith("EV_BI_ledger_") for e in eids)
+        tr = client.get(f"/v1/traces/{body['trace_id']}").json()
+        eids = [e["evidence_id"] for e in tr["evidence"]]
+        assert "EV_REC_r0038_total" in eids and any(e.startswith("EV_BI_ledger_") for e in eids)
         assert any(e.startswith("EV_CALC_recon_") for e in eids)
+
+
+def test_w201_reconcile_answered_scrub_and_w207_pending_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "sk-ant-synth-match-5566"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    def _matched(
+        *, run_id: str, receipt: ReceiptReconSnapshot,
+        ledger_entries: Sequence[LedgerEntrySnapshot], **_: Any,
+    ) -> ReconciliationResult:  # fmt: skip
+        e = ledger_entries[0]
+        calc = make_reconciliation_calc_evidence(run_id=run_id, receipt_id=receipt.receipt_id,
+            entry_id=e.entry_id, delta_vnd=Decimal("0"), quote="Matched")  # fmt: skip
+        cl = Claim(claim_id="c_m1", kind="derived", text=f"Matched {e.entry_id}.",
+            evidence_ids=[receipt.total_evidence_id, e.evidence_id, calc.evidence_id],
+            rule_id=RULE_BANK_RECEIPT_RECONCILIATION)  # fmt: skip
+        return ReconciliationResult(status="matched", matched_entry_id=e.entry_id,
+            delta_vnd=Decimal("0"), calc_evidence=(calc,), derived_claim=cl)  # fmt: skip
+
+    monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _matched)
+    row = {"entry_id": f"LED_{secret}_001", "booking_date": "2026-01-21", "amount_vnd": "48000000",
+           "channel": "BankTransfer", "reference_receipt_id": "r0038"}  # fmt: skip
+    with TestClient(create_app(mode="offline")) as client:
+        res = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]})
+        assert res.status_code == 200 and secret not in res.text
+        b = res.json()
+        assert (
+            b["response"]["status"] == "answered" and b["matched_entry_id"] == "LED_[REDACTED]_001"
+        )
+        assert Decimal(str(b["delta_vnd"])) == 0
+        assert (
+            Decimal(str(b["receipt_total_vnd"]))
+            == Decimal(str(b["ledger_amount_vnd"]))
+            == 48_000_000
+        )
+    app_b = create_app(mode="offline", trace_max_entries=1,
+        approval_policy=ApprovalPolicy.standard(), audit_log_path=tmp_path / "b.jsonl")  # fmt: skip
+    monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _dummy_mismatch_rule)
+    pm = {"receipt_id": "r0038", "ledger_entries": [{**row, "entry_id": "LED_20260121_001",
+        "amount_vnd": "47950000"}]}  # fmt: skip
+    with TestClient(app_b) as client:
+        tids = [client.post("/v1/reconcile", json=pm).json()["trace_id"] for _ in range(18)]
+        assert len(app_b.state.pending_traces) == 16 and tids[0] not in app_b.state.pending_traces
+        aid = client.get("/v1/approvals").json()["items"][-1]["approval_id"]
+        assert client.post(f"/v1/approvals/{aid}/decide",
+            json={"decision": "approve", "reviewer_id": "rev_b"}).status_code == 200  # fmt: skip
+        assert len(app_b.state.pending_traces) == 15 and tids[17] not in app_b.state.pending_traces
 
 
 def test_audit_tool_outcomes_and_env_fallback(

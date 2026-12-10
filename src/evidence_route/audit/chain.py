@@ -170,8 +170,13 @@ class AppendOnlyAuditLogger:
     ) -> models.AuditEntry:  # fmt: skip
         calls = []
         for call in tool_calls:
+            sid = scrub_audit_text(call.subtask_id, secrets=self._secrets, max_len=128).strip()
+            tl = scrub_audit_text(call.tool, secrets=self._secrets, max_len=128).strip()
             args = scrub_audit_args(call.sanitized_args, secrets=self._secrets)
-            calls.append(call.model_copy(update={"sanitized_args": args}))
+            calls.append(call.model_copy(update={
+                "subtask_id": sid or "[REDACTED]", "tool": tl or "[REDACTED]",
+                "sanitized_args": args,
+            }))  # fmt: skip
         if approval_decision is not None:
             note = scrub_audit_text(approval_decision.note_sanitized, secrets=self._secrets)
             reviewer = scrub_audit_text(
@@ -203,6 +208,12 @@ class AppendOnlyAuditLogger:
             self._seq, self._head_hash = entry.seq, entry.entry_hash
             self._write_failed = False
             return entry
+
+    def verify_live(self) -> AuditVerificationReport:
+        with self._lock:
+            return verify_audit_chain(
+                self._path, min_entries=self._seq, expected_head_hash=self._head_hash
+            )
 
     def read_entries(self) -> list[models.AuditEntry]:
         with self._lock:
