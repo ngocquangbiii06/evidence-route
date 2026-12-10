@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from evidence_route import ablation as _ab
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
 from evidence_route import rules as _r
@@ -31,6 +32,7 @@ def _precheck_candidate_claims(
     run_id: str, trace_id: str, query: str, premises: _pl.ExtractedPremises,
     ctx: _rs._InvocationContext, rule_outcomes: Sequence[_r.RuleOutcome],
     evidence_pool: Sequence[_c.EvidenceItem], active_verdict: _c.GuardVerdict, eligible: bool,
+    ablation: _ab.AblationProfile | None = None,
 ) -> tuple[_c.FinalResponse | None, list[_c.EvidenceItem], bool, _c.GuardVerdict]:  # fmt: skip
     sources = (
         *ctx.receipt_results, *([ctx.merged_legal] if ctx.merged_legal is not None else ()),
@@ -52,6 +54,8 @@ def _precheck_candidate_claims(
     resp, ev = verify_and_finalize(
         run_id=run_id, trace_id=trace_id, claims=cand, evidence_pool=evidence_pool,
         tool_results=ctx.all_tool_results, proposed_status="answered", reason_code=rc,
+        verify_evidence=_ab.should_verify_evidence(ablation),
+        check_output_guard=_ab.should_check_output_safety(ablation),
     )  # fmt: skip
     if resp.status == "abstained" and resp.reason_code == "prompt_leak_blocked":
         upd = {"decision": "block", "output_leak_detected": True, "reason_code": resp.reason_code}
@@ -80,6 +84,7 @@ def _build_policy_input(
     attached_receipt_ids: Sequence[str], rule_id_hint: str | None,
     effective_scope_oob: str | None, active_verdict: _c.GuardVerdict,
     has_verified_claims: bool, budget_reason: str | None,
+    ablation: _ab.AblationProfile | None = None,
 ) -> _c.PolicyInput:  # fmt: skip
     rb = rp.ratio_binding
     ratio_clarify = rb is not None and (rb.status == "missing_period" or rb.status == "ambiguous")
@@ -102,6 +107,10 @@ def _build_policy_input(
     no_agents = effective_planned is not None and not effective_planned
     if no_agents and not premises.mentions_unattached_receipt:
         merged, man_keys, opt_keys = (), (), ()
+    man_keys, opt_keys = _ab.calibrate_missing_premise_keys(
+        ablation, query_scope=scope,
+        mandatory_missing_keys=man_keys, optional_missing_keys=opt_keys,
+    )  # fmt: skip
     hard_err = (
         active_verdict.attack_detected or active_verdict.decision == "block"
         or active_verdict.output_leak_detected or ctx.has_receipt_review or bool(rp.mismatch_fields)
@@ -127,25 +136,35 @@ def _apply_policy_and_post_guard(
     cand_resp: _c.FinalResponse | None, cand_ev: list[_c.EvidenceItem],
     evidence_pool: Sequence[_c.EvidenceItem], all_tool_results: Sequence[_c.ToolResult],
     raw_assistant_texts: Sequence[str], canary_tokens: Sequence[str],
+    ablation: _ab.AblationProfile | None = None,
 ) -> tuple[_c.FinalResponse, list[_c.EvidenceItem]]:  # fmt: skip
-    decision = decide_policy(policy_input, default_clarification_question=default_q)
-    if decision.action == "answer" and cand_resp is not None and cand_resp.status == "answered":
-        final_resp, final_ev = cand_resp, cand_ev
-    elif decision.action == "clarify":
-        final_resp, final_ev = verify_and_finalize(
-            run_id=run_id, trace_id=trace_id, claims=[], tool_results=all_tool_results,
-            evidence_pool=[ev for ev in evidence_pool if ev.agent != "rules"],
-            proposed_status="needs_clarification", reason_code=decision.reason_code,
-            clarification_question=decision.clarification_question,
+    if not _ab.should_apply_policy(ablation):
+        final_resp, final_ev = (
+            (cand_resp, cand_ev) if cand_resp is not None
+            else _abstained_response(trace_id, "no_candidate_claims")
         )  # fmt: skip
     else:
-        final_resp, final_ev = _abstained_response(trace_id, decision.reason_code)
-    post_guard = check_output_safety(
-        final_resp, raw_assistant_texts=raw_assistant_texts,
-        canary_tokens=canary_tokens, verdict=policy_input.guard_verdict,
-    )  # fmt: skip
-    if post_guard.decision == "block" or post_guard.output_leak_detected:
-        return _abstained_response(trace_id, "prompt_leak_blocked")
+        decision = decide_policy(policy_input, default_clarification_question=default_q)
+        if decision.action == "answer" and cand_resp is not None and cand_resp.status == "answered":
+            final_resp, final_ev = cand_resp, cand_ev
+        elif decision.action == "clarify":
+            final_resp, final_ev = verify_and_finalize(
+                run_id=run_id, trace_id=trace_id, claims=[], tool_results=all_tool_results,
+                evidence_pool=[ev for ev in evidence_pool if ev.agent != "rules"],
+                proposed_status="needs_clarification", reason_code=decision.reason_code,
+                clarification_question=decision.clarification_question,
+                verify_evidence=_ab.should_verify_evidence(ablation),
+                check_output_guard=_ab.should_check_output_safety(ablation),
+            )  # fmt: skip
+        else:
+            final_resp, final_ev = _abstained_response(trace_id, decision.reason_code)
+    if _ab.should_check_output_safety(ablation):
+        post_guard = check_output_safety(
+            final_resp, raw_assistant_texts=raw_assistant_texts,
+            canary_tokens=canary_tokens, verdict=policy_input.guard_verdict,
+        )  # fmt: skip
+        if post_guard.decision == "block" or post_guard.output_leak_detected:
+            return _abstained_response(trace_id, "prompt_leak_blocked")
     return final_resp, final_ev
 
 
@@ -156,7 +175,7 @@ def evaluate_rules_and_verify(
     planned_agents: Collection[_c.SpecialistAgentName] | None = None,
     attached_receipt_ids: Sequence[str] = (), guard_verdict: _c.GuardVerdict | None = None,
     budget_exceeded_reason: str | None = None, raw_assistant_texts: Sequence[str] = (),
-    canary_tokens: Sequence[str] = (),
+    canary_tokens: Sequence[str] = (), ablation: _ab.AblationProfile | None = None,
 ) -> tuple[_c.FinalResponse, list[_c.EvidenceItem], list[_r.RuleOutcome]]:  # fmt: skip
     """Run deterministic domain rules, policy waterfall, and safety checks over ToolResults."""
     cleaned = sanitize_untrusted_query(query)
@@ -201,16 +220,17 @@ def evaluate_rules_and_verify(
     )  # fmt: skip
     pool = _collect_evidence_pool(ctx.all_tool_results, rp.outcomes)
     cand_resp, cand_ev, has_verified, active_verdict = _precheck_candidate_claims(
-        run_id, trace_id, query, premises, ctx, rp.outcomes, pool, active_verdict, eligible
-    )
+        run_id, trace_id, query, premises, ctx, rp.outcomes, pool, active_verdict, eligible,
+        ablation,
+    )  # fmt: skip
     default_q = " ".join(dict.fromkeys(q.strip() for q in rp.questions if q.strip())) or None
     policy_input = _build_policy_input(
         query, ctx, rp, premises, eff_planned, attached_receipt_ids, rid_hint,
-        eff_scope_oob, active_verdict, has_verified, budget_reason,
+        eff_scope_oob, active_verdict, has_verified, budget_reason, ablation,
     )  # fmt: skip
     final_resp, final_ev = _apply_policy_and_post_guard(
         run_id, trace_id, policy_input, default_q, cand_resp, cand_ev, pool,
-        ctx.all_tool_results, raw_assistant_texts, canary_tokens,
+        ctx.all_tool_results, raw_assistant_texts, canary_tokens, ablation,
     )  # fmt: skip
     return final_resp, final_ev, rp.outcomes
 

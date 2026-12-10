@@ -10,7 +10,7 @@ import anyio
 
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
-from evidence_route.ablation import AblationProfile
+from evidence_route.ablation import AblationProfile, should_check_dispatch
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator import bindings as _bd
 from evidence_route.orchestrator import runtime as _rt
@@ -169,16 +169,17 @@ class OrchestratorEngine:
                 s_res, s_stat = _bd.build_skipped_tool_result(res.skip_reason)
                 blocked[task.subtask_id] = (s_res, start, col.current_ms() - start, s_stat)
                 continue
-            ok, reason, verdict = check_tool_dispatch(
-                verdict, tool=rt.tool, args=rt.args,
-                attached_receipt_ids=attached, tainted_snippets=tainted_snips,
-            )  # fmt: skip
-            if not ok:
-                skipped_ids.add(task.subtask_id)
-                b_res, b_stat = _rt.build_blocked_tool_result(reason)
-                blocked[task.subtask_id] = (b_res, start, col.current_ms() - start, b_stat)
-            else:
-                allowed_tasks.append(rt)
+            if should_check_dispatch(self._ablation):
+                ok, reason, verdict = check_tool_dispatch(
+                    verdict, tool=rt.tool, args=rt.args,
+                    attached_receipt_ids=attached, tainted_snippets=tainted_snips,
+                )  # fmt: skip
+                if not ok:
+                    skipped_ids.add(task.subtask_id)
+                    b_res, b_stat = _rt.build_blocked_tool_result(reason)
+                    blocked[task.subtask_id] = (b_res, start, col.current_ms() - start, b_stat)
+                    continue
+            allowed_tasks.append(rt)
         return allowed_tasks, rmap, blocked, verdict
 
     async def _execute_delegate_wave(
@@ -277,7 +278,7 @@ class OrchestratorEngine:
             run_id=session.run_id, trace_id=session.trace_id, query=query, premises=premises,
             subtask_results={}, plan=None, tool_invocations=[], planned_agents=frozenset(),
             attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
-            raw_assistant_texts=raw_assistant_texts,
+            raw_assistant_texts=raw_assistant_texts, ablation=self._ablation,
         )  # fmt: skip
         return session.finalize(
             response, verified_evidence, states, verify_start=verify_start,
@@ -306,7 +307,7 @@ class OrchestratorEngine:
                 planned_agents=frozenset(routed_agents), attached_receipt_ids=attached_receipt_ids,
                 guard_verdict=guard_verdict,
                 budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
-                raw_assistant_texts=raw_assistant_texts,
+                raw_assistant_texts=raw_assistant_texts, ablation=self._ablation,
             )  # fmt: skip
         states.append("respond")
         return session.finalize(
