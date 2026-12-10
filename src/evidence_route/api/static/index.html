@@ -498,46 +498,7 @@
       gap: 6px;
     }
 
-    .ev-badge {
-      padding: 2px 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-inset);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      cursor: pointer;
-      color: var(--ink-primary);
-    }
-
-    .ev-badge[data-prefix="EV_RAG_"] {
-      background: var(--ev-rag-bg);
-      border-color: var(--ev-rag-border);
-      color: var(--ev-rag-ink);
-    }
-
-    .ev-badge[data-prefix="EV_BI_"] {
-      background: var(--ev-bi-bg);
-      border-color: var(--ev-bi-border);
-      color: var(--ev-bi-ink);
-    }
-
-    .ev-badge[data-prefix="EV_REC_"] {
-      background: var(--ev-rec-bg);
-      border-color: var(--ev-rec-border);
-      color: var(--ev-rec-ink);
-    }
-
-    .ev-badge[data-prefix="EV_CALC_"] {
-      background: var(--ev-calc-bg);
-      border-color: var(--ev-calc-border);
-      color: var(--ev-calc-ink);
-    }
-
-    .ev-badge[data-selected="true"] {
-      outline: 2px solid var(--ink-primary);
-      outline-offset: 1px;
-      font-weight: 700;
-    }
+    .ev-badge { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); background: #F2F4F7; font-family: var(--font-mono); font-size: 13px; cursor: pointer; color: var(--text); }
 
     /* Execution Timeline */
     .timeline-table-wrap {
@@ -615,93 +576,28 @@
       color: var(--status-abstained-ink);
     }
 
-    /* Evidence Inspector */
-    .inspector-empty {
-      color: var(--ink-secondary);
-      font-size: 13.5px;
-      margin: 0;
-    }
-
-    .inspector-card {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .inspector-id-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--border-hairline);
-    }
-
-    .inspector-id {
-      font-family: var(--font-mono);
-      font-size: 13px;
-      font-weight: 700;
-      word-break: break-all;
-    }
-
-    .inspector-dl {
-      display: grid;
-      grid-template-columns: 112px minmax(0, 1fr);
-      gap: 6px 10px;
-      margin: 0;
-      font-size: 13px;
-    }
-
-    .inspector-dl dt {
-      color: var(--ink-secondary);
-      font-weight: 600;
-    }
-
-    .inspector-dl dd {
-      margin: 0;
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      word-break: break-word;
-      color: var(--ink-primary);
-    }
-
-    .inspector-value-box {
-      padding: 8px 10px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-inset);
-      font-family: var(--font-mono);
-      font-size: 14px;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-primary);
-    }
-
-    .inspector-quote {
-      margin: 0;
-      padding: 10px 12px;
-      border-radius: var(--radius-sm);
-      border-left: 3px solid var(--border-strong);
-      background: #FAFBFD;
-      font-size: 13.5px;
-      line-height: 1.5;
-      color: var(--ink-primary);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .pool-divider {
-      margin: 14px 0 10px;
-      border: 0;
-      border-top: 1px solid var(--border-hairline);
-    }
-
-    .pool-label {
-      font-size: 12.5px;
-      font-weight: 650;
-      color: var(--ink-secondary);
-      margin-bottom: 8px;
-    }
+    .ev-aside { display: flex; flex-direction: column; gap: 14px; }
+    .ev-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+    .ev-list-card { padding: 14px 10px 12px; }
+    .ev-list-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 10px 6px; }
+    .ev-list-head h2 { margin: 0; font-size: 16px; color: var(--ink); }
+    .ev-count { font-size: 14px; color: var(--mute); }
+    .ev-kind-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--mute); }
+    .ev-detail-title { margin: 6px 0 2px; font-size: 17px; line-height: 1.35; color: var(--ink); }
+    .ev-detail-val { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); margin-top: 2px; overflow-wrap: anywhere; white-space: normal; }
+    .ev-law-quote { margin: 10px 0 0; font-size: 17px; line-height: 1.65; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ev-calc-quote { margin-top: 10px; font-size: 13px; line-height: 1.5; background: #E8F7F4; color: #0B4A43; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
+    .ev-plain-quote { margin: 10px 0 0; font-size: 14px; line-height: 1.55; color: var(--text-2); background: #F8F9FB; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
+    .ev-dl { margin: 14px 0 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; font-size: 14px; }
+    .ev-dl dt { color: var(--mute); } .ev-dl dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+    .ev-group { padding-top: 6px; } .ev-group-title { font-size: 13px; font-weight: 600; color: var(--mute); padding: 4px 10px; }
+    .evrow { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; min-height: 44px; text-align: left; background: none; border: 0; border-radius: 8px; padding: 9px 10px; cursor: pointer; font: 15px/1.4 var(--font-sans); color: var(--text); }
+    .evrow:hover { background: #F2F4F7; } .evrow.on { background: #E8EDF9; font-weight: 600; } .evrow.on .evrow-label { text-decoration: underline; text-underline-offset: 3px; }
+    .evrow-val { color: var(--text-2); font-size: 13px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+    .dot { width: 10px; height: 10px; border-radius: 2px; align-self: center; display: inline-block; flex: none; }
+    .d-rec { background: var(--rec); } .d-rag { background: var(--rag); } .d-calc { background: var(--calc); } .d-bi { background: var(--bi); }
+    .ev-foot-note { margin: 10px 10px 2px; font-size: 13px; line-height: 1.5; color: var(--mute); }
+    .inspector-empty { color: var(--mute); font-size: 14px; margin: 8px 10px; line-height: 1.55; }
 
     /* Raw JSON Panel */
     .json-controls {
@@ -906,22 +802,19 @@
         </section>
       </div>
 
-      <aside class="inspector-column">
-        <section class="panel" aria-label="Trình soi bằng chứng">
-          <div class="panel-header">
-            <h2 class="panel-title">Evidence Inspector</h2>
-            <span id="inspector-count" class="panel-note">0 mục bằng chứng</span>
+      <aside class="inspector-column ev-aside" aria-label="Bằng chứng">
+        <section id="ev-detail-card" class="ev-card hidden" aria-label="Bằng chứng đang xem">
+          <div id="inspector-detail"></div>
+        </section>
+        <section class="ev-card ev-list-card" aria-label="Tất cả bằng chứng">
+          <div class="ev-list-head">
+            <h2>Bằng chứng của lượt này</h2>
+            <span id="inspector-count" class="ev-count">0 mục</span>
           </div>
-          <div class="panel-body">
-            <div id="inspector-detail">
-              <p class="inspector-empty">Chọn một mã EV_* từ danh sách khẳng định hoặc dòng thời gian để đối chiếu nguồn văn bản, công cụ và trích dẫn.</p>
-            </div>
-            <hr id="pool-divider" class="pool-divider hidden">
-            <div id="pool-section" class="hidden">
-              <div class="pool-label">Tất cả bằng chứng trong lượt chạy này</div>
-              <div id="evidence-pool-chips" class="ev-badge-row"></div>
-            </div>
+          <div id="ev-groups">
+            <p class="inspector-empty">Chạy một câu hỏi để xem danh sách bằng chứng nhóm theo loại và bấm vào từng mục để đối chiếu.</p>
           </div>
+          <p class="ev-foot-note">Khẳng định nào không khớp một mã bằng chứng sẽ bị chặn trước khi hiển thị.</p>
         </section>
       </aside>
     </main>
@@ -1005,11 +898,10 @@
         timelineEmpty: document.getElementById("timeline-empty"),
         timelineWrap: document.getElementById("timeline-wrap"),
         timelineBody: document.getElementById("timeline-body"),
+        evDetailCard: document.getElementById("ev-detail-card"),
         inspectorCount: document.getElementById("inspector-count"),
         inspectorDetail: document.getElementById("inspector-detail"),
-        poolDivider: document.getElementById("pool-divider"),
-        poolSection: document.getElementById("pool-section"),
-        evidencePoolChips: document.getElementById("evidence-pool-chips"),
+        evGroups: document.getElementById("ev-groups"),
         toggleJsonBtn: document.getElementById("toggle-json-btn"),
         copyJsonBtn: document.getElementById("copy-json-btn"),
         rawJsonBody: document.getElementById("raw-json-body"),
@@ -1214,117 +1106,152 @@
         });
       }
 
+      const KIND_LABELS = { rec: "Hoá đơn", rag: "Pháp lý", calc: "Tính toán", bi: "Số liệu BI" };
+      const AGENT_LABELS = { receipt: "Agent hoá đơn", legal: "Agent pháp lý", bi: "Agent BI", rules: "Bộ quy tắc" };
+      const REC_FIELDS = { total: "tổng tiền", subtotal: "tạm tính", discount: "giảm giá", vat: "thuế VAT", currency: "tiền tệ", date: "ngày phát hành", payment_method: "cách thanh toán", seller_name: "đơn vị bán", tax_code: "mã số thuế" };
+      const CALC_LABELS = { cum: "Tổng chi lũy kế tháng", excess: "Phần vượt hạn mức", verdict: "Kết luận quy tắc", premises: "Tiền đề áp dụng", five_pct: "Mức 5% doanh thu", cap: "Mức phạt tối đa", pct: "Tỷ lệ hoá đơn trên doanh thu" };
+      const BI_LABELS = { prev: "Doanh thu kỳ trước", curr: "Doanh thu kỳ hiện tại", delta: "Chênh lệch giữa hai kỳ", growth: "Tỷ lệ tăng trưởng" };
+      const ENUM_VALUES = { exceeds_limit: "Vượt hạn mức", within_limit: "Trong hạn mức", e_wallet: "Ví điện tử", bank_transfer: "Chuyển khoản", card: "Thẻ ngân hàng", cash: "Tiền mặt" };
+
+      function formatSourceRef(ref) {
+        const s = String(ref || "");
+        if (s.startsWith("{")) {
+          try {
+            const hashIdx = s.lastIndexOf("#");
+            const obj = JSON.parse(hashIdx > 0 ? s.slice(0, hashIdx) : s);
+            const metric = obj.metric_id || "BI";
+            if (obj.previous && obj.current) return metric + " (" + obj.previous.start + " đến " + obj.current.end + ")";
+            if (obj.period && obj.period.start) return metric + " (" + obj.period.start + " đến " + obj.period.end + ")";
+            return metric;
+          } catch (_e) { return s; }
+        }
+        return s.replace(/^receipt:/, "Hoá đơn ").replace(":", ", ");
+      }
+
+      function evidenceTitles(item) {
+        const id = String(item.evidence_id || ""), kind = evidenceKind(id);
+        if (kind === "rec") {
+          const parts = id.split("_"), rid = parts[2] || "", field = parts.slice(3).join("_");
+          const fl = REC_FIELDS[field] || field || "trường dữ liệu";
+          return { short: rid ? rid + ", " + fl : fl, full: rid ? "Hoá đơn " + rid + ", " + fl : fl };
+        }
+        if (kind === "rag") {
+          const clean = String(item.source_ref || id).replace(":", " ");
+          return { short: clean, full: clean };
+        }
+        if (kind === "calc") {
+          const parts = id.split("_"), key = parts.length >= 5 && parts[3] === "five" ? "five_pct" : (parts[3] || "");
+          const lbl = CALC_LABELS[key] || ("Tính toán " + key);
+          const ref = item.source_ref && !String(item.source_ref).startsWith("{") ? " (" + item.source_ref + ")" : "";
+          return { short: lbl, full: lbl + ref };
+        }
+        const tail = id.split("_").pop() || "";
+        const lbl = BI_LABELS[tail] || "Số liệu BI";
+        return { short: lbl, full: lbl + " — " + formatSourceRef(item.source_ref) };
+      }
+
+      function formatEvidenceValue(item) {
+        if (item.value === null || item.value === undefined) return item.evidence_id.indexOf("_premises_") !== -1 ? "Xem tiền đề" : "Chưa ghi";
+        const raw = String(item.value);
+        if (ENUM_VALUES[raw]) return ENUM_VALUES[raw];
+        return formatValueDisplay(item.value, item.unit);
+      }
+
       function selectEvidence(eid) {
         state.selectedEvidenceId = eid;
         syncEvidenceHighlights();
         renderEvidenceInspector(state.evidenceMap.get(eid) || null, eid);
-        const inspectorPanel = el.inspectorDetail.closest(".panel");
-        if (inspectorPanel) {
-          const rect = inspectorPanel.getBoundingClientRect();
-          if (rect.top > window.innerHeight - 40 || rect.bottom < 40) {
-            inspectorPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          }
+        const rect = el.evDetailCard.getBoundingClientRect();
+        if (!el.evDetailCard.classList.contains("hidden") && (rect.top > window.innerHeight - 40 || rect.bottom < 40)) {
+          el.evDetailCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
       }
 
       function renderEvidenceInspector(item, requestedId) {
         if (!item) {
-          const p = document.createElement("p");
-          p.className = "inspector-empty";
-          p.textContent = requestedId
-            ? "Không tìm thấy chi tiết bằng chứng cho mã " + requestedId + " trong lượt chạy hiện tại."
-            : "Chọn một mã EV_* từ danh sách khẳng định hoặc dòng thời gian để đối chiếu nguồn văn bản, công cụ và trích dẫn.";
-          el.inspectorDetail.replaceChildren(p);
+          el.evDetailCard.classList.add("hidden");
+          el.inspectorDetail.replaceChildren();
           return;
         }
+        el.evDetailCard.classList.remove("hidden");
+        const kind = evidenceKind(item.evidence_id), titles = evidenceTitles(item);
+        const fn = state.footnoteMap.get(item.evidence_id);
+        const frag = document.createDocumentFragment();
 
-        const card = document.createElement("div");
-        card.className = "inspector-card";
+        const kRow = document.createElement("div"); kRow.className = "ev-kind-row";
+        const dot = document.createElement("span"); dot.className = "dot d-" + kind;
+        kRow.appendChild(dot);
+        kRow.appendChild(document.createTextNode((KIND_LABELS[kind] || kind) + ", " + (fn ? "chú thích " + fn : "không trích trực tiếp")));
+        frag.appendChild(kRow);
 
-        const idRow = document.createElement("div");
-        idRow.className = "inspector-id-row";
+        const h2 = document.createElement("h2"); h2.className = "ev-detail-title"; h2.textContent = titles.full;
+        frag.appendChild(h2);
 
-        const idSpan = document.createElement("span");
-        idSpan.className = "inspector-id";
-        idSpan.textContent = item.evidence_id;
-
-        const agentTag = document.createElement("span");
-        agentTag.className = "ev-badge";
-        agentTag.setAttribute("data-prefix", evidencePrefix(item.evidence_id));
-        agentTag.textContent = item.agent;
-
-        idRow.appendChild(idSpan);
-        idRow.appendChild(agentTag);
-        card.appendChild(idRow);
-
-        const valueBox = document.createElement("div");
-        valueBox.className = "inspector-value-box";
-        valueBox.textContent = formatValueDisplay(item.value, item.unit);
-        card.appendChild(valueBox);
-
-        const dl = document.createElement("dl");
-        dl.className = "inspector-dl";
-
-        const rows = [
-          ["agent", item.agent],
-          ["tool", item.tool],
-          ["source_ref", item.source_ref],
-          ["source_version", item.source_version],
-          ["value (raw)", item.value === null || item.value === undefined ? "null" : String(item.value)],
-          ["unit", item.unit || "none"]
-        ];
-
-        rows.forEach(function (pair) {
-          const dt = document.createElement("dt");
-          dt.textContent = pair[0];
-          const dd = document.createElement("dd");
-          dd.textContent = pair[1];
-          dl.appendChild(dt);
-          dl.appendChild(dd);
-        });
-        card.appendChild(dl);
-
-        if (item.quote) {
-          const quoteLabel = document.createElement("div");
-          quoteLabel.className = "pool-label";
-          quoteLabel.textContent = "Trích dẫn (quote)";
-          card.appendChild(quoteLabel);
-
-          const blockquote = document.createElement("blockquote");
-          blockquote.className = "inspector-quote";
-          blockquote.textContent = item.quote;
-          card.appendChild(blockquote);
+        if (!(kind === "rag" && String(item.value || "") === String(item.source_ref || ""))) {
+          const valDiv = document.createElement("div"); valDiv.className = "ev-detail-val num";
+          valDiv.textContent = formatEvidenceValue(item);
+          frag.appendChild(valDiv);
         }
-
-        el.inspectorDetail.replaceChildren(card);
+        if (item.quote) {
+          const qEl = document.createElement(kind === "rag" ? "p" : "div");
+          qEl.className = kind === "rag" ? "ev-law-quote serif" : (kind === "calc" || kind === "bi" ? "ev-calc-quote mono" : "ev-plain-quote");
+          qEl.textContent = item.quote;
+          frag.appendChild(qEl);
+        }
+        const dl = document.createElement("dl"); dl.className = "ev-dl";
+        [
+          ["Nguồn", formatSourceRef(item.source_ref), false, String(item.source_ref || "")],
+          ["Tác nhân", AGENT_LABELS[item.agent] || item.agent, false, ""],
+          ["Công cụ", item.tool, true, ""],
+          ["Mã", item.evidence_id, true, ""],
+          ["Phiên bản", item.source_version, true, ""]
+        ].forEach(function (r) {
+          const dt = document.createElement("dt"); dt.textContent = r[0];
+          const dd = document.createElement("dd"); dd.textContent = r[1];
+          if (r[2]) dd.className = "mono";
+          if (r[3] && r[3] !== r[1]) dd.title = r[3];
+          dl.appendChild(dt); dl.appendChild(dd);
+        });
+        frag.appendChild(dl);
+        el.inspectorDetail.replaceChildren(frag);
       }
 
       function renderEvidencePool(evidenceList) {
-        state.evidenceMap = new Map();
-        evidenceList.forEach(function (item) {
-          state.evidenceMap.set(item.evidence_id, item);
-        });
-
-        el.inspectorCount.textContent = evidenceList.length + " mục bằng chứng";
-
+        el.inspectorCount.textContent = evidenceList.length + " mục";
         if (evidenceList.length === 0) {
           state.selectedEvidenceId = null;
           renderEvidenceInspector(null, null);
-          el.poolDivider.classList.add("hidden");
-          el.poolSection.classList.add("hidden");
-          el.evidencePoolChips.replaceChildren();
+          const p = document.createElement("p"); p.className = "inspector-empty";
+          p.textContent = "Lượt chạy này không có mục bằng chứng nào.";
+          el.evGroups.replaceChildren(p);
           return;
         }
-
         const frag = document.createDocumentFragment();
-        evidenceList.forEach(function (item) {
-          frag.appendChild(createEvidenceBadge(item.evidence_id));
+        ["rec", "rag", "calc", "bi"].forEach(function (kind) {
+          const items = evidenceList.filter(function (ev) { return evidenceKind(ev.evidence_id) === kind; });
+          if (items.length === 0) return;
+          const grp = document.createElement("div"); grp.className = "ev-group";
+          const gt = document.createElement("div"); gt.className = "ev-group-title";
+          gt.textContent = KIND_LABELS[kind] + " (" + items.length + ")";
+          grp.appendChild(gt);
+          items.forEach(function (ev) {
+            const btn = document.createElement("button"); btn.type = "button";
+            btn.className = "evrow"; btn.setAttribute("data-evidence-id", ev.evidence_id);
+            const dot = document.createElement("span"); dot.className = "dot d-" + kind;
+            const lbl = document.createElement("span"); lbl.className = "evrow-label"; lbl.textContent = evidenceTitles(ev).short;
+            const val = document.createElement("span"); val.className = "num evrow-val";
+            val.textContent = kind === "rag" ? "" : formatEvidenceValue(ev);
+            btn.appendChild(dot); btn.appendChild(lbl); btn.appendChild(val);
+            btn.addEventListener("click", function () { selectEvidence(ev.evidence_id); });
+            grp.appendChild(btn);
+          });
+          frag.appendChild(grp);
         });
-        el.evidencePoolChips.replaceChildren(frag);
-        el.poolDivider.classList.remove("hidden");
-        el.poolSection.classList.remove("hidden");
-
-        selectEvidence(evidenceList[0].evidence_id);
+        el.evGroups.replaceChildren(frag);
+        const cited = Array.from(state.footnoteMap.keys()).filter(function (id) { return state.evidenceMap.has(id); });
+        const citedCalc = cited.filter(function (id) { const ev = state.evidenceMap.get(id); return id.startsWith("EV_CALC_") && ev && ev.value !== null && ev.unit; });
+        const preferred = citedCalc.length > 0 ? citedCalc[citedCalc.length - 1] : (cited[0] || evidenceList[0].evidence_id);
+        selectEvidence(preferred);
       }
 
       function getFootnoteNumber(eid) {
