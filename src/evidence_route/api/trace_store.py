@@ -15,12 +15,10 @@ from evidence_route.api.schemas import StoredTraceRecord
 from evidence_route.llm import scrub_secrets
 
 _OCR_NOTE_RE = re.compile(r"(?i)ghi\s+chú\s+ocr\b[^\n]*")
-_FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset(
-    (
-        "ocr_text authorization api_key apikey x_api_key headers secret_key "
-        "access_token refresh_token raw_image image_bytes image_base64 cookie set_cookie"
-    ).split()
-)
+_FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset((
+    "ocr_text authorization api_key apikey x_api_key headers secret_key "
+    "access_token refresh_token raw_image image_bytes image_base64 cookie set_cookie"
+).split())  # fmt: skip
 
 
 def _normalize_key(key: Any) -> str:
@@ -33,9 +31,8 @@ def _scrub_string(value: str, *, secrets: Sequence[str] = ()) -> str:
 
 def collect_runtime_secrets() -> tuple[str, ...]:
     """Collect configured API secret values from the process environment for scrubbing."""
-    return tuple(
-        val for key in ("LLM_API_KEY", "OPENAI_API_KEY") if (val := os.environ.get(key, "").strip())
-    )
+    keys = ("ANTHROPIC_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY")
+    return tuple(val for key in keys if (val := os.environ.get(key, "").strip()))
 
 
 def sanitize_trace_data(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
@@ -43,24 +40,18 @@ def sanitize_trace_data(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
     if isinstance(obj, BaseModel):
         obj = obj.model_dump(mode="python")
     if isinstance(obj, Mapping):
-        return {
-            str(key): sanitize_trace_data(value, secrets=secrets)
-            for key, value in obj.items()
-            if _normalize_key(key) not in _FORBIDDEN_TRACE_KEYS
-        }
+        return {str(k): sanitize_trace_data(v, secrets=secrets)
+            for k, v in obj.items() if _normalize_key(k) not in _FORBIDDEN_TRACE_KEYS}  # fmt: skip
     if isinstance(obj, list | tuple):
         return [sanitize_trace_data(item, secrets=secrets) for item in obj]
     if isinstance(obj, str):
         return _scrub_string(obj, secrets=secrets)
-    if isinstance(obj, bytes | bytearray | memoryview):
-        return None
-    return obj
+    return None if isinstance(obj, bytes | bytearray | memoryview) else obj
 
 
 def sanitize_trace_record(
     record: StoredTraceRecord, *, secrets: Sequence[str] = ()
 ) -> StoredTraceRecord:
-    """Sanitize every string field of a StoredTraceRecord and re-validate against contracts."""
     cleaned = sanitize_trace_data(record.model_dump(mode="python"), secrets=secrets)
     return StoredTraceRecord.model_validate(cleaned)
 
@@ -87,6 +78,12 @@ class TraceStore:
                     self._entries.popitem(last=False)
             self._entries[sanitized.trace_id] = sanitized
         return sanitized
+
+    def upsert_resolved(
+        self, record: StoredTraceRecord, *, secrets: Sequence[str] = ()
+    ) -> StoredTraceRecord:
+        """Update trace record in place if cached, or re-insert via put() if FIFO-evicted."""
+        return self.put(record, secrets=secrets)
 
     def get(self, trace_id: str) -> StoredTraceRecord | None:
         with self._lock:
