@@ -94,17 +94,13 @@ def _validate_sealed_test_v3_overrides(
     cfg: EvalRunnerConfig, *, v2_verify_tag: bool = True
 ) -> None:
     if cfg.m_v2_source == "current":
-        raise ValueError(
-            "Sealed test_v3 evaluation forbids m_v2_source='current'; M_v2 must run via v2.1.0."
-        )
+        raise ValueError("Sealed test_v3 forbids m_v2_source='current'; M_v2 must run via v2.1.0.")
     if cfg.v2_ref != "v2.1.0":
-        raise ValueError(f"Sealed test_v3 evaluation requires v2_ref='v2.1.0', got {cfg.v2_ref!r}.")
+        raise ValueError(f"Sealed test_v3 requires v2_ref='v2.1.0', got {cfg.v2_ref!r}.")
     if not v2_verify_tag:
         raise ValueError("Sealed test_v3 evaluation requires v2_verify_tag=True.")
     if cfg.rubric_version == "v2":
-        raise ValueError(
-            "Sealed test_v3 evaluation forbids rubric_version='v2'; requires 'v3' or 'auto'."
-        )
+        raise ValueError("Sealed test_v3 forbids rubric_version='v2'; requires 'v3' or 'auto'.")
 
 
 def _tokenize_variants(raw: str | Sequence[str]) -> list[str]:
@@ -150,6 +146,26 @@ def _validate_variant_family(seen: set[str], *, ablation: str | None = None) -> 
     missing_required = sorted(_V1_REQUIRED_VARIANTS - seen)
     if missing_required:
         raise ValueError(f"Variants must include 'M' and 'S'; missing {missing_required}.")
+
+
+def _validate_runner_flags(
+    variants: Sequence[str],
+    *,
+    mode: str,
+    ablation: str | None,
+    local_only: bool,
+    llm_timeout_seconds: float | None,
+) -> None:
+    seen = set(variants)
+    _validate_variant_family(seen, ablation=ablation)
+    if ablation is not None and ablation != "full" and mode != "offline":
+        raise ValueError(f"--ablation {ablation!r} is offline replay-only and forbids --mode live.")
+    if (local_only or llm_timeout_seconds is not None) and (
+        bad := sorted(seen & _V2_VALID_VARIANTS)
+    ):
+        raise ValueError(
+            f"Bridge/v2 variants {bad} do not support --local-only or --llm-timeout-seconds."
+        )
 
 
 def parse_variants(raw: str | Sequence[str], *, ablation: str | None = None) -> list[VariantName]:
@@ -264,7 +280,10 @@ class EvalRunnerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_variant_family_for_ablation(self) -> EvalRunnerConfig:
-        _validate_variant_family(set(self.variants), ablation=self.ablation)
+        _validate_runner_flags(
+            self.variants, mode=self.mode, ablation=self.ablation,
+            local_only=self.local_only, llm_timeout_seconds=self.llm_timeout_seconds,
+        )  # fmt: skip
         return self
 
     @model_validator(mode="after")

@@ -18,8 +18,8 @@ from eval.runner.config import (
     EvalRunBundle,
     EvalRunnerConfig,
     _parse_variant_tokens,
+    _validate_runner_flags,
     _validate_runner_paths,
-    _validate_variant_family,
 )
 from eval.runner.execute import run_evaluation_sync
 from evidence_route.ablation import ABLATION_ARM_NAMES
@@ -106,100 +106,33 @@ def _runs_arg_type(raw: str) -> int:
 
 def _add_ablation_and_llm_flags(parser: argparse.ArgumentParser) -> None:
     add = parser.add_argument
-    add(
-        "--ablation",
-        type=_ablation_arg_type,
-        default=None,
-        help=(
-            "Ablation arm applied to M_v3 (allows --variants M_v3 alone): "
-            f"{', '.join(ABLATION_ARM_NAMES)}. Use '--ablation=-calib' or '--ablation calib'."
-        ),
-    )
-    add(
-        "--llm-timeout-seconds",
-        type=_positive_float_arg,
-        default=None,
-        help="HTTP timeout per LLM request in seconds (default: client default, 30 s).",
-    )
-    add(
-        "--local-only",
-        action="store_true",
-        help="Refuse live LLM calls unless LLM_PROVIDER=openai and LLM_BASE_URL is loopback.",
-    )
+    arms = ", ".join(ABLATION_ARM_NAMES)
+    add("--ablation", type=_ablation_arg_type, default=None, help=f"M_v3 ablation arm: {arms}.")
+    add("--llm-timeout-seconds", type=_positive_float_arg, default=None, help="HTTP timeout (s).")
+    add("--local-only", action="store_true", help="Require LLM_PROVIDER=openai loopback endpoint.")
 
 
 def _build_parser(default_mode: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m eval.runner",
-        description=(
-            "Run EvidenceRoute benchmark evaluation across interleaved v1 (M/S/K) or "
-            "v2 (M_v2/S_v2/K_v2/M_v1) variants with SHA-256 manifest verification and "
-            "anti-leakage guards."
-        ),
+        description="Run EvidenceRoute benchmark evaluation with SHA-256 and anti-leakage guards.",
     )
     add = parser.add_argument
+    add("--dataset", type=Path, default=DEFAULT_DATASET_PATH, help="Path to eval JSONL dataset.")
+    add("--receipts-dir", type=Path, default=DEFAULT_RECEIPTS_DIR, help="Receipt fixtures dir.")
     add(
-        "--dataset",
-        type=Path,
-        default=DEFAULT_DATASET_PATH,
-        help=f"Path to eval JSONL dataset (default: {DEFAULT_DATASET_PATH.as_posix()}).",
-    )
-    add(
-        "--receipts-dir",
-        type=Path,
-        default=DEFAULT_RECEIPTS_DIR,
-        help=(
-            "Directory containing synthetic receipt fixtures "
-            f"(default: {DEFAULT_RECEIPTS_DIR.as_posix()})."
-        ),
-    )
-    add(
-        "--mode",
-        choices=("offline", "live"),
-        type=lambda s: s.strip().lower(),
+        "--mode", choices=("offline", "live"), type=lambda s: s.strip().lower(),
         default=default_mode if default_mode in {"offline", "live"} else None,
         help="Execution mode: 'offline' or 'live' (default: EVIDENCE_ROUTE_MODE or 'offline').",
-    )
+    )  # fmt: skip
     add(
-        "--variants",
-        type=_variants_arg_type,
-        default=list(DEFAULT_VARIANTS),
-        help=(
-            "Comma-separated variants subset: v1 (M,S,K requiring M,S; default: M,S,K) "
-            "or v2 (M_v2,S_v2,K_v2,M_v1 requiring M_v2 and M_v1 or S_v2)."
-        ),
+        "--variants", type=_variants_arg_type, default=list(DEFAULT_VARIANTS), help="Variants list."
     )
-    add(
-        "--runs",
-        type=_runs_arg_type,
-        default=1,
-        help="Number of independent replicates per variant (1-10, default: 1).",
-    )
-    add(
-        "--confirm-locked-test-run",
-        action="store_true",
-        help="Explicitly confirm execution against a locked private/test dataset.",
-    )
-    add(
-        "--bootstrap-resamples",
-        type=_bootstrap_arg_type,
-        default=DEFAULT_BOOTSTRAP_RESAMPLES,
-        help=f"Cluster-bootstrap resample count >= 100 (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
-    )
-    add(
-        "--seed",
-        type=int,
-        default=DEFAULT_SEED,
-        help=f"Random seed for deterministic bootstrap CIs (default: {DEFAULT_SEED}).",
-    )
-    add(
-        "--record-replay",
-        action="store_true",
-        help=(
-            "Record live replies into --replay-dir. Multi-replicate and v2 runs isolate "
-            "replays under <replay_dir>/rep_{r}/{variant}/."
-        ),
-    )
+    add("--runs", type=_runs_arg_type, default=1, help="Independent replicates per variant (1-10).")
+    add("--confirm-locked-test-run", action="store_true", help="Confirm locked test dataset run.")
+    add("--bootstrap-resamples", type=_bootstrap_arg_type, default=DEFAULT_BOOTSTRAP_RESAMPLES)
+    add("--seed", type=int, default=DEFAULT_SEED, help=f"Bootstrap seed (default: {DEFAULT_SEED}).")
+    add("--record-replay", action="store_true", help="Record live replies into --replay-dir.")
     _add_ablation_and_llm_flags(parser)
     for flag, help_text in _OPTIONAL_PATH_FLAGS:
         add(flag, type=Path, default=None, help=help_text)
@@ -228,7 +161,10 @@ def parse_args(
             adjudication_out=ns.adjudication_out,
             adjudication_key_out=ns.adjudication_key_out,
         )
-        _validate_variant_family(set(ns.variants), ablation=ns.ablation)
+        _validate_runner_flags(
+            ns.variants, mode=ns.mode, ablation=ns.ablation,
+            local_only=bool(ns.local_only), llm_timeout_seconds=ns.llm_timeout_seconds,
+        )  # fmt: skip
     except ValueError as exc:
         parser.error(str(exc))
 

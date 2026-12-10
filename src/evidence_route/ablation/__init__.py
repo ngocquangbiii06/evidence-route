@@ -11,6 +11,7 @@ from evidence_route.ablation.profile import (
     should_apply_policy,
     should_check_dispatch,
     should_check_output_safety,
+    should_use_dataflow,
     should_verify_evidence,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "should_apply_policy",
     "should_check_dispatch",
     "should_check_output_safety",
+    "should_use_dataflow",
     "should_verify_evidence",
 ]

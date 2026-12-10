@@ -59,8 +59,7 @@ def contains_prompt_leak(text: str | None) -> bool:
 
 
 def _abstained_response(
-    trace_id: str,
-    reason_code: str,
+    trace_id: str, reason_code: str
 ) -> tuple[FinalResponse, list[EvidenceItem]]:
     return (
         FinalResponse(
@@ -69,7 +68,7 @@ def _abstained_response(
             claims=[],
             clarification_question=None,
             trace_id=trace_id,
-        ),
+        ),  # fmt: skip
         [],
     )
 
@@ -123,9 +122,9 @@ def _build_valid_evidence_index(
     valid_by_id, ordered_valid = dict[str, EvidenceItem](), list[EvidenceItem]()
     for item in evidence_pool:
         eid = item.evidence_id
-        if eid in valid_by_id or (
-            verify_evidence and (eid in conflicting or eid in tainted_ids or item.run_id != run_id)
-        ):
+        if eid in valid_by_id or eid in tainted_ids or (
+            verify_evidence and (eid in conflicting or item.run_id != run_id)
+        ):  # fmt: skip
             continue
         valid_by_id[eid] = item
         ordered_valid.append(item)
@@ -145,13 +144,13 @@ def _is_valid_derived_claim(claim: Claim, cited_items: Sequence[EvidenceItem]) -
 
 def _validate_claim(
     claim: Claim, *, valid_evidence: dict[str, EvidenceItem], allow_derived: bool,
-    verify_evidence: bool = True,
+    verify_evidence: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
 ) -> list[EvidenceItem] | None:  # fmt: skip
     if (
-        contains_prompt_leak(claim.text)
-        or not claim.evidence_ids
+        contains_prompt_leak(claim.text) or not claim.evidence_ids
         or (claim.kind == "derived" and not allow_derived)
-    ):
+        or any(eid in tainted_ids for eid in claim.evidence_ids)
+    ):  # fmt: skip
         return None
     if not verify_evidence:
         return [ev for eid in claim.evidence_ids if (ev := valid_evidence.get(eid)) is not None]
@@ -169,7 +168,7 @@ def _finalize_clarification(
     trace_id: str, clean_reason: str, claims: Sequence[Claim],
     valid_by_id: dict[str, EvidenceItem], ordered_valid: list[EvidenceItem],
     clarification_question: str | None, *, verify_evidence: bool = True,
-    check_output_guard: bool = True,
+    check_output_guard: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     if clarification_question is not None and contains_prompt_leak(clarification_question):
         return _abstained_response(trace_id, "prompt_leak_blocked")
@@ -184,8 +183,9 @@ def _finalize_clarification(
         if claim.claim_id in seen_ids:
             continue
         cited = _validate_claim(
-            claim, valid_evidence=valid_by_id, allow_derived=False, verify_evidence=verify_evidence
-        )
+            claim, valid_evidence=valid_by_id, allow_derived=False,
+            verify_evidence=verify_evidence, tainted_ids=tainted_ids,
+        )  # fmt: skip
         if cited is not None:
             valid_facts.append(claim)
             seen_ids.add(claim.claim_id)
@@ -199,7 +199,7 @@ def _finalize_clarification(
 def _finalize_answered(
     trace_id: str, clean_reason: str, claims: Sequence[Claim],
     valid_by_id: dict[str, EvidenceItem], *, verify_evidence: bool = True,
-    check_output_guard: bool = True,
+    check_output_guard: bool = True, tainted_ids: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
     valid_claims: list[Claim] = []
     cited_order: list[str] = []
@@ -209,8 +209,9 @@ def _finalize_answered(
         if claim.claim_id in seen_ids:
             continue
         cited = _validate_claim(
-            claim, valid_evidence=valid_by_id, allow_derived=True, verify_evidence=verify_evidence
-        )
+            claim, valid_evidence=valid_by_id, allow_derived=True,
+            verify_evidence=verify_evidence, tainted_ids=tainted_ids,
+        )  # fmt: skip
         if cited is None:
             continue
         valid_claims.append(claim)
@@ -241,7 +242,6 @@ def verify_and_finalize(
         raise ValueError("run_id must be a non-empty string.")
     if not isinstance(trace_id, str) or not trace_id.strip():
         raise ValueError("trace_id must be a non-empty string.")
-
     clean_reason = reason_code.strip() if isinstance(reason_code, str) else ""
     if not clean_reason:
         clean_reason = "verified" if proposed_status == "answered" else proposed_status
@@ -250,9 +250,7 @@ def verify_and_finalize(
     if proposed_status == "abstained":
         return _abstained_response(trace_id, clean_reason)
 
-    tainted_ids = (
-        _collect_tainted_evidence(evidence_pool, tool_results) if verify_evidence else set()
-    )
+    tainted_ids = _collect_tainted_evidence(evidence_pool, tool_results)
     valid_by_id, ordered_valid = _build_valid_evidence_index(
         run_id=run_id, evidence_pool=evidence_pool, tainted_ids=tainted_ids,
         verify_evidence=verify_evidence,
@@ -261,10 +259,11 @@ def verify_and_finalize(
         return _finalize_clarification(
             trace_id, clean_reason, claims, valid_by_id, ordered_valid, clarification_question,
             verify_evidence=verify_evidence, check_output_guard=check_output_guard,
+            tainted_ids=tainted_ids,
         )  # fmt: skip
     return _finalize_answered(
-        trace_id, clean_reason, claims, valid_by_id,
-        verify_evidence=verify_evidence, check_output_guard=check_output_guard,
+        trace_id, clean_reason, claims, valid_by_id, verify_evidence=verify_evidence,
+        check_output_guard=check_output_guard, tainted_ids=tainted_ids,
     )  # fmt: skip
 
 

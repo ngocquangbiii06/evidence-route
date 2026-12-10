@@ -148,6 +148,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         retry_backoff_base_seconds: float = 0.5,
         max_retry_delay_seconds: float = 60.0,
         timeout_seconds: float = _base.DEFAULT_HTTP_TIMEOUT_SECONDS,
+        trust_env: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
         http_client: httpx.AsyncClient | None = None,
         clock: _base.ClockFn | None = None,
@@ -173,6 +174,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
         self.max_retries = max_retries
         self.retry_backoff_base_seconds = max(0.0, float(retry_backoff_base_seconds))
         self.max_retry_delay_seconds = max(0.0, float(max_retry_delay_seconds))
+        self._trust_env = bool(trust_env)
         self._transport = transport
         self._external_http_client = http_client
         self._managed_http_client: httpx.AsyncClient | None = None
@@ -194,6 +196,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
             self._managed_http_client = httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self.timeout_seconds,
+                trust_env=self._trust_env,
             )
         return self
 
@@ -310,6 +313,7 @@ class OpenAICompatLLMClient(_ReplayCachedLLMClient):
             async with httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self.timeout_seconds,
+                trust_env=self._trust_env,
             ) as ephemeral_client:
                 http_response = await self._post_with_retries(ephemeral_client, payload)
 

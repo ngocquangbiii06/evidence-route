@@ -328,7 +328,7 @@ def test_ablation_verifier_skips_grounding_checks_but_blocks_prompt_leak() -> No
     )  # fmt: skip
     assert resp_full.status == "abstained" and resp_full.claims == [] and ev_full == []
     assert resp_off.status == "answered"
-    assert [c.claim_id for c in resp_off.claims] == [c.claim_id for c in claims]
+    assert [c.claim_id for c in resp_off.claims] == ["c_run", "c_ghost", "c_der"]
 
     leak = Claim(
         claim_id="c_leak",

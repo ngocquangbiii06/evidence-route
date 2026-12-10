@@ -139,9 +139,11 @@ async def test_dataflow_ablated_decomposer_keeps_cache_key_strips_dataflow_and_r
 
     for ablated in (via_call, via_method):
         assert isinstance(ablated, DecompositionResult) and ablated.plan.rule_steps == ()
-        assert all(s.bindings == () for s in ablated.plan.subtasks)
         assert [s.depends_on for s in ablated.plan.subtasks] == [
             s.depends_on for s in base_dc.plan.subtasks
+        ]
+        assert [s.bindings for s in ablated.plan.subtasks] == [
+            s.bindings for s in base_dc.plan.subtasks
         ]
         assert any(s.depends_on for s in ablated.plan.subtasks)
         assert ablated.plan.rule_id == base_dc.plan.rule_id and ablated.premises == base_dc.premises
@@ -191,7 +193,7 @@ async def test_dataflow_ablated_decomposer_handles_none_or_empty_raw_text_and_no
 
     wrapper = DataflowAblatedDecomposer(cast(Decomposer, _StubDecomposer(dc)))
     out = await wrapper(_EW_QUERY, _EW_AGENTS, ["r0001"])
-    assert out.plan.rule_steps == () and [s.bindings for s in out.plan.subtasks] == [(), ()]
+    assert out.plan.rule_steps == () and [s.bindings for s in out.plan.subtasks] == [(), (bind,)]
     assert [s.depends_on for s in out.plan.subtasks] == [[], ["rec_1"]]
     assert out.usage == _EW_USAGE and out.raw_output_text == raw_text
 
@@ -236,7 +238,6 @@ async def test_orchestrator_engine_falls_back_to_evaluate_legacy_under_minus_dat
     )  # fmt: skip
     df_res = await df.run(_EW_QUERY, attached_receipt_ids=["r0001"])
     assert df_res.plan is not None and df_res.plan.rule_steps == ()
-    assert all(s.bindings == () for s in df_res.plan.subtasks)
     assert legacy_calls == ["ewallet_monthly_limit"]
 
 
@@ -247,13 +248,14 @@ def test_strict_ablation_replay_store_counts_and_bypasses_is_replay_miss_error(
     assert not issubclass(StrictAblationReplayMissError, ReplayCacheMissError)
     assert not is_replay_miss_error(StrictAblationReplayMissError("Strict ablation LLM miss: 'k'"))
 
+    valid_rec = LLMResponse(content="ok", usage=_EW_USAGE, model="test").model_dump(mode="json")
     raw = CaseIsolatedReplayStore(base_dir=tmp_path)
     strict = StrictAblationReplayStore(raw)
     strict.set_active_case("case_1")
-    strict.put_llm("k1", {"content": "ok"})
+    strict.put_llm("k1", valid_rec)
     assert strict.base_dir == raw.base_dir
     strict.set_active_case("case_1")
-    assert strict.get_llm("k1") == {"content": "ok"}
+    assert strict.get_llm("k1") == valid_rec
     assert (strict.llm_requests, strict.llm_hits) == (1, 1)
 
     with pytest.raises(StrictAblationReplayMissError):

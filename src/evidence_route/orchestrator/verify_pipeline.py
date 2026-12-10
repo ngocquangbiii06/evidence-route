@@ -187,9 +187,11 @@ def evaluate_rules_and_verify(
         frozenset(planned_agents) if planned_agents is not None
         else (frozenset(t.agent for t in plan.subtasks) if (plan and plan.subtasks) else None)
     )  # fmt: skip
+    use_df = _ab.should_use_dataflow(ablation)
+    rule_plan = plan.model_copy(update={"rule_steps": ()}) if (plan and not use_df) else plan
     rid_hint = (
-        plan.rule_steps[0].rule_id if (plan and plan.rule_steps)
-        else (plan.rule_id if plan is not None else None)
+        rule_plan.rule_steps[0].rule_id if (rule_plan and rule_plan.rule_steps)
+        else (rule_plan.rule_id if rule_plan is not None else None)
     )  # fmt: skip
     active_verdict = guard_verdict if guard_verdict is not None else _c.GuardVerdict()
     budget_reason = br.strip() or None if isinstance(br := budget_exceeded_reason, str) else None
@@ -210,7 +212,7 @@ def evaluate_rules_and_verify(
         )
     elif eligible:
         rp = _steps.evaluate_domain_rules(
-            run_id, query, cleaned, premises, ctx, plan, cues, query_scope=q_scope
+            run_id, query, cleaned, premises, ctx, rule_plan, cues, query_scope=q_scope
         )
     else:
         rp = _steps._RulePass()

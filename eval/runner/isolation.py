@@ -67,6 +67,38 @@ def _require_local_only_endpoint(provider: str, base_url: str | None) -> None:
         )
 
 
+def _validate_live_constraints(
+    cfg: EvalRunnerConfig, *, llm_client: LLMClient | None,
+    effective_model: str | None, environ: Mapping[str, str] | None,
+) -> None:  # fmt: skip
+    if cfg.mode != "live":
+        return
+    if llm_client is None:
+        if cfg.local_only:
+            env = environ if environ is not None else os.environ
+            prov = resolve_llm_provider(effective_model or env.get("LLM_MODEL"), env)
+            _require_local_only_endpoint(prov, env.get("LLM_BASE_URL"))
+        return
+    inner = _innermost_llm_client(llm_client)
+    if cfg.local_only:
+        if (
+            not isinstance(inner, OpenAICompatLLMClient)
+            or inner._trust_env
+            or inner._external_http_client is not None
+        ):
+            raise ValueError(
+                "--local-only live runs require OpenAICompatLLMClient with trust_env=False."
+            )
+        _require_local_only_endpoint("openai", inner.base_url)
+    if cfg.llm_timeout_seconds is not None and (
+        not isinstance(inner, OpenAICompatLLMClient)
+        or inner.timeout_seconds != cfg.llm_timeout_seconds
+    ):
+        raise ValueError(
+            "--llm-timeout-seconds in live runs requires an OpenAICompatLLMClient matching timeout."
+        )
+
+
 def build_locked_llm_client(
     *,
     mode: EvalMode = "offline",
@@ -119,23 +151,15 @@ def build_locked_llm_client(
     effective_fallback = None if is_locked_test_run else fallback_fn
 
     return build_default_llm_client(
-        mode=effective_mode,
-        replay_store=resolved_store,
-        model=model,
-        base_url=base_url,
-        api_key=api_key,
-        params=locked_params,
-        max_tokens=max_tokens,
-        prompt_version=prompt_version,
-        data_version=data_version,
+        mode=effective_mode, replay_store=resolved_store, model=model, base_url=base_url,
+        api_key=api_key, params=locked_params, max_tokens=max_tokens,
+        prompt_version=prompt_version, data_version=data_version,
         replay_only=(effective_fallback is None) if effective_mode == "offline" else None,
         read_replay=True if read_replay is None else bool(read_replay),
-        record_replay=bool(record_replay),
-        fallback_fn=effective_fallback,
-        pacer=resolved_pacer,
-        environ=env,
-        timeout_seconds=timeout_seconds or DEFAULT_HTTP_TIMEOUT_SECONDS,
-    )
+        record_replay=bool(record_replay), fallback_fn=effective_fallback, pacer=resolved_pacer,
+        environ=env, timeout_seconds=timeout_seconds or DEFAULT_HTTP_TIMEOUT_SECONDS,
+        trust_env=not local_only,
+    )  # fmt: skip
 
 
 def _require_isolated_replay_dir(replay_dir: Path | None) -> None:
@@ -266,33 +290,17 @@ def _build_error_run_result(
     is_timeout = isinstance(exc, TimeoutError) or "timed out" in scrubbed_msg.lower()
     trace_status = "timeout:worker" if is_timeout else "error:runner_execution_error"
     response = FinalResponse(
-        status="abstained",
-        reason_code="runner_execution_error",
-        claims=[],
-        clarification_question=None,
-        trace_id=trace_id,
-    )
+        status="abstained", reason_code="runner_execution_error", claims=[],
+        clarification_question=None, trace_id=trace_id,
+    )  # fmt: skip
     step = TraceStep(
-        trace_id=trace_id,
-        step=1,
-        agent=None,
-        tool=None,
-        started_ms=0,
-        latency_ms=0,
-        tokens_in=0,
-        tokens_out=0,
-        status=trace_status,
-        evidence_ids=[],
-    )
+        trace_id=trace_id, step=1, agent=None, tool=None, started_ms=0, latency_ms=0,
+        tokens_in=0, tokens_out=0, status=trace_status, evidence_ids=[],
+    )  # fmt: skip
     return EngineRunResult(
-        run_id=run_id,
-        trace_id=trace_id,
-        response=response,
-        trace=[step],
-        evidence=[],
-        plan=None,
-        states_visited=["respond"],
-    )
+        run_id=run_id, trace_id=trace_id, response=response, trace=[step],
+        evidence=[], plan=None, states_visited=["respond"],
+    )  # fmt: skip
 
 
 def _rebind_wrapper_inner(cloned_wrapper: Any, inner_client: Any, cloned_inner: LLMClient) -> bool:
@@ -335,14 +343,9 @@ def _wrap_cloned_inner(
 
 
 async def _clone_known_leaf_client(
-    llm_client: LLMClient,
-    *,
-    variant_store: ReplayStore,
-    mode: str,
-    record_replay: bool,
-    shared_pacer: TokenBucketPacer,
-    rep_stack: AsyncExitStack,
-) -> tuple[LLMClient, bool]:
+    llm_client: LLMClient, *, variant_store: ReplayStore, mode: str,
+    record_replay: bool, shared_pacer: TokenBucketPacer, rep_stack: AsyncExitStack,
+) -> tuple[LLMClient, bool]:  # fmt: skip
     from evidence_route.llm.anthropic import AnthropicLLMClient
 
     if isinstance(llm_client, ReplayLLMClient):
@@ -357,30 +360,24 @@ async def _clone_known_leaf_client(
                 record_replay=bool(llm_client.record_replay or record_replay),
                 fallback_fn=llm_client.fallback_fn,
                 clock=llm_client._clock,
-            ),
+            ),  # fmt: skip
             True,
         )
     if isinstance(llm_client, OpenAICompatLLMClient):
         cloned_oa = OpenAICompatLLMClient(
-            api_key=llm_client._api_key,
-            model=llm_client.model,
-            base_url=llm_client.base_url,
-            params=dict(llm_client.params),
-            prompt_version=llm_client.prompt_version,
-            data_version=llm_client.data_version,
-            replay_store=variant_store,
+            api_key=llm_client._api_key, model=llm_client.model, base_url=llm_client.base_url,
+            params=dict(llm_client.params), prompt_version=llm_client.prompt_version,
+            data_version=llm_client.data_version, replay_store=variant_store,
             read_replay=(mode != "live") and bool(llm_client.read_replay),
             record_replay=bool(llm_client.record_replay or record_replay),
             pacer=llm_client.pacer if llm_client.pacer is not None else shared_pacer,
             max_retries=llm_client.max_retries,
             retry_backoff_base_seconds=llm_client.retry_backoff_base_seconds,
             max_retry_delay_seconds=llm_client.max_retry_delay_seconds,
-            timeout_seconds=llm_client.timeout_seconds,
-            transport=llm_client._transport,
-            http_client=llm_client._external_http_client,
-            clock=llm_client._clock,
-            sleep=llm_client._sleep,
-        )
+            timeout_seconds=llm_client.timeout_seconds, trust_env=llm_client._trust_env,
+            transport=llm_client._transport, http_client=llm_client._external_http_client,
+            clock=llm_client._clock, sleep=llm_client._sleep,
+        )  # fmt: skip
         await rep_stack.enter_async_context(cloned_oa)
         return cloned_oa, True
     if isinstance(llm_client, AnthropicLLMClient):
@@ -400,7 +397,7 @@ async def _clone_known_leaf_client(
                 timeout_seconds=llm_client.timeout_seconds,
                 client=llm_client._client,
                 clock=llm_client._clock,
-            ),
+            ),  # fmt: skip
             True,
         )
     if hasattr(llm_client, "replay_store"):

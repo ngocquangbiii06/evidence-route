@@ -7,7 +7,8 @@ from typing import Any
 
 from evidence_route.ablation import AblationProfile, resolve_ablation_profile
 from evidence_route.contracts import LLMClient, SpecialistAgentName
-from evidence_route.llm import ReplayCacheMissError, ReplayStore
+from evidence_route.llm import ReplayStore
+from evidence_route.llm.base import _deserialize_llm_response
 from evidence_route.planning import Decomposer, DecompositionResult
 
 
@@ -26,10 +27,14 @@ class StrictAblationReplayStore:
         self.llm_requests += 1
         try:
             payload = self.inner.get_llm(key)
-        except ReplayCacheMissError as exc:
-            raise StrictAblationReplayMissError(f"Strict ablation LLM miss: {key!r}") from exc
-        if payload is None:
-            raise StrictAblationReplayMissError(f"Strict ablation LLM miss: {key!r}")
+        except Exception as exc:
+            raise StrictAblationMissError(f"Strict ablation LLM unreadable: {key!r}") from exc
+        if not isinstance(payload, dict):
+            raise StrictAblationMissError(f"Strict ablation LLM miss: {key!r}")
+        try:
+            _deserialize_llm_response(payload)
+        except Exception as exc:
+            raise StrictAblationMissError(f"Strict ablation LLM invalid payload: {key!r}") from exc
         self.llm_hits += 1
         return payload
 
@@ -50,9 +55,7 @@ class DataflowAblatedDecomposer:
         )
         if dc.plan is None:
             return dc
-        sts = [s.model_copy(update={"bindings": ()}) for s in dc.plan.subtasks]
-        plan = dc.plan.model_copy(update={"subtasks": sts, "rule_steps": ()})
-        return dc.model_copy(update={"plan": plan})
+        return dc.model_copy(update={"plan": dc.plan.model_copy(update={"rule_steps": ()})})
 
     async def __call__(
         self, query: str, agents: Sequence[SpecialistAgentName],

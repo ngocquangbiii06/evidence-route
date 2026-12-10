@@ -10,7 +10,7 @@ import anyio
 
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
-from evidence_route.ablation import AblationProfile, should_check_dispatch
+from evidence_route.ablation import AblationProfile, should_check_dispatch, should_use_dataflow
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator import bindings as _bd
 from evidence_route.orchestrator import runtime as _rt
@@ -162,6 +162,7 @@ class OrchestratorEngine:
                 task, subtask_results=results, run_id=session.run_id,
                 tainted_subtasks=tainted_ids, skipped_subtasks=skipped_ids,
                 expected_receipt_ids=expected_rids, attached_receipt_ids=attached,
+                apply_bindings=should_use_dataflow(self._ablation),
             )  # fmt: skip
             rt = rmap[task.subtask_id] = res.task
             if not res.ok:

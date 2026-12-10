@@ -73,6 +73,7 @@ def build_default_llm_client(
     pacer: _base.TokenBucketPacer | None = None,
     max_retries: int = _base.DEFAULT_MAX_RETRIES,
     timeout_seconds: float = _base.DEFAULT_HTTP_TIMEOUT_SECONDS,
+    trust_env: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> LLMClient:
@@ -118,19 +119,14 @@ def build_default_llm_client(
             params=params,
             max_tokens=max_tokens,
             timeout_seconds=timeout_seconds,
+            trust_env=trust_env,
             transport=transport,
             **shared,
         )
 
     return ReplayLLMClient(
-        replay_store=resolved_store,
-        model=resolved_model,
-        params=params,
-        max_tokens=max_tokens,
-        prompt_version=prompt_version,
-        data_version=data_version,
-        replay_only=replay_only,
+        replay_store=resolved_store, model=resolved_model, params=params, max_tokens=max_tokens,
+        prompt_version=prompt_version, data_version=data_version, replay_only=replay_only,
         record_replay=False if record_replay is None else record_replay,
-        fallback_fn=fallback_fn,
-        cache_params=anthropic_cache,
-    )
+        fallback_fn=fallback_fn, cache_params=anthropic_cache,
+    )  # fmt: skip

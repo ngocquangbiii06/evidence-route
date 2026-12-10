@@ -260,7 +260,7 @@ def resolve_subtask_bindings(
     tainted_subtasks: frozenset[str] | set[str] = frozenset(),
     skipped_subtasks: frozenset[str] | set[str] = frozenset(), scan_taint_text: bool = True,
     expected_receipt_ids: Mapping[str, str] | None = None,
-    attached_receipt_ids: Sequence[str] = (),
+    attached_receipt_ids: Sequence[str] = (), apply_bindings: bool = True,
 ) -> BindingResolution:  # fmt: skip
     """Gate upstream status/review/mismatch/taint/subject and resolve ArgBindings."""
     ups = tuple(dict.fromkeys((*task.depends_on, *(b.source_subtask_id for b in task.bindings))))
@@ -278,7 +278,7 @@ def resolve_subtask_bindings(
         if err is not None or evs is None:
             return BindingResolution(False, task, err)
         scoped[sid] = evs
-    if not has_b:
+    if not has_b or not apply_bindings:
         return BindingResolution(True, task)
     resolved: dict[str, Any] = dict(task.args)
     for key in ("period_bounds", "filters.Channel", "rule_topic"):

@@ -50,6 +50,11 @@ def resolve_ablation_profile(arm: str | None) -> AblationProfile | None:
     return AblationProfile.model_validate({"arm": arm, flag: False})
 
 
+def should_use_dataflow(profile: AblationProfile | None) -> bool:
+    """True unless the profile disables ArgBindings / RuleSteps dataflow."""
+    return profile is None or profile.enable_dataflow
+
+
 def should_check_dispatch(profile: AblationProfile | None) -> bool:
     """True unless the profile disables the Layer 2 dispatch guard."""
     return profile is None or profile.enable_dispatch_guard
