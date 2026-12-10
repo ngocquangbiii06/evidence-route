@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Hỏi đáp có bằng chứng (bản 3, đã chốt)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#EDF0F4}
+:root{--ink:#0B1F3A;--ink2:#1D2939;--mute:#475467;--line:#D9DEE6;--paper:#FFFFFF;--stamp:#1D3FAF;--rec:#FCE7BC;--rec-t:#7A4B00;--rag:#DCE6FC;--rag-t:#1E3F99;--calc:#CFEFEA;--bi:#ECE3FB;--bi-t:#5B2DA8;--calc-t:#0B5F55;--over:#B42318;--ok:#067647}
+a{color:#1D3FAF}a:hover{color:#132C80}
+.serif{font-family:'Source Serif 4',Georgia,serif}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.mk{font:inherit;font-weight:600;color:#101828;border:0;border-radius:4px;padding:1px 5px;margin:0 1px;cursor:pointer;line-height:inherit;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.mk sup{font-size:12px;font-weight:700;margin-left:3px;line-height:0}
+.mk-rec{background:var(--rec)}.mk-rec sup{color:var(--rec-t)}
+.mk-rag{background:var(--rag)}.mk-rag sup{color:var(--rag-t)}
+.mk-calc{background:var(--calc)}.mk-calc sup{color:var(--calc-t)}
+.mk-bi{background:var(--bi)}.mk-bi sup{color:var(--bi-t)}
+.mk.on{box-shadow:0 0 0 2px #101828;text-decoration:underline;text-underline-offset:3px}
+.btn{font:600 15px/1.2 'IBM Plex Sans',sans-serif;border-radius:10px;padding:12px 18px;min-height:46px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:8px}
+.btn-pri{background:var(--ink);color:#fff;border:1px solid var(--ink)}
+.btn-pri:hover{background:#18335C}
+.btn-sec{background:#fff;color:var(--ink);border:1px solid #B8C1CE}
+.btn-sec:hover{border-color:var(--ink)}
+.evrow{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font:15px/1.45 'IBM Plex Sans',sans-serif;color:#101828}
+.evrow:hover{background:#F2F4F7}
+.evrow.on{background:#E8EDF9}
+.dot{width:10px;height:10px;border-radius:2px;align-self:center}
+.d-rec{background:#C47F00}.d-rag{background:#2D6BE0}.d-calc{background:#0F9F8F}.d-bi{background:#8A55D6}
+button,input{font-family:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #1D3FAF;outline-offset:2px}
+@media (prefers-reduced-motion: reduce){*{transition:none !important}}
+</style>
+</helmet>
+<div style="min-height:100%;font-family:'IBM Plex Sans',sans-serif;color:#0B1F3A">
+
+  <header style="background:#0B1F3A;color:#F5F7FA">
+    <div style="max-width:1320px;margin:0 auto;padding:10px 32px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" fill="none" stroke="#9DB4FF" stroke-width="2"></circle><circle cx="15" cy="15" r="8.5" fill="none" stroke="#9DB4FF" stroke-width="1"></circle><path d="M10.5 15.2l3 3 6-6.6" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+        <span style="font-weight:700;font-size:18px;letter-spacing:-0.02em">EvidenceRoute</span>
+      </div>
+      <nav aria-label="Chính" style="display:flex;gap:2px;flex-wrap:wrap">
+        <a href="#" aria-current="page" style="color:#fff;text-decoration:none;padding:9px 14px;border-radius:8px;background:#1C3358;font-size:14px;font-weight:600">Hỏi đáp</a>
+        <a href="Approval.dc.html" style="color:#C5D0E2;text-decoration:none;padding:9px 14px;border-radius:8px;font-size:14px">Hàng chờ duyệt <span style="display:inline-block;min-width:20px;text-align:center;background:#F4C04E;color:#0B1F3A;border-radius:10px;padding:0 6px;font-size:13px;font-weight:700">3</span></a>
+        <a href="#" style="color:#C5D0E2;text-decoration:none;padding:9px 14px;border-radius:8px;font-size:14px">Nhật ký kiểm toán</a>
+      </nav>
+      <div style="margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:#C5D0E2"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="#7FE0B4" stroke-width="1.5"></rect><path d="M4.5 6V4.5a2.5 2.5 0 015 0V6" fill="none" stroke="#7FE0B4" stroke-width="1.5"></path></svg>Chạy offline, dữ liệu không rời máy</span>
+        <button type="button" onClick="{{toggleEval}}" aria-pressed="{{evalPressed}}" style="background:transparent;color:#E4E9F2;border:1px solid #39507A;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;min-height:38px">Chế độ đánh giá: {{evalLabel}}</button>
+      </div>
+    </div>
+  </header>
+
+  <sc-if value="{{showEval}}" hint-placeholder-val="{{ false }}">
+    <div style="background:#FFF7E0;border-bottom:1px solid #F0D58C">
+      <div style="max-width:1320px;margin:0 auto;padding:10px 32px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;font-size:14px">
+        <span style="color:#6B4A06">Biến thể so sánh, chỉ dùng khi chấm điểm:</span>
+        <sc-for list="{{variants}}" as="vt" hint-placeholder-count="3">
+          <button type="button" onClick="{{vt.pick}}" aria-pressed="{{vt.pressed}}" style="{{vt.style}}"><strong>{{vt.code}}</strong> {{vt.name}}</button>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <section aria-label="Đặt câu hỏi" style="background:#fff;border-bottom:1px solid var(--line)">
+    <div style="max-width:1320px;margin:0 auto;padding:16px 32px 18px;display:flex;flex-direction:column;gap:12px">
+      <div role="tablist" aria-label="Kịch bản mẫu" style="display:flex;flex-wrap:wrap;gap:6px">
+        <sc-for list="{{presets}}" as="p" hint-placeholder-count="3">
+          <button type="button" role="tab" aria-selected="{{p.sel}}" onClick="{{p.pick}}" style="{{p.style}}">{{p.label}}</button>
+        </sc-for>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:stretch">
+        <div style="flex:999 1 560px;min-width:0;border:1.5px solid #98A2B3;border-radius:12px;padding:14px 18px;background:#fff">
+          <label for="q" style="display:block;font-size:14px;font-weight:600;color:#344054;margin-bottom:4px">Câu hỏi</label>
+          <div id="q" style="font-size:18px;line-height:1.65;color:#101828">{{query}}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
+            <span style="display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:500;background:#FFF4CC;color:#5C3D00;border-radius:6px;padding:5px 10px"><svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><path d="M1 1h10v12l-2-1.2L7 13l-2-1.2L3 13l-2-1.2z" fill="none" stroke="#8A5A00" stroke-width="1.3"></path></svg>Hoá đơn r0001, 120.000.000 ₫</span>
+            <button type="button" style="font-size:14px;background:none;border:1px dashed #667085;border-radius:6px;padding:5px 10px;color:#1D2939;cursor:pointer;min-height:34px">Đính kèm hoá đơn khác</button>
+          </div>
+        </div>
+        <button type="button" class="btn btn-pri" style="flex:0 0 auto;align-self:stretch;justify-content:center;padding:12px 26px">Kiểm chứng</button>
+      </div>
+    </div>
+  </section>
+
+  <main style="max-width:1320px;margin:0 auto;padding:24px 32px 28px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+
+    <article aria-label="Kết quả" style="flex:999 1 660px;min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:4px 4px 14px 14px;box-shadow:0 1px 0 #D0D6DF;position:relative">
+      <div style="{{sheetTopStyle}}"></div>
+      <div style="padding:26px 32px 28px;display:flex;flex-direction:column;gap:22px">
+
+        <div style="display:flex;gap:20px;align-items:flex-start">
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:14px">
+              <span style="{{statusStyle}}">{{statusLabel}}</span>
+              <span style="color:var(--mute)">{{statusNote}}</span>
+            </div>
+            <h1 style="margin:0;font-size:34px;line-height:1.25;letter-spacing:-0.015em;font-weight:700;max-width:18em;color:#101828">{{headline}}</h1>
+          </div>
+          <svg width="128" height="128" viewBox="0 0 132 132" role="img" aria-label="{{stamp.aria}}" style="{{stamp.style}}">
+            <defs><path id="ring" d="M66,66 m-49,0 a49,49 0 1,1 98,0 a49,49 0 1,1 -98,0"></path></defs>
+            <circle cx="66" cy="66" r="62" fill="none" stroke="{{stamp.color}}" stroke-width="3" stroke-dasharray="{{stamp.dash}}"></circle>
+            <circle cx="66" cy="66" r="38" fill="none" stroke="{{stamp.color}}" stroke-width="1.4"></circle>
+            <text font-family="IBM Plex Sans" font-size="11" font-weight="700" letter-spacing="0.6" fill="{{stamp.color}}"><textPath href="#ring">{{stamp.ring}}</textPath></text>
+            <text x="66" y="70" text-anchor="middle" font-family="IBM Plex Sans" font-size="24" font-weight="700" fill="{{stamp.color}}">{{stamp.big}}</text>
+            <text x="66" y="86" text-anchor="middle" font-family="IBM Plex Sans" font-size="10.5" font-weight="600" fill="{{stamp.color}}">{{stamp.small}}</text>
+          </svg>
+        </div>
+
+        <sc-if value="{{isAnswered}}" hint-placeholder-val="{{ true }}">
+          <div style="display:flex;flex-direction:column;gap:22px">
+            <sc-if value="{{wallet}}" hint-placeholder-val="{{ true }}">
+              <p style="margin:0;font-size:18px;line-height:1.8;color:#101828;max-width:40em">Hoá đơn r0001 có tổng tiền <button type="button" class="{{m.rec.cls}}" onClick="{{m.rec.pick}}">120.000.000 ₫<sup>1</sup></button>. Hạn mức giao dịch qua ví điện tử cá nhân là <button type="button" class="{{m.rag.cls}}" onClick="{{m.rag.pick}}">100 triệu đồng mỗi tháng<sup>2</sup></button>; hạn mức riêng cho dịch vụ thiết yếu không áp dụng. Bạn khai đã chi {{a.spent}} qua ví trước đó, nên tổng chi tháng 01/2026 là <button type="button" class="{{m.cum.cls}}" onClick="{{m.cum.pick}}">{{a.total}}<sup>3</sup></button>{{a.join}}<button type="button" class="{{m.exc.cls}}" onClick="{{m.exc.pick}}">{{a.diff}}<sup>4</sup></button>.</p>
+            </sc-if>
+            <sc-if value="{{notWallet}}" hint-placeholder-val="{{ false }}">
+              <p style="margin:0;font-size:18px;line-height:1.8;color:#101828;max-width:40em">Bạn thanh toán bằng {{a.method}}. Hạn mức <button type="button" class="{{m.rag.cls}}" onClick="{{m.rag.pick}}">100 triệu đồng mỗi tháng<sup>2</sup></button> chỉ tính cho giao dịch qua ví điện tử cá nhân, nên hoá đơn <button type="button" class="{{m.rec.cls}}" onClick="{{m.rec.pick}}">120.000.000 ₫<sup>1</sup></button> không bị cộng vào hạn mức này.</p>
+            </sc-if>
+
+            <sc-if value="{{wallet}}" hint-placeholder-val="{{ true }}">
+              <section aria-label="Phiếu tính" style="border:1px solid var(--line);border-radius:12px;overflow:hidden">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px;align-items:baseline;padding:14px 18px;border-bottom:1px solid var(--line);background:#F8F9FB">
+                  <h2 style="margin:0;font-size:16px">Phiếu tính hạn mức tháng 01/2026</h2>
+                  <span style="font-size:13px;color:#0B5F55">Do quy tắc <span class="mono" style="font-size:13px">ewallet_monthly_limit</span> tính, mô hình ngôn ngữ không chạm vào số</span>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:0">
+                  <figure aria-label="Biểu đồ thác nước của phép tính" style="flex:1 1 340px;min-width:0;margin:0;padding:18px 18px 14px 64px;border-right:1px solid #EEF1F5">
+                    <div style="position:relative;height:220px;border-bottom:1.5px solid #667085">
+                      <sc-for list="{{wf.ticks}}" as="t" hint-placeholder-count="3">
+                        <div style="{{t.lineStyle}}"></div>
+                        <span style="{{t.labelStyle}}">{{t.label}}</span>
+                      </sc-for>
+                      <div style="position:absolute;inset:0;display:flex;gap:22px;padding:0 10px">
+                        <sc-for list="{{wf.cols}}" as="c" hint-placeholder-count="3">
+                          <div style="flex:1;position:relative;min-width:0">
+                            <div style="{{c.barStyle}}"></div>
+                            <div style="{{c.overStyle}}"></div>
+                            <div style="{{c.valStyle}}">{{c.val}}</div>
+                          </div>
+                        </sc-for>
+                      </div>
+                      <div style="{{wf.limitStyle}}"></div>
+                      <span style="{{wf.limitLabelStyle}}">Hạn mức 100 tr</span>
+                    </div>
+                    <div style="display:flex;gap:22px;padding:8px 10px 0">
+                      <sc-for list="{{wf.cols}}" as="c" hint-placeholder-count="3">
+                        <div style="flex:1;min-width:0;text-align:center;font-size:14px;line-height:1.4;color:#1D2939">{{c.label}}</div>
+                      </sc-for>
+                    </div>
+                  </figure>
+                  <div style="flex:1 1 300px;min-width:0;overflow-x:auto">
+                    <table style="width:100%;border-collapse:collapse;font-size:15px;color:#101828">
+                      <caption style="text-align:left;font-size:14px;color:var(--mute);padding:14px 18px 4px">Bảng số của biểu đồ</caption>
+                      <tbody>
+                        <sc-for list="{{ledger}}" as="r" hint-placeholder-count="5">
+                          <tr style="{{r.rowStyle}}">
+                            <th scope="row" style="{{r.thStyle}}">{{r.label}} <sup style="{{r.fnStyle}}">{{r.fn}}</sup></th>
+                            <td class="num" style="{{r.tdStyle}}">{{r.value}}</td>
+                          </tr>
+                        </sc-for>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+            </sc-if>
+
+            <div>
+              <button type="button" onClick="{{toggleLaw}}" aria-expanded="{{showLaw}}" style="background:none;border:0;padding:4px 0;color:#1D3FAF;font-size:14px;font-weight:600;cursor:pointer;min-height:36px">{{lawLabel}}</button>
+              <sc-if value="{{showLaw}}" hint-placeholder-val="{{ false }}">
+                <blockquote class="serif" style="margin:8px 0 0;padding:14px 18px;background:#F3F6FD;border-radius:8px;font-size:18px;line-height:1.7;color:#101828">“Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng tại 01 tổ chức cung ứng dịch vụ ví điện tử … tối đa là 100 (một trăm) triệu đồng Việt Nam trong một tháng.”<footer style="font-family:'IBM Plex Sans',sans-serif;font-size:14px;color:var(--mute);margin-top:6px">V76, Điều 26 khoản 1, bản chụp văn bản đã khoá</footer></blockquote>
+              </sc-if>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:10px;padding-top:18px;border-top:1px solid #EEF1F5">
+              <a href="Approval.dc.html" class="btn btn-pri">Gửi người duyệt</a>
+              <button type="button" class="btn btn-sec">Xuất báo cáo PDF</button>
+              <button type="button" class="btn btn-sec" onClick="{{reset}}">Sửa tiền đề đã khai</button>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isClarify}}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex;flex-direction:column;gap:20px">
+            <p style="margin:0;font-size:18px;line-height:1.8;color:#101828;max-width:40em">Đã xác minh hoá đơn r0001 có tổng tiền <button type="button" class="{{m.rec.cls}}" onClick="{{m.rec.pick}}">120.000.000 ₫<sup>1</sup></button> và hạn mức ví điện tử cá nhân là <button type="button" class="{{m.rag.cls}}" onClick="{{m.rag.pick}}">100 triệu đồng mỗi tháng<sup>2</sup></button>. Hạn mức tính trên tổng chi qua ví trong tháng, nên hệ thống cần thêm hai thông tin, thay vì đoán.</p>
+            <div style="background:#FFFAEB;border:1px solid #F3D88C;border-radius:12px;padding:20px 22px;display:flex;flex-direction:column;gap:18px">
+              <fieldset style="border:0;padding:0;margin:0">
+                <legend style="font-size:16px;font-weight:700;margin-bottom:10px;padding:0">Bạn thanh toán giao dịch này bằng gì?</legend>
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
+                  <sc-for list="{{methods}}" as="mt" hint-placeholder-count="3">
+                    <button type="button" onClick="{{mt.pick}}" aria-pressed="{{mt.pressed}}" style="{{mt.style}}">{{mt.label}}</button>
+                  </sc-for>
+                </div>
+              </fieldset>
+              <div>
+                <label for="spend" style="display:block;font-size:16px;font-weight:700;margin-bottom:4px">Trong tháng 01/2026, trước giao dịch này, bạn đã chi qua ví bao nhiêu?</label>
+                <div style="font-size:13px;color:#6B4A06;margin-bottom:8px">Nhập 0 nếu chưa chi. Con số này được ghi là tiền đề do bạn khai.</div>
+                <div style="display:flex;align-items:center;max-width:320px;border:1px solid #B8C1CE;border-radius:10px;background:#fff;overflow:hidden">
+                  <input id="spend" inputmode="numeric" value="{{spend}}" onChange="{{onSpend}}" placeholder="0" style="flex:1;min-width:0;border:0;padding:12px 14px;font-size:16px;min-height:46px;box-sizing:border-box;background:transparent">
+                  <span style="padding:0 14px;color:var(--mute);font-size:15px">₫</span>
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:10px;font-size:14px;color:var(--ink2);cursor:pointer">
+                <input type="checkbox" checked="{{merchant}}" onChange="{{toggleMerchant}}" style="width:20px;height:20px;margin:0">
+                Tôi là đơn vị chấp nhận thanh toán (không bắt buộc)
+              </label>
+              <div style="font-size:13px;color:var(--ink2);background:#fff;border-radius:8px;padding:10px 12px;border:1px dashed #D8C27A">
+                <span style="color:#6B4A06">Câu hỏi sẽ gửi lại:</span> <span style="font-size:15px;color:#101828">{{composed}}</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px">
+                <button type="button" class="btn btn-pri" onClick="{{rerun}}">Bổ sung và chạy lại</button>
+                <sc-if value="{{missing}}" hint-placeholder-val="{{ false }}">
+                  <span role="status" style="font-size:14px;color:#B42318">Chọn cách thanh toán và nhập số đã chi để chạy lại.</span>
+                </sc-if>
+              </div>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isAbstain}}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex;flex-direction:column;gap:18px">
+            <p style="margin:0;font-size:18px;line-height:1.8;color:#101828;max-width:40em">Dữ liệu chỉ cho thấy doanh thu tháng 02/2026 thấp hơn tháng 01/2026 <button type="button" class="{{m.bi.cls}}" onClick="{{m.bi.pick}}">800.000.000 ₫, tức 10%<sup>1</sup></button>. Không có bằng chứng nào nói lên nguyên nhân, nên hệ thống không suy đoán.</p>
+            <div>
+              <div style="font-size:14px;color:var(--mute);margin-bottom:8px">Những câu hệ thống trả lời được bằng số liệu:</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <button type="button" class="btn btn-sec" style="font-weight:500;font-size:14px">Doanh thu giảm ở nhóm hàng nào?</button>
+                <button type="button" class="btn btn-sec" style="font-weight:500;font-size:14px">So sánh doanh thu theo khu vực</button>
+              </div>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+    </article>
+
+    <aside aria-label="Bằng chứng" style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:14px">
+      <sc-if value="{{hasSel}}" hint-placeholder-val="{{ true }}">
+        <section aria-label="Bằng chứng đang xem" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px">
+          <div style="display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mute)"><span class="{{sel.dot}}" style="display:inline-block"></span>{{sel.kindName}}, chú thích {{sel.fn}}</div>
+          <h2 style="margin:6px 0 2px;font-size:17px;line-height:1.35">{{sel.label}}</h2>
+          <div class="num" style="font-size:28px;font-weight:700;letter-spacing:-0.02em">{{sel.value}}</div>
+          <sc-if value="{{sel.isLaw}}" hint-placeholder-val="{{ false }}">
+            <p class="serif" style="margin:10px 0 0;font-size:17px;line-height:1.65;color:#101828">{{sel.quote}}</p>
+          </sc-if>
+          <sc-if value="{{sel.isCalc}}" hint-placeholder-val="{{ false }}">
+            <div class="mono" style="margin-top:10px;font-size:13px;line-height:1.5;background:#E8F7F4;color:#0B4A43;border-radius:8px;padding:8px 10px;overflow-wrap:anywhere">{{sel.quote}}</div>
+          </sc-if>
+          <dl style="margin:14px 0 0;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:15px">
+            <dt style="color:var(--mute)">Nguồn</dt><dd style="margin:0">{{sel.source}}</dd>
+            <dt style="color:var(--mute)">Tác nhân</dt><dd style="margin:0">{{sel.agent}}</dd>
+            <dt style="color:var(--mute)">Công cụ</dt><dd class="mono" style="margin:0;font-size:13px;overflow-wrap:anywhere">{{sel.tool}}</dd>
+            <dt style="color:var(--mute)">Mã</dt><dd class="mono" style="margin:0;font-size:13.5px;overflow-wrap:anywhere;color:var(--ink2)">{{sel.code}}</dd>
+          </dl>
+        </section>
+      </sc-if>
+      <section aria-label="Tất cả bằng chứng" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 10px 10px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;padding:0 10px 6px">
+          <h2 style="margin:0;font-size:15px">Bằng chứng của lượt này</h2>
+          <span style="font-size:14px;color:var(--mute)">{{evCount}} mục</span>
+        </div>
+        <sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+          <div style="padding-top:6px">
+            <div style="font-size:13px;font-weight:600;color:var(--mute);padding:4px 10px">{{g.title}}</div>
+            <sc-for list="{{g.items}}" as="e" hint-placeholder-count="2">
+              <button type="button" class="{{e.cls}}" onClick="{{e.pick}}"><span class="{{e.dot}}"></span><span>{{e.short}}</span><span class="num" style="color:var(--ink2);font-size:13px">{{e.value}}</span></button>
+            </sc-for>
+          </div>
+        </sc-for>
+        <p style="margin:8px 10px 2px;font-size:13px;line-height:1.5;color:var(--mute)">Khẳng định nào không khớp một mã bằng chứng sẽ bị chặn trước khi hiển thị.</p>
+      </section>
+    </aside>
+  </main>
+
+  <section aria-label="Luồng xử lý" style="max-width:1320px;margin:0 auto;padding:0 32px 40px">
+    <div style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px">
+        <div>
+          <h2 style="margin:0;font-size:17px">Đường đi của bằng chứng</h2>
+          <div style="font-size:14px;color:var(--mute);margin-top:2px">Mô hình ngôn ngữ chỉ định tuyến và lập kế hoạch. Mọi con số được tính trong vùng tất định.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span class="num" style="font-size:14px;color:var(--mute)">{{runInfo}}</span>
+          <button type="button" class="btn btn-sec" onClick="{{replay}}" style="min-height:40px;padding:8px 14px;font-size:14px"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="#0B1F3A"></path></svg>{{replayLabel}}</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:stretch">
+        <sc-for list="{{zones}}" as="z" hint-placeholder-count="4">
+          <div style="{{z.style}}">
+            <div style="{{z.headStyle}}">{{z.name}}</div>
+            <div style="{{z.rowStyle}}">
+              <sc-for list="{{z.steps}}" as="st" hint-placeholder-count="2">
+                <div style="{{st.style}}">
+                  <div style="display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--mute)"><span>Bước {{st.n}}</span><span class="num">{{st.ms}}</span></div>
+                  <div style="font-size:15px;font-weight:700;margin:2px 0 1px">{{st.name}}</div>
+                  <div class="mono" style="font-size:14px;color:var(--mute);overflow-wrap:anywhere">{{st.tool}}</div>
+                  <div style="{{st.outStyle}}">{{st.out}}</div>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1540}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { stage: 'answered', method: 'wallet', spend: '0', merchant: false, missing: false, sel: 'calc_excess', showLaw: false, showEval: false, variant: 'M', lit: 99, playing: false };
+  }
+  componentWillUnmount() { clearTimeout(this.timer); }
+  startReplay() {
+    clearTimeout(this.timer);
+    const reduce = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { this.setState({ lit: 99, playing: false }); return; }
+    this.setState({ lit: 1, playing: true });
+    const tick = () => {
+      const next = this.state.lit + 1;
+      if (next > 7) { this.setState({ lit: 99, playing: false }); return; }
+      this.setState({ lit: next });
+      this.timer = setTimeout(tick, 520);
+    };
+    this.timer = setTimeout(tick, 520);
+  }
+  spendNum() { const n = parseInt(String(this.state.spend).replace(/\D/g, ''), 10); return isNaN(n) ? 0 : n; }
+  fmt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
+  tr(n) { const v = n / 1e6; return (Number.isInteger(v) ? v : v.toFixed(1)) + ' tr'; }
+  renderVals() {
+    const s = this.state;
+    const set = (p) => this.setState(p);
+    const sp = this.spendNum(), INV = 120000000, LIM = 100000000, total = sp + INV, over = total - LIM;
+    const wallet = s.method === 'wallet';
+    const EV = {
+      rec_total: { kind: 'rec', fn: 1, short: 'r0001, tổng tiền', label: 'Hoá đơn r0001, tổng tiền', value: '120.000.000 ₫', source: 'Hoá đơn r0001, OCR khớp bản JSON', agent: 'Agent hoá đơn', tool: 'receipt_get', code: 'EV_REC_r0001_total', quote: '' },
+      rec_pm: { kind: 'rec', fn: '', short: 'r0001, cách thanh toán', label: 'Hoá đơn r0001, cách thanh toán', value: 'Chưa ghi', source: 'Hoá đơn r0001', agent: 'Agent hoá đơn', tool: 'receipt_get', code: 'EV_REC_r0001_payment_method', quote: '' },
+      rag_k1: { kind: 'rag', fn: 2, short: 'V76 Điều 26 khoản 1', label: 'Hạn mức ví điện tử cá nhân', value: '100.000.000 ₫/tháng', source: 'V76, Điều 26 khoản 1', agent: 'Agent pháp lý', tool: 'legal_lookup', code: 'EV_RAG_f796bca0a3bfbdc6', quote: '“Tổng hạn mức giao dịch qua các ví điện tử cá nhân của 01 khách hàng … tối đa là 100 (một trăm) triệu đồng Việt Nam trong một tháng.”' },
+      rag_k3: { kind: 'rag', fn: '', short: 'V76 Điều 26 khoản 3', label: 'Hạn mức riêng cho dịch vụ thiết yếu', value: '300.000.000 ₫/tháng', source: 'V76, Điều 26 khoản 3', agent: 'Agent pháp lý', tool: 'legal_lookup', code: 'EV_RAG_7bf3097abb2d7983', quote: 'Không áp dụng: giao dịch không thuộc nhóm dịch vụ thiết yếu.' },
+      calc_cum: { kind: 'calc', fn: 3, short: 'Tổng chi trong tháng', label: 'Tổng chi qua ví, tháng 01/2026', value: this.fmt(total) + ' ₫', source: 'Quy tắc tất định', agent: 'Bộ quy tắc', tool: 'rules.ewallet_monthly_limit', code: 'EV_CALC_ewallet_cum_4f0000fcdb', quote: 'cum_vnd = ' + sp + ' + 120000000 = ' + total },
+      calc_excess: { kind: 'calc', fn: 4, short: over > 0 ? 'Phần vượt hạn mức' : 'Phần còn trong hạn mức', label: over > 0 ? 'Phần vượt hạn mức' : 'Phần còn trong hạn mức', value: this.fmt(Math.abs(over)) + ' ₫', source: 'Quy tắc tất định', agent: 'Bộ quy tắc', tool: 'rules.ewallet_monthly_limit', code: 'EV_CALC_ewallet_excess_4f0000fcdb', quote: 'limit_excess_vnd = ' + total + ' - 100000000 = ' + over },
+      bi_delta: { kind: 'bi', fn: 1, short: 'Chênh lệch doanh thu', label: 'Doanh thu 02/2026 so với 01/2026', value: '−800.000.000 ₫', source: 'Bảng doanh thu tổng hợp', agent: 'Agent BI', tool: 'compare_periods', code: 'EV_CALC_bi_compare_7d21a0c4e1', quote: 'delta_vnd = 7200000000 - 8000000000 = -800000000 (−10%)' },
+    };
+    const ids = s.stage === 'answered' ? (wallet ? ['rec_total', 'rec_pm', 'rag_k1', 'rag_k3', 'calc_cum', 'calc_excess'] : ['rec_total', 'rec_pm', 'rag_k1']) : s.stage === 'clarify' ? ['rec_total', 'rec_pm', 'rag_k1'] : ['bi_delta'];
+    const mk = (id) => ({ cls: 'mk mk-' + EV[id].kind + (s.sel === id ? ' on' : ''), pick: () => set({ sel: id }) });
+    const kindName = { rec: 'Hoá đơn', rag: 'Pháp lý', calc: 'Tính toán', bi: 'Số liệu BI' };
+    const groups = ['rec', 'rag', 'calc', 'bi'].map((k) => {
+      const items = ids.filter((i) => EV[i].kind === k).map((i) => ({ short: EV[i].short, value: EV[i].value, dot: 'dot d-' + k, cls: 'evrow' + (s.sel === i ? ' on' : ''), pick: () => set({ sel: i }) }));
+      return { title: kindName[k] + ' (' + items.length + ')', items };
+    }).filter((g) => g.items.length);
+    const selId = ids.includes(s.sel) ? s.sel : null;
+    const se = selId ? EV[selId] : null;
+    const sel = se ? { ...se, kindName: kindName[se.kind], dot: 'dot d-' + se.kind, fn: se.fn || 'không trích', isLaw: se.kind === 'rag' && !!se.quote, isCalc: se.kind === 'calc' || se.kind === 'bi' } : {};
+
+    const tab = (on) => 'min-height:40px;padding:8px 15px;border-radius:8px;font-size:15px;cursor:pointer;border:1px solid ' + (on ? '#0B1F3A;background:#0B1F3A;color:#fff;font-weight:600' : '#98A2B3;background:#fff;color:#1D2939');
+    const pill = (on) => 'min-height:44px;padding:9px 16px;border-radius:10px;font-size:15px;cursor:pointer;border:1.5px solid ' + (on ? '#0B1F3A;background:#0B1F3A;color:#fff;font-weight:600' : '#B8C1CE;background:#fff;color:#0B1F3A');
+    const presets = [['clarify', 'Hạn mức ví, thiếu dữ kiện'], ['answered', 'Hạn mức ví, đủ dữ kiện'], ['abstain', 'Hỏi “tại sao” doanh thu giảm']].map(([id, label]) => ({
+      label, sel: s.stage === id ? 'true' : 'false', style: tab(s.stage === id),
+      pick: () => set({ stage: id, method: id === 'answered' ? 'wallet' : null, spend: id === 'answered' ? '0' : '', missing: false, sel: id === 'abstain' ? 'bi_delta' : id === 'answered' ? 'calc_excess' : 'rec_total', lit: 99, playing: false }),
+    }));
+    const queries = {
+      clarify: 'Tôi thanh toán hoá đơn mua thiết bị văn phòng r0001. Giao dịch này có vượt hạn mức tháng theo quy định không?',
+      answered: 'Tôi là khách hàng cá nhân, thanh toán hoá đơn r0001 bằng ví điện tử cá nhân; trong tháng 01/2026 tôi chưa chi qua ví. Giao dịch này có vượt hạn mức tháng không?',
+      abstain: 'Tại sao doanh thu tháng 02/2026 giảm so với tháng 01/2026?',
+    };
+    const methodName = { wallet: 'ví điện tử cá nhân', card: 'thẻ ngân hàng', transfer: 'chuyển khoản' };
+    const methods = [['wallet', 'Ví điện tử cá nhân'], ['card', 'Thẻ ngân hàng'], ['transfer', 'Chuyển khoản']].map(([id, label]) => ({ label, pressed: s.method === id ? 'true' : 'false', style: pill(s.method === id), pick: () => set({ method: id, missing: false }) }));
+    const composed = queries.clarify + ' Tiền đề bổ sung: thanh toán bằng ' + (s.method ? methodName[s.method] : '…') + '; đã chi qua ví trong tháng ' + (s.spend !== '' ? this.fmt(sp) + ' ₫' : '…') + (s.merchant ? '; là đơn vị chấp nhận thanh toán.' : '; không phải đơn vị chấp nhận thanh toán.');
+
+    const stageInfo = {
+      answered: { label: 'Đã kết luận', bg: '#067647', note: wallet ? '7 khẳng định, 7 có bằng chứng' : '3 khẳng định, 3 có bằng chứng', top: '#1D3FAF' },
+      clarify: { label: 'Cần bổ sung 2 thông tin', bg: '#B54708', note: '2 khẳng định đã xác minh, chưa tính hạn mức', top: '#E2A400' },
+      abstain: { label: 'Từ chối có lý do', bg: '#475467', note: 'Câu hỏi về nguyên nhân, dữ liệu không chứa nguyên nhân', top: '#98A2B3' },
+    }[s.stage];
+    const headline = s.stage === 'clarify' ? 'Chưa đủ dữ kiện để biết giao dịch 120.000.000 ₫ có vượt hạn mức hay không'
+      : s.stage === 'abstain' ? 'Hệ thống không trả lời câu “tại sao” khi dữ liệu không chứa nguyên nhân'
+      : !wallet ? 'Hạn mức ví điện tử không áp dụng cho giao dịch này'
+      : over > 0 ? 'Giao dịch vượt hạn mức ví điện tử ' + this.fmt(over) + ' ₫' : 'Giao dịch nằm trong hạn mức ví điện tử';
+    const stamp = {
+      answered: { color: '#1D3FAF', dash: 'none', ring: 'Đã đối chiếu bằng chứng  •  EvidenceRoute  •  ', big: wallet ? '7/7' : '3/3', small: 'khẳng định', aria: 'Dấu: đã đối chiếu, mọi khẳng định có bằng chứng' },
+      clarify: { color: '#B54708', dash: '6 5', ring: 'Chưa đóng dấu  •  chờ bổ sung tiền đề  •  ', big: '2/2', small: 'đã xác minh', aria: 'Chưa đóng dấu: chờ bổ sung tiền đề' },
+      abstain: { color: '#667085', dash: 'none', ring: 'Từ chối có lý do  •  không suy đoán  •  ', big: '0', small: 'suy đoán', aria: 'Dấu: từ chối có lý do' },
+    }[s.stage];
+    stamp.style = 'flex:none;transform:rotate(-9deg);opacity:0.92';
+
+    const a = { method: methodName[s.method] || '', spent: this.fmt(sp) + ' ₫', join: over > 0 ? ', vượt hạn mức ' : ', còn trong hạn mức ', total: this.fmt(total) + ' ₫', diff: this.fmt(Math.abs(over)) + ' ₫' };
+
+    const H = 220;
+    const nice = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].map((x) => x * 1e6);
+    const want = Math.max(total, LIM) * 1.18 / 3;
+    const step = nice.find((x) => x >= want) || nice[nice.length - 1];
+    const vmax = step * 3, px = (v) => Math.round(v / vmax * H);
+    const ticks = [1, 2, 3].map((i) => ({ label: this.tr(step * i), lineStyle: 'position:absolute;left:0;right:0;bottom:' + px(step * i) + 'px;border-top:1px solid #EEF1F5', labelStyle: 'position:absolute;left:-58px;width:50px;text-align:right;font-size:13px;color:#667085;bottom:' + (px(step * i) - 8) + 'px' }));
+    const bar = (from, to, bg, radius) => 'position:absolute;left:0;right:0;bottom:' + px(from) + 'px;height:' + Math.max(px(to) - px(from), 3) + 'px;background:' + bg + ';border-radius:' + radius;
+    const valAt = (v, color) => 'position:absolute;left:-6px;right:-6px;text-align:center;font-size:13px;font-weight:700;white-space:nowrap;color:' + color + ';bottom:' + (px(v) + 6) + 'px';
+    const hatch = 'repeating-linear-gradient(135deg,#B42318 0 6px,#D9473B 6px 12px)';
+    const cols = [
+      { label: 'Đã chi trước (bạn khai)', val: this.tr(sp), barStyle: bar(0, sp, '#98A2B3', '3px 3px 0 0'), overStyle: 'display:none', valStyle: valAt(sp, '#344054') },
+      { label: 'Hoá đơn r0001', val: '+ 120 tr', barStyle: bar(sp, total, '#C47F00', '3px'), overStyle: 'display:none', valStyle: valAt(total, '#7A4A00') },
+      { label: 'Tổng chi tháng 01', val: this.tr(total), barStyle: bar(0, Math.min(total, LIM), '#0F9F8F', over > 0 ? '0' : '3px 3px 0 0'), overStyle: over > 0 ? bar(LIM, total, hatch, '3px 3px 0 0') : 'display:none', valStyle: valAt(total, over > 0 ? '#B42318' : '#0B5F55') },
+    ];
+    const wf = { ticks, cols, limitStyle: 'position:absolute;left:0;right:0;bottom:' + (px(LIM) - 1) + 'px;border-top:2px dashed #1D3FAF', limitLabelStyle: 'position:absolute;left:4px;bottom:' + (px(LIM) + 4) + 'px;font-size:13px;font-weight:700;color:#1D3FAF;background:#fff;padding:0 4px' };
+    const td = 'padding:10px 18px;text-align:right;border-bottom:1px solid #EEF1F5';
+    const th = 'padding:10px 18px;text-align:left;font-weight:400;border-bottom:1px solid #EEF1F5';
+    const fnS = (c) => 'font-size:12px;font-weight:700;color:' + c;
+    const ledger = [
+      { label: 'Đã chi qua ví trước đó', fn: '', value: this.fmt(sp) + ' ₫', thStyle: th, tdStyle: td, fnStyle: fnS('#344054'), rowStyle: '' },
+      { label: 'Hoá đơn r0001', fn: '1', value: '+ 120.000.000 ₫', thStyle: th, tdStyle: td, fnStyle: fnS('#8A4B08'), rowStyle: '' },
+      { label: 'Tổng chi tháng 01/2026', fn: '3', value: this.fmt(total) + ' ₫', thStyle: th + ';font-weight:600', tdStyle: td + ';font-weight:600', fnStyle: fnS('#0B5F55'), rowStyle: '' },
+      { label: 'Hạn mức tháng', fn: '2', value: '− 100.000.000 ₫', thStyle: th, tdStyle: td, fnStyle: fnS('#1E3A8A'), rowStyle: '' },
+      { label: over > 0 ? 'Phần vượt' : 'Còn trong hạn mức', fn: '4', value: this.fmt(Math.abs(over)) + ' ₫', thStyle: 'padding:12px 18px;text-align:left;font-weight:700;border-top:3px double #0B1F3A', tdStyle: 'padding:12px 18px;text-align:right;font-weight:700;font-size:18px;border-top:3px double #0B1F3A;color:' + (over > 0 ? '#B42318' : '#067647'), fnStyle: fnS('#0B5F55'), rowStyle: over > 0 ? 'background:#FEF3F2' : 'background:#ECFDF3' },
+    ];
+
+    const done = s.stage === 'answered';
+    const flow = s.stage === 'abstain'
+      ? [
+          { name: 'An toàn', tone: 'grey', steps: [[1, 'Kiểm tra đầu vào', 'guard', 'Sạch', '3 ms', 'ok']] },
+          { name: 'Mô hình ngôn ngữ', tone: 'blue', steps: [[2, 'Định tuyến', 'router', 'Agent BI', '34 ms', 'ok'], [3, 'Lập kế hoạch', 'decomposer', 'Câu hỏi nhân quả', '29 ms', 'ok']] },
+          { name: 'Agent và công cụ', tone: 'grey', steps: [[4, 'Agent BI', 'compare_periods', '1 bằng chứng', '22 ms', 'bi']] },
+          { name: 'Tất định', tone: 'green', steps: [[5, 'Chính sách', 'policy', 'Từ chối có lý do', '2 ms', 'stop']] },
+        ]
+      : [
+          { name: 'An toàn', tone: 'grey', steps: [[1, 'Kiểm tra đầu vào', 'guard', 'Sạch', '3 ms', 'ok']] },
+          { name: 'Mô hình ngôn ngữ', tone: 'blue', steps: [[2, 'Định tuyến', 'router', 'Hoá đơn và pháp lý', '35 ms', 'ok'], [3, 'Lập kế hoạch', 'decomposer', '2 việc song song', '31 ms', 'ok']] },
+          { name: 'Agent và công cụ, chạy song song', tone: 'grey', steps: [[4, 'Agent hoá đơn', 'receipt_get', '10 bằng chứng', '38 ms', 'rec'], [4, 'Agent pháp lý', 'legal_lookup', '5 bằng chứng', '52 ms', 'rag']] },
+          { name: 'Tất định, nơi tính mọi con số', tone: 'green', steps: [[5, 'Tính hạn mức', 'ewallet_monthly_limit', done && wallet ? '3 phép tính' : done ? 'Không áp dụng' : 'Chờ tiền đề', '7 ms', done && wallet ? 'calc' : 'wait'], [6, 'Kiểm chứng', 'EV_* gate', done ? (wallet ? '7/7 hợp lệ' : '3/3 hợp lệ') : '2/2 hợp lệ', '18 ms', 'ok'], [7, 'Chính sách', 'policy', done ? 'Trả lời' : 'Hỏi lại', '9 ms', done ? 'ok' : 'ask']] },
+        ];
+    const tones = { grey: ['#F8F9FB', '#E4E7EC', '#5D6B82'], blue: ['#F1F4FE', '#C9D5FA', '#2944A8'], green: ['#F0FAF5', '#BFE6D2', '#0B6B45'] };
+    const outC = { ok: ['#067647', '#E7F7EE'], rec: ['#7A4A00', '#FFF1C2'], rag: ['#1E3A8A', '#E3EAFF'], calc: ['#0B5F55', '#E3F5F1'], bi: ['#5B2DA8', '#F1EAFD'], wait: ['#667085', '#F2F4F7'], ask: ['#B54708', '#FFF4E0'], stop: ['#344054', '#EAECF0'] };
+    const zones = flow.map((z) => {
+      const t = tones[z.tone];
+      const many = z.steps.length;
+      return {
+        name: z.name,
+        style: 'flex:' + many + ' 1 ' + (many * 140) + 'px;min-width:0;background:' + t[0] + ';border:1px solid ' + t[1] + ';border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px',
+        headStyle: 'font-size:13px;font-weight:600;color:' + t[2],
+        rowStyle: 'display:flex;flex-wrap:wrap;gap:8px;flex:1;align-items:stretch',
+        steps: z.steps.map(([n, name, tool, out, ms, k]) => {
+          const lit = n <= s.lit, cur = s.playing && n === s.lit;
+          return {
+            n, name, tool, out, ms,
+            style: 'flex:1 1 120px;min-width:0;background:#fff;border-radius:10px;padding:9px 11px;transition:opacity .25s,box-shadow .25s;border:1px solid ' + (cur ? '#1D3FAF' : '#E4E7EC') + ';box-shadow:' + (cur ? '0 0 0 2px #1D3FAF' : 'none') + ';opacity:' + (lit ? 1 : 0.32),
+            outStyle: 'margin-top:6px;display:inline-block;font-size:13.5px;font-weight:600;border-radius:6px;padding:2px 8px;color:' + outC[k][0] + ';background:' + outC[k][1],
+          };
+        }),
+      };
+    });
+    const variants = [['M', 'Nhiều agent (mặc định)'], ['K', 'Router từ khoá'], ['S', 'Một agent']].map(([code, name]) => ({ code, name, pressed: s.variant === code ? 'true' : 'false', style: tab(s.variant === code), pick: () => set({ variant: code }) }));
+
+    return {
+      isAnswered: done, isClarify: s.stage === 'clarify', isAbstain: s.stage === 'abstain', wallet: done && wallet, notWallet: done && !wallet,
+      presets, query: queries[s.stage], headline, stamp, a,
+      statusLabel: stageInfo.label, statusNote: stageInfo.note,
+      statusStyle: 'display:inline-block;color:#fff;font-weight:700;font-size:13px;border-radius:6px;padding:4px 10px;background:' + stageInfo.bg,
+      sheetTopStyle: 'height:6px;border-radius:4px 4px 0 0;background:' + stageInfo.top,
+      m: { rec: mk('rec_total'), rag: mk('rag_k1'), cum: mk(wallet ? 'calc_cum' : 'rec_total'), exc: mk(wallet ? 'calc_excess' : 'rec_total'), bi: mk('bi_delta') },
+      wf, ledger, methods, spend: s.spend, merchant: s.merchant, missing: s.missing, composed,
+      onSpend: (e) => set({ spend: e.target.value, missing: false }),
+      toggleMerchant: () => set({ merchant: !s.merchant }),
+      rerun: () => (s.method && s.spend !== '' ? (set({ stage: 'answered', sel: s.method === 'wallet' ? 'calc_excess' : 'rec_total', missing: false }), this.startReplay()) : set({ missing: true })),
+      reset: () => set({ stage: 'clarify', method: null, spend: '', sel: 'rec_total', showLaw: false, lit: 99, playing: false }),
+      showLaw: s.showLaw, lawLabel: s.showLaw ? 'Ẩn nguyên văn điều luật' : 'Xem nguyên văn điều luật',
+      toggleLaw: () => set({ showLaw: !s.showLaw }),
+      groups, sel, hasSel: !!se, evCount: ids.length,
+      zones, runInfo: s.stage === 'abstain' ? 'trace_9a41c2, 90 ms, 0 token' : 'trace_302c3d, 156 ms, 0 token',
+      replay: () => this.startReplay(), replayLabel: s.playing ? 'Đang phát lại' : 'Phát lại lượt chạy',
+      showEval: s.showEval, evalPressed: s.showEval ? 'true' : 'false', evalLabel: s.showEval ? 'bật, ' + s.variant : 'tắt',
+      toggleEval: () => set({ showEval: !s.showEval }), variants,
+    };
+  }
+}
+</script>
+</body>
+</html>
