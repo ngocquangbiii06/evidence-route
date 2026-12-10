@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from eval.common.telemetry import (
     CaseIsolatedReplayStore,
@@ -24,6 +24,7 @@ from eval.common.telemetry import (
 from eval.datasets.schema import EvalCase
 from eval.grade import RubricVersion, grade_case
 from eval.metrics import CaseExecutionRecord, VariantName
+from eval.runner.ablation_hooks import StrictAblationReplayMissError, StrictAblationReplayStore
 from eval.runner.config import _REPO_ROOT, EvalRunnerConfig, VariantRunnerFactory
 from eval.runner.isolation import (
     _build_error_run_result,
@@ -110,7 +111,6 @@ def _record_case_result(
     )
 
 
-_V3_IN_PROC_MAP: dict[str, str] = {"M_v3": "M", "S_v3": "S", "K_v3": "K"}
 _FATAL_LLM_ERROR_RE = re.compile(
     r"credit balance|out of credits|insufficient[_ ]quota|quota exceeded|exceeded your current "
     r"quota|billing|payment required|api error 40[123]\b|invalid[_ ]api[_ ]key|incorrect api "
@@ -142,7 +142,7 @@ async def _execute_in_process_case(
         state.runner_factory(variant, state.effective_pool, counting_client)
         if state.runner_factory is not None
         else _build_in_process_variant_runner(
-            _V3_IN_PROC_MAP.get(variant, variant), state.effective_pool, counting_client
+            variant, state.effective_pool, counting_client, ablation=state.config.ablation
         )
     )
     with counting_client.capture() as telemetry:
@@ -153,6 +153,8 @@ async def _execute_in_process_case(
                 run_id=run_id,
                 trace_id=trace_id,
             )
+        except StrictAblationReplayMissError:
+            raise
         except (TimeoutError, LLMClientError, RuntimeError) as exc:
             _raise_if_fatal_llm_error(exc, state.active_secrets)
             result = _build_error_run_result(
@@ -316,7 +318,9 @@ async def _prepare_replicate_clients(
             b = _build_v1_bridge(state, v_dir) if v == "M_v1" else _build_v2_bridge(state, v_dir)
             bridges[v] = await rep_stack.enter_async_context(b)
             continue
-        v_store = CaseIsolatedReplayStore(base_dir=v_dir)
+        raw_store = CaseIsolatedReplayStore(base_dir=v_dir)
+        strict = v == "M_v3" and cfg.ablation is not None and cfg.mode == "offline"
+        v_store = cast(ReplayStore, StrictAblationReplayStore(raw_store)) if strict else raw_store
         if state.llm_client is not None:
             v_base, uses_store = await _clone_isolated_injected_client(
                 state.llm_client,
@@ -327,7 +331,7 @@ async def _prepare_replicate_clients(
                 rep_stack=rep_stack,
             )
             if uses_store:
-                stores[v] = v_store
+                stores[v] = raw_store
             clients[v] = CountingLLMClient(v_base)
             continue
         v_base = build_locked_llm_client(
@@ -352,7 +356,7 @@ async def _prepare_replicate_clients(
         )
         if not state.llm_client_label:
             state.llm_client_label = scrub_secrets(repr(v_base), secrets=state.active_secrets)
-        stores[v] = v_store
+        stores[v] = raw_store
         clients[v] = CountingLLMClient(v_base)
     return clients, stores, bridges
 

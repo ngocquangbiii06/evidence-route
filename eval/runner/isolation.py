@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from eval.common.telemetry import CaseIsolatedReplayStore, CountingLLMClient
+from eval.common.telemetry import CountingLLMClient
 from eval.metrics import VariantName
+from eval.runner.ablation_hooks import build_ablation_engine_kwargs
 from eval.runner.config import (
     _LOCKED_TEST_FILENAMES,
     _REPO_ROOT,
@@ -244,13 +245,15 @@ def _build_shared_mcp_pool(config: EvalRunnerConfig) -> MCPToolPool:
 
 
 def _build_in_process_variant_runner(
-    variant: VariantName, mcp_pool: MCPToolPool, llm_client: LLMClient
-) -> VariantRunnerProtocol:
-    if variant in ("M", "M_v2"):
-        return OrchestratorEngine(mcp_pool=mcp_pool, variant="M", llm_client=llm_client)
-    if variant in ("K", "K_v2"):
+    variant: VariantName, mcp_pool: MCPToolPool, llm_client: LLMClient,
+    ablation: Any = None,
+) -> VariantRunnerProtocol:  # fmt: skip
+    if variant in ("M", "M_v2", "M_v3"):
+        kw = build_ablation_engine_kwargs(variant, llm_client, ablation)
+        return OrchestratorEngine(mcp_pool=mcp_pool, variant="M", llm_client=llm_client, **kw)
+    if variant in ("K", "K_v2", "K_v3"):
         return OrchestratorEngine(mcp_pool=mcp_pool, variant="K", llm_client=llm_client)
-    if variant in ("S", "S_v2"):
+    if variant in ("S", "S_v2", "S_v3"):
         return SingleAgentRunner(mcp_pool=mcp_pool, llm_client=llm_client)
     raise ValueError(f"Unsupported in-process variant {variant!r}.")
 
@@ -334,7 +337,7 @@ def _wrap_cloned_inner(
 async def _clone_known_leaf_client(
     llm_client: LLMClient,
     *,
-    variant_store: CaseIsolatedReplayStore,
+    variant_store: ReplayStore,
     mode: str,
     record_replay: bool,
     shared_pacer: TokenBucketPacer,
@@ -414,7 +417,7 @@ async def _clone_known_leaf_client(
 async def _clone_isolated_injected_client(
     llm_client: LLMClient,
     *,
-    variant_store: CaseIsolatedReplayStore,
+    variant_store: ReplayStore,
     mode: str,
     record_replay: bool,
     shared_pacer: TokenBucketPacer,
