@@ -126,5 +126,5 @@
   <text class="muted" x="542" y="371">Độ trễ trung vị (p50)</text>
   <rect x="670" y="362" width="12" height="10" class="p95" rx="2"/>
   <text class="muted" x="688" y="371">Độ trễ đuôi (p95)</text>
-  <text class="muted" x="524" y="406">Tổng thời gian thực thi tích cực cục bộ (129 ca): M_v3 = 18.0 phút, S_v3 = 5.3 phút.</text>
+  <text class="muted" x="524" y="406">Thời gian thực thi tích lũy theo trace (129 ca): M_v3 = 18.0 phút, S_v3 = 5.3 phút.</text>
 </svg>
