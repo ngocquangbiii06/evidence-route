@@ -345,13 +345,15 @@ def test_reconciliation_extractor_stub_and_sample_fixture() -> None:
         (ev_tot, {**r38.data, "total": "47000000"}),
         (ev_tot.model_copy(update={"unit": "USD"}), {**r38.data, "currency": "VND"}),
         (ev_tot.model_copy(update={"unit": ""}), {**r38.data, "currency": "VND"}),
+        (ev_tot.model_copy(update={"unit": None}), {**r38.data, "currency": "VND"}),
+        (ev_tot.model_copy(update={"unit": None}), {"receipt_id": "r0038"}),
+        (ev_tot, {**r38.data, "total": None}),
     ):
         bad_tr = ToolResult(status="ok", evidence=[bad_ev], data=bad_data)
         assert extract_receipt_recon_snapshot(bad_tr) is None
-    ev_none_unit = ev_tot.model_copy(update={"unit": None})
-    data_no_total = {k: v for k, v in r38.data.items() if k != "total"}
+    data_no_total = {k: v for k, v in r38.data.items() if k != "total" and k != "currency"}
     ok_snap = extract_receipt_recon_snapshot(
-        ToolResult(status="ok", evidence=[ev_none_unit], data=data_no_total)
+        ToolResult(status="ok", evidence=[ev_tot], data=data_no_total)
     )
     assert ok_snap is not None and ok_snap.total_vnd == Decimal("48000000")
 

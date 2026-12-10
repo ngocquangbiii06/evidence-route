@@ -173,10 +173,13 @@ def make_reconciliation_calc_evidence(
 def _total_ev_matches(ev: _c.EvidenceItem, data: Mapping[str, Any], currency: str) -> bool:
     if not isinstance(ev.value, Decimal) or not ev.value.is_finite():
         return False
-    if ev.unit is not None and _opt_str(ev.unit) != currency:
+    if _opt_str(ev.unit) != currency:
         return False
+    if "currency" in data and data.get("currency") is not None:
+        if _opt_str(data.get("currency")) != currency:
+            return False
     if (data_total := data.get("total")) is None:
-        return True
+        return "total" not in data
     try:
         return ev.value == _parse_finite_decimal(data_total)
     except ValueError:
@@ -190,9 +193,8 @@ def extract_receipt_recon_snapshot(result: _c.ToolResult) -> ReceiptReconSnapsho
     rid = _opt_str(result.data.get("receipt_id"))
     expected = f"EV_REC_{rid}_total" if rid is not None else ""
     total_ev = next((ev for ev in result.evidence if ev.evidence_id == expected), None)
-    if rid is None or total_ev is None:
+    if rid is None or total_ev is None or (currency := _opt_str(total_ev.unit)) is None:
         return None
-    currency = _opt_str(result.data.get("currency")) or _opt_str(total_ev.unit) or "VND"
     if not _total_ev_matches(total_ev, result.data, currency) or not isinstance(
         total_ev.value, Decimal
     ):
