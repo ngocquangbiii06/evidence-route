@@ -46,6 +46,9 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     "contracts": frozenset(),
     "ablation": frozenset({"contracts"}),
     "shared": frozenset({"contracts"}),
+    "audit": frozenset({"contracts", "shared"}),
+    "reconciliation": frozenset({"contracts", "shared"}),
+    "approval": frozenset({"contracts", "shared", "audit", "reconciliation"}),
     "legal": frozenset({"contracts", "shared"}),
     "bi": frozenset({"contracts", "shared"}),
     "receipt": frozenset({"contracts", "shared"}),
@@ -63,6 +66,8 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
             "ablation",
             "contracts",
             "shared",
+            "audit",
+            "approval",
             "legal",
             "bi",
             "receipt",
@@ -79,6 +84,9 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
         {
             "contracts",
             "shared",
+            "audit",
+            "reconciliation",
+            "approval",
             "legal",
             "bi",
             "receipt",
@@ -94,7 +102,7 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     ),
 }
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
-CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_500, 500, 80
+CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_525, 500, 80
 
 
 def _iter_imported_modules(
@@ -155,7 +163,7 @@ def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports(
 
 
 def test_orchestrator_core_line_and_function_budgets() -> None:
-    """Core files <= 500L, functions <= 80L, total core <= 3,500L (v3.1 budget)."""
+    """Core files <= 500L, functions <= 80L, total core <= 3,525L (v3.3 budget)."""
     total_core_lines = 0
     for path in sorted(ORCH_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8")

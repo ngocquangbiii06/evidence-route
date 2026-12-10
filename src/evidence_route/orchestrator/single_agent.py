@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from evidence_route.approval import GovernanceHook
 from evidence_route.contracts import (
     GuardVerdict,
     LLMClient,
@@ -114,6 +115,7 @@ class SingleAgentRunner:
         llm_client: LLMClient | None = None,
         max_steps: int | None = None,
         tool_timeout_ms: int | None = None,
+        governance: GovernanceHook | None = None,
     ) -> None:
         budgets = load_runtime_budgets()
         self.mcp_pool = mcp_pool or build_default_mcp_pool()
@@ -122,6 +124,7 @@ class SingleAgentRunner:
         self.tool_timeout_ms = (
             tool_timeout_ms if tool_timeout_ms is not None else budgets["tool_timeout_ms"]
         )
+        self._governance = governance
 
     async def _dispatch_single_agent_tool(
         self,

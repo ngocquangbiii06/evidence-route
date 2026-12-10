@@ -11,6 +11,7 @@ import anyio
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
 from evidence_route.ablation import AblationProfile, should_check_dispatch, should_use_dataflow
+from evidence_route.approval import GovernanceHook
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator import bindings as _bd
 from evidence_route.orchestrator import runtime as _rt
@@ -77,7 +78,7 @@ class OrchestratorEngine:
         llm_client: _c.LLMClient | None = None, max_steps: int | None = None,
         tool_timeout_ms: int | None = None, router: RouterFn | None = None,
         decomposer: DecomposerFn | None = None, verifier: VerifierFn | None = None,
-        ablation: AblationProfile | None = None,
+        ablation: AblationProfile | None = None, governance: GovernanceHook | None = None,
     ) -> None:  # fmt: skip
         if variant not in ("M", "K"):
             raise ValueError(f"variant must be 'M' or 'K', got {variant!r}.")
@@ -88,7 +89,7 @@ class OrchestratorEngine:
         self.max_steps = b["max_steps"] if max_steps is None else max_steps
         self.tool_timeout_ms = b["tool_timeout_ms"] if tool_timeout_ms is None else tool_timeout_ms
         self._router, self._decomposer, self._verifier = router, decomposer, verifier
-        self._ablation = ablation
+        self._ablation, self._governance = ablation, governance
 
     async def _run_router(
         self, query: str, attached: Sequence[str]
