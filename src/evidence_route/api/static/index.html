@@ -3,166 +3,62 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EvidenceRoute — Forensic Audit Workstation</title>
+  <title>EvidenceRoute — Hỏi đáp có bằng chứng</title>
   <style>
     :root {
-      --bg-canvas: #F3F5F7;
-      --bg-surface: #FFFFFF;
-      --bg-inset: #EAEFF4;
-      --bg-hover: #E2E9F0;
-      --ink-primary: #14202E;
-      --ink-secondary: #4A5B6E;
-      --ink-muted: #647488;
-      --border-hairline: #D4DDE6;
-      --border-strong: #9EB0C2;
-      --accent-primary: #0F4C81;
-      --accent-surface: #E8F1F8;
-      --accent-ink: #0B3861;
-
-      --status-answered-ink: #0E6B4D;
-      --status-answered-bg: #E7F6F0;
-      --status-answered-border: #9CD6BE;
-
-      --status-clarify-ink: #8C5105;
-      --status-clarify-bg: #FEF5E4;
-      --status-clarify-border: #ECC985;
-
-      --status-abstained-ink: #9E2626;
-      --status-abstained-bg: #FCECEC;
-      --status-abstained-border: #E8B0B0;
-
-      --ev-rag-ink: #17467A;
-      --ev-rag-bg: #E8F0FA;
-      --ev-rag-border: #AFC8E8;
-
-      --ev-bi-ink: #0E6257;
-      --ev-bi-bg: #E5F5F2;
-      --ev-bi-border: #A0D6CC;
-
-      --ev-rec-ink: #7A4804;
-      --ev-rec-bg: #FDF3E1;
-      --ev-rec-border: #E6C78A;
-
-      --ev-calc-ink: #532888;
-      --ev-calc-bg: #F1EBF9;
-      --ev-calc-border: #C7B2E6;
-
-      --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-
-      --radius-sm: 4px;
-      --radius-md: 6px;
+      --ink: #0B1F3A; --text: #101828; --text-2: #1D2939; --mute: #475467;
+      --line: #D9DEE6; --page: #EDF0F4; --paper: #FFFFFF;
+      --stamp: #1D3FAF; --over: #B42318; --ok: #067647; --warn: #B54708;
+      --rec: #C47F00; --rec-bg: #FCE7BC; --rec-t: #7A4B00;
+      --rag: #2D6BE0; --rag-bg: #DCE6FC; --rag-t: #1E3F99;
+      --calc: #0F9F8F; --calc-bg: #CFEFEA; --calc-t: #0B5F55;
+      --bi: #8A55D6; --bi-bg: #ECE3FB; --bi-t: #5B2DA8;
+      --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+      --font-serif: "Source Serif 4", Cambria, Georgia, serif;
+      --bg-canvas: var(--page); --bg-surface: var(--paper); --bg-inset: #F2F4F7; --ink-primary: var(--text); --ink-secondary: var(--mute); --ink-muted: var(--mute); --border-hairline: var(--line); --border-strong: #98A2B3; --accent-primary: var(--stamp); --accent-surface: #EEF2FF; --accent-ink: var(--ink);
+      --status-answered-ink: var(--ok); --status-answered-bg: #ECFDF3; --status-answered-border: #ABEFC6; --status-clarify-ink: var(--warn); --status-clarify-bg: #FFFAEB; --status-clarify-border: #F3D88C; --status-abstained-ink: var(--mute); --status-abstained-bg: #F2F4F7; --status-abstained-border: #D0D5DD;
+      --ev-rag-ink: var(--rag-t); --ev-rag-bg: var(--rag-bg); --ev-rag-border: #AFC8F8; --ev-bi-ink: var(--bi-t); --ev-bi-bg: var(--bi-bg); --ev-bi-border: #D1BFF5; --ev-rec-ink: var(--rec-t); --ev-rec-bg: var(--rec-bg); --ev-rec-border: #E8C97A; --ev-calc-ink: var(--calc-t); --ev-calc-bg: var(--calc-bg); --ev-calc-border: #8CD9CF; --radius-sm: 8px; --radius-md: 12px;
     }
-
-    *, *::before, *::after {
-      box-sizing: border-box;
-    }
-
-    html {
-      background: var(--bg-canvas);
-      color: var(--ink-primary);
-      font-family: var(--font-sans);
-      font-size: 15px;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      background: var(--bg-canvas);
-      color: var(--ink-primary);
-    }
-
-    button, textarea {
-      font-family: inherit;
-      font-size: inherit;
-      color: inherit;
-    }
-
-    button:focus-visible,
-    textarea:focus-visible {
-      outline: 2px solid var(--accent-primary);
-      outline-offset: 2px;
-    }
-
-    .shell {
-      max-width: 1360px;
-      margin: 0 auto;
-      padding: 18px 20px 44px;
-    }
-
-    /* Top Workstation Header */
-    .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      padding-bottom: 14px;
-      border-bottom: 2px solid var(--ink-primary);
-      margin-bottom: 18px;
-    }
-
-    .brand-group {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 12px;
-    }
-
-    .brand-title {
-      margin: 0;
-      font-size: 21px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--ink-primary);
-    }
-
-    .brand-subtitle {
-      font-size: 13.5px;
-      color: var(--ink-secondary);
-    }
-
-    .health-group {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .health-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 4px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-      font-size: 12.5px;
-      font-family: var(--font-mono);
-      color: var(--ink-primary);
-    }
-
-    .health-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--ink-muted);
-      flex: none;
-    }
-
-    .health-pill[data-mode="offline"] .health-dot {
-      background: var(--status-answered-ink);
-    }
-
-    .health-pill[data-mode="live"] .health-dot {
-      background: var(--accent-primary);
-    }
-
-    .health-pill[data-mode="error"] .health-dot {
-      background: var(--status-abstained-ink);
-    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { background: var(--page); color: var(--text); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    body { margin: 0; min-height: 100vh; background: var(--page); color: var(--text); }
+    button, textarea, input { font-family: inherit; color: inherit; }
+    button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid var(--stamp); outline-offset: 2px; }
+    .serif { font-family: var(--font-serif); } .mono { font-family: var(--font-mono); } .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .container { max-width: 1320px; margin: 0 auto; padding-left: 32px; padding-right: 32px; }
+    .site-header { background: var(--ink); color: #F5F7FA; }
+    .header-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 10px; padding-bottom: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; } .brand-name { font-weight: 700; font-size: 18px; letter-spacing: -0.02em; color: #FFFFFF; }
+    .header-nav { display: flex; gap: 4px; flex-wrap: wrap; }
+    .nav-item { color: #FFFFFF; text-decoration: none; padding: 9px 14px; border-radius: 8px; background: #1C3358; font-size: 14px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; }
+    .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .mode-badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #C5D0E2; } .mode-badge[data-mode="error"] { color: #FDA29B; }
+    .eval-toggle { background: transparent; color: #E4E9F2; border: 1px solid #39507A; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; min-height: 44px; }
+    .eval-toggle[aria-pressed="true"] { background: #1C3358; border-color: #9DB4FF; color: #FFFFFF; font-weight: 600; }
+    .eval-bar { background: #FFF7E0; border-bottom: 1px solid #F0D58C; }
+    .eval-bar-inner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-top: 10px; padding-bottom: 10px; font-size: 14px; }
+    .eval-note { color: #6B4A06; } .variant-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tab-pill { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px; cursor: pointer; border: 1px solid #98A2B3; background: var(--paper); color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; text-align: left; }
+    .tab-pill:hover { border-color: var(--ink); } .tab-pill[aria-selected="true"], .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
+    .query-band { background: var(--paper); border-bottom: 1px solid var(--line); }
+    .query-band-inner { padding-top: 16px; padding-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
+    .preset-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .composer-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+    .composer-box { flex: 999 1 560px; min-width: 0; border: 1.5px solid #98A2B3; border-radius: 12px; padding: 12px 16px; background: var(--paper); } .composer-box:focus-within { border-color: var(--stamp); }
+    .composer-label { display: block; font-size: 14px; font-weight: 600; color: #344054; margin-bottom: 6px; }
+    .composer-input { width: 100%; min-height: 56px; resize: vertical; border: 0; padding: 2px 0; background: transparent; font-size: 18px; line-height: 1.6; color: var(--text); } .composer-input:focus { outline: none; }
+    .receipt-strip, .attached-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .receipt-strip { margin-top: 10px; }
+    .attached-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; background: #FFF4CC; color: #5C3D00; border-radius: 6px; padding: 4px 10px; min-height: 36px; }
+    .chip-remove { border: 0; background: none; color: #5C3D00; font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
+    .attach-btn { font-size: 14px; background: none; border: 1px dashed #667085; border-radius: 8px; padding: 8px 12px; color: var(--text-2); cursor: pointer; min-height: 44px; } .attach-btn:hover { border-color: var(--ink); background: #F8F9FB; }
+    .receipt-tray { margin-top: 10px; padding-top: 10px; border-top: 1px solid #EEF1F5; display: flex; flex-direction: column; gap: 8px; }
+    .receipt-tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
+    .btn { font: 600 15px/1.2 var(--font-sans); border-radius: 10px; padding: 12px 20px; min-height: 46px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+    .btn-pri { background: var(--ink); color: #FFFFFF; border: 1px solid var(--ink); } .btn-pri:hover:not(:disabled) { background: #18335C; } .btn-pri:disabled { opacity: 0.65; cursor: wait; }
+    .btn-sec { background: var(--paper); color: var(--ink); border: 1px solid #B8C1CE; } .btn-sec:hover:not(:disabled) { border-color: var(--ink); }
+    .run-cta { flex: 0 0 auto; align-self: stretch; padding: 12px 26px; }
+    .error-bar { padding: 12px 16px; border-radius: 10px; border: 1px solid #FECDCA; background: #FEF3F2; color: var(--over); font-size: 15px; line-height: 1.5; }
+    .shell { max-width: 1320px; margin: 0 auto; padding: 24px 32px 40px; }
 
     .variant-guide {
       display: grid;
@@ -982,89 +878,62 @@
   </style>
 </head>
 <body>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand-group">
-        <h1 class="brand-title">EvidenceRoute</h1>
-        <span class="brand-subtitle">Trạm kiểm chứng bằng chứng đa tác tử (Pháp lý V76/L91, BI VND, Hóa đơn ViReceipt)</span>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" fill="none" stroke="#9DB4FF" stroke-width="2"></circle><circle cx="15" cy="15" r="8.5" fill="none" stroke="#9DB4FF" stroke-width="1"></circle><path d="M10.5 15.2l3 3 6-6.6" stroke="#FFFFFF" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+        <span class="brand-name">EvidenceRoute</span>
       </div>
-      <div class="health-group">
-        <span id="health-pill" class="health-pill" data-mode="loading" aria-live="polite">
-          <span class="health-dot" aria-hidden="true"></span>
-          <span id="health-text">Đang kiểm tra /health...</span>
+      <nav class="header-nav" aria-label="Chính">
+        <span class="nav-item" aria-current="page">Hỏi đáp</span>
+      </nav>
+      <div class="header-right">
+        <span id="health-pill" class="mode-badge" data-mode="loading" aria-live="polite">
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="#7FE0B4" stroke-width="1.5"></rect><path d="M4.5 6V4.5a2.5 2.5 0 015 0V6" fill="none" stroke="#7FE0B4" stroke-width="1.5"></path></svg>
+          <span id="health-text">Đang kiểm tra trạng thái…</span>
         </span>
+        <button type="button" id="eval-toggle-btn" class="eval-toggle" aria-pressed="false">Chế độ đánh giá: tắt</button>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <section aria-label="Chế độ kiến trúc đánh giá">
-      <div class="variant-guide" id="variant-selector">
-        <button type="button" class="variant-card" data-variant="M" aria-pressed="true">
-          <span class="variant-head">
-            <span class="variant-code">M</span>
-            <span>Multi-Agent Orchestrator</span>
-          </span>
-          <span class="variant-desc">LLM Router kết hợp Decomposer, 3 MCP agent chuyên biệt, rules.py xác định và Verifier khóa bằng chứng.</span>
-        </button>
-        <button type="button" class="variant-card" data-variant="K" aria-pressed="false">
-          <span class="variant-head">
-            <span class="variant-code">K</span>
-            <span>Keyword Router Ablation</span>
-          </span>
-          <span class="variant-desc">Thay bước định tuyến bằng Keyword Router xác định; giữ nguyên Decomposer, agent, rules.py và Verifier.</span>
-        </button>
-        <button type="button" class="variant-card" data-variant="S" aria-pressed="false">
-          <span class="variant-head">
-            <span class="variant-code">S</span>
-            <span>Single-Agent Baseline</span>
-          </span>
-          <span class="variant-desc">Một tác tử đơn nắm trực tiếp cả 6 công cụ MCP read-only; dùng chung rules.py và Verifier để đối chiếu công bằng.</span>
-        </button>
+  <div id="eval-bar" class="eval-bar hidden">
+    <div class="container eval-bar-inner">
+      <span class="eval-note">Biến thể so sánh, chỉ dùng khi chấm điểm:</span>
+      <div id="variant-selector" class="variant-pills">
+        <button type="button" class="tab-pill" data-variant="M" aria-pressed="true"><strong>M</strong> Nhiều agent (mặc định)</button>
+        <button type="button" class="tab-pill" data-variant="K" aria-pressed="false"><strong>K</strong> Router từ khoá</button>
+        <button type="button" class="tab-pill" data-variant="S" aria-pressed="false"><strong>S</strong> Một agent</button>
       </div>
-    </section>
+    </div>
+  </div>
 
-    <section class="panel" aria-label="Kịch bản mẫu kiểm chứng">
-      <div class="panel-header">
-        <h2 class="panel-title">Cặp kịch bản chủ lực 120 triệu VND và các ca kiểm thử chuẩn</h2>
-        <span class="panel-note">Chọn kịch bản để nạp câu hỏi, đính kèm hóa đơn tương ứng và chạy kiểm chứng ngay</span>
-      </div>
-      <div class="panel-body">
-        <div id="flagship-presets" class="flagship-grid"></div>
-        <div id="other-presets" class="secondary-presets"></div>
-      </div>
-    </section>
-
-    <section class="panel" aria-label="Soạn câu hỏi kiểm chứng">
-      <div class="panel-header">
-        <h2 class="panel-title">Câu hỏi kiểm chứng và hóa đơn đính kèm</h2>
-        <span id="active-variant-summary" class="panel-note">Biến thể đang chọn: M (Multi-Agent)</span>
-      </div>
-      <div class="panel-body">
-        <label class="hidden" for="query-input">Nội dung câu hỏi</label>
-        <textarea
-          id="query-input"
-          class="composer-field"
-          maxlength="2000"
-          placeholder="Nhập câu hỏi pháp lý (V76/L91), truy vấn doanh thu BI (2025-2026), hoặc kiểm tra tuân thủ hóa đơn đính kèm..."
-        ></textarea>
-
-        <div class="receipt-bar">
-          <div class="receipt-bar-head">
-            <span id="receipt-selection-label">Hóa đơn đính kèm vào yêu cầu (0 đã chọn, tối đa 10):</span>
-            <button type="button" id="clear-receipts-btn" class="btn-secondary">Bỏ chọn hóa đơn</button>
+  <section class="query-band" aria-label="Đặt câu hỏi">
+    <div class="container query-band-inner">
+      <div id="preset-tabs" class="preset-tabs" role="tablist" aria-label="Kịch bản mẫu"></div>
+      <div class="composer-row">
+        <div class="composer-box">
+          <label for="query-input" class="composer-label">Câu hỏi</label>
+          <textarea id="query-input" class="composer-input" rows="2" maxlength="2000" placeholder="Chọn một kịch bản ở trên hoặc nhập câu hỏi cần kiểm chứng (Ctrl+Enter để chạy)…"></textarea>
+          <div class="receipt-strip">
+            <div id="attached-chips" class="attached-chips"></div>
+            <button type="button" id="toggle-receipts-btn" class="attach-btn" aria-expanded="false">Đính kèm hoá đơn</button>
           </div>
-          <div id="receipt-chips" class="receipt-chips" role="group" aria-label="Chọn hóa đơn r0001 đến r0014"></div>
-        </div>
-
-        <div class="composer-footer">
-          <span class="composer-hint">Mọi kết luận phải gắn mã EV_* từ công cụ MCP hoặc quy tắc rules.py. Nhấn Ctrl+Enter để chạy nhanh.</span>
-          <div class="composer-actions">
-            <button type="button" id="run-btn" class="btn-primary">Chạy kiểm chứng</button>
+          <div id="receipt-tray" class="receipt-tray hidden">
+            <div class="receipt-tray-head">
+              <span id="receipt-selection-label">Hoá đơn đính kèm (0 đã chọn, tối đa 10)</span>
+              <button type="button" id="clear-receipts-btn" class="btn-secondary">Bỏ chọn tất cả</button>
+            </div>
+            <div id="receipt-chips" class="receipt-chips" role="group" aria-label="Chọn hoá đơn r0001 đến r0014"></div>
           </div>
         </div>
+        <button type="button" id="run-btn" class="btn btn-pri run-cta">Kiểm chứng</button>
       </div>
-    </section>
+      <div id="error-banner" class="error-bar hidden" role="alert"></div>
+    </div>
+  </section>
 
-    <div id="error-banner" class="error-banner hidden" role="alert"></div>
+  <div class="shell">
 
     <main class="workbench" aria-label="Kết quả và dấu vết kiểm chứng">
       <div class="main-column">
@@ -1199,6 +1068,8 @@
         lastTraceRecord: null,
         evidenceMap: new Map(),
         selectedEvidenceId: null,
+        evalMode: false,
+        receiptsOpen: false,
         jsonOpen: false,
         running: false
       };
@@ -1206,11 +1077,14 @@
       const el = {
         healthPill: document.getElementById("health-pill"),
         healthText: document.getElementById("health-text"),
+        evalToggleBtn: document.getElementById("eval-toggle-btn"),
+        evalBar: document.getElementById("eval-bar"),
         variantSelector: document.getElementById("variant-selector"),
-        activeVariantSummary: document.getElementById("active-variant-summary"),
-        flagshipPresets: document.getElementById("flagship-presets"),
-        otherPresets: document.getElementById("other-presets"),
+        presetTabs: document.getElementById("preset-tabs"),
         queryInput: document.getElementById("query-input"),
+        attachedChips: document.getElementById("attached-chips"),
+        toggleReceiptsBtn: document.getElementById("toggle-receipts-btn"),
+        receiptTray: document.getElementById("receipt-tray"),
         receiptChips: document.getElementById("receipt-chips"),
         receiptSelectionLabel: document.getElementById("receipt-selection-label"),
         clearReceiptsBtn: document.getElementById("clear-receipts-btn"),
@@ -1325,13 +1199,40 @@
           btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
         });
         const list = Array.from(state.selectedReceipts);
-        const suffix = list.length > 0 ? ": " + list.join(", ") : "";
-        el.receiptSelectionLabel.textContent =
-          "Hóa đơn đính kèm vào yêu cầu (" + list.length + " đã chọn, tối đa 10)" + suffix;
+        el.receiptSelectionLabel.textContent = "Hoá đơn đính kèm (" + list.length + " đã chọn, tối đa 10)";
+        const frag = document.createDocumentFragment();
+        list.forEach(function (rid) {
+          const chip = document.createElement("span");
+          chip.className = "attached-chip";
+          const totalEv = state.evidenceMap.get("EV_REC_" + rid + "_total");
+          const suffix = totalEv && totalEv.value !== null ? ", " + formatValueDisplay(totalEv.value, totalEv.unit) : "";
+          chip.appendChild(document.createTextNode("Hoá đơn " + rid + suffix));
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "chip-remove";
+          rm.setAttribute("aria-label", "Gỡ hoá đơn " + rid);
+          rm.textContent = "×";
+          rm.addEventListener("click", function () {
+            state.selectedReceipts.delete(rid);
+            syncReceiptChipStates();
+          });
+          chip.appendChild(rm);
+          frag.appendChild(chip);
+        });
+        el.attachedChips.replaceChildren(frag);
+        el.toggleReceiptsBtn.textContent = list.length > 0 ? "Đính kèm hoá đơn khác" : "Đính kèm hoá đơn";
+      }
+
+      function syncEvalHeader() {
+        el.evalToggleBtn.setAttribute("aria-pressed", state.evalMode ? "true" : "false");
+        el.evalToggleBtn.textContent = state.evalMode
+          ? "Chế độ đánh giá: bật, " + state.variant
+          : "Chế độ đánh giá: tắt";
+        el.evalBar.classList.toggle("hidden", !state.evalMode);
       }
 
       function bindVariantSelector() {
-        const buttons = el.variantSelector.querySelectorAll(".variant-card");
+        const buttons = el.variantSelector.querySelectorAll("[data-variant]");
         buttons.forEach(function (btn) {
           btn.addEventListener("click", function () {
             const v = btn.getAttribute("data-variant");
@@ -1340,76 +1241,38 @@
             buttons.forEach(function (b) {
               b.setAttribute("aria-pressed", b.getAttribute("data-variant") === v ? "true" : "false");
             });
-            el.activeVariantSummary.textContent = "Biến thể đang chọn: " + VARIANT_LABELS[v];
+            syncEvalHeader();
           });
         });
       }
 
-      function createPresetButton(preset, isFlagship) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = isFlagship ? "preset-btn preset-flagship" : "preset-btn";
-        btn.setAttribute("data-preset-id", preset.preset_id);
-        btn.setAttribute("data-expected", preset.expected_status);
-        btn.setAttribute("data-active", state.activePresetId === preset.preset_id ? "true" : "false");
-
-        const top = document.createElement("div");
-        top.className = "preset-top";
-
-        const badge = document.createElement("span");
-        badge.className = "preset-badge";
-        badge.setAttribute("data-expected", preset.expected_status);
-        badge.textContent = preset.badge;
-        top.appendChild(badge);
-
-        if (Array.isArray(preset.attached_receipt_ids) && preset.attached_receipt_ids.length > 0) {
-          const rec = document.createElement("span");
-          rec.className = "preset-receipt-tag";
-          rec.textContent = preset.attached_receipt_ids.join(", ");
-          top.appendChild(rec);
-        }
-
-        const title = document.createElement("div");
-        title.className = "preset-title";
-        title.textContent = preset.title;
-
-        const desc = document.createElement("div");
-        desc.className = "preset-desc";
-        desc.textContent = preset.description;
-
-        btn.appendChild(top);
-        btn.appendChild(title);
-        btn.appendChild(desc);
-
-        btn.addEventListener("click", function () {
-          applyPreset(preset, true);
-        });
-
-        return btn;
-      }
-
       function renderPresets(presets) {
-        state.presets = presets;
-        const flagshipCategories = new Set(["flagship_120m_clarify", "flagship_120m_answered"]);
-        const flagshipFrag = document.createDocumentFragment();
-        const otherFrag = document.createDocumentFragment();
-
-        presets.forEach(function (preset) {
-          if (flagshipCategories.has(preset.category)) {
-            flagshipFrag.appendChild(createPresetButton(preset, true));
-          } else {
-            otherFrag.appendChild(createPresetButton(preset, false));
-          }
+        const sorted = presets.slice().sort(function (a, b) {
+          const af = String(a.category || "").startsWith("flagship") ? 0 : 1;
+          const bf = String(b.category || "").startsWith("flagship") ? 0 : 1;
+          return af - bf;
         });
-
-        el.flagshipPresets.replaceChildren(flagshipFrag);
-        el.otherPresets.replaceChildren(otherFrag);
+        state.presets = sorted;
+        const frag = document.createDocumentFragment();
+        sorted.forEach(function (preset) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tab-pill";
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("data-preset-id", preset.preset_id);
+          btn.setAttribute("aria-selected", state.activePresetId === preset.preset_id ? "true" : "false");
+          btn.title = preset.description || "";
+          btn.textContent = preset.title;
+          btn.addEventListener("click", function () { applyPreset(preset, true); });
+          frag.appendChild(btn);
+        });
+        el.presetTabs.replaceChildren(frag);
       }
 
       function highlightActivePreset() {
-        document.querySelectorAll(".preset-btn").forEach(function (btn) {
+        el.presetTabs.querySelectorAll("[data-preset-id]").forEach(function (btn) {
           const id = btn.getAttribute("data-preset-id");
-          btn.setAttribute("data-active", id === state.activePresetId ? "true" : "false");
+          btn.setAttribute("aria-selected", id === state.activePresetId ? "true" : "false");
         });
       }
 
@@ -1836,7 +1699,7 @@
         clearError();
         state.running = true;
         el.runBtn.disabled = true;
-        el.runBtn.textContent = "Đang kiểm chứng...";
+        el.runBtn.textContent = "Đang kiểm chứng…";
 
         try {
           const payload = {
@@ -1890,7 +1753,7 @@
         } finally {
           state.running = false;
           el.runBtn.disabled = false;
-          el.runBtn.textContent = "Chạy kiểm chứng";
+          el.runBtn.textContent = "Kiểm chứng";
         }
       }
 
@@ -1901,9 +1764,10 @@
             throw new Error("HTTP " + res.status);
           }
           const data = await res.json();
-          const modeLabel = data.mode === "live" ? "live mode" : "offline replay";
           el.healthPill.setAttribute("data-mode", data.mode || "offline");
-          el.healthText.textContent = data.status + " | " + modeLabel + " | v" + (data.version || "0.1.0");
+          el.healthText.textContent = data.mode === "live"
+            ? "Chế độ live, có gọi mô hình từ xa"
+            : "Chạy offline, dữ liệu không rời máy";
         } catch (_err) {
           el.healthPill.setAttribute("data-mode", "error");
           el.healthText.textContent = "Không kết nối được /health";
@@ -1922,6 +1786,17 @@
           showError("Không tải được danh sách kịch bản mẫu từ /v1/demo/presets.");
         }
       }
+
+      el.evalToggleBtn.addEventListener("click", function () {
+        state.evalMode = !state.evalMode;
+        syncEvalHeader();
+      });
+
+      el.toggleReceiptsBtn.addEventListener("click", function () {
+        state.receiptsOpen = !state.receiptsOpen;
+        el.toggleReceiptsBtn.setAttribute("aria-expanded", state.receiptsOpen ? "true" : "false");
+        el.receiptTray.classList.toggle("hidden", !state.receiptsOpen);
+      });
 
       el.clearReceiptsBtn.addEventListener("click", function () {
         state.selectedReceipts.clear();
