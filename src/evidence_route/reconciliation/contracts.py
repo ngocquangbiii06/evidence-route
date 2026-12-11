@@ -15,12 +15,10 @@ from evidence_route import contracts as _c
 
 RULE_BANK_RECEIPT_RECONCILIATION: str = "bank_receipt_reconciliation"
 RECONCILIATION_SOURCE_VERSION: str = "v3.3-reconcile-1"
-ReconciliationStatus = Literal[
-    "matched", "amount_mismatch", "missing_ledger_entry",
-    "ambiguous_ledger_match", "needs_clarification",
-]  # fmt: skip
-PAYMENT_METHOD_TO_LEDGER_CHANNEL: dict[str, str] = {
-    "bank_transfer": "BankTransfer", "e_wallet": "EWallet", "card": "Card"}  # fmt: skip
+ReconciliationStatus = Literal["matched", "amount_mismatch", "missing_ledger_entry",
+    "ambiguous_ledger_match", "needs_clarification"]  # fmt: skip
+PAYMENT_METHOD_TO_LEDGER_CHANNEL: dict[str, str] = {"bank_transfer": "BankTransfer",
+    "e_wallet": "EWallet", "card": "Card"}  # fmt: skip
 
 
 def _parse_finite_decimal(raw: Any, *, strict: bool = False) -> Decimal:
@@ -66,8 +64,7 @@ class ReceiptReconSnapshot(_c.ContractModel):
 
     @model_validator(mode="after")
     def _check_evidence_binding(self) -> ReceiptReconSnapshot:
-        expected = f"EV_REC_{self.receipt_id}_total"
-        if self.total_evidence_id != expected:
+        if self.total_evidence_id != (expected := f"EV_REC_{self.receipt_id}_total"):
             raise ValueError(f"total_evidence_id must equal {expected!r}.")
         return self
 
@@ -103,9 +100,8 @@ class ReconciliationResult(_c.ContractModel):
         if claim is None or claim.kind != "derived" or claim.rule_id != rule:
             raise ValueError("matched/amount_mismatch requires a derived reconciliation claim.")
         eids = claim.evidence_ids
-        has_rec = any(eid[:7] == "EV_REC_" for eid in eids)
-        has_bi = any(eid[:6] == "EV_BI_" for eid in eids)
-        if not any(eid == calc.evidence_id for eid in eids) or not has_rec or not has_bi:
+        if not (any(e == calc.evidence_id for e in eids) and any(e[:7] == "EV_REC_" for e in eids)
+                and any(e[:6] == "EV_BI_" for e in eids)):  # fmt: skip
             raise ValueError("derived_claim must cite calc_evidence[0], EV_REC_*, and EV_BI_*.")
 
     @model_validator(mode="after")
@@ -125,7 +121,6 @@ class ReconciliationResult(_c.ContractModel):
 
 
 def _exact_decimal_str(val: Decimal) -> str:
-    """Exact canonical decimal string via as_tuple(), independent of context precision."""
     sign, digits, exp = val.as_tuple()
     raw = "".join(str(d) for d in digits).lstrip("0")
     if not raw or not isinstance(exp, int):
@@ -142,8 +137,7 @@ def _exact_decimal_str(val: Decimal) -> str:
 
 def format_vnd_amount(amount: Decimal) -> str:
     """Format finite Decimal as Vietnamese VND ('.' thousands, ',' fraction)."""
-    exact = _exact_decimal_str(_parse_finite_decimal(amount, strict=True))
-    if exact == "0":
+    if (exact := _exact_decimal_str(_parse_finite_decimal(amount, strict=True))) == "0":
         return "0 VND"
     neg = exact[0] == "-"
     int_p, dot, frac = (exact[1:] if neg else exact).partition(".")
@@ -171,17 +165,15 @@ def make_reconciliation_calc_evidence(
 
 
 def _total_ev_matches(ev: _c.EvidenceItem, data: Mapping[str, Any], currency: str) -> bool:
-    if not isinstance(ev.value, Decimal) or not ev.value.is_finite():
+    v = ev.value
+    if not isinstance(v, Decimal) or not v.is_finite() or _opt_str(ev.unit) != currency:
         return False
-    if _opt_str(ev.unit) != currency:
+    if (dc := data.get("currency")) is not None and _opt_str(dc) != currency:
         return False
-    if "currency" in data and data.get("currency") is not None:
-        if _opt_str(data.get("currency")) != currency:
-            return False
     if (data_total := data.get("total")) is None:
         return "total" not in data
     try:
-        return ev.value == _parse_finite_decimal(data_total)
+        return v == _parse_finite_decimal(data_total)
     except ValueError:
         return False
 
@@ -195,13 +187,12 @@ def extract_receipt_recon_snapshot(result: _c.ToolResult) -> ReceiptReconSnapsho
     total_ev = next((ev for ev in result.evidence if ev.evidence_id == expected), None)
     if rid is None or total_ev is None or (currency := _opt_str(total_ev.unit)) is None:
         return None
-    if not _total_ev_matches(total_ev, result.data, currency) or not isinstance(
-        total_ev.value, Decimal
-    ):
+    val = total_ev.value
+    if not isinstance(val, Decimal) or not _total_ev_matches(total_ev, result.data, currency):
         return None
     try:
         return ReceiptReconSnapshot(
-            receipt_id=rid, total_vnd=total_ev.value, currency=currency,
+            receipt_id=rid, total_vnd=val, currency=currency,
             issued_date=_opt_str(result.data.get("issued_date")),
             payment_method=_opt_str(result.data.get("payment_method")),
             total_evidence_id=total_ev.evidence_id,

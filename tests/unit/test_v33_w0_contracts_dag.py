@@ -72,7 +72,7 @@ PKG_LINE_CAPS: dict[str, int] = {
     "contracts": 650, "audit": 380, "reconciliation": 320,
     "approval": 460, "orchestrator": 3_525, "api": 810,
 }  # fmt: skip
-TOTAL_SRC_LINE_CAP = 22_580
+TOTAL_SRC_LINE_CAP = 22_560
 
 
 def _fact_claim() -> Claim:
@@ -120,7 +120,7 @@ def test_v33_new_packages_strict_one_way_imports_and_no_regex() -> None:
 
 
 def test_v33_package_and_total_line_and_function_budgets() -> None:
-    """Enforce v3.3 per-package, file (<=500L), function (<=80L), and total src (<=22,520L)."""
+    """Enforce v3.3 per-package, file (<=500L), function (<=80L), and total src (<=22,560L)."""
     total = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in PKG_ROOT.rglob("*.py"))
     assert total <= TOTAL_SRC_LINE_CAP, f"Total src {total} > {TOTAL_SRC_LINE_CAP}"
     for pkg, cap in PKG_LINE_CAPS.items():

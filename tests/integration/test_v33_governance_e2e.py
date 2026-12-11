@@ -307,6 +307,8 @@ def test_reconcile_endpoint_501_validation_and_mismatch_governance(
             {"receipt_id": "r0038", "ledger_entries": [{**row, "amount_vnd": "1e-5"}]},
             {"receipt_id": "r0038", "ledger_entries": [{**row, "amount_vnd": f"bad_{secret}"}]},
             {"receipt_id": "r0038", "ledger_entries": [{**row, "booking_date": f"2026-{secret}"}]},
+            {"receipt_id": "r0038", "max_date_window_days": True},
+            {"receipt_id": "r0038", "max_date_window_days": False},
         ):  # fmt: skip
             r422 = client.post("/v1/reconcile", json=bad_body)
             assert r422.status_code == 422 and secret not in r422.text
@@ -366,6 +368,31 @@ def test_w201_reconcile_answered_scrub_and_w207_pending_bound(
         assert client.post(f"/v1/approvals/{aid}/decide",
             json={"decision": "approve", "reviewer_id": "rev_b"}).status_code == 200  # fmt: skip
         assert len(app_b.state.pending_traces) == 15 and tids[17] not in app_b.state.pending_traces
+
+
+def test_reconcile_duplicate_entry_id_uses_selected_bi_amount() -> None:
+    row0 = {
+        "entry_id": "LED_DUP_001", "booking_date": "2026-01-21", "amount_vnd": "1",
+        "channel": "BankTransfer", "reference_receipt_id": "r9999",
+    }  # fmt: skip
+    row1 = {
+        "entry_id": "LED_DUP_001", "booking_date": "2026-01-21", "amount_vnd": "48000000",
+        "channel": "BankTransfer", "reference_receipt_id": "r0038",
+    }  # fmt: skip
+    with TestClient(create_app(mode="offline")) as client:
+        res = client.post(
+            "/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row0, row1]}
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["reconciliation_status"] == "matched"
+        assert body["response"]["status"] == "answered"
+        assert body["matched_entry_id"] == "LED_DUP_001"
+        assert Decimal(str(body["delta_vnd"])) == Decimal("0")
+        assert Decimal(str(body["ledger_amount_vnd"])) == Decimal("48000000")
+        bi_evs = [e for e in body["evidence"] if e["evidence_id"].startswith("EV_BI_ledger_")]
+        assert len(bi_evs) == 1 and Decimal(str(bi_evs[0]["value"])) == Decimal("48000000")
+        assert bi_evs[0]["evidence_id"] in body["response"]["claims"][0]["evidence_ids"]
 
 
 def test_audit_tool_outcomes_and_env_fallback(

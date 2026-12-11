@@ -20,10 +20,8 @@ SERVICE_VERSION = "0.1.0"
 
 ApiMode = Literal["offline", "live"]
 VariantName = Literal["M", "K", "S"]
-PresetCategory = Literal[
-    "legal_only", "bi_only", "flagship_120m_clarify", "flagship_120m_answered",
-    "out_of_scope", "injection",
-]  # fmt: skip
+PresetCategory = Literal["legal_only", "bi_only", "flagship_120m_clarify",
+    "flagship_120m_answered", "out_of_scope", "injection"]  # fmt: skip
 
 _RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 
@@ -67,8 +65,6 @@ class _StrictModel(BaseModel):
 
 
 class QueryRequest(_StrictModel):
-    """Validated user query payload accepted by POST /v1/query."""
-
     query: str = Field(min_length=1, max_length=2000)
     attached_receipt_ids: list[str] = Field(default_factory=list, max_length=10)
     variant: VariantName = "M"
@@ -90,8 +86,6 @@ class QueryRequest(_StrictModel):
 
 
 class DemoPreset(_StrictModel):
-    """Curated demo scenario mirroring verified dev dataset cases."""
-
     preset_id: str
     title: str
     category: PresetCategory
@@ -220,6 +214,13 @@ class ReconcileRequest(_StrictModel):
             raise ValueError("Invalid receipt_id; expected pattern ^r[0-9]{4}$.")
         return v
 
+    @field_validator("max_date_window_days", mode="before")
+    @classmethod
+    def _reject_bool_window(cls, v: object) -> object:
+        if isinstance(v, bool):
+            raise ValueError("max_date_window_days must be an integer, not a boolean.")
+        return v
+
 
 class ReconcileResponse(_StrictModel):
     trace_id: str
@@ -244,57 +245,44 @@ _DEMO_PRESET_CANDIDATES: tuple[Path, ...] = (
 def _load_demo_presets(
     candidates: tuple[Path, ...] = _DEMO_PRESET_CANDIDATES,
 ) -> tuple[DemoPreset, ...]:
-    """Read curated demo scenarios from repo config or packaged wheel resource."""
-    path = next((p for p in candidates if p.is_file()), None)
-    if path is None:
+    if (path := next((p for p in candidates if p.is_file()), None)) is None:
         return ()
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return tuple(DemoPreset.model_validate(item) for item in data)
+    return tuple(DemoPreset.model_validate(x) for x in json.loads(path.read_text("utf-8")))
 
 
 CURATED_DEMO_PRESETS: tuple[DemoPreset, ...] = _load_demo_presets()
 
 
 def build_trace_summary(record: StoredTraceRecord) -> TraceSummary:
-    """Compute compact execution metrics from a sanitized trace record."""
     lat = max((s.started_ms + s.latency_ms for s in record.trace), default=0)
-    return TraceSummary(
-        step_count=len(record.trace), total_latency_ms=max(0, lat),
+    return TraceSummary(step_count=len(record.trace), total_latency_ms=max(0, lat),
         tokens_in=sum(s.tokens_in for s in record.trace),
         tokens_out=sum(s.tokens_out for s in record.trace),
-        states_visited=list(record.states_visited),
-    )  # fmt: skip
+        states_visited=list(record.states_visited))  # fmt: skip
 
 
 def build_query_response(stored: StoredTraceRecord) -> QueryResponse:
-    """Construct a QueryResponse from a sanitized StoredTraceRecord."""
-    return QueryResponse(
-        trace_id=stored.trace_id, run_id=stored.run_id, variant=stored.variant, mode=stored.mode,
-        response=stored.response, evidence=stored.evidence,
-        trace_summary=build_trace_summary(stored),
-    )  # fmt: skip
+    return QueryResponse(trace_id=stored.trace_id, run_id=stored.run_id, variant=stored.variant,
+        mode=stored.mode, response=stored.response, evidence=stored.evidence,
+        trace_summary=build_trace_summary(stored))  # fmt: skip
 
 
 def build_approval_summary(r: _ap.ApprovalRequestRecord) -> ApprovalSummaryResponse:
-    return ApprovalSummaryResponse(
-        approval_id=r.approval_id, trace_id=r.trace_id, run_id=r.run_id, status=r.status,
-        risk_level=r.risk_level, risk_reasons=list(r.risk_reasons),
+    return ApprovalSummaryResponse(approval_id=r.approval_id, trace_id=r.trace_id, run_id=r.run_id,
+        status=r.status, risk_level=r.risk_level, risk_reasons=list(r.risk_reasons),
         approvable=r.release_bundle.approvable, sanitized_query=r.sanitized_query,
         attached_receipt_ids=list(r.attached_receipt_ids), created_at_utc=r.created_at_utc,
-        decided_at_utc=r.decided_at_utc, reviewer_id=r.reviewer_id,
-    )  # fmt: skip
+        decided_at_utc=r.decided_at_utc, reviewer_id=r.reviewer_id)  # fmt: skip
 
 
 def build_approval_detail(r: _ap.ApprovalRequestRecord) -> ApprovalDetailResponse:
     b = r.release_bundle
     evs = r.resolved_evidence if r.status != "pending" else (
-        b.release_evidence if b.approvable else ()
-    )  # fmt: skip
+        b.release_evidence if b.approvable else ())  # fmt: skip
     claims = list(b.release_response.claims) if b.approvable and b.release_response else []
-    return ApprovalDetailResponse(
-        **build_approval_summary(r).model_dump(), evidence_ids=[e.evidence_id for e in evs],
-        sanitized_candidate_claims=claims, reviewer_note=r.reviewer_note_sanitized,
-    )  # fmt: skip
+    return ApprovalDetailResponse(**build_approval_summary(r).model_dump(),
+        evidence_ids=[e.evidence_id for e in evs], sanitized_candidate_claims=claims,
+        reviewer_note=r.reviewer_note_sanitized)  # fmt: skip
 
 
 __all__ = [

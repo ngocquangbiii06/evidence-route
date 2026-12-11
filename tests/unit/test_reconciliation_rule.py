@@ -1,3 +1,4 @@
+import decimal
 import json
 from datetime import date, timedelta
 from decimal import Decimal
@@ -266,6 +267,33 @@ class TestUserAuthoredRule:
     def test_negative_options(self, tolerance: Decimal, window: int) -> None:
         with pytest.raises(ValueError):
             _reconcile(ledger_entries=[ENTRY], tolerance_vnd=tolerance, max_date_window_days=window)
+
+    @pytest.mark.parametrize(
+        ("total_vnd", "ledger_vnd", "expected_delta"),
+        [
+            (Decimal("105"), Decimal("0"), Decimal("105")),
+            (Decimal("0"), Decimal("105"), Decimal("-105")),
+        ],
+    )
+    def test_context_precision_independent_delta_and_calc_id(
+        self, total_vnd: Decimal, ledger_vnd: Decimal, expected_delta: Decimal
+    ) -> None:
+        receipt = RECEIPT.model_copy(update={"total_vnd": total_vnd})
+        entry = ENTRY.model_copy(update={"amount_vnd": ledger_vnd})
+        with decimal.localcontext() as ctx:
+            ctx.prec = 28
+            r28 = reconcile_receipt_with_ledger(
+                run_id=RUN_ID, receipt=receipt, ledger_entries=[entry], tolerance_vnd=Decimal("100")
+            )
+        with decimal.localcontext() as ctx:
+            ctx.prec = 2
+            r2 = reconcile_receipt_with_ledger(
+                run_id=RUN_ID, receipt=receipt, ledger_entries=[entry], tolerance_vnd=Decimal("100")
+            )
+        assert r2.status == r28.status == "amount_mismatch"
+        assert r2.delta_vnd == r28.delta_vnd == expected_delta
+        assert r2.calc_evidence[0].value == r28.calc_evidence[0].value == expected_delta
+        assert r2.calc_evidence[0].evidence_id == r28.calc_evidence[0].evidence_id
 
     @pytest.mark.parametrize(
         ("field", "value"),

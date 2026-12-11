@@ -142,8 +142,7 @@ async def _execute_query(request: _sc.QueryRequest, mode: _sc.ApiMode, deps: _La
     except HTTPException:
         raise
     except Exception:
-        msg = "Internal error while processing query."
-        raise HTTPException(status_code=500, detail=msg) from None
+        raise HTTPException(500, "Internal error while processing query.") from None
 
 
 def _mint_ledger(run_id: str, rows: Sequence[_sc.ReconcileLedgerRowInput],
@@ -236,7 +235,9 @@ def _execute_reconcile(req: _sc.ReconcileRequest, mode: _sc.ApiMode, store: Trac
         secrets=sec)  # fmt: skip
     gov_rt.stash(stored)
     ok = stored.response.status == "answered"
-    l_amt = next((s.amount_vnd for s in snaps if s.entry_id == rr.matched_entry_id), None)
+    amts = {s.evidence_id: s.amount_vnd for s in snaps}
+    c_eids = rr.derived_claim.evidence_ids if rr.derived_claim is not None else ()
+    l_amt = next((amts[eid] for eid in c_eids if eid in amts), None)
     raw_out = _sc.ReconcileResponse(trace_id=stored.trace_id, run_id=stored.run_id,
         receipt_id=req.receipt_id, reconciliation_status=rr.status,
         matched_entry_id=rr.matched_entry_id if ok else None,
