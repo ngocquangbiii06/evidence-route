@@ -36,6 +36,11 @@ _OOS_COOCCUR = (
     (("lai", "suat"), ("ngan", "hang")), (("ky", "quy"), ("chung", "khoan")),
     (("hoa", "don"), ("vat",)), (("khau", "tru"), ("vat",)),
 )  # fmt: skip
+_V76_TITLES = (("trung", "gian", "thanh", "toan"), *(
+    ("thong", "tu", *s, n) for n in ("40", "41", "22") for s in ((), ("so",))
+))  # fmt: skip
+_CL_SEP, _CL_JOIN = frozenset({",", "+", "&"}), frozenset({",", "+", "&", "va", "hoac"})
+_CL_UNITS = frozenset({"trieu", "ty", "nghin", "dong", "vnd"})
 
 
 @dataclass(frozen=True)
@@ -53,11 +58,43 @@ def _has(toks: tuple[str, ...], phrases: tuple[tuple[str, ...], ...]) -> bool:
     return any(toks[i : i + len(p)] == p for p in phrases for i in range(len(toks) - len(p) + 1))
 
 
+def _toks(t: str) -> tuple[str, ...]:
+    return tuple("".join(c if c.isascii() and c.isalnum() else " " for c in fold_ascii(t)).split())
+
+
+def _infer_statute_docs(q_norm: str) -> frozenset[str]:
+    t = _toks(q_norm)
+    l91 = _has(t, (("bao", "ve", "du", "lieu"),)) or (
+        "luat" in t and _has(t, (("du", "lieu", "ca", "nhan"),))
+    )
+    v76 = _has(t, _V76_TITLES)
+    return frozenset({"l91"} if l91 and not v76 else ({"v76"} if v76 and not l91 else ()))
+
+
+def extract_mentioned_clauses(text: str) -> frozenset[str]:
+    """Extract all cited clause numbers from query text via pure token scanning."""
+    toks = "".join(
+        c if (c.isascii() and (c.isalnum() or c in ("/", "%")))
+        else (f" {c} " if c in _CL_SEP else (" " if c.isspace() else " ; "))
+        for c in fold_ascii(text)
+    ).split()  # fmt: skip
+    found, state = set[str](), 0
+    for j, t in enumerate(toks):
+        if t == "khoan":
+            state = 1
+        elif state in (1, 3) and t.isascii() and t.isdigit() and 1 <= int(t) <= 99 and (
+            j + 1 >= len(toks) or toks[j + 1] not in _CL_UNITS
+        ):  # fmt: skip
+            found.add(str(int(t)))
+            state = 2
+        else:
+            state = 3 if (state in (2, 3) and t in _CL_JOIN) else 0
+    return frozenset(found)
+
+
 def is_unanchored_out_of_scope_domain(raw_query: str) -> bool:
     """Return True if ``raw_query`` triggers an out-of-scope domain without V76/L91 anchors."""
-    folded = fold_ascii(raw_query)
-    toks = tuple("".join(c if (c.isascii() and c.isalnum()) else " " for c in folded).split())
-    tset = frozenset(toks)
+    toks, tset = (t := _toks(raw_query)), frozenset(t)
     if not toks or (tset & _ANCHOR_SINGLETONS) or _has(toks, _ANCHOR_PHRASES):
         return False
     if (tset & _OOS_SINGLETONS) or _has(toks, _OOS_PHRASES):
@@ -92,14 +129,18 @@ def _prepare_signals(
     entries: Sequence[sc._IndexedPassage], qf: sc._QueryFeatures, raw_cos: NDArray[np.float32],
     bm25: Sequence[float], cfg: vc.HybridRetrievalConfig,
 ) -> tuple[list[float], list[float], list[int]]:  # fmt: skip
-    eff, cites = [], []
+    eff_docs = qf.q_mentioned_docs or _infer_statute_docs(qf.q_norm)
+    clauses, eff, cites = extract_mentioned_clauses(qf.q_norm), [], []
     for i, e in enumerate(entries):
         dm, am, cm, _ = sc._match_entry_refs(e, qf)
-        dp = cfg.doc_conflict_penalty if qf.q_mentioned_docs and not dm else 0.0
+        edm = dm or (bool(eff_docs) and e.doc_id_norm in eff_docs)
+        ecm = cm or (bool(clauses) and e.clause_num in clauses)
+        dp = cfg.doc_conflict_penalty if eff_docs and not edm else 0.0
         qref = bool(e.quote_referenced_articles & qf.q_mentioned_articles)
         ap = cfg.article_conflict_penalty if qf.q_mentioned_articles and not (am or qref) else 0.0
         eff.append(float(raw_cos[i]) - dp - ap)
-        cites.append(0.08 if (dm and am and cm) else (0.04 if (dm and am) else 0.0))
+        cb = (0.08 if ecm else 0.04) if edm else ((0.06 if ecm else 0.02) if not eff_docs else 0.0)
+        cites.append(cb if am and (ecm or not clauses) else 0.0)
     med = float(np.median(np.asarray(eff, np.float64)))
     mv, mr, g = cfg.min_vector_score, cfg.min_vector_dense_rescue, cfg.min_vector_margin_over_median
     ls = cfg.min_bm25_lexical_support
@@ -154,19 +195,28 @@ def rank_hybrid_rrf(
 def pin_intra_article_companions(
     primary_ranked: Sequence[tuple[float, int]], all_scores: Sequence[float],
     entries: Sequence[sc._IndexedPassage], graph: IntraArticleCompanionGraph, *, top_k: int,
+    mentioned_clauses: frozenset[str] = frozenset(),
 ) -> list[LegalPassage]:  # fmt: skip
     """Pin highest-priority directed intra-article companion at rank 2 and deduplicate to top_k."""
     if top_k <= 0 or not primary_ranked:
         return []
-    top1 = primary_ranked[0][1]
+    top1, cl = primary_ranked[0][1], mentioned_clauses
     if top_k == 1:
         return [entries[top1].passage]
-    pool = (
-        graph.forward_targets[top1] or graph.specific_reverse[top1]
-        or tuple(j for j in graph.umbrella_reverse[top1] if all_scores[j] >= 0.35)
-    )  # fmt: skip
-    order = [top1, *([min(pool, key=lambda j: _rkey(entries, all_scores[j], j))] if pool else [])]
-    order.extend(idx for _, idx in primary_ranked[1:])
+    t1, pinned = entries[top1], []
+    if len(cl) >= 2 and t1.doc_id_norm and t1.article_num and t1.clause_num in cl:
+        pinned = sorted((
+            j for j, e in enumerate(entries) if j != top1 and e.clause_num in cl
+            and (e.doc_id_norm, e.article_num) == (t1.doc_id_norm, t1.article_num)
+        ), key=lambda j: _rkey(entries, all_scores[j], j))  # fmt: skip
+    if not pinned:
+        rs = [j for j in graph.specific_reverse[top1] if not cl or entries[j].clause_num in cl]
+        ru = [j for j in graph.umbrella_reverse[top1] if all_scores[j] >= 0.35]
+        pool = graph.forward_targets[top1] or rs or (
+            [j for j in ru if entries[j].clause_num in cl] if cl else ru
+        )  # fmt: skip
+        pinned = [min(pool, key=lambda j: _rkey(entries, all_scores[j], j))] if pool else []
+    order = [top1, *pinned, *(idx for _, idx in primary_ranked[1:])]
     for _, p_idx in primary_ranked[:2]:
         ft = graph.forward_targets[p_idx]
         order.extend(sorted(ft, key=lambda j: _rkey(entries, all_scores[j], j)))
@@ -248,7 +298,10 @@ def execute_non_bm25_lookup(
         rank_vector_only(entries, qf, raw_cos, bm25, cfg) if mode == "vector"
         else rank_hybrid_rrf(entries, qf, raw_cos, bm25, cfg, min_bm25_score=min_bm25)
     )  # fmt: skip
-    chosen = pin_intra_article_companions(prim, all_s, entries, graph, top_k=top_k) if prim else []
+    cl = extract_mentioned_clauses(qf.q_norm)
+    chosen = pin_intra_article_companions(
+        prim, all_s, entries, graph, top_k=top_k, mentioned_clauses=cl
+    ) if prim else []  # fmt: skip
     return [
         p if (not cfg.populate_parent_context or p.parent_context.strip())
         else p.model_copy(update={"parent_context": vc.resolve_statutory_parent_context(p)})
@@ -258,6 +311,6 @@ def execute_non_bm25_lookup(
 
 __all__ = [
     "IntraArticleCompanionGraph", "build_intra_article_companion_graph", "execute_non_bm25_lookup",
-    "is_unanchored_out_of_scope_domain", "pin_intra_article_companions", "rank_hybrid_rrf",
-    "rank_vector_only",
+    "extract_mentioned_clauses", "is_unanchored_out_of_scope_domain",
+    "pin_intra_article_companions", "rank_hybrid_rrf", "rank_vector_only",
 ]  # fmt: skip

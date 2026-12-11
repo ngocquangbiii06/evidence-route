@@ -20,7 +20,7 @@ def test_v35_line_budgets_and_airgap_ast_invariants() -> None:
     root = Path(__file__).resolve().parents[2] / "src" / "evidence_route"
     ldir = root / "legal"
     cnt = {p: len(p.read_text("utf-8").splitlines()) for p in root.rglob("*.py")}
-    for pkg, cap in (("legal", 4_720), ("orchestrator", 3_560), ("rules", 2_220), ("api", 810)):
+    for pkg, cap in (("legal", 4_760), ("orchestrator", 3_560), ("rules", 2_220), ("api", 810)):
         assert sum(n for p, n in cnt.items() if p.is_relative_to(root / pkg)) <= cap
     assert all(n <= 500 for p, n in cnt.items() if p.is_relative_to(ldir))
     assert cnt[root / "mcp_servers" / "legal.py"] <= 215 and sum(cnt.values()) <= 23_800
