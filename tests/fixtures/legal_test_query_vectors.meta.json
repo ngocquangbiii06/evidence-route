@@ -1,6 +1,6 @@
 {
-  "archive_sha256": "da5b966632bdee75a6e19c29a165f286bde51b92dd8b93331e5afe35dd10592e",
-  "embeddings_npy_sha256": "fec27b632eaf3c62093407155ac8ae515d16a0a186673cd2d78513e3edb62a0c",
+  "archive_sha256": "58c0b393b7d5095c33a8303a415a91c09e5b7bdd80331755092368884934d04a",
+  "embeddings_npy_sha256": "d39f0fc29a4aece68db43d2397cf192d4a7aed763b5a74f6ad5b61df9ca3bd12",
   "fingerprint": {
     "dimension": 384,
     "external_shards": [],
@@ -16,6 +16,6 @@
     "tokenizer_sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
   },
   "query_count": 122,
-  "query_hashes_sha256": "e02c0a13f60c09e04435de16af47781cd92849be170d4c418d0acb6f2df5291b",
+  "query_hashes_sha256": "d83e19b70a0e48d8295625319ce52ef5528144abca07700f408710a6e355beba",
   "schema_version": "1.0"
 }

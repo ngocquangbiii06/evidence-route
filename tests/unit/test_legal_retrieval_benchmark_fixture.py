@@ -13,7 +13,10 @@ from evidence_route.legal import (
     DEFAULT_LEGAL_VECTORS_PATH,
     InMemoryLegalBackend,
     LegalRetrievalMode,
+    LegalVectorIntegrityError,
+    OnnxMultilingualE5Embedder,
     PrecomputedQueryEmbedder,
+    resolve_default_embed_model_dir,
 )
 from scripts.build_legal_vectors import (
     DEFAULT_QUERY_VECTORS_META_PATH,
@@ -132,3 +135,65 @@ def test_clean_room_72_case_legal_retrieval_benchmark(
             assert oos.case_count == 12
             assert oos.false_hit_count == 0
             assert oos.false_hit_rate == 0.0
+
+
+def test_verify_committed_rejects_missing_query_hash_in_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """W1-12: verify_committed detects benchmark query drift without loading local ONNX model."""
+    monkeypatch.setenv("EVIDENCE_ROUTE_EMBED_MODEL_DIR", str(tmp_path / "no_model"))
+    lines = DEFAULT_RETRIEVAL_FIXTURE_PATH.read_text(encoding="utf-8").splitlines()
+    mutated = tmp_path / "mutated_retrieval.jsonl"
+    mutated.write_text(
+        "\n".join([lines[0].replace("?", " (đã sửa)?"), *lines[1:]]) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(LegalVectorIntegrityError, match="missing"):
+        verify_committed(
+            chunks_path=DEFAULT_LEGAL_CHUNKS_PATH,
+            npz_path=DEFAULT_LEGAL_VECTORS_PATH,
+            meta_path=DEFAULT_LEGAL_VECTORS_META_PATH,
+            query_npz_path=DEFAULT_QUERY_VECTORS_PATH,
+            query_meta_path=DEFAULT_QUERY_VECTORS_META_PATH,
+            retrieval_fixture_path=mutated,
+        )
+
+
+@pytest.mark.skipif(
+    not resolve_default_embed_model_dir().is_dir(),
+    reason="Local pinned E5 model not present",
+)
+def test_real_e5_w1_01_to_05_regression_probes() -> None:
+    """Verify W1-01..05 probes end-to-end on real pinned E5 vectors in vector and hybrid modes."""
+    emb = OnnxMultilingualE5Embedder.from_local_dir()
+    b_vec = InMemoryLegalBackend.from_json_file(retrieval_mode="vector", embedder=emb)
+    b_hyb = InMemoryLegalBackend.from_json_file(retrieval_mode="hybrid", embedder=emb)
+
+    async def run() -> None:
+        for bk in (b_vec, b_hyb):
+            assert [p.ref for p in await bk.lookup("Khoản 1 Điều 26 V76", 2)] == [
+                "V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3",
+            ]  # fmt: skip
+            assert [p.ref for p in await bk.lookup("Khoản 5 Điều 8 L91", 2)] == [
+                "L91:Điều 8 khoản 5", "L91:Điều 8 khoản 4",
+            ]  # fmt: skip
+            q_d8_5 = "Luật Bảo vệ dữ liệu cá nhân Điều 8 khoản 5"
+            l91_d8_5 = [p.ref for p in await bk.lookup(q_d8_5, 2)]
+            assert l91_d8_5[0] == "L91:Điều 8 khoản 5"
+            assert l91_d8_5[1] in ("L91:Điều 8 khoản 3", "L91:Điều 8 khoản 4")
+            for tk in (2, 3):
+                m_refs = {
+                    p.ref for p in await bk.lookup("L91 Điều 8 khoản 4 và Điều 9 khoản 2", tk)
+                }
+                assert {"L91:Điều 8 khoản 4", "L91:Điều 9 khoản 2"}.issubset(m_refs)
+            k45 = {p.ref for p in await bk.lookup("Điều 8 k4+k5 L91", 2)}
+            assert k45 == {"L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5"}
+            vat_q = "Hóa đơn có ghi đặc điểm vật lý riêng biệt của một người được coi là gì?"
+            assert (await bk.lookup(vat_q, 3))[0].ref == "L91:Điều 31 khoản 2"
+            q_bank = "Ngân hàng trả bao nhiêu tiền lãi mỗi tháng khi gửi 100 triệu đồng?"
+            assert await bk.lookup(q_bank, 3) == []
+            assert (
+                await bk.lookup("Điều 8 khoản 1 Thông tư số 40/2021/TT-BTC quy định gì?", 3) == []
+            )
+
+    asyncio.run(run())

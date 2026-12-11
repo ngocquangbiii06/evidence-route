@@ -166,8 +166,30 @@ def verify_rebuild(
         runs[0].embeddings_npy_sha256, runs[1].embeddings_npy_sha256,
         committed.embeddings_npy_sha256,
     )  # fmt: skip
-    if not (h1 == h2 == hc) or runs[0].ev_rag_ids_sha256 != committed.ev_rag_ids_sha256:
+    if (
+        not (h1 == h2 == hc)
+        or runs[0].ev_rag_ids_sha256 != committed.ev_rag_ids_sha256
+        or runs[0].embed_inputs_sha256 != committed.embed_inputs_sha256
+    ):
         raise _leg.LegalVectorIntegrityError(f"Rebuild mismatch: {h1[:12]}/{h2[:12]}/{hc[:12]}.")
+
+
+def _expected_query_hashes(
+    fp: _leg.EmbedderFingerprint,
+    *,
+    retrieval_fixture_path: Path = DEFAULT_RETRIEVAL_FIXTURE_PATH,
+    golden_dev_path: Path = DEFAULT_GOLDEN_DEV_PATH,
+    presets_path: Path = DEFAULT_DEMO_PRESETS_PATH,
+) -> dict[str, str]:
+    by_hash: dict[str, str] = {}
+    for q in _collect_fixture_queries(
+        retrieval_fixture_path=retrieval_fixture_path,
+        golden_dev_path=golden_dev_path,
+        presets_path=presets_path,
+    ):
+        norm_q = _leg.normalize_query_for_embedding(q, prefix=fp.query_prefix)
+        by_hash.setdefault(hashlib.sha256(norm_q.encode("utf-8")).hexdigest(), norm_q)
+    return by_hash
 
 
 def verify_committed(
@@ -175,6 +197,9 @@ def verify_committed(
     meta_path: Path = _LEGAL_VECTORS_META_PATH,
     query_npz_path: Path | None = DEFAULT_QUERY_VECTORS_PATH,
     query_meta_path: Path | None = DEFAULT_QUERY_VECTORS_META_PATH,
+    retrieval_fixture_path: Path = DEFAULT_RETRIEVAL_FIXTURE_PATH,
+    golden_dev_path: Path = DEFAULT_GOLDEN_DEV_PATH,
+    presets_path: Path = DEFAULT_DEMO_PRESETS_PATH,
 ) -> None:  # fmt: skip
     """Verify committed legal and query vector snapshots without touching any local ONNX model."""
     passages, corpus_sha = _load_passages(chunks_path)
@@ -186,6 +211,27 @@ def verify_committed(
     if query_npz_path is not None:
         q_meta = query_meta_path or query_npz_path.with_suffix(".meta.json")
         _leg.PrecomputedQueryEmbedder.from_files(query_npz_path, q_meta, expected_fingerprint=fp)
+        expected = set(
+            _expected_query_hashes(
+                fp,
+                retrieval_fixture_path=retrieval_fixture_path,
+                golden_dev_path=golden_dev_path,
+                presets_path=presets_path,
+            )
+        )
+        with np.load(query_npz_path, allow_pickle=False) as arc:
+            stored = {str(x) for x in np.asarray(arc["query_hashes"])}
+        if not expected.issubset(stored):
+            missing = sorted(expected - stored)
+            raise _leg.LegalVectorIntegrityError(
+                f"Query vector fixture missing {len(missing)} expected query hash(es): "
+                f"{missing[0][:12]}."
+            )
+        if stored != expected:
+            extra = sorted(stored - expected)
+            raise _leg.LegalVectorIntegrityError(
+                f"Query vector fixture has {len(extra)} stale query hash(es): {extra[0][:12]}."
+            )
 
 
 def _collect_golden_dev_queries(golden_dev_path: Path) -> list[str]:
@@ -246,10 +292,8 @@ def encode_query_fixture(
 ) -> _leg.QueryVectorFixtureMeta:  # fmt: skip
     """Encode all CI benchmark, golden dev, and demo preset legal queries deterministically."""
     emb = _leg.OnnxMultilingualE5Embedder.from_local_dir(model_dir, deterministic_threads=True)
-    fp, by_hash = emb.fingerprint, dict[str, str]()
-    for q in _collect_fixture_queries():
-        norm_q = _leg.normalize_query_for_embedding(q, prefix=fp.query_prefix)
-        by_hash.setdefault(hashlib.sha256(norm_q.encode("utf-8")).hexdigest(), norm_q)
+    fp = emb.fingerprint
+    by_hash = _expected_query_hashes(fp)
     hashes = sorted(by_hash)
     vecs = np.ascontiguousarray(emb.encode_queries([by_hash[h] for h in hashes]), np.dtype("<f4"))
     arc_sha = _leg.save_deterministic_npz(

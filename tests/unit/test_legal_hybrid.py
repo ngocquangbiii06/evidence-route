@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -344,3 +345,95 @@ def test_directed_single_clause_vs_multi_clause_companion_pinning() -> None:
             explicit_pairs=frozenset({("8", "4")}),
         )
     ] == ["L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5"]
+
+
+def test_w1_03_to_05_vat_bank_interest_and_external_circular() -> None:
+    """Verify W1-03..05: accented vật vs VAT, bank-deposit OOS & anchor gate, and TT-BTC."""
+    assert not legal.is_unanchored_out_of_scope_domain(
+        "Hóa đơn có ghi đặc điểm vật lý riêng biệt của một người được coi là gì?"
+    )
+    assert legal.is_unanchored_out_of_scope_domain("Hóa đơn VAT có được khấu trừ không?")
+    assert not legal.is_unanchored_out_of_scope_domain("Hóa đơn có ký hiệu VAT nằm tách riêng")
+
+    assert legal.is_unanchored_out_of_scope_domain(
+        "Ngân hàng trả bao nhiêu tiền lãi mỗi tháng khi gửi 100 triệu đồng?"
+    )
+    assert legal.has_statutory_domain_anchor(("vi", "dien", "tu"))
+    assert not legal.has_statutory_domain_anchor(("ngan", "hang", "tien", "lai", "gui"))
+    b_un = legal.InMemoryLegalBackend(
+        [
+            LegalPassage(
+                doc_id="V76", ref="V76:Điều 26 khoản 1", dieu="26", khoan="1",
+                quote="100 triệu đồng mỗi tháng.",
+            ),
+            LegalPassage(
+                doc_id="V76", ref="V76:Điều 26 khoản 2", dieu="26", khoan="2",
+                quote="Quy định giao dịch khác.",
+            ),
+        ]
+    )  # fmt: skip
+    qf_un = b_un._build_query_features("ngan hang tra 100 trieu dong moi thang")
+    assert qf_un is not None
+    pv_un, _ = legal.rank_vector_only(
+        b_un._indexed, qf_un, np.array([0.83, 0.80], dtype=_F4),
+        [0.50, 0.10], legal.HybridRetrievalConfig(),
+    )  # fmt: skip
+    assert pv_un == []
+
+    assert (
+        hy._infer_statute_docs("dieu 8 khoan 1 thong tu so 40/2021/tt-btc quy dinh gi")
+        == frozenset()
+    )
+    assert hy._infer_statute_docs("thong tu 40/2024/tt-nhnn quy dinh gi") == frozenset({"v76"})
+    assert legal.is_unanchored_out_of_scope_domain(
+        "Điều 8 khoản 1 Thông tư số 40/2021/TT-BTC quy định gì?"
+    )
+
+
+def test_w1_06_to_10_parent_context_cache_oos_early_and_dot_path(tmp_path: Path) -> None:
+    """Verify W1-06..08 & W1-10: parent_context digest/cache, immutability, OOS early, Path('.')."""
+    full = legal.InMemoryLegalBackend.from_json_file()
+    p0 = full._passages[0]
+    p0_ctx = p0.model_copy(update={"parent_context": "Bối cảnh bổ sung khác."})
+    assert (
+        legal.InMemoryLegalBackend([p0]).cache_descriptor
+        != legal.InMemoryLegalBackend([p0_ctx]).cache_descriptor
+    )
+    mut_full = [p0_ctx, *full._passages[1:]]
+    assert legal.InMemoryLegalBackend(mut_full).cache_descriptor != "bm25:default"
+
+    stub = _StubEmbedder()
+    b_lazy = legal.InMemoryLegalBackend([p0], retrieval_mode="hybrid", embedder=stub)
+    desc_before = b_lazy.cache_descriptor
+    asyncio.run(b_lazy.lookup("trung gian thanh toán", 1))
+    assert b_lazy.cache_descriptor == desc_before
+
+    idx_p0 = legal.LegalVectorIndex.build_from_passages([p0], embedder=stub)
+    b_bad = legal.InMemoryLegalBackend(
+        [p0_ctx], retrieval_mode="vector", vector_index=idx_p0, embedder=stub
+    )
+    with pytest.raises(legal.LegalVectorIntegrityError):
+        asyncio.run(b_bad.lookup("trung gian thanh toán", 1))
+    mut_json = tmp_path / "mut_chunks.json"
+    mut_json.write_text(
+        json.dumps({"passages": [p.model_dump(mode="json") for p in mut_full]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    b_disk_bad = legal.InMemoryLegalBackend.from_json_file(
+        mut_json, retrieval_mode="vector",
+        vector_index_path=legal.DEFAULT_LEGAL_VECTORS_PATH, embedder=stub,
+    )  # fmt: skip
+    with pytest.raises(legal.LegalVectorIntegrityError):
+        asyncio.run(b_disk_bad.lookup("trung gian thanh toán", 1))
+
+    b_missing = legal.InMemoryLegalBackend(
+        [p0], retrieval_mode="hybrid", embedder=stub, vector_index_path=tmp_path / "missing.npz"
+    )
+    assert asyncio.run(b_missing.lookup("Lãi suất tiền gửi ngân hàng?", 3)) == []
+
+    b_dot = legal.InMemoryLegalBackend(
+        [p0], retrieval_mode="vector", embedder=stub, vector_index_path=Path(".")
+    )
+    assert b_dot.cache_descriptor[:7] == "vector:"
+    with pytest.raises(legal.LegalVectorUnavailableError):
+        asyncio.run(b_dot.lookup("trung gian thanh toán", 1))
