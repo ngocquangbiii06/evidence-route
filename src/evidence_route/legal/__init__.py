@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+from evidence_route.legal.embedder import (
+    OnnxMultilingualE5Embedder,
+    PrecomputedQueryEmbedder,
+    hash_npy_array,
+    hash_string_lines,
+    resolve_default_embed_model_dir,
+)
 from evidence_route.legal.extract import extract_legal_spans
+from evidence_route.legal.hybrid import (
+    IntraArticleCompanionGraph,
+    build_intra_article_companion_graph,
+    execute_non_bm25_lookup,
+    is_unanchored_out_of_scope_domain,
+    pin_intra_article_companions,
+    rank_hybrid_rrf,
+    rank_vector_only,
+)
 from evidence_route.legal.polarity import (
     evaluate_legal_condition_polarity,
     normalize_polarity_query,
@@ -48,6 +64,11 @@ from evidence_route.legal.vector_contracts import (
     normalize_query_for_embedding,
     resolve_statutory_parent_context,
 )
+from evidence_route.legal.vector_index import (
+    LegalVectorIndex,
+    compute_ev_rag_ids_sha256,
+    save_deterministic_npz,
+)
 
 __all__ = [
     "DEFAULT_LEGAL_CHUNKS_PATH",
@@ -73,4 +94,9 @@ __all__ = [
     "PASSAGE_EMBED_FORMAT_VERSION", "PinnedModelSpec", "QueryEmbedder",
     "QueryVectorFixtureMeta", "VALID_LEGAL_RETRIEVAL_MODES", "format_passage_for_embedding",
     "is_hex_digest", "normalize_query_for_embedding", "resolve_statutory_parent_context",
+    "IntraArticleCompanionGraph", "LegalVectorIndex", "OnnxMultilingualE5Embedder",
+    "PrecomputedQueryEmbedder", "build_intra_article_companion_graph",
+    "compute_ev_rag_ids_sha256", "execute_non_bm25_lookup", "hash_npy_array", "hash_string_lines",
+    "is_unanchored_out_of_scope_domain", "pin_intra_article_companions", "rank_hybrid_rrf",
+    "rank_vector_only", "resolve_default_embed_model_dir", "save_deterministic_npz",
 ]  # fmt: skip

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,6 +15,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import httpx
 
 from evidence_route.contracts import LegalPassage
+from evidence_route.legal import hybrid as _hy
+from evidence_route.legal import vector_contracts as _vc
 from evidence_route.legal.scoring import (
     _COMPOUND_ID_RE,
     _DEFAULT_MIN_SCORE,
@@ -28,6 +32,7 @@ from evidence_route.legal.scoring import (
     score_indexed_passage,
 )
 from evidence_route.legal.validation import LOCKED_CORPUS, is_fictional_vimay
+from evidence_route.legal.vector_index import LegalVectorIndex
 from evidence_route.shared.text_norm import fold_ascii, fold_keep_d_bar, normalize_whitespace
 
 DEFAULT_LEGAL_CHUNKS_PATH = (
@@ -235,11 +240,24 @@ class InMemoryLegalBackend:
         passages: Sequence[LegalPassage],
         *,
         min_score: float = _DEFAULT_MIN_SCORE,
-    ) -> None:
+        retrieval_mode: _vc.LegalRetrievalMode = "bm25",
+        vector_index: LegalVectorIndex | None = None, vector_index_path: Path | str | None = None,
+        vector_meta_path: Path | str | None = None, embedder: _vc.QueryEmbedder | None = None,
+        hybrid_config: _vc.HybridRetrievalConfig | None = None,
+    ) -> None:  # fmt: skip
         if min_score < 0:
             raise ValueError("min_score must be non-negative.")
+        if retrieval_mode != "bm25" and retrieval_mode != "vector" and retrieval_mode != "hybrid":
+            raise ValueError(f"Unsupported retrieval_mode: {retrieval_mode!r}.")
 
         self._min_score = min_score
+        self._passages = tuple(passages)
+        self._retrieval_mode: _vc.LegalRetrievalMode = retrieval_mode
+        self._vector_index, self._embedder, self._resolved_vector = vector_index, embedder, None
+        ip, mp = vector_index_path, vector_meta_path
+        self._vec_paths = (Path(ip) if ip else None, Path(mp) if mp else None)
+        self._hybrid_config = hybrid_config or _vc.HybridRetrievalConfig()
+        self._vector_lock, self._is_default_corpus = threading.Lock(), False
         self._indexed: list[_IndexedPassage] = []
         self._doc_freq: Counter[str] = Counter()
         self._known_doc_ids: set[str] = set()
@@ -270,7 +288,11 @@ class InMemoryLegalBackend:
         path: Path | str = DEFAULT_LEGAL_CHUNKS_PATH,
         *,
         min_score: float = _DEFAULT_MIN_SCORE,
-    ) -> InMemoryLegalBackend:
+        retrieval_mode: _vc.LegalRetrievalMode = "bm25",
+        vector_index: LegalVectorIndex | None = None, vector_index_path: Path | str | None = None,
+        vector_meta_path: Path | str | None = None, embedder: _vc.QueryEmbedder | None = None,
+        hybrid_config: _vc.HybridRetrievalConfig | None = None,
+    ) -> InMemoryLegalBackend:  # fmt: skip
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
         if isinstance(raw, list):
             items = raw
@@ -282,7 +304,37 @@ class InMemoryLegalBackend:
                 "an object containing a 'passages' list."
             )
         passages = [LegalPassage.model_validate(item) for item in items]
-        return cls(passages, min_score=min_score)
+        backend = cls(
+            passages, min_score=min_score, retrieval_mode=retrieval_mode, vector_index=vector_index,
+            vector_index_path=vector_index_path, vector_meta_path=vector_meta_path,
+            embedder=embedder, hybrid_config=hybrid_config,
+        )  # fmt: skip
+        with contextlib.suppress(OSError):
+            backend._is_default_corpus = Path(path).resolve() == DEFAULT_LEGAL_CHUNKS_PATH.resolve()
+        return backend
+
+    @property
+    def retrieval_mode(self) -> _vc.LegalRetrievalMode:
+        return self._retrieval_mode
+
+    @property
+    def cache_descriptor(self) -> str:
+        return _hy._compute_cache_descriptor(
+            self._retrieval_mode, self._min_score, _DEFAULT_MIN_SCORE, self._is_default_corpus,
+            self._passages, self._vector_index, self._vec_paths,
+            self._embedder, self._hybrid_config,
+        )  # fmt: skip
+
+    def _ensure_vector_ready(self) -> Any:
+        with self._vector_lock:
+            if self._resolved_vector is None:
+                idx, emb = _hy._resolve_vector_index(
+                    self._passages, self._retrieval_mode, self._vector_index, self._vec_paths,
+                    self._embedder,
+                )  # fmt: skip
+                g = _hy.build_intra_article_companion_graph(self._indexed)
+                self._vector_index, self._embedder, self._resolved_vector = idx, emb, (idx, emb, g)
+            return self._resolved_vector
 
     def _idf(self, token: str) -> float:
         n_docs = len(self._indexed)
@@ -360,6 +412,13 @@ class InMemoryLegalBackend:
         qf = self._build_query_features(query)
         if qf is None:
             return []
+
+        if self._retrieval_mode != "bm25":
+            vec_idx, emb, graph = self._ensure_vector_ready()
+            return _hy.execute_non_bm25_lookup(
+                query, top_k, self._retrieval_mode, self._indexed, qf, self._avg_len,
+                self._idf, self._min_score, vec_idx, emb, graph, self._hybrid_config,
+            )  # fmt: skip
 
         primary_scored = [
             (score, entry)
