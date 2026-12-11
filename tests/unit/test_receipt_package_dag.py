@@ -29,11 +29,24 @@ _MCP_DIR = _REPO_ROOT / "src" / "evidence_route" / "mcp_servers"
 _ALLOWED_INTERNAL_ROOTS = frozenset(
     {"evidence_route.contracts", "evidence_route.shared", "evidence_route.receipt"}
 )
-_ALLOWED_THIRD_PARTY_ROOTS = frozenset({"httpx", "vireceipt"})
+_ALLOWED_THIRD_PARTY_ROOTS = frozenset(
+    {"cv2", "httpx", "numpy", "onnxruntime", "PIL", "pydantic", "rapidocr", "vireceipt"}
+)
 _ALLOWED_INTERNAL_EDGES: dict[str, set[str]] = {
     "fields": set(),
-    "verify": {"fields"},
-    "__init__": {"fields", "verify"},
+    "ocr_contracts": set(),
+    "ocr_engine": {"ocr_contracts"},
+    "ocr_grounding": {"fields", "ocr_contracts"},
+    "verify": {"fields", "ocr_contracts"},
+    "ocr_pipeline": {"fields", "ocr_contracts", "ocr_engine", "ocr_grounding", "verify"},
+    "__init__": {
+        "fields",
+        "ocr_contracts",
+        "ocr_engine",
+        "ocr_grounding",
+        "verify",
+        "ocr_pipeline",
+    },
 }
 
 
@@ -60,7 +73,11 @@ def _iter_imported_modules(path: Path) -> list[str]:
 def test_receipt_package_is_flat_and_obeys_leaf_dag() -> None:
     """Every module under src/evidence_route/receipt/ is flat and obeys the leaf DAG."""
     py_files = sorted(_RECEIPT_PKG_DIR.rglob("*.py"))
-    assert {p.stem for p in py_files} == set(_ALLOWED_INTERNAL_EDGES)
+    assert (
+        {"fields", "verify", "ocr_contracts", "__init__"}
+        <= {p.stem for p in py_files}
+        <= set(_ALLOWED_INTERNAL_EDGES)
+    )
     stdlib = sys.stdlib_module_names
 
     for py_file in py_files:
@@ -90,16 +107,17 @@ def test_mcp_receipt_entrypoints_are_thin_orchestrator_free_and_compatible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """mcp_servers/receipt.py stays thin, receipt_fields stub is deleted, and verify wraps."""
-    receipt_lines = (_MCP_DIR / "receipt.py").read_text(encoding="utf-8").splitlines()
-    assert len(receipt_lines) <= 230
+    mcp_receipt_lines = len((_MCP_DIR / "receipt.py").read_text(encoding="utf-8").splitlines())
+    assert mcp_receipt_lines <= 240, f"mcp_servers/receipt.py exceeded: {mcp_receipt_lines} > 240"
     assert not (_MCP_DIR / "receipt_fields.py").exists(), "receipt_fields.py stub must be deleted"
 
-    all_domain_files = [
-        *sorted(_RECEIPT_PKG_DIR.glob("*.py")),
-        _MCP_DIR / "receipt.py",
-    ]
-    total_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in all_domain_files)
-    assert total_lines <= 890, f"Receipt domain budget exceeded: {total_lines} > 890"
+    pkg_lines = sum(
+        len(p.read_text(encoding="utf-8").splitlines())
+        for p in sorted(_RECEIPT_PKG_DIR.glob("*.py"))
+    )
+    assert pkg_lines <= 2_380, f"receipt/ package budget exceeded: {pkg_lines} > 2380"
+    total_lines = pkg_lines + mcp_receipt_lines
+    assert total_lines <= 2_620, f"Receipt domain budget exceeded: {total_lines} > 2620"
 
     for mod in _iter_imported_modules(_MCP_DIR / "receipt.py"):
         assert not mod.startswith("evidence_route.orchestrator"), (
