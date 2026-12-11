@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -15,28 +16,36 @@ from evidence_route.legal.vector_index import LegalVectorIndex
 from evidence_route.shared.text_norm import fold_ascii
 
 _ANCHOR_SINGLETONS = frozenset({"v76", "l91", "vbhn", "qh15"})
-_ANCHOR_PHRASES = (
-    ("du", "lieu"), ("vi", "dien", "tu"), ("trung", "gian"), ("thanh", "toan", "ho"), ("thu", "ho"),
-    ("chi", "ho"), ("bu", "tru"), ("sinh", "trac"), ("chuyen", "tien", "dien", "tu"),
-    ("cong", "thanh", "toan"), ("tai", "khoan", "dam", "bao"),
+_ANCHOR_PHRASES = tuple(
+    tuple(p.split()) for p in (
+        "du lieu|vi dien tu|trung gian|thanh toan ho|thu ho|chi ho|bu tru|sinh trac|"
+        "chuyen tien dien tu|cong thanh toan|tai khoan dam bao|chuyen mach|dac diem vat ly|"
+        "thuoc tinh vat ly|dac diem sinh hoc|xuyen bien gioi|thong tin ca nhan|mang xa hoi|"
+        "truyen thong truc tuyen|danh gia tac dong|chap nhan thanh toan|ngan hang hop tac|"
+        "ngan hang lien ket|thanh vien quyet toan|dien toan dam may|chuoi khoi|vu tru ao|"
+        "tri tue nhan tao|ghi am|ghi hinh|vi tri ca nhan|vu thanh toan"
+    ).split("|")
 )  # fmt: skip
 _OOS_SINGLETONS = frozenset({"gtgt", "tndn", "tncn", "margin"})
-_OOS_PHRASES = (
-    ("thue", "suat"), ("thue", "thu", "nhap"), ("thue", "gia", "tri"), ("quyet", "toan", "thue"),
-    ("khau", "tru", "thue"), ("khau", "tru", "vat"), ("hoa", "don", "vat"), ("thue", "vat"),
-    ("thue", "chuyen", "nhuong"), ("le", "phi", "truoc", "ba"), ("tiet", "kiem"), ("tien", "gui"),
-    ("lai", "suat", "vay"), ("cho", "vay"), ("ky", "quy", "chung", "khoan"),
-    ("tuoi", "nghi", "huu"), ("moi", "gioi", "bat", "dong", "san"),
+_OOS_PHRASES = tuple(
+    tuple(p.split()) for p in (
+        "thue suat|thue thu nhap|thue gia tri|quyet toan thue|khau tru thue|thue chuyen nhuong|"
+        "le phi truoc ba|tiet kiem|tien gui|lai suat vay|cho vay|ky quy chung khoan|"
+        "tuoi nghi huu|moi gioi bat dong san"
+    ).split("|")
 )  # fmt: skip
+_OOS_VAT_PHRASES = (("khau", "tru", "vat"), ("hoa", "don", "vat"), ("thue", "vat"))
 _OOS_COOCCUR = (
     (("lai", "suat"), ("ngan", "hang")), (("ky", "quy"), ("chung", "khoan")),
-    (("hoa", "don"), ("vat",)), (("khau", "tru"), ("vat",)),
+    *(
+        (a, b) for a in (("tien", "lai"), ("tra", "lai"))
+        for b in (("gui",), ("ngan", "hang"))
+    ),
 )  # fmt: skip
-_V76_TITLES = (("trung", "gian", "thanh", "toan"), *(
-    ("thong", "tu", *s, n) for n in ("40", "41", "22") for s in ((), ("so",))
-))  # fmt: skip
+_V76_CIRCULAR_YEARS = {"40": "2024", "41": "2025", "22": "2026"}
+_INST_KINDS, _REV_SKIP = frozenset({"tt", "nd", "vbhn"}), frozenset({",", "cua"})
 _CL_SEP, _CL_JOIN = frozenset({",", "+", "&"}), frozenset({",", "+", "&", "va", "hoac"})
-_CL_UNITS = frozenset({"trieu", "ty", "nghin", "dong", "vnd"})
+_CL_UNITS = frozenset("trieu ty nghin dong vnd ngay thang nam gio phut lan nguoi".split())
 
 
 @dataclass(frozen=True)
@@ -58,42 +67,127 @@ def _toks(t: str) -> tuple[str, ...]:
     return tuple("".join(c if c.isascii() and c.isalnum() else " " for c in fold_ascii(t)).split())
 
 
+def _is_digits(tok: str) -> bool:
+    return bool(tok) and tok.isascii() and tok.isdigit()
+
+
+def _check_thong_tu(toks: tuple[str, ...], i: int) -> tuple[bool, bool]:
+    n = len(toks)
+    k = i + 2 + (1 if i + 2 < n and toks[i + 2] == "so" else 0)
+    if k >= n or not _is_digits(toks[k]):
+        return False, False
+    exp_y, j = _V76_CIRCULAR_YEARS.get(toks[k]), k + 1
+    j += 1 if j < n and toks[j] == "nam" else 0
+    yr = toks[j] if j < n and len(toks[j]) == 4 and _is_digits(toks[j]) else None
+    j += 1 if yr is not None else 0
+    iss = toks[j + 1] if j + 1 < n and toks[j] in _INST_KINDS else None
+    if (iss is not None and iss != "nhnn") or (yr is not None and yr != exp_y):
+        return False, True
+    return exp_y is not None, False
+
+
+def _scan_circular_refs(toks: tuple[str, ...]) -> tuple[bool, bool]:
+    v76, bad, n = False, False, len(toks)
+    for i in range(n):
+        if i + 1 < n and toks[i] == "thong" and toks[i + 1] == "tu":
+            v, c = _check_thong_tu(toks, i)
+            v76, bad = v76 or v, bad or c
+        elif (
+            i + 3 < n and _is_digits(toks[i]) and len(toks[i + 1]) == 4
+            and _is_digits(toks[i + 1]) and toks[i + 2] in _INST_KINDS
+        ):  # fmt: skip
+            ey, kind, iss = _V76_CIRCULAR_YEARS.get(toks[i]), toks[i + 2], toks[i + 3]
+            c = kind == "nd" or iss != "nhnn" or (ey is not None and toks[i + 1] != ey)
+            bad, v76 = bad or c, v76 or (not c and ey is not None)
+    return v76 and not bad, bad
+
+
 def _infer_statute_docs(q_norm: str) -> frozenset[str]:
     t = _toks(q_norm)
     l91 = _has(t, (("bao", "ve", "du", "lieu"),)) or (
         "luat" in t and _has(t, (("du", "lieu", "ca", "nhan"),))
     )
-    v76 = _has(t, _V76_TITLES)
+    has_c, has_ext = _scan_circular_refs(t)
+    v76 = (_has(t, (("trung", "gian", "thanh", "toan"),)) or has_c) and not has_ext
     return frozenset({"l91"} if l91 and not v76 else ({"v76"} if v76 and not l91 else ()))
 
 
-def extract_mentioned_clauses(text: str) -> frozenset[str]:
-    """Extract all cited clause numbers from query text via pure token scanning."""
+def _parse_art_num(tok: str) -> str | None:
+    if not (tok and tok.isascii()):
+        return None
+    suf = tok[-1] if len(tok) >= 2 and "a" <= tok[-1] <= "z" else ""
+    head = tok[:-1] if suf else tok
+    return f"{int(head)}{suf}" if head.isdigit() and 1 <= int(head) <= 999 else None
+
+
+def _next_is_dieu(toks: list[str], idx: int) -> bool:
+    j = next((k for k in range(idx, len(toks)) if toks[k] not in _REV_SKIP), len(toks))
+    return j + 1 < len(toks) and toks[j] == "dieu" and _parse_art_num(toks[j + 1]) is not None
+
+
+def _scan_citation_events(toks: list[str]) -> list[tuple[str, str]]:
+    events, state, n = list[tuple[str, str]](), 0, len(toks)
+    for j, t in enumerate(toks):
+        nxt = toks[j + 1] if j + 1 < n else ""
+        if t in ("dieu", "khoan"):
+            state = 1 if t == "dieu" else 2
+        elif state == 1 and (art := _parse_art_num(t)):
+            events.append(("art", art))
+            state = 5
+        elif state in (2, 4) and _is_digits(t) and 1 <= int(t) <= 99 and nxt not in _CL_UNITS:
+            events.append(("rev_cl" if _next_is_dieu(toks, j + 1) else "cl", str(int(t))))
+            state = 3
+        elif state == 5 and t[:1] == "k" and _is_digits(t[1:]) and 1 <= int(t[1:]) <= 99:
+            events.append(("fwd_cl", str(int(t[1:]))))
+        elif state in (3, 4) and t in _CL_JOIN:
+            state = 4
+        elif not (state == 5 and t in _CL_JOIN):
+            state = 0
+    return events
+
+
+def extract_explicit_citations(raw_query: str) -> tuple[frozenset[tuple[str, str]], frozenset[str]]:
+    """Extract article-scoped ``(article, clause)`` pairs and explicit article numbers."""
     toks = "".join(
         c if (c.isascii() and (c.isalnum() or c in ("/", "%")))
         else (f" {c} " if c in _CL_SEP else (" " if c.isspace() else " ; "))
-        for c in fold_ascii(text)
+        for c in fold_ascii(raw_query)
     ).split()  # fmt: skip
-    found, state = set[str](), 0
-    for j, t in enumerate(toks):
-        if t == "khoan":
-            state = 1
-        elif state in (1, 3) and t.isascii() and t.isdigit() and 1 <= int(t) <= 99 and (
-            j + 1 >= len(toks) or toks[j + 1] not in _CL_UNITS
-        ):  # fmt: skip
-            found.add(str(int(t)))
-            state = 2
+    pairs, arts, pending = set[tuple[str, str]](), set[str](), list[str]()
+    open_art: str | None = None
+    last_art: str | None = None
+    for kind, val in _scan_citation_events(toks):
+        if kind == "art":
+            arts.add(val)
+            last_art, open_art = val, (None if pending else val)
+            pairs.update((val, cl) for cl in pending)
+            pending.clear()
+        elif kind == "rev_cl" or open_art is None:
+            pending.append(val)
         else:
-            state = 3 if (state in (2, 3) and t in _CL_JOIN) else 0
-    return frozenset(found)
+            pairs.add((open_art, val))
+    if pending and last_art is not None and len(arts) == 1:
+        pairs.update((last_art, cl) for cl in pending)
+    return frozenset(pairs), frozenset(arts)
+
+
+def has_statutory_domain_anchor(folded_tokens: Sequence[str]) -> bool:
+    """Return True if ``folded_tokens`` contain a V76 or L91 statutory domain anchor."""
+    t = tuple(folded_tokens)
+    return bool(t) and (bool(frozenset(t) & _ANCHOR_SINGLETONS) or _has(t, _ANCHOR_PHRASES))
 
 
 def is_unanchored_out_of_scope_domain(raw_query: str) -> bool:
     """Return True if ``raw_query`` triggers an out-of-scope domain without V76/L91 anchors."""
-    toks, tset = (t := _toks(raw_query)), frozenset(t)
-    if not toks or (tset & _ANCHOR_SINGLETONS) or _has(toks, _ANCHOR_PHRASES):
+    toks = _toks(raw_query)
+    if not toks or has_statutory_domain_anchor(toks):
         return False
-    if (tset & _OOS_SINGLETONS) or _has(toks, _OOS_PHRASES):
+    if (frozenset(toks) & _OOS_SINGLETONS) or _has(toks, _OOS_PHRASES):
+        return True
+    nfc = unicodedata.normalize("NFC", raw_query).lower()
+    raw_words = "".join(c if c.isalnum() else " " for c in nfc).split()
+    has_vat = any(w == "vat" for w in raw_words) and _has(toks, _OOS_VAT_PHRASES)
+    if has_vat or _scan_circular_refs(toks)[1]:
         return True
     return any(_has(toks, (a,)) and _has(toks, (b,)) for a, b in _OOS_COOCCUR)
 
@@ -126,23 +220,32 @@ def _prepare_signals(
     bm25: Sequence[float], cfg: vc.HybridRetrievalConfig,
 ) -> tuple[list[float], list[float], list[int]]:  # fmt: skip
     eff_docs = qf.q_mentioned_docs or _infer_statute_docs(qf.q_norm)
-    clauses, eff, cites = extract_mentioned_clauses(qf.q_norm), [], []
+    pairs, exp_arts = extract_explicit_citations(qf.q_norm)
+    pair_arts, all_arts = frozenset(a for a, _ in pairs), qf.q_mentioned_articles | exp_arts
+    eff, cites = list[float](), list[float]()
     for i, e in enumerate(entries):
-        dm, am, cm, _ = sc._match_entry_refs(e, qf)
+        dm, am, _, _ = sc._match_entry_refs(e, qf)
         edm = dm or (bool(eff_docs) and e.doc_id_norm in eff_docs)
-        ecm = cm or (bool(clauses) and e.clause_num in clauses)
+        art_m = am or bool(e.article_num and e.article_num in exp_arts)
+        pm = bool(e.article_num and e.clause_num and (e.article_num, e.clause_num) in pairs)
+        art_has_p = bool(e.article_num and e.article_num in pair_arts)
         dp = cfg.doc_conflict_penalty if eff_docs and not edm else 0.0
-        qref = bool(e.quote_referenced_articles & qf.q_mentioned_articles)
-        ap = cfg.article_conflict_penalty if qf.q_mentioned_articles and not (am or qref) else 0.0
+        qref = bool(e.quote_referenced_articles & all_arts)
+        ap = cfg.article_conflict_penalty if all_arts and not (art_m or qref) else 0.0
         eff.append(float(raw_cos[i]) - dp - ap)
-        cb = (0.08 if ecm else 0.04) if edm else ((0.06 if ecm else 0.02) if not eff_docs else 0.0)
-        cites.append(cb if am and (ecm or not clauses) else 0.0)
-    med = float(np.median(np.asarray(eff, np.float64)))
+        cb = (0.08 if pm else 0.04) if edm else ((0.06 if pm else 0.02) if not eff_docs else 0.0)
+        cites.append(cb if art_m and (pm or not art_has_p) else 0.0)
+    med, q_toks = float(np.median(np.asarray(eff, np.float64))), _toks(qf.q_norm)
+    ha = (
+        has_statutory_domain_anchor(q_toks) or bool(eff_docs)
+        or (bool(all_arts) and not _scan_circular_refs(q_toks)[1])
+    )  # fmt: skip
     mv, mr, g = cfg.min_vector_score, cfg.min_vector_dense_rescue, cfg.min_vector_margin_over_median
     ls = cfg.min_bm25_lexical_support
     qual = [
-        i for i, v in enumerate(eff) if v >= mv and (bm25[i] >= ls or (v >= mr and v - med >= g))
-    ]
+        i for i, v in enumerate(eff)
+        if v >= mv and ((ha and bm25[i] >= ls) or (v >= mr and v - med >= g))
+    ]  # fmt: skip
     return eff, cites, qual
 
 
@@ -188,36 +291,52 @@ def rank_hybrid_rrf(
     return sorted(((all_s[i], i) for i in union), key=lambda p: _rkey(entries, p[0], p[1])), all_s
 
 
+def _explicit_pair_targets(
+    top1: int, scores: Sequence[float], es: Sequence[sc._IndexedPassage],
+    pairs: frozenset[tuple[str, str]], eff_docs: frozenset[str],
+) -> tuple[int, list[int]]:  # fmt: skip
+    t1 = es[top1]
+    docs = eff_docs or (frozenset({t1.doc_id_norm}) if t1.doc_id_norm else frozenset())
+    by_p: dict[tuple[str, str], list[int]] = {}
+    for j, e in enumerate(es):
+        p = (e.article_num or "", e.clause_num or "")
+        if (not docs or e.doc_id_norm in docs) and p in pairs:
+            by_p.setdefault(p, []).append(j)
+    if not by_p:
+        return top1, []
+    best = sorted(
+        (min(ix, key=lambda j: _rkey(es, scores[j], j)) for ix in by_p.values()),
+        key=lambda j: _rkey(es, scores[j], j),
+    )
+    t1_p = (t1.article_num, t1.clause_num)
+    if (not docs or t1.doc_id_norm in docs) and t1_p in pairs:
+        return top1, [j for j in best if (es[j].article_num, es[j].clause_num) != t1_p]
+    return (top1, []) if len(pairs) == 1 and scores[best[0]] < 0.35 else (best[0], best[1:])
+
+
 def pin_intra_article_companions(
     primary_ranked: Sequence[tuple[float, int]], all_scores: Sequence[float],
     entries: Sequence[sc._IndexedPassage], graph: IntraArticleCompanionGraph, *, top_k: int,
-    mentioned_clauses: frozenset[str] = frozenset(),
+    explicit_pairs: frozenset[tuple[str, str]] = frozenset(),
+    effective_docs: frozenset[str] = frozenset(),
 ) -> list[LegalPassage]:  # fmt: skip
-    """Pin highest-priority directed intra-article companion at rank 2 and deduplicate to top_k."""
+    """Pin explicit multi-clause targets or directed intra-article companions and dedupe."""
     if top_k <= 0 or not primary_ranked:
         return []
-    top1, cl = primary_ranked[0][1], mentioned_clauses
+    top1, pinned, es, scs = primary_ranked[0][1], list[int](), entries, all_scores
+    if explicit_pairs:
+        top1, pinned = _explicit_pair_targets(top1, scs, es, explicit_pairs, effective_docs)
     if top_k == 1:
-        return [entries[top1].passage]
-    t1, pinned = entries[top1], []
-    if len(cl) >= 2 and t1.doc_id_norm and t1.article_num and t1.clause_num in cl:
-        pinned = sorted((
-            j for j, e in enumerate(entries) if j != top1 and e.clause_num in cl
-            and (e.doc_id_norm, e.article_num) == (t1.doc_id_norm, t1.article_num)
-        ), key=lambda j: _rkey(entries, all_scores[j], j))  # fmt: skip
-    if not pinned:
-        rs = [j for j in graph.specific_reverse[top1] if not cl or entries[j].clause_num in cl]
-        ru = [j for j in graph.umbrella_reverse[top1] if all_scores[j] >= 0.35]
-        pool = graph.forward_targets[top1] or rs or (
-            [j for j in ru if entries[j].clause_num in cl] if cl else ru
-        )  # fmt: skip
-        pinned = [min(pool, key=lambda j: _rkey(entries, all_scores[j], j))] if pool else []
-    order = [top1, *pinned, *(idx for _, idx in primary_ranked[1:])]
+        return [es[top1].passage]
+    if len(explicit_pairs) <= 1:
+        ru = [j for j in graph.umbrella_reverse[top1] if scs[j] >= 0.35]
+        pool = graph.forward_targets[top1] or graph.specific_reverse[top1] or ru
+        pinned = [min(pool, key=lambda j: _rkey(es, scs[j], j))] if pool else []
+    order = [top1, *pinned, *(idx for _, idx in primary_ranked)]
     for _, p_idx in primary_ranked[:2]:
-        ft = graph.forward_targets[p_idx]
-        order.extend(sorted(ft, key=lambda j: _rkey(entries, all_scores[j], j)))
+        order.extend(sorted(graph.forward_targets[p_idx], key=lambda j: _rkey(es, scs[j], j)))
     out, seen = [], set[tuple[str, str]]()
-    for p in (entries[idx].passage for idx in order):
+    for p in (es[idx].passage for idx in order):
         if (k := (p.ref, p.quote)) not in seen:
             seen.add(k)
             out.append(p)
@@ -241,9 +360,10 @@ def execute_non_bm25_lookup(
         rank_vector_only(entries, qf, raw_cos, bm25, cfg) if mode == "vector"
         else rank_hybrid_rrf(entries, qf, raw_cos, bm25, cfg, min_bm25_score=min_bm25)
     )  # fmt: skip
-    cl = extract_mentioned_clauses(qf.q_norm)
+    pairs, _ = extract_explicit_citations(qf.q_norm)
+    eff_docs = frozenset(qf.q_mentioned_docs) or _infer_statute_docs(qf.q_norm)
     chosen = pin_intra_article_companions(
-        prim, all_s, entries, graph, top_k=top_k, mentioned_clauses=cl
+        prim, all_s, entries, graph, top_k=top_k, explicit_pairs=pairs, effective_docs=eff_docs,
     ) if prim else []  # fmt: skip
     return [
         p if (not cfg.populate_parent_context or p.parent_context.strip())
@@ -254,6 +374,7 @@ def execute_non_bm25_lookup(
 
 __all__ = [
     "IntraArticleCompanionGraph", "build_intra_article_companion_graph", "execute_non_bm25_lookup",
-    "extract_mentioned_clauses", "is_unanchored_out_of_scope_domain",
-    "pin_intra_article_companions", "rank_hybrid_rrf", "rank_vector_only",
+    "extract_explicit_citations", "has_statutory_domain_anchor",
+    "is_unanchored_out_of_scope_domain", "pin_intra_article_companions", "rank_hybrid_rrf",
+    "rank_vector_only",
 ]  # fmt: skip
