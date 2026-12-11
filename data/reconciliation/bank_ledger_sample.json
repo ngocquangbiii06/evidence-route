@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "synthetic": true,
+  "description": "Synthetic bank/BI ledger reconciliation fixture covering 7 v3.3 scenarios.",
+  "scenarios": [
+    {
+      "scenario_id": "exact_t1_match",
+      "description": "Exact T+1 BankTransfer match for receipt r0038 (48,000,000 VND).",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260121_001", "booking_date": "2026-01-21", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": "r0038", "evidence_id": "EV_BI_ledger_0001"}
+      ],
+      "expected_status": "matched",
+      "expected_matched_entry_id": "LED_20260121_001",
+      "expected_delta_vnd": "0"
+    },
+    {
+      "scenario_id": "bank_fee_variance",
+      "description": "T+1 BankTransfer match with 50,000 VND bank fee variance (amount_mismatch).",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260121_002", "booking_date": "2026-01-21", "amount_vnd": "47950000", "channel": "BankTransfer", "reference_receipt_id": "r0038", "evidence_id": "EV_BI_ledger_0002"}
+      ],
+      "expected_status": "amount_mismatch",
+      "expected_matched_entry_id": "LED_20260121_002",
+      "expected_delta_vnd": "50000"
+    },
+    {
+      "scenario_id": "wrong_ref_receipt_t1",
+      "description": "R08 negative test: T+1 row references r0099 and must not match r0038 in Tier 2.",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260121_003", "booking_date": "2026-01-21", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": "r0099", "evidence_id": "EV_BI_ledger_0003"}
+      ],
+      "expected_status": "missing_ledger_entry",
+      "expected_matched_entry_id": null,
+      "expected_delta_vnd": null
+    },
+    {
+      "scenario_id": "missing_ledger_row",
+      "description": "Only ledger row is T+8 outside max_date_window_days=3 (missing_ledger_entry).",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260128_004", "booking_date": "2026-01-28", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": null, "evidence_id": "EV_BI_ledger_0004"}
+      ],
+      "expected_status": "missing_ledger_entry",
+      "expected_matched_entry_id": null,
+      "expected_delta_vnd": null
+    },
+    {
+      "scenario_id": "ambiguous_duplicate_t1",
+      "description": "Two unreferenced T+1 BankTransfer rows cause ambiguous_ledger_match.",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260121_005a", "booking_date": "2026-01-21", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": null, "evidence_id": "EV_BI_ledger_0005a"},
+        {"entry_id": "LED_20260121_005b", "booking_date": "2026-01-21", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": null, "evidence_id": "EV_BI_ledger_0005b"}
+      ],
+      "expected_status": "ambiguous_ledger_match",
+      "expected_matched_entry_id": null,
+      "expected_delta_vnd": null
+    },
+    {
+      "scenario_id": "pre_invoice_t_minus_1",
+      "description": "T-1 booking date before receipt issued_date is rejected as missing_ledger_entry.",
+      "receipt": {"receipt_id": "r0038", "total_vnd": "48000000", "currency": "VND", "issued_date": "2026-01-20", "payment_method": "bank_transfer", "total_evidence_id": "EV_REC_r0038_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260119_006", "booking_date": "2026-01-19", "amount_vnd": "48000000", "channel": "BankTransfer", "reference_receipt_id": "r0038", "evidence_id": "EV_BI_ledger_0006"}
+      ],
+      "expected_status": "missing_ledger_entry",
+      "expected_matched_entry_id": null,
+      "expected_delta_vnd": null
+    },
+    {
+      "scenario_id": "missing_payment_method",
+      "description": "Receipt r0001 has null payment_method and requires needs_clarification.",
+      "receipt": {"receipt_id": "r0001", "total_vnd": "120000000", "currency": "VND", "issued_date": "2026-01-12", "payment_method": null, "total_evidence_id": "EV_REC_r0001_total"},
+      "ledger_entries": [
+        {"entry_id": "LED_20260113_007", "booking_date": "2026-01-13", "amount_vnd": "120000000", "channel": "BankTransfer", "reference_receipt_id": "r0001", "evidence_id": "EV_BI_ledger_0007"}
+      ],
+      "expected_status": "needs_clarification",
+      "expected_matched_entry_id": null,
+      "expected_delta_vnd": null
+    }
+  ]
+}

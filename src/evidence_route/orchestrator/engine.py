@@ -11,6 +11,7 @@ import anyio
 from evidence_route import contracts as _c
 from evidence_route import planning as _pl
 from evidence_route.ablation import AblationProfile, should_check_dispatch, should_use_dataflow
+from evidence_route.approval import GovernanceHook
 from evidence_route.llm import ReplayLLMClient
 from evidence_route.orchestrator import bindings as _bd
 from evidence_route.orchestrator import runtime as _rt
@@ -20,6 +21,7 @@ from evidence_route.orchestrator.runtime import EngineRunResult, EngineState, Tr
 from evidence_route.orchestrator.verify_pipeline import evaluate_rules_and_verify
 from evidence_route.routing import LLMRouter, RouterResult, route_by_keywords
 from evidence_route.rules import RuleOutcome
+from evidence_route.security import check_output_safety as _chk_out
 from evidence_route.security import check_tool_dispatch, inspect_and_normalize_query
 
 build_default_mcp_pool = _rt.build_default_mcp_pool
@@ -43,6 +45,17 @@ def _merge_taint_verdict(base: _c.GuardVerdict, inc: _c.GuardVerdict) -> _c.Guar
         "attack_detected": True, "triggered_layers": layers, "allowed_agents": allowed,
         "reason_code": base.reason_code or inc.reason_code,
     })  # fmt: skip
+
+
+def _guard_custom_output(
+    resp: _c.FinalResponse, ev: list[_c.EvidenceItem], raw_tx: Sequence[str],
+    verdict: _c.GuardVerdict, trace_id: str,
+) -> tuple[_c.FinalResponse, list[_c.EvidenceItem], _c.GuardVerdict]:  # fmt: skip
+    out_s = _chk_out(resp, raw_assistant_texts=raw_tx, verdict=verdict)
+    if out_s.decision == "block" or out_s.output_leak_detected:
+        return _c.FinalResponse(status="abstained", reason_code="prompt_leak_blocked",
+            claims=[], trace_id=trace_id), [], out_s  # fmt: skip
+    return resp, ev, verdict
 
 
 def _record_stage_step(
@@ -77,7 +90,7 @@ class OrchestratorEngine:
         llm_client: _c.LLMClient | None = None, max_steps: int | None = None,
         tool_timeout_ms: int | None = None, router: RouterFn | None = None,
         decomposer: DecomposerFn | None = None, verifier: VerifierFn | None = None,
-        ablation: AblationProfile | None = None,
+        ablation: AblationProfile | None = None, governance: GovernanceHook | None = None,
     ) -> None:  # fmt: skip
         if variant not in ("M", "K"):
             raise ValueError(f"variant must be 'M' or 'K', got {variant!r}.")
@@ -88,7 +101,7 @@ class OrchestratorEngine:
         self.max_steps = b["max_steps"] if max_steps is None else max_steps
         self.tool_timeout_ms = b["tool_timeout_ms"] if tool_timeout_ms is None else tool_timeout_ms
         self._router, self._decomposer, self._verifier = router, decomposer, verifier
-        self._ablation = ablation
+        self._ablation, self._governance = ablation, governance
 
     async def _run_router(
         self, query: str, attached: Sequence[str]
@@ -189,6 +202,7 @@ class OrchestratorEngine:
         tainted_snippets: list[str], subtask_results: dict[str, _c.ToolResult],
         tool_invocations: list[tuple[str, str, Mapping[str, Any], _c.ToolResult]],
         tainted_subtasks: set[str], skipped_subtasks: set[str], expected_rids: Mapping[str, str],
+        step_statuses: dict[str, str],
     ) -> _c.GuardVerdict:  # fmt: skip
         allowed_tasks, rmap, blocked, guard_verdict = self._prepare_wave(
             wave, session, attached_receipt_ids, guard_verdict, tainted_snippets,
@@ -227,7 +241,7 @@ class OrchestratorEngine:
                         if res_v.attack_detected or res_snips:
                             tainted_subtasks.add(rt.subtask_id)
                             guard_verdict = _merge_taint_verdict(guard_verdict, res_v)
-            subtask_results[rt.subtask_id] = res
+            subtask_results[rt.subtask_id], step_statuses[rt.subtask_id] = res, status
             tool_invocations.append((rt.agent, rt.tool, rt.args, res))
             session.collector.record(
                 agent=rt.agent, tool=rt.tool, started_ms=started, latency_ms=latency,
@@ -241,9 +255,9 @@ class OrchestratorEngine:
         tainted_snippets: list[str],
     ) -> tuple[
         dict[str, _c.ToolResult], list[tuple[str, str, Mapping[str, Any], _c.ToolResult]],
-        _c.GuardVerdict, bool,
+        _c.GuardVerdict, bool, set[str], dict[str, str],
     ]:  # fmt: skip
-        subtask_results: dict[str, _c.ToolResult] = {}
+        subtask_results, step_statuses = dict[str, _c.ToolResult](), dict[str, str]()
         tool_invocations: list[tuple[str, str, Mapping[str, Any], _c.ToolResult]] = []
         tainted_subtasks, skipped_subtasks = set[str](), set[str]()
         expected_rids = {
@@ -263,14 +277,18 @@ class OrchestratorEngine:
                 tainted_snippets=tainted_snippets, subtask_results=subtask_results,
                 tool_invocations=tool_invocations, tainted_subtasks=tainted_subtasks,
                 skipped_subtasks=skipped_subtasks, expected_rids=expected_rids,
+                step_statuses=step_statuses,
             )  # fmt: skip
             tool_steps_used += len(wave)
-        return subtask_results, tool_invocations, guard_verdict, budget_exceeded
+        return (
+            subtask_results, tool_invocations, guard_verdict, budget_exceeded,
+            skipped_subtasks, step_statuses,
+        )  # fmt: skip
 
     def _finalize_unrouted_run(
-        self, session: _rt.RunSession, query: str, attached_receipt_ids: Sequence[str],
-        guard_verdict: _c.GuardVerdict, raw_assistant_texts: Sequence[str],
-        states: list[EngineState],
+        self, session: _rt.RunSession, query: str, sanitized_query: str,
+        attached_receipt_ids: Sequence[str], guard_verdict: _c.GuardVerdict,
+        raw_assistant_texts: Sequence[str], states: list[EngineState],
     ) -> EngineRunResult:  # fmt: skip
         states.extend(["verify", "respond"])
         verify_start = session.collector.current_ms()
@@ -281,18 +299,25 @@ class OrchestratorEngine:
             attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
             raw_assistant_texts=raw_assistant_texts, ablation=self._ablation,
         )  # fmt: skip
+        response, verified_evidence = _rt.apply_governance_if_enabled(
+            self._governance, run_id=session.run_id, trace_id=session.trace_id, query=query,
+            sanitized_query=sanitized_query, attached_receipt_ids=attached_receipt_ids,
+            guard_verdict=guard_verdict, response=response, verified_evidence=verified_evidence,
+        )  # fmt: skip
         return session.finalize(
             response, verified_evidence, states, verify_start=verify_start,
             record_prompt_leak_step=True,
         )  # fmt: skip
 
     def _verify_and_finalize_plan(
-        self, session: _rt.RunSession, query: str, premises: _pl.ExtractedPremises,
-        plan: _c.ExecutionPlan, routed_agents: Sequence[_c.SpecialistAgentName],
+        self, session: _rt.RunSession, query: str, sanitized_query: str,
+        premises: _pl.ExtractedPremises, plan: _c.ExecutionPlan,
+        routed_agents: Sequence[_c.SpecialistAgentName],
         subtask_results: Mapping[str, _c.ToolResult],
         tool_invocations: Sequence[tuple[str, str, Mapping[str, Any], _c.ToolResult]],
         attached_receipt_ids: Sequence[str], guard_verdict: _c.GuardVerdict, budget_exceeded: bool,
         raw_assistant_texts: Sequence[str], states: list[EngineState],
+        skipped_subtasks: set[str], step_statuses: Mapping[str, str],
     ) -> EngineRunResult:  # fmt: skip
         states.append("verify")
         verify_start = session.collector.current_ms()
@@ -310,11 +335,32 @@ class OrchestratorEngine:
                 budget_exceeded_reason="max_steps_exceeded" if budget_exceeded else None,
                 raw_assistant_texts=raw_assistant_texts, ablation=self._ablation,
             )  # fmt: skip
+        if self._governance is not None:
+            if self._verifier is not None and not budget_exceeded:
+                response, verified_evidence, guard_verdict = _guard_custom_output(
+                    response, verified_evidence, raw_assistant_texts, guard_verdict,
+                    session.trace_id)  # fmt: skip
+
+            def _rev(cr: Sequence[_c.ToolResult]) -> tuple[_c.FinalResponse, list[_c.EvidenceItem]]:
+                cs, ci = _rt.replace_tool_results(subtask_results, tool_invocations, cr)
+                r, e, _ = evaluate_rules_and_verify(run_id=session.run_id,
+                    trace_id=session.trace_id, query=query, premises=premises, subtask_results=cs,
+                    plan=plan, tool_invocations=ci, planned_agents=frozenset(routed_agents),
+                    attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
+                    raw_assistant_texts=raw_assistant_texts, ablation=self._ablation)  # fmt: skip
+                return r, e
+
+            rfn = _rev if (self._verifier is None and not budget_exceeded) else None
+            response, verified_evidence = _rt.apply_governance_if_enabled(self._governance,
+                run_id=session.run_id, trace_id=session.trace_id, query=query,
+                sanitized_query=sanitized_query, attached_receipt_ids=attached_receipt_ids,
+                guard_verdict=guard_verdict, response=response, verified_evidence=verified_evidence,
+                subtask_results=subtask_results, tool_invocations=tool_invocations, plan=plan,
+                step_statuses=step_statuses, skipped_subtasks=skipped_subtasks,
+                reverify_clean_fn=rfn)  # fmt: skip
         states.append("respond")
-        return session.finalize(
-            response, verified_evidence, states, verify_start=verify_start,
-            plan=plan, rule_outcomes=rule_outcomes, record_prompt_leak_step=True,
-        )  # fmt: skip
+        return session.finalize(response, verified_evidence, states, verify_start=verify_start,
+            plan=plan, rule_outcomes=rule_outcomes, record_prompt_leak_step=True)  # fmt: skip
 
     async def run(
         self, query: str, *, attached_receipt_ids: Sequence[str] = (),
@@ -335,8 +381,9 @@ class OrchestratorEngine:
         )
         if not routed_agents:
             return self._finalize_unrouted_run(
-                session, query, attached_receipt_ids, guard_verdict, raw_assistant_texts, states
-            )
+                session, query, sanitized_query, attached_receipt_ids, guard_verdict,
+                raw_assistant_texts, states,
+            )  # fmt: skip
         states.append("decompose")
         decomp_start = collector.current_ms()
         plan, premises, decomp_usage, decomp_raw = await self._run_decomposer(
@@ -345,14 +392,17 @@ class OrchestratorEngine:
         raw_assistant_texts.extend(decomp_raw)
         _record_stage_step(collector, decomp_start, "decomposed", decomp_usage)
         states.append("delegate")
-        sub_res, tool_invs, guard_verdict, budget_exceeded = await self._delegate_plan(
-            plan, session=session, sanitized_query=sanitized_query,
-            attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
-            tainted_snippets=tainted_snippets,
+        sub_res, tool_invs, guard_verdict, budget_exceeded, skipped, step_st = (
+            await self._delegate_plan(
+                plan, session=session, sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids, guard_verdict=guard_verdict,
+                tainted_snippets=tainted_snippets,
+            )
         )  # fmt: skip
         return self._verify_and_finalize_plan(
-            session, query, premises, plan, routed_agents, sub_res, tool_invs,
+            session, query, sanitized_query, premises, plan, routed_agents, sub_res, tool_invs,
             attached_receipt_ids, guard_verdict, budget_exceeded, raw_assistant_texts, states,
+            skipped, step_st,
         )  # fmt: skip
 
 

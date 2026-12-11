@@ -249,6 +249,11 @@ def verify_and_finalize(
         return _abstained_response(trace_id, "prompt_leak_blocked")
     if proposed_status == "abstained":
         return _abstained_response(trace_id, clean_reason)
+    if proposed_status == "pending_approval":
+        resp = FinalResponse(
+            status="pending_approval", reason_code=clean_reason, claims=[], trace_id=trace_id
+        )
+        return _guard_final_output(resp, [], check_output_guard=check_output_guard)
 
     tainted_ids = _collect_tainted_evidence(evidence_pool, tool_results)
     valid_by_id, ordered_valid = _build_valid_evidence_index(

@@ -30,7 +30,7 @@ AgentName = Literal["legal", "bi", "receipt", "rules"]
 SpecialistAgentName = Literal["legal", "bi", "receipt"]
 ToolStatus = Literal["ok", "review", "insufficient", "error"]
 ClaimKind = Literal["fact", "derived"]
-ResponseStatus = Literal["answered", "abstained", "needs_clarification"]
+ResponseStatus = Literal["answered", "abstained", "needs_clarification", "pending_approval"]
 PolicyAction = Literal["answer", "clarify", "abstain"]
 ErrorLayer = Literal[
     "none", "route", "decompose", "retrieve", "extract", "policy", "render", "grader"
@@ -262,11 +262,11 @@ class FinalResponse(ContractModel):
                 raise ValueError("status='needs_clarification' requires clarification_question.")
             if any(claim.kind == "derived" for claim in self.claims):
                 raise ValueError("status='needs_clarification' must not contain derived claims.")
-        elif self.status == "abstained":
+        elif self.status == "abstained" or self.status == "pending_approval":
             if self.claims:
-                raise ValueError("FinalResponse status='abstained' must have empty claims.")
+                raise ValueError(f"status={self.status!r} must have empty claims.")
             if self.clarification_question is not None:
-                raise ValueError("FinalResponse status='abstained' forbids clarification_question.")
+                raise ValueError(f"status={self.status!r} forbids clarification_question.")
         return self
 
 
