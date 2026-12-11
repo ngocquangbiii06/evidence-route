@@ -16,6 +16,11 @@ from evidence_route.legal.vector_index import LegalVectorIndex
 from evidence_route.shared.text_norm import fold_ascii
 
 _ANCHOR_SINGLETONS = frozenset({"v76", "l91", "vbhn", "qh15"})
+_EXPLICIT_SINGLETONS = frozenset({"v76", "l91", "qh15"})
+_EXPLICIT_PHRASES = (
+    ("76", "vbhn"), ("vbhn", "76"), ("vbhn", "nhnn"), ("91", "2025"),
+    ("luat", "bao", "ve", "du", "lieu", "ca", "nhan"),
+)  # fmt: skip
 _ANCHOR_PHRASES = tuple(
     tuple(p.split()) for p in (
         "du lieu|vi dien tu|trung gian|thanh toan ho|thu ho|chi ho|bu tru|sinh trac|"
@@ -35,15 +40,10 @@ _OOS_PHRASES = tuple(
     ).split("|")
 )  # fmt: skip
 _OOS_VAT_PHRASES = (("khau", "tru", "vat"), ("hoa", "don", "vat"), ("thue", "vat"))
-_OOS_COOCCUR = (
-    (("lai", "suat"), ("ngan", "hang")), (("ky", "quy"), ("chung", "khoan")),
-    *(
-        (a, b) for a in (("tien", "lai"), ("tra", "lai"))
-        for b in (("gui",), ("ngan", "hang"))
-    ),
-)  # fmt: skip
+_OOS_COOCCUR = ((("ky", "quy"), ("chung", "khoan")),)
 _V76_CIRCULAR_YEARS = {"40": "2024", "41": "2025", "22": "2026"}
-_INST_KINDS, _REV_SKIP = frozenset({"tt", "nd", "vbhn"}), frozenset({",", "cua"})
+_NAMED_INST = frozenset({("thong", "tu"), ("nghi", "dinh"), ("quyet", "dinh")})
+_INST_KINDS, _REV_SKIP = frozenset({"tt", "nd", "qd", "vbhn"}), frozenset({",", "cua"})
 _CL_SEP, _CL_JOIN = frozenset({",", "+", "&"}), frozenset({",", "+", "&", "va", "hoac"})
 _CL_UNITS = frozenset("trieu ty nghin dong vnd ngay thang nam gio phut lan nguoi".split())
 
@@ -71,43 +71,69 @@ def _is_digits(tok: str) -> bool:
     return bool(tok) and tok.isascii() and tok.isdigit()
 
 
-def _check_thong_tu(toks: tuple[str, ...], i: int) -> tuple[bool, bool]:
-    n = len(toks)
+def _is_year(tok: str) -> bool:
+    return len(tok) == 4 and _is_digits(tok)
+
+
+def _check_named_inst(toks: tuple[str, ...], i: int) -> tuple[bool, bool, bool]:
+    n, head = len(toks), toks[i : i + 2]
     k = i + 2 + (1 if i + 2 < n and toks[i + 2] == "so" else 0)
     if k >= n or not _is_digits(toks[k]):
-        return False, False
-    exp_y, j = _V76_CIRCULAR_YEARS.get(toks[k]), k + 1
-    j += 1 if j < n and toks[j] == "nam" else 0
-    yr = toks[j] if j < n and len(toks[j]) == 4 and _is_digits(toks[j]) else None
+        return False, False, False
+    num, j = toks[k], k + 1 + (1 if k + 1 < n and toks[k + 1] == "nam" else 0)
+    yr = toks[j] if j < n and _is_year(toks[j]) else None
     j += 1 if yr is not None else 0
-    iss = toks[j + 1] if j + 1 < n and toks[j] in _INST_KINDS else None
-    if (iss is not None and iss != "nhnn") or (yr is not None and yr != exp_y):
-        return False, True
-    return exp_y is not None, False
+    kind, iss = (toks[j], toks[j + 1]) if j + 1 < n and toks[j] in _INST_KINDS else (None, None)
+    if head == ("thong", "tu"):
+        ey = _V76_CIRCULAR_YEARS.get(num)
+        bad = (kind and (kind != "tt" or iss != "nhnn")) or (yr is not None and yr != ey)
+        return (False, False, True) if bad else (ey is not None, False, False)
+    if yr is None:
+        return False, False, False
+    ok_13 = (
+        head == ("nghi", "dinh") and num == "13" and yr == "2023"
+        and (kind is None or (kind == "nd" and iss == "cp"))
+    )  # fmt: skip
+    return False, ok_13, not ok_13
 
 
-def _scan_circular_refs(toks: tuple[str, ...]) -> tuple[bool, bool]:
-    v76, bad, n = False, False, len(toks)
-    for i in range(n):
-        if i + 1 < n and toks[i] == "thong" and toks[i + 1] == "tu":
-            v, c = _check_thong_tu(toks, i)
-            v76, bad = v76 or v, bad or c
-        elif (
-            i + 3 < n and _is_digits(toks[i]) and len(toks[i + 1]) == 4
-            and _is_digits(toks[i + 1]) and toks[i + 2] in _INST_KINDS
-        ):  # fmt: skip
-            ey, kind, iss = _V76_CIRCULAR_YEARS.get(toks[i]), toks[i + 2], toks[i + 3]
-            c = kind == "nd" or iss != "nhnn" or (ey is not None and toks[i + 1] != ey)
-            bad, v76 = bad or c, v76 or (not c and ey is not None)
-    return v76 and not bad, bad
+def _classify_inst_code(toks: tuple[str, ...], i: int) -> tuple[bool, bool, bool]:
+    n = len(toks)
+    if i + 2 >= n or not _is_digits(toks[i]):
+        return False, False, False
+    num, has_yr = toks[i], i + 3 < n and _is_year(toks[i + 1])
+    j = i + 2 if has_yr else i + 1
+    if (not has_yr and i > 0 and _is_digits(toks[i - 1])) or toks[j] not in _INST_KINDS:
+        return False, False, False
+    if _is_digits(toks[j + 1]):
+        return False, False, False
+    yr, kind, iss = (toks[i + 1] if has_yr else None), toks[j], toks[j + 1]
+    ey = _V76_CIRCULAR_YEARS.get(num)
+    ok_v = iss == "nhnn" and (
+        (kind == "vbhn" and num == "76")
+        or (kind == "tt" and ey is not None and (yr is None or yr == ey))
+    )
+    ok_13 = kind == "nd" and num == "13" and yr == "2023" and iss == "cp"
+    return ok_v, ok_13, not (ok_v or ok_13)
+
+
+def _scan_instrument_refs(toks: tuple[str, ...]) -> tuple[bool, bool, bool]:
+    v76, trans, bad = False, False, False
+    for i in range(len(toks)):
+        fn = _check_named_inst if toks[i : i + 2] in _NAMED_INST else _classify_inst_code
+        v, tr, c = fn(toks, i)
+        v76, trans, bad = v76 or v, trans or tr, bad or c
+    return v76, trans, bad
 
 
 def _infer_statute_docs(q_norm: str) -> frozenset[str]:
     t = _toks(q_norm)
-    l91 = _has(t, (("bao", "ve", "du", "lieu"),)) or (
-        "luat" in t and _has(t, (("du", "lieu", "ca", "nhan"),))
+    has_c, has_trans, has_ext = _scan_instrument_refs(t)
+    l91 = (
+        _has(t, (("bao", "ve", "du", "lieu"),))
+        or ("luat" in t and _has(t, (("du", "lieu", "ca", "nhan"),)))
+        or (has_trans and not has_ext)
     )
-    has_c, has_ext = _scan_circular_refs(t)
     v76 = (_has(t, (("trung", "gian", "thanh", "toan"),)) or has_c) and not has_ext
     return frozenset({"l91"} if l91 and not v76 else ({"v76"} if v76 and not l91 else ()))
 
@@ -125,24 +151,44 @@ def _next_is_dieu(toks: list[str], idx: int) -> bool:
     return j + 1 < len(toks) and toks[j] == "dieu" and _parse_art_num(toks[j + 1]) is not None
 
 
-def _scan_citation_events(toks: list[str]) -> list[tuple[str, str]]:
-    events, state, n = list[tuple[str, str]](), 0, len(toks)
-    for j, t in enumerate(toks):
-        nxt = toks[j + 1] if j + 1 < n else ""
-        if t in ("dieu", "khoan"):
-            state = 1 if t == "dieu" else 2
-        elif state == 1 and (art := _parse_art_num(t)):
-            events.append(("art", art))
-            state = 5
-        elif state in (2, 4) and _is_digits(t) and 1 <= int(t) <= 99 and nxt not in _CL_UNITS:
-            events.append(("rev_cl" if _next_is_dieu(toks, j + 1) else "cl", str(int(t))))
-            state = 3
-        elif state == 5 and t[:1] == "k" and _is_digits(t[1:]) and 1 <= int(t[1:]) <= 99:
-            events.append(("fwd_cl", str(int(t[1:]))))
-        elif state in (3, 4) and t in _CL_JOIN:
-            state = 4
-        elif not (state == 5 and t in _CL_JOIN):
-            state = 0
+def _is_cl_num(toks: list[str], idx: int) -> bool:
+    return (
+        idx < len(toks) and _is_digits(toks[idx]) and 1 <= int(toks[idx]) <= 99
+        and (idx + 1 >= len(toks) or toks[idx + 1] not in _CL_UNITS)
+    )  # fmt: skip
+
+
+def _scan_clause_group(toks: list[str], start: int) -> tuple[list[str], int]:
+    nums, pos, n = list[str](), start, len(toks)
+    while pos < n:
+        k = pos
+        while nums and k < n and toks[k] in _CL_JOIN:
+            k += 1
+        if (nums and k == pos) or not _is_cl_num(toks, k):
+            break
+        nums.append(str(int(toks[k])))
+        pos = k + 1
+    return nums, pos
+
+
+def _scan_citation_events(toks: list[str]) -> list[tuple[str, tuple[str, ...]]]:
+    events, j, n, art_open = list[tuple[str, tuple[str, ...]]](), 0, len(toks), False
+    while j < n:
+        t = toks[j]
+        if t == "dieu" and j + 1 < n and (art := _parse_art_num(toks[j + 1])):
+            events.append(("art", (art,)))
+            art_open, j = True, j + 2
+        elif t == "khoan" and (j == 0 or toks[j - 1] not in ("tai", "chuyen")):
+            nums, end = _scan_clause_group(toks, j + 1)
+            if nums:
+                events.append(("rev_cl" if _next_is_dieu(toks, end) else "cl", tuple(nums)))
+            art_open, j = False, end
+        elif art_open and t[:1] == "k" and _is_digits(t[1:]) and 1 <= int(t[1:]) <= 99:
+            events.append(("fwd_cl", (str(int(t[1:])),)))
+            j += 1
+        else:
+            art_open = art_open and t in _CL_JOIN
+            j += 1
     return events
 
 
@@ -156,17 +202,20 @@ def extract_explicit_citations(raw_query: str) -> tuple[frozenset[tuple[str, str
     pairs, arts, pending = set[tuple[str, str]](), set[str](), list[str]()
     open_art: str | None = None
     last_art: str | None = None
-    for kind, val in _scan_citation_events(toks):
+    for kind, vals in _scan_citation_events(toks):
         if kind == "art":
-            arts.add(val)
-            last_art, open_art = val, (None if pending else val)
-            pairs.update((val, cl) for cl in pending)
+            art = vals[0]
+            arts.add(art)
+            last_art, open_art = art, (None if pending else art)
+            pairs.update((art, cl) for cl in pending)
             pending.clear()
+        elif kind == "fwd_cl" and last_art is not None:
+            pairs.add((last_art, vals[0]))
         elif kind == "rev_cl" or open_art is None:
-            pending.append(val)
+            pending.extend(vals)
         else:
-            pairs.add((open_art, val))
-    if pending and last_art is not None and len(arts) == 1:
+            pairs.update((open_art, cl) for cl in vals)
+    if pending and last_art is not None:
         pairs.update((last_art, cl) for cl in pending)
     return frozenset(pairs), frozenset(arts)
 
@@ -180,16 +229,27 @@ def has_statutory_domain_anchor(folded_tokens: Sequence[str]) -> bool:
 def is_unanchored_out_of_scope_domain(raw_query: str) -> bool:
     """Return True if ``raw_query`` triggers an out-of-scope domain without V76/L91 anchors."""
     toks = _toks(raw_query)
-    if not toks or has_statutory_domain_anchor(toks):
+    if not toks:
         return False
-    if (frozenset(toks) & _OOS_SINGLETONS) or _has(toks, _OOS_PHRASES):
+    tok_set, (has_v76, has_trans, has_ext) = frozenset(toks), _scan_instrument_refs(toks)
+    explicit = has_v76 or has_trans or bool(tok_set & _EXPLICIT_SINGLETONS)
+    if has_ext and not (explicit or _has(toks, _EXPLICIT_PHRASES)):
+        return True
+    if has_statutory_domain_anchor(toks):
+        return False
+    if (tok_set & _OOS_SINGLETONS) or _has(toks, _OOS_PHRASES):
         return True
     nfc = unicodedata.normalize("NFC", raw_query).lower()
     raw_words = "".join(c if c.isalnum() else " " for c in nfc).split()
-    has_vat = any(w == "vat" for w in raw_words) and _has(toks, _OOS_VAT_PHRASES)
-    if has_vat or _scan_circular_refs(toks)[1]:
-        return True
-    return any(_has(toks, (a,)) and _has(toks, (b,)) for a, b in _OOS_COOCCUR)
+    raw_set = frozenset(raw_words)
+    has_vat = "vat" in raw_set and _has(toks, _OOS_VAT_PHRASES)
+    has_lai = any(
+        w == "lai"
+        or (fold_ascii(w) == "lai" and 0x0303 in map(ord, unicodedata.normalize("NFD", w)))
+        for w in raw_words
+    )
+    has_int = has_lai and ("gui" in tok_set or "vay" in raw_set or _has(toks, (("ngan", "hang"),)))
+    return has_vat or has_int or any(_has(toks, (a,)) and _has(toks, (b,)) for a, b in _OOS_COOCCUR)
 
 
 def build_intra_article_companion_graph(
@@ -238,7 +298,7 @@ def _prepare_signals(
     med, q_toks = float(np.median(np.asarray(eff, np.float64))), _toks(qf.q_norm)
     ha = (
         has_statutory_domain_anchor(q_toks) or bool(eff_docs)
-        or (bool(all_arts) and not _scan_circular_refs(q_toks)[1])
+        or (bool(all_arts) and not _scan_instrument_refs(q_toks)[2])
     )  # fmt: skip
     mv, mr, g = cfg.min_vector_score, cfg.min_vector_dense_rescue, cfg.min_vector_margin_over_median
     ls = cfg.min_bm25_lexical_support

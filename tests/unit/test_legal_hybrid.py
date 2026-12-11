@@ -187,8 +187,14 @@ def test_explicit_citation_extraction_and_multi_article_scoring() -> None:
         ("Điều 26 khoản 1, 100 triệu đồng", {("26", "1")}, {"26"}),
         ("chuyển khoản 50 triệu đồng và tài khoản và 2 ví", set(), set()),
         ("khoản 1, 91/2025/QH15", set(), set()),
+        ("Điều 8 k4, 5 và khoản 1, 2 của Điều 9", {("8", "4"), ("9", "1"), ("9", "2")}, {"8", "9"}),
+        ("Khoản 1, 2 Điều 9 và Điều 8 khoản 4", {("9", "1"), ("9", "2"), ("8", "4")}, {"8", "9"}),
+        ("Điều 8 khoản 4 và tài khoản 2", {("8", "4")}, {"8"}),
     ):  # fmt: skip
         assert hy.extract_explicit_citations(text) == (frozenset(exp_pairs), frozenset(exp_arts))
+    assert hy.extract_explicit_citations("Điều 8 khoản 4, 5 và khoản 1, 2 Điều 9") == (
+        frozenset({("8", "4"), ("8", "5"), ("9", "1"), ("9", "2")}), frozenset({"8", "9"}),
+    )  # fmt: skip
 
     b, g, cos, bm = _multi_article_fixture()
     cfg = legal.HybridRetrievalConfig()
@@ -437,3 +443,51 @@ def test_w1_06_to_10_parent_context_cache_oos_early_and_dot_path(tmp_path: Path)
     assert b_dot.cache_descriptor[:7] == "vector:"
     with pytest.raises(legal.LegalVectorUnavailableError):
         asyncio.run(b_dot.lookup("trung gian thanh toán", 1))
+
+
+def test_w1_rev_r2_mixed_citations_interest_and_external_instruments() -> None:
+    """Verify W1-Rev R2 fixes: W1-02 mixed forward+reversed, W1-04 lai OOS, W1-05 ext override."""
+    q_mix = "L91 Điều 8 khoản 4 và các khoản 1, 2 Điều 9"
+    mix_p, mix_a = hy.extract_explicit_citations(q_mix)
+    assert mix_p == frozenset({("8", "4"), ("9", "1"), ("9", "2")}) and mix_a == {"8", "9"}
+    q_lai = "Ngân hàng trả bao nhiêu lãi mỗi tháng khi gửi 100 triệu đồng?"
+    q_btc = "Điều 8 khoản 1 Thông tư số 40/2021/TT-BTC quy định gì về dữ liệu?"
+    q_ew = "Ví điện tử có được ngân hàng trả lãi trên số dư không?"
+    q_nd13 = "Nghị định 13/2023/NĐ-CP chuyển tiếp sang Luật Bảo vệ dữ liệu cá nhân"
+    q_both = "L91 và Thông tư 40/2024/TT-NHNN quy định gì?"
+    for oos in (
+        q_lai, "ngan hang tra bao nhieu lai moi thang khi gui 100 trieu dong?",
+        "Vay 200 triệu phải trả lãi bao nhiêu mỗi tháng?", "Gửi 50 triệu hưởng bao nhiêu lãi?",
+        q_btc, "Thông tư 40/2021 quy định gì về thanh toán ví điện tử?",
+        "Nghị định 123/2020/NĐ-CP quy định gì về dữ liệu?",
+        "Quyết định 2345/2023/QĐ-NHNN về sinh trắc học", "Quyết định 2345/QĐ-NHNN về sinh trắc",
+        "10/2020/VBHN-BTC quy định gì về dữ liệu?",
+    ):  # fmt: skip
+        assert legal.is_unanchored_out_of_scope_domain(oos) is True
+    for ok_q in (
+        q_ew, "Ngân hàng Nhà nước gửi lại văn bản yêu cầu bổ sung hồ sơ trong bao lâu?",
+        q_both, q_nd13, "Nghị định 13/2023/NĐ-CP chuyển tiếp ra sao?",
+        "76/VBHN-NHNN và Thông tư 40/2021/TT-BTC khác nhau thế nào?",
+        "Thông tư 41/2025/TT-NHNN và Thông tư 22/2026/TT-NHNN quy định gì?",
+    ):  # fmt: skip
+        assert legal.is_unanchored_out_of_scope_domain(ok_q) is False
+    cls = legal.InMemoryLegalBackend
+    want = {"L91:Điều 8 khoản 4", "L91:Điều 9 khoản 1", "L91:Điều 9 khoản 2"}
+    by_r = {e.passage.ref: e.passage for e in cls.from_json_file()._indexed}
+    extra = ("L91:Điều 8 khoản 1", "V76:Điều 25 khoản 5", "L91:Điều 39 khoản 1")
+    sub = [by_r[r] for r in (*want, *extra)]
+    modes: tuple[legal.LegalRetrievalMode, ...] = ("vector", "hybrid")
+    bks = [cls(sub, retrieval_mode=m, embedder=_StubEmbedder()) for m in modes]
+    if legal.resolve_default_embed_model_dir().is_dir():
+        e5 = legal.OnnxMultilingualE5Embedder.from_local_dir()
+        bks += [cls.from_json_file(retrieval_mode=m, embedder=e5) for m in modes]
+
+    async def run() -> None:
+        for bk in bks:
+            assert {p.ref for p in await bk.lookup(q_mix, 3)} == want
+            assert await bk.lookup(q_lai, 3) == [] and await bk.lookup(q_btc, 3) == []
+            assert "V76:Điều 25 khoản 5" in [p.ref for p in await bk.lookup(q_ew, 3)]
+            assert await bk.lookup(q_both, 3)
+            assert any(p.ref.startswith("L91:Điều 39") for p in await bk.lookup(q_nd13, 3))
+
+    asyncio.run(run())
