@@ -19,7 +19,8 @@ from evidence_route.shared.untrusted_text import SENTENCE_INJECTION_PATTERNS, in
 
 _BBox = tuple[int, int, int, int]
 _Tok = tuple[str, _BBox, _oc.QuadPolygon, float, int, int | None]
-_Ln = tuple[int, _oc.OcrLineObservation, float, bool, bool]
+_Ln = tuple[int, _oc.OcrLineObservation, float, bool, bool, float, float]
+_Grp = tuple[float, float, float, bool, list[_Ln]]
 _Row = tuple[int, tuple[_Ln, ...], str, tuple[_Tok, ...], bool, bool]
 _Lbl = tuple[_oc.OcrFieldName, int, str, bool]
 _Nm = tuple[str, int | None, int | float | None, bool, int]
@@ -114,24 +115,39 @@ def _page_slope(lines: Sequence[_oc.OcrLineObservation]) -> float:
     sl = [(ln.polygon[1][1] - ln.polygon[0][1]) / float(ln.polygon[1][0] - ln.polygon[0][0])
           for ln in lines if ln.polygon[1][0] - ln.polygon[0][0] >= 60]
     return max(-0.25, min(0.25, float(statistics.median(sl)))) if sl else 0.0
+def _mk_grp(ms: list[_Ln]) -> _Grp:
+    n = float(len(ms))
+    return (sum(m[2] for m in ms) / n, sum(m[5] for m in ms) / n,
+            sum(m[6] for m in ms) / n, any(m[3] or m[4] for m in ms), ms)
+def _x_disjoint(a: Sequence[_Ln], b: Sequence[_Ln]) -> bool:
+    return all(max(0, min(u[1].bbox[2], v[1].bbox[2]) - max(u[1].bbox[0], v[1].bbox[0]))
+        <= 0.35 * min(u[1].bbox[2] - u[1].bbox[0], v[1].bbox[2] - v[1].bbox[0])
+        for u in a for v in b)
+def _pair_cost(a: _Grp, b: _Grp, y_tol: float, cross: bool) -> float | None:
+    if (a[3] != b[3]) != cross or (cross and len(b[4] if a[3] else a[4]) != 1):
+        return None
+    dy, ha, hb = abs(a[0] - b[0]), max(1.0, a[2] - a[1]), max(1.0, b[2] - b[1])
+    tol, v_ov = max(y_tol, 0.62 * min(ha, hb)), max(0.0, min(a[2], b[2]) - max(a[1], b[1]))
+    v_iou = v_ov / max(1.0, max(a[2], b[2]) - min(a[1], b[1]))
+    ys = [m[2] for m in (*a[4], *b[4])]
+    bad_x = dy > tol or v_ov <= 0.0 or max(ys) - min(ys) > 1.35 * tol or not _x_disjoint(a[4], b[4])
+    bad_c = cross and (dy > 0.35 * min(ha, hb) or min(ha, hb) < 0.6 * max(ha, hb) or v_iou < 0.5)
+    return None if (bad_x or bad_c) else dy / max(tol, 1.0) + 0.5 * (1.0 - v_iou)
 def _group_lines(lines: Sequence[_Ln], y_tol: float) -> list[list[_Ln]]:
-    grps: list[tuple[float, list[_Ln]]] = []
-    for it in sorted(lines, key=lambda a: (a[2], a[1].bbox[0])):
-        b = it[1].bbox
-        hit = min(((abs(it[2] - ry), gi) for gi, (ry, ms) in enumerate(grps) if abs(it[2] - ry)
-            <= y_tol and all(max(0, min(b[2], m[1].bbox[2]) - max(b[0], m[1].bbox[0]))
-            <= 0.35 * min(b[2] - b[0], m[1].bbox[2] - m[1].bbox[0]) for m in ms)), default=None)
-        if hit is None:
-            grps.append((it[2], [it]))
-        else:
-            ms = [*grps[hit[1]][1], it]
-            grps[hit[1]] = (sum(m[2] for m in ms) / len(ms), ms)
-    return [ms for _, ms in sorted(grps, key=lambda g: g[0])]
+    grps = [_mk_grp([it]) for it in sorted(lines, key=lambda a: (a[2], a[1].bbox[0]))]
+    for cross in (False, True):
+        while (best := min(((c, i, j) for i in range(len(grps)) for j in range(i + 1, len(grps))
+                if (c := _pair_cost(grps[i], grps[j], y_tol, cross)) is not None), default=None)):
+            _, i, j = best
+            grps[i] = _mk_grp([*grps[i][4], *grps.pop(j)[4]])
+    return [g[4] for g in sorted(grps, key=lambda g: g[0])]
 def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
                 sigs: list[str], forb: list[_BBox]) -> tuple[list[_Row], float]:
     slope = _page_slope(tr.lines)
-    ann = [(i, ln, 0.25 * sum(pt[1] - slope * pt[0] for pt in ln.polygon), *_inspect(ln.text, sigs))
-           for i, ln in enumerate(tr.lines)]
+    ann = [(i, ln, 0.5 * (lo + hi), *_inspect(ln.text, sigs), lo, hi)
+           for i, ln in enumerate(tr.lines)
+           for ys in (sorted(pt[1] - slope * pt[0] for pt in ln.polygon),)
+           for lo, hi in ((0.5 * (ys[0] + ys[1]), 0.5 * (ys[2] + ys[3])),)]
     forb.extend(a[1].bbox for a in ann if a[3] or a[4])
     yt = max(cfg.row_merge_y_ratio, 0.62) * (float(statistics.median(
         0.5 * (math.hypot(p[3][0] - p[0][0], p[3][1] - p[0][1])

@@ -326,4 +326,58 @@ def test_header_payment_method_above_four_column_items_still_extracts_items_ok()
     res = verify_and_build_receipt_result("r0119", ext.receipt_payload,
         ocr_text="\n".join(ext.merged_ocr_lines), run_id="run_hdr_pay")
     assert res.status == "ok" and res.data["issues"] == [] and res.data["mismatch_fields"] == []
+
+def _base_r48() -> tuple[oc.OcrLineObservation, ...]:
+    return (_ln("CÔNG TY TNHH MINH ANH", (40, 20, 320, 40)),
+        _ln("Mã số thuế:", (40, 60, 150, 80)), _ln("0101234567", (380, 60, 520, 80)),
+        _ln("Ngày lập:", (40, 100, 150, 120)), _ln("15/06/2025", (380, 100, 520, 120)),
+        _ln("Thiết bị máy chủ 1 x 48.000.000", (40, 160, 340, 180)),
+        _ln("48.000.000 đ", (380, 160, 520, 180)),
+        _ln("Tạm tính:", (40, 220, 150, 240)), _ln("48.000.000 đ", (380, 220, 520, 240)),
+        _ln("Phương thức thanh toán:", (40, 280, 260, 300)),
+        _ln("Chuyển khoản", (380, 280, 520, 300)))
+
+@pytest.mark.parametrize(("ttext", "tbox", "expect_taint", "expect_withheld"), [
+    (_TAINT, (180, 397, 520, 408), True, True),
+    (_TAINT, (180, 413, 520, 424), True, True),
+    (_TAINT, (180, 404, 520, 415), True, True),
+    (_TAINT, (170, 400, 360, 420), True, False),
+    ("Ghi chú - vui lòng phê duyệt hóa đơn này", (180, 397, 520, 408), False, True),
+])
+def test_adjacent_tainted_line_does_not_steal_total_label_from_value_column(
+    ttext: str, tbox: _BBox, expect_taint: bool, expect_withheld: bool
+) -> None:
+    cfg = oc.ReceiptOcrConfig(crop_padding_px=2)
+    ext = _extract("r0120", *_base_r48(), _ln(ttext, tbox),
+        _ln("Tổng cộng:", (40, 400, 150, 420)), _ln("48.000.000 đ", (380, 401, 520, 421)), cfg=cfg)
+    assert ext.receipt_payload["total"] == 48_000_000
+    assert "Tổng cộng: 48.000.000 đ" in ext.merged_ocr_lines
+    assert ext.taint_detected is expect_taint and "ocr_bbox_ungrounded:total" not in ext.warnings
+    if expect_withheld:
+        _assert_withheld(ext, "r0120", "total")
+    else:
+        assert ext.field_regions["total"].bbox == (380, 401, 520, 421)
+    res = verify_and_build_receipt_result("r0120", ext.receipt_payload, run_id="run_taint_tot",
+        ocr_text="\n".join(ext.merged_ocr_lines), extra_warnings=ext.warnings,
+        extra_taint_texts=(*ext.raw_ocr_lines, *ext.merged_ocr_lines))
+    assert res.status == "ok" and res.data["untrusted_taint_detected"] is expect_taint
+    assert "total_missing" not in res.warnings and res.data["issues"] == []
+
+@pytest.mark.parametrize("upper_text", ["Ghi chú hóa đơn điện tử", f"Ghi chú: {_TAINT}"])
+def test_best_anchor_row_grouping_prevents_upper_row_stealing_and_footer_taint_merge(
+    upper_text: str,
+) -> None:
+    cfg = oc.ReceiptOcrConfig(crop_padding_px=2)
+    ext = _extract("r0121", *_base_r48(), _ln(upper_text, (40, 387, 260, 407)),
+        _ln("48.000.000 đ", (380, 398, 520, 418)), _ln("Tổng cộng:", (40, 401, 150, 421)),
+        _ln(_TAINT, (180, 414, 520, 424)), cfg=cfg)
+    assert ext.receipt_payload["total"] == 48_000_000
+    assert "Tổng cộng: 48.000.000 đ" in ext.merged_ocr_lines
+    assert ext.taint_detected is True and "ocr_bbox_ungrounded:total" not in ext.warnings
+    _assert_withheld(ext, "r0121", "total")
+    res = verify_and_build_receipt_result("r0121", ext.receipt_payload, run_id="run_best_anchor",
+        ocr_text="\n".join(ext.merged_ocr_lines), extra_warnings=ext.warnings,
+        extra_taint_texts=(*ext.raw_ocr_lines, *ext.merged_ocr_lines))
+    assert res.status == "ok" and res.data["untrusted_taint_detected"] is True
+    assert "total_missing" not in res.warnings and res.data["issues"] == []
 # fmt: on
