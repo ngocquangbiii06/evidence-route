@@ -56,6 +56,7 @@ jobs:
           fi
           uv run --python 3.12 python scripts/build_leak_index.py --check
           uv run --python 3.12 python scripts/build_legal_vectors.py --verify-committed
+          uv run --python 3.12 python scripts/build_receipt_ocr_fixtures.py --verify-committed
           uv run --python 3.12 python tools/quality_gates.py check
           uv run --python 3.12 python tools/quality_gates.py check --base-ref "$BASE_REF"
           uv run --python 3.12 python tools/quality_gates.py commits "$REV_RANGE"
