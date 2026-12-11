@@ -184,6 +184,7 @@ class MCPToolPool:
         record_replay: bool = False,
         replay_version: str = DEFAULT_REPLAY_VERSION,
         default_timeout_ms: int | None = None,
+        agent_cache_descriptors: Mapping[str, str] | None = None,
     ) -> None:
         if allowlists is None:
             roles, agents, loaded_timeout = load_agent_allowlists(
@@ -216,6 +217,13 @@ class MCPToolPool:
         self.replay_only = replay_only
         self.record_replay = record_replay
         self.replay_version = replay_version
+        self._agent_cache_descriptors: dict[str, str] = dict(agent_cache_descriptors or {})
+
+    def _effective_replay_version(self, agent: str) -> str:
+        desc = self._agent_cache_descriptors.get(agent)
+        if agent == "legal" and desc and desc != "bm25:default":
+            return f"{self.replay_version}:{desc}"
+        return self.replay_version
 
     async def __aenter__(self) -> MCPToolPool:
         return self
@@ -356,7 +364,7 @@ class MCPToolPool:
             return policy_err
 
         replay_key = compute_replay_key(
-            "tool", f"{agent}.{tool}", args, version=self.replay_version
+            "tool", f"{agent}.{tool}", args, version=self._effective_replay_version(agent)
         )
         if self.replay_store is not None:
             cached = self.replay_store.get_tool(replay_key, run_id=run_id)

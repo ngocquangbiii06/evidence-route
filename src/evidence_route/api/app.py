@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from evidence_route import approval as _ap
 from evidence_route import audit as _au
 from evidence_route import contracts as _c
+from evidence_route import legal as _lg
 from evidence_route import reconciliation as _rc
 from evidence_route.api import schemas as _sc
 from evidence_route.api.trace_store import TraceStore, collect_runtime_secrets, sanitize_trace_data
@@ -56,14 +57,20 @@ def _resolve_mode(mode: str | None = None) -> _sc.ApiMode:
 
 class _LazyRuntimeDeps:
     def __init__(
-        self, mode: _sc.ApiMode, mcp_pool: MCPToolPool | None, llm_client: _c.LLMClient | None
-    ) -> None:
+        self, mode: _sc.ApiMode, mcp_pool: MCPToolPool | None, llm_client: _c.LLMClient | None,
+        legal_mode: _lg.LegalRetrievalMode | str | None = None,
+        legal_embedder: _lg.QueryEmbedder | None = None,
+    ) -> None:  # fmt: skip
         self._mode, self._lock, self._pool, self._llm = mode, threading.Lock(), mcp_pool, llm_client
+        self._legal_mode, self._legal_emb = legal_mode, legal_embedder
 
     def resolve(self) -> tuple[MCPToolPool, _c.LLMClient]:
         if self._pool is None or self._llm is None:
             with self._lock:
-                self._pool = self._pool or build_default_mcp_pool(mode=self._mode)
+                lm, le = self._legal_mode, self._legal_emb
+                self._pool = self._pool or build_default_mcp_pool(
+                    mode=self._mode, legal_retrieval_mode=lm, legal_embedder=le
+                )
                 self._llm = self._llm or build_default_llm_client(mode=self._mode)
         return self._pool, self._llm
 
@@ -309,11 +316,16 @@ def _register_governance_routes(
 def create_app(*, mode: str | None = None, mcp_pool: MCPToolPool | None = None,
     llm_client: _c.LLMClient | None = None, trace_max_entries: int = 256,
     approval_policy: _ap.ApprovalPolicy | None = None, audit_log_path: Path | str | None = None,
+    legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
+    legal_embedder: _lg.QueryEmbedder | None = None,
 ) -> FastAPI:  # fmt: skip
     resolved_mode: _sc.ApiMode = _resolve_mode(mode)
     trace_store = TraceStore(max_entries=trace_max_entries)
-    deps, gov_rt = _LazyRuntimeDeps(resolved_mode, mcp_pool, llm_client), _resolve_gov(
-        approval_policy, audit_log_path, max_pending=max(16, trace_max_entries * 4))  # fmt: skip
+    deps = _LazyRuntimeDeps(
+        resolved_mode, mcp_pool, llm_client, legal_retrieval_mode, legal_embedder
+    )
+    max_p = max(16, trace_max_entries * 4)
+    gov_rt = _resolve_gov(approval_policy, audit_log_path, max_pending=max_p)
     fastapi_app = FastAPI(title=SERVICE_NAME, version=SERVICE_VERSION,
         description="Evidence-grounded Vietnamese legal, BI, and receipt workstation.")  # fmt: skip
     st = fastapi_app.state

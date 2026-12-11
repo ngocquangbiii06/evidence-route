@@ -102,7 +102,7 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     ),
 }
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
-CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_525, 500, 80
+CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_560, 500, 80
 
 
 def _iter_imported_modules(

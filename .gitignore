@@ -15,4 +15,5 @@ build/
 !.env.example
 eval/private/
 tmp/
+/models/
 .serena/

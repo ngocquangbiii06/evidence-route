@@ -8,12 +8,13 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeGuard
+from typing import Any, Literal, TypeGuard, cast
 
 import yaml
 
 from evidence_route import approval as _ap
 from evidence_route import audit as _au
+from evidence_route import legal as _lg
 from evidence_route.bi import (
     build_bi_demo_server,
     normalize_bi_result,
@@ -29,7 +30,6 @@ from evidence_route.contracts import (
     TraceStep,
 )
 from evidence_route.contracts.models import ContractModel
-from evidence_route.legal import HttpLegalBackend, InMemoryLegalBackend
 from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
 from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
@@ -150,6 +150,29 @@ def load_runtime_budgets(config_path: Path | str | None = None) -> dict[str, int
     }
 
 
+def _resolve_legal_backend(
+    root: Path, effective_mode: str, *, use_local_legal_corpus: bool,
+    legal_retrieval_mode: _lg.LegalRetrievalMode | str | None,
+    legal_embedder: _lg.QueryEmbedder | None,
+) -> tuple[_lg.LegalBackend, dict[str, str]]:  # fmt: skip
+    env_m = os.environ.get("EVIDENCE_ROUTE_LEGAL_RETRIEVAL_MODE", "").strip() or "bm25"
+    raw_mode = (legal_retrieval_mode if legal_retrieval_mode is not None else env_m).strip().lower()
+    if raw_mode not in _lg.VALID_LEGAL_RETRIEVAL_MODES:
+        raise ValueError(f"Unsupported legal_retrieval_mode: {raw_mode!r}.")
+    validated_mode = cast(_lg.LegalRetrievalMode, raw_mode)
+    rag_url = os.environ.get("TRUST_LAYER_RAG_URL", "").strip()
+    if effective_mode == "live" and rag_url and not use_local_legal_corpus:
+        if validated_mode != "bm25" or legal_embedder is not None:
+            raise ValueError("HTTP legal backend cannot use non-'bm25' mode or a custom embedder.")
+        return _lg.HttpLegalBackend(rag_url), {}
+    chunks = root / "data" / "replay" / "legal_chunks.json"
+    backend = _lg.InMemoryLegalBackend.from_json_file(
+        chunks if chunks.is_file() else _DEFAULT_LEGAL_CHUNKS,
+        retrieval_mode=validated_mode, embedder=legal_embedder,
+    )  # fmt: skip
+    return backend, {"legal": backend.cache_descriptor}
+
+
 def build_default_mcp_pool(
     *,
     repo_root: Path | None = None,
@@ -159,19 +182,17 @@ def build_default_mcp_pool(
     record_replay: bool = False,
     mode: str | None = None,
     use_local_legal_corpus: bool = False,
+    legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
+    legal_embedder: _lg.QueryEmbedder | None = None,
 ) -> MCPToolPool:
     """Construct an MCPToolPool wired to in-process legal, BI, and receipt MCP servers."""
     root = repo_root or _DEFAULT_REPO_ROOT
     resolved_config = config_path or (root / "configs" / "agents.yaml")
     effective_mode = (mode or os.environ.get("EVIDENCE_ROUTE_MODE", "offline")).strip().lower()
-    rag_url = os.environ.get("TRUST_LAYER_RAG_URL", "").strip()
-    if effective_mode == "live" and rag_url and not use_local_legal_corpus:
-        legal_backend = HttpLegalBackend(rag_url)
-    else:
-        chunks = root / "data" / "replay" / "legal_chunks.json"
-        legal_backend = InMemoryLegalBackend.from_json_file(
-            chunks if chunks.is_file() else _DEFAULT_LEGAL_CHUNKS
-        )
+    legal_backend, cache_descriptors = _resolve_legal_backend(
+        root, effective_mode, use_local_legal_corpus=use_local_legal_corpus,
+        legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder,
+    )  # fmt: skip
     bi_dir = root / "configs" / "bi_demo"
     servers = {
         "legal": build_legal_server(legal_backend),
@@ -189,6 +210,7 @@ def build_default_mcp_pool(
         replay_store=replay_store,
         replay_only=replay_only,
         record_replay=record_replay,
+        agent_cache_descriptors=cache_descriptors,
     )
 
 

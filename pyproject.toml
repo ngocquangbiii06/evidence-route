@@ -19,6 +19,9 @@ dependencies = [
   "evidence-bi-analyst",
   "vireceipt",
   "anthropic>=1.0",
+  "numpy>=1.26,<3",
+  "onnxruntime>=1.19,<2",
+  "tokenizers>=0.20,<1",
 ]
 
 [dependency-groups]
