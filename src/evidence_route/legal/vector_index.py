@@ -303,7 +303,7 @@ def _compute_cache_descriptor(
 def _resolve_vector_index(
     ps: Sequence[LegalPassage], p_sha: str, mode: vc.LegalRetrievalMode,
     vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
-    emb: vc.QueryEmbedder | None, corpus_sha: str | None = None,
+    emb: vc.QueryEmbedder | None, corpus_sha: str | None = None, *, require_snapshot: bool = False,
 ) -> tuple[LegalVectorIndex, vc.QueryEmbedder]:  # fmt: skip
     inj, r_emb = emb is not None, emb or OnnxMultilingualE5Embedder.from_local_dir()
     fp = r_emb.fingerprint
@@ -319,10 +319,13 @@ def _resolve_vector_index(
         is_def and m and _meta_ok(m, len(ps), ein, fp)
         and (corpus_sha is None or m.corpus_sha256 == corpus_sha)
     )  # fmt: skip
-    if paths != (None, None) or (ip.is_file() and (ok or (not inj and mp.is_file()))):
-        return LegalVectorIndex.load_verified(
+    must = require_snapshot or paths != (None, None)
+    if must or (ip.is_file() and (ok or (not inj and mp.is_file()))):
+        idx = LegalVectorIndex.load_verified(
             ip, mp, passages=ps, expected_corpus_sha256=corpus_sha, expected_fingerprint=fp
-        ), r_emb
+        )
+        idx.verify_compatible_embedder(r_emb)
+        return idx, r_emb
     if inj:
         return LegalVectorIndex.build_from_passages(ps, embedder=r_emb), r_emb
     raise _UE(f"Missing legal vector snapshot ({ip}) for {mode}.")

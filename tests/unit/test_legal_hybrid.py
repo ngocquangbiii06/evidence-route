@@ -143,6 +143,18 @@ def test_oos_gate_diacritics_parent_context_and_lazy_backend(
         cls(sub, retrieval_mode="bad")  # type: ignore[arg-type]
 
 
+def _pin_refs(
+    prim: list[tuple[float, int]], sc: list[float], es: Sequence[legal.scoring._IndexedPassage],
+    g: legal.IntraArticleCompanionGraph, top_k: int,
+    pairs: frozenset[tuple[str, str]] = frozenset(), docs: frozenset[str] = frozenset(),
+) -> list[str]:  # fmt: skip
+    return [
+        p.ref for p in legal.pin_intra_article_companions(
+            prim, sc, es, g, top_k=top_k, explicit_pairs=pairs, effective_docs=docs,
+        )
+    ]  # fmt: skip
+
+
 def _multi_article_fixture() -> tuple[
     legal.InMemoryLegalBackend,
     legal.IntraArticleCompanionGraph,
@@ -207,18 +219,7 @@ def test_explicit_citation_extraction_and_multi_article_scoring() -> None:
     assert av_ma[8] == pytest.approx(0.35 + 0.65 * ((0.88 - 0.805) / 0.195), abs=1e-5)
     assert av_ma[7] == pytest.approx(0.35 + 0.65 * ((0.86 - 0.805) / 0.195) + 0.08, abs=1e-5)
     p_ma, _ = hy.extract_explicit_citations(qf_ma.q_norm)
-    ma_refs = [
-        p.ref
-        for p in legal.pin_intra_article_companions(
-            pv_ma,
-            av_ma,
-            b._indexed,
-            g,
-            top_k=2,
-            explicit_pairs=p_ma,
-            effective_docs=frozenset({"l91"}),
-        )  # fmt: skip
-    ]
+    ma_refs = _pin_refs(pv_ma, av_ma, b._indexed, g, 2, p_ma, frozenset({"l91"}))
     assert set(ma_refs) == {"L91:Điều 12 khoản 1", "L91:Điều 9 khoản 2"}
 
 
@@ -236,18 +237,7 @@ def test_statute_title_inference_and_nodoc_citation_bonuses() -> None:
     p_l91, _ = hy.extract_explicit_citations(qf_l91.q_norm)
     for prim, all_s in ((ph_l91, ah_l91), (pv_l91, av_l91)):
         for tk in (2, 3):
-            refs = [
-                p.ref
-                for p in legal.pin_intra_article_companions(
-                    prim,
-                    all_s,
-                    b._indexed,
-                    g,
-                    top_k=tk,
-                    explicit_pairs=p_l91,
-                    effective_docs=frozenset({"l91"}),
-                )  # fmt: skip
-            ]
+            refs = _pin_refs(prim, all_s, b._indexed, g, tk, p_l91, frozenset({"l91"}))
             assert refs[:2] == ["L91:Điều 12 khoản 1", "L91:Điều 12 khoản 2"]
 
     q_v76 = "Theo Điều 12 khoản 1 và 2 của Thông tư 40"
@@ -258,18 +248,7 @@ def test_statute_title_inference_and_nodoc_citation_bonuses() -> None:
     assert av_v76[4] > av_v76[0] and av_v76[5] > av_v76[1]
     p_v76, _ = hy.extract_explicit_citations(qf_v76.q_norm)
     for tk in (2, 3):
-        refs = [
-            p.ref
-            for p in legal.pin_intra_article_companions(
-                ph_v76,
-                ah_v76,
-                b._indexed,
-                g,
-                top_k=tk,
-                explicit_pairs=p_v76,
-                effective_docs=frozenset({"v76"}),
-            )  # fmt: skip
-        ]
+        refs = _pin_refs(ph_v76, ah_v76, b._indexed, g, tk, p_v76, frozenset({"v76"}))
         assert refs[:2] == ["V76:Điều 12 khoản 1", "V76:Điều 12 khoản 2"]
 
     qf_nd = b._build_query_features("Điều 12 khoản 1 và 2 quy định gì?")
@@ -294,31 +273,18 @@ def test_directed_single_clause_vs_multi_clause_companion_pinning() -> None:
     prim = [(sc[i], i) for i in (k38_1, k38_2, k38_3, k38_4)]
 
     # Single explicit clause with no companions keeps natural rank 2.
-    single_refs = [
-        p.ref
-        for p in legal.pin_intra_article_companions(
-            prim, sc, es, g, top_k=2, explicit_pairs=frozenset({("38", "1")})
-        )
-    ]
-    assert single_refs == ["L91:Điều 38 khoản 1", "L91:Điều 38 khoản 2"]
+    assert _pin_refs(prim, sc, es, g, 2, frozenset({("38", "1")})) == [
+        "L91:Điều 38 khoản 1", "L91:Điều 38 khoản 2",
+    ]  # fmt: skip
 
     # Multi-clause explicit mention: requested k2 pinned before higher-ranked unrequested k3/k4.
     sc_rev = list(sc)
     sc_rev[k38_3], sc_rev[k38_4], sc_rev[k38_2] = 0.90, 0.88, 0.45
     prim_rev = [(sc_rev[i], i) for i in (k38_1, k38_3, k38_4)]
     for tk in (2, 3):
-        multi_refs = [
-            p.ref
-            for p in legal.pin_intra_article_companions(
-                prim_rev,
-                sc_rev,
-                es,
-                g,
-                top_k=tk,
-                explicit_pairs=frozenset({("38", "1"), ("38", "2")}),
-            )  # fmt: skip
-        ]
-        assert multi_refs[:2] == ["L91:Điều 38 khoản 1", "L91:Điều 38 khoản 2"]
+        assert _pin_refs(prim_rev, sc_rev, es, g, tk, frozenset({("38", "1"), ("38", "2")}))[
+            :2
+        ] == ["L91:Điều 38 khoản 1", "L91:Điều 38 khoản 2"]
 
     # Single- and zero-clause queries both pin specific_reverse (L91 D8 k5->k4, V76 D26 k1->k3).
     k8_4, k8_5, k8_6 = (by[f"L91:Điều 8 khoản {n}"] for n in (4, 5, 6))
@@ -327,30 +293,16 @@ def test_directed_single_clause_vs_multi_clause_companion_pinning() -> None:
     sc_u[k8_5], sc_u[k8_6], sc_u[k8_4] = 0.95, 0.90, 0.50
     sc_u[v26_1], sc_u[v26_2], sc_u[v26_3] = 0.95, 0.90, 0.45
     for pairs_k5 in (frozenset(), frozenset({("8", "5")})):
-        assert [
-            p.ref
-            for p in legal.pin_intra_article_companions(
-                [(0.95, k8_5), (0.90, k8_6)], sc_u, es, g, top_k=2, explicit_pairs=pairs_k5
-            )
-        ] == ["L91:Điều 8 khoản 5", "L91:Điều 8 khoản 4"]
+        assert _pin_refs([(0.95, k8_5), (0.90, k8_6)], sc_u, es, g, 2, pairs_k5) == [
+            "L91:Điều 8 khoản 5", "L91:Điều 8 khoản 4",
+        ]  # fmt: skip
     for pairs_v1 in (frozenset(), frozenset({("26", "1")})):
-        assert [
-            p.ref
-            for p in legal.pin_intra_article_companions(
-                [(0.95, v26_1), (0.90, v26_2)], sc_u, es, g, top_k=2, explicit_pairs=pairs_v1
-            )
-        ] == ["V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3"]
-    assert [
-        p.ref
-        for p in legal.pin_intra_article_companions(
-            [(0.95, k8_4), (0.90, k8_6)],
-            sc_u,
-            es,
-            g,
-            top_k=2,
-            explicit_pairs=frozenset({("8", "4")}),
-        )
-    ] == ["L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5"]
+        assert _pin_refs([(0.95, v26_1), (0.90, v26_2)], sc_u, es, g, 2, pairs_v1) == [
+            "V76:Điều 26 khoản 1", "V76:Điều 26 khoản 3",
+        ]  # fmt: skip
+    assert _pin_refs([(0.95, k8_4), (0.90, k8_6)], sc_u, es, g, 2, frozenset({("8", "4")})) == [
+        "L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5",
+    ]  # fmt: skip
 
 
 def test_w1_03_to_05_vat_bank_interest_and_external_circular() -> None:
@@ -489,5 +441,50 @@ def test_w1_rev_r2_mixed_citations_interest_and_external_instruments() -> None:
             assert "V76:Điều 25 khoản 5" in [p.ref for p in await bk.lookup(q_ew, 3)]
             assert await bk.lookup(q_both, 3)
             assert any(p.ref.startswith("L91:Điều 39") for p in await bk.lookup(q_nd13, 3))
+
+    asyncio.run(run())
+
+
+def test_w2_rev_tai_khoan_folding_and_foreign_instrument_suffixes() -> None:
+    """Verify W2-02 accented/unaccented tại/tài khoản and W2-03 foreign VBHN/QH15 suffixes."""
+    q_tai = "Theo quy định tại khoản 4 Điều 8 và tại khoản 2 Điều 9 L91"
+    for text, exp_p, exp_a in (
+        (q_tai, {("8", "4"), ("9", "2")}, {"8", "9"}), ("Điều 8 tại khoản 4", {("8", "4")}, {"8"}),
+        ("tai khoan 4 dieu 8 l91", {("8", "4")}, {"8"}), ("tai khoan thanh toan", set(), set()),
+        ("dieu 8 tai khoan 4", {("8", "4")}, {"8"}),
+        ("mở tài khoản 2 tại ngân hàng", set(), set()), ("mo tai khoan 2 ngan hang", set(), set()),
+        ("Điều 8 khoản 4 và tài khoản 2 tại ngân hàng", {("8", "4")}, {"8"}),
+    ):  # fmt: skip
+        assert hy.extract_explicit_citations(text) == (frozenset(exp_p), frozenset(exp_a))
+    q_vbhn12 = "Điều 8 khoản 4 của 12/VBHN-NHNN về dữ liệu cá nhân"
+    q_qh15 = "Điều 8 khoản 4 Luật 15/2023/QH15 về dữ liệu cá nhân"
+    q_mixed = "Theo 12/VBHN-NHNN và Luật 91/2025/QH15 Điều 8 khoản 4"
+    for oos in (
+        q_vbhn12, q_qh15, "Điều 8 khoản 4 của 08/VBHN-NHNN về ví điện tử",
+        "Điều 8 khoản 4 của 76/VBHN-BTC về ví điện tử",
+        "Luật Bảo vệ dữ liệu cá nhân số 15/2023/QH15 Điều 8 khoản 4",
+        "Lãi suất tiền gửi theo VBHN-NHNN", "Thuế GTGT theo QH15",
+    ):  # fmt: skip
+        assert legal.is_unanchored_out_of_scope_domain(oos) is True
+    for ok_q in (
+        q_mixed, "So sánh 12/VBHN-NHNN với 76/VBHN-NHNN",
+        "Theo 12/VBHN-NHNN và 76/VBHN Điều 26 khoản 1",
+        "So sánh 12/VBHN-NHNN với Luật Bảo vệ dữ liệu cá nhân",
+    ):  # fmt: skip
+        assert legal.is_unanchored_out_of_scope_domain(ok_q) is False
+    cls = legal.InMemoryLegalBackend
+    by_r = {e.passage.ref: e.passage for e in cls.from_json_file()._indexed}
+    refs = ("L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5", "L91:Điều 9 khoản 2", "L91:Điều 9 khoản 1")
+    modes: tuple[legal.LegalRetrievalMode, ...] = ("vector", "hybrid")
+    bks = [cls([by_r[r] for r in refs], retrieval_mode=m, embedder=_StubEmbedder()) for m in modes]
+    if legal.resolve_default_embed_model_dir().is_dir():
+        e5 = legal.OnnxMultilingualE5Embedder.from_local_dir()
+        bks += [cls.from_json_file(retrieval_mode=m, embedder=e5) for m in modes]
+
+    async def run() -> None:
+        for bk in bks:
+            assert {p.ref for p in await bk.lookup(q_tai, 2)} == {refs[0], refs[2]}
+            assert await bk.lookup(q_vbhn12, 3) == [] and await bk.lookup(q_qh15, 3) == []
+            assert any(p.ref.startswith(refs[0]) for p in await bk.lookup(q_mixed, 3))
 
     asyncio.run(run())

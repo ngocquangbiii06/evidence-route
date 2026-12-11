@@ -260,6 +260,7 @@ class InMemoryLegalBackend:
         self._vec_paths = (p_ip, Path(mp) if mp is not None else None)
         self._hybrid_config = hybrid_config or _vc.HybridRetrievalConfig()
         self._vector_lock, self._source_corpus_sha256 = threading.Lock(), None
+        self._source_chunks_path: Path | None = None
         self._passage_inputs_sha256 = _vi.compute_passage_inputs_sha256(self._passages)
         self._cache_descriptor = _vi._compute_cache_descriptor(
             self._retrieval_mode, self._min_score, _DEFAULT_MIN_SCORE, self._passages,
@@ -319,6 +320,7 @@ class InMemoryLegalBackend:
             embedder=embedder, hybrid_config=hybrid_config,
         )  # fmt: skip
         backend._source_corpus_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        backend._source_chunks_path = Path(path).resolve()
         return backend
 
     @property
@@ -332,10 +334,11 @@ class InMemoryLegalBackend:
     def _ensure_vector_ready(self) -> Any:
         with self._vector_lock:
             if self._resolved_vector is None:
+                req = self._source_chunks_path == DEFAULT_LEGAL_CHUNKS_PATH.resolve()
                 idx, emb = _vi._resolve_vector_index(
                     self._passages, self._passage_inputs_sha256, self._retrieval_mode,
                     self._vector_index, self._vec_paths, self._embedder,
-                    self._source_corpus_sha256,
+                    self._source_corpus_sha256, require_snapshot=req,
                 )  # fmt: skip
                 g = _hy.build_intra_article_companion_graph(self._indexed)
                 self._resolved_vector = (idx, emb, g)

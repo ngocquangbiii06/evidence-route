@@ -227,20 +227,45 @@ def classify_dpl_premise_needs(
     )
 
 
+def _primary_article_clause(source_ref: str) -> tuple[str | None, str | None]:
+    folded = _cm._strip_diacritics(source_ref)
+    for sep in (",", ";", "("):
+        folded = folded.split(sep, 1)[0]
+    toks = "".join(c if (c.isascii() and c.isalnum()) else " " for c in folded).split()
+    art, cl, cl_idx = "", "", -1
+    for i in range(len(toks) - 1):
+        t, nxt = toks[i], toks[i + 1]
+        if t == "dieu" and nxt[0].isdigit():
+            if art or (cl and i > cl_idx + 3):
+                break
+            art = str(int(nxt)) if nxt.isdigit() else nxt
+        elif not cl and t == "khoan" and nxt.isdigit():
+            cl, cl_idx = str(int(nxt)), i
+        if art and cl:
+            break
+    return (art or None), (cl or None)
+
+
 def _select_dpl_statute_evidence(
     legal_result: ToolResult | None, run_id: str
 ) -> tuple[list[EvidenceItem], _cm.RuleOutcome | None]:
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
         return [], _cm._abstain_outcome(_R_DPL, "legal_evidence_missing")
-    sel = _cm._select_statute_evidence
-    both = sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("4", "5"))
-    has_k4 = bool(sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("4",)))
-    has_k5 = bool(sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("5",)))
-    if not has_k4 and not has_k5:
+    cands = _cm._select_statute_evidence(
+        legal_result, run_id, doc_prefix="L91", article="8", clauses=("4", "5")
+    )
+    matched, k4_ids, k5_ids = list[EvidenceItem](), set[str](), set[str]()
+    for ev in cands:
+        if ev.evidence_id[:7] == "EV_RAG_":
+            p = _primary_article_clause(ev.source_ref)
+            if p == ("8", "4") or p == ("8", "5"):
+                matched.append(ev)
+                (k4_ids if p[1] == "4" else k5_ids).add(ev.evidence_id)
+    if not k4_ids and not k5_ids:
         return [], _cm._abstain_outcome(_R_DPL, "legal_statute_mismatch")
-    if not (has_k4 and has_k5):
+    if not (k4_ids and k5_ids and len(k4_ids | k5_ids) >= 2):
         return [], _cm._abstain_outcome(_R_DPL, "missing_statutory_clause_mismatch")
-    return both, None
+    return matched, None
 
 
 def evaluate_dpl_cross_border_penalty_cap(
