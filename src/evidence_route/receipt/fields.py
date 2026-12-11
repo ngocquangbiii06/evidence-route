@@ -263,3 +263,23 @@ def check_receipt_ocr_fields(
         mismatch_fields=tuple(mismatch_fields),
         duplicate_label_fields=tuple(duplicate_label_fields),
     )
+
+
+def parse_receipt_amount_token(raw: str, *, allow_leading_pct: bool = False) -> Decimal | None:
+    """Parse a leading Vietnamese receipt money token into a Decimal amount."""
+    return _parse_money_value(fold_ascii(raw), allow_leading_pct=allow_leading_pct)
+
+
+def parse_receipt_tax_code_token(raw: str) -> str | None:
+    """Parse a leading tax-code token into its normalized digit string."""
+    return _parse_tax_code_value(fold_ascii(raw))
+
+
+def parse_receipt_date_token(raw: str) -> str | None:
+    """Parse a leading ISO, numeric VN, or Vietnamese prose date token into YYYY-MM-DD."""
+    return _parse_date_value(fold_ascii(raw))
+
+
+def parse_receipt_payment_token(raw: str) -> str | None:
+    """Parse a leading payment-method phrase into its canonical vireceipt enum value."""
+    return _parse_payment_method_value(fold_ascii(raw))
