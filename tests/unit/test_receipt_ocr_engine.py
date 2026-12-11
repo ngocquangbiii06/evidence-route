@@ -171,4 +171,28 @@ def test_real_local_onnx_smoke_airgapped_and_silent_stderr(
     joined = " ".join(ln.text for ln in tr.lines)
     assert "Tổng cộng" in joined and "120.000.000" in joined
     assert tr.lines and all(ln.words for ln in tr.lines) and capsys.readouterr().err == ""
+
+def test_ink_tight_quad_refinement_shrinks_unclipped_dbnet_box(tmp_path: Path) -> None:
+    mdir, spec = _mk_dir(tmp_path / "ink")
+    im, buf = Image.new("RGB", (260, 100), (255, 255, 255)), io.BytesIO()
+    for rect in ((24, 32, 94, 51), (136, 32, 206, 51)):
+        ImageDraw.Draw(im).rectangle(rect, fill=(15, 15, 15))
+    im.save(buf, format="PNG")
+    boxes = np.array([[[10., 20.], [220., 20.], [220., 64.], [10., 64.]]], dtype=np.float32)
+    lg = np.full((24, 1, len(_CHARS)), -8.0, dtype=np.float32)
+    lg[:, 0, 0] = 6.0
+    for ch, t in zip("Tổng 120", (2, 4, 6, 8, 12, 15, 17, 19), strict=True):
+        lg[t, 0, :], lg[t, 0, _CHARS.index(ch)] = -8.0, 8.0
+    z = np.zeros((8, 1, len(_CHARS)), np.float32)
+    rec = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="images")],
+        run=lambda _, f: [z if f["images"].shape == (1, 3, 32, 32) else lg])
+    eng = e.OnnxPpOcrEngine.from_local_dir(mdir, spec=spec,
+        _det_factory=lambda **_: lambda a: SimpleNamespace(
+            boxes=None if a.shape == (32, 64, 3) else boxes),
+        _rec_session_factory=lambda *_, **__: rec)
+    ln = eng.recognize_image(buf.getvalue()).lines[0]
+    assert ln.text == "Tổng 120" and [w.text for w in ln.words] == ["Tổng", "120"]
+    assert all(c.compute_bbox_iou(g, x) >= 0.75 for g, x in ((ln.bbox, (24, 32, 207, 52)),
+        (ln.words[0].bbox, (24, 32, 95, 52)), (ln.words[1].bbox, (136, 32, 207, 52))))
+    assert not c.polygons_intersect(ln.words[0].polygon, ln.words[1].polygon)
 # fmt: on

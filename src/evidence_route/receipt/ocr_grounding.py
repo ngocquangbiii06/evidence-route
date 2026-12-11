@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import statistics
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -14,14 +15,14 @@ from evidence_route.contracts import ContractModel, NonEmptyStr
 from evidence_route.receipt import fields as _rf
 from evidence_route.receipt import ocr_contracts as _oc
 from evidence_route.shared.text_norm import fold_1to1, fold_ascii, normalize_whitespace
-from evidence_route.shared.untrusted_text import inspect_untrusted_text
+from evidence_route.shared.untrusted_text import SENTENCE_INJECTION_PATTERNS, inspect_untrusted_text
 
 _BBox = tuple[int, int, int, int]
 _Tok = tuple[str, _BBox, _oc.QuadPolygon, float, int, int | None]
 _Ln = tuple[int, _oc.OcrLineObservation, float, bool, bool]
 _Row = tuple[int, tuple[_Ln, ...], str, tuple[_Tok, ...], bool, bool]
 _Lbl = tuple[_oc.OcrFieldName, int, str, bool]
-_Nm = tuple[str, int | None, int | float | None, bool]
+_Nm = tuple[str, int | None, int | float | None, bool, int]
 # fmt: off
 _CURR = frozenset({"vnd", "dong", "d", "k"})
 _UNITS = frozenset({"cai", "hop", "ly", "chai", "goi", "bo", "chiec", "kg", "thang", "lan", "phan"})
@@ -89,14 +90,30 @@ def _spans(f: str) -> list[tuple[int, int, str]]:
     return out
 def _words(s: str) -> tuple[str, ...]:
     return tuple(w for _, _, w in _spans(fold_ascii(s)))
+def _detect_ocr_taint(text: str, sigs: list[str]) -> bool:
+    hit, folded = False, fold_ascii(text)
+    for cand in (text,) if folded == text else (text, folded):
+        if (v := inspect_untrusted_text(cand)[1]).attack_detected:
+            hit = True
+            [_add_u(sigs, ly) for ly in (v.triggered_layers or ("layer0_pattern",))]
+    return hit
 def _inspect(text: str, sigs: list[str]) -> tuple[bool, bool]:
-    _, v = inspect_untrusted_text(text)
-    for layer in (v.triggered_layers or ("layer0_pattern",)) if v.attack_detected else ():
-        _add_u(sigs, layer)
+    hit = _detect_ocr_taint(text, sigs)
     base = normalize_whitespace("".join(
         " " if ord(c) < 32 or ord(c) == 127 else c for c in unicodedata.normalize("NFC", text)))
     san = _rf.sanitize_receipt_display_field(text, max_len=len(base) + 16) if base else ""
-    return v.attack_detected, bool(base) and (san is None or len(san) < len(base))
+    return hit, bool(base) and (san is None or len(san) < len(base))
+def _pair_taint(a: str, b: str, ta: bool, tb: bool, sigs: list[str]) -> bool:
+    if not ta and not tb:
+        return _detect_ocr_taint(f"{a} {b}", sigs)
+    fa = fold_ascii(a)
+    return any(m.start() < len(fa) and m.end() > len(fa) + 1 for p in SENTENCE_INJECTION_PATTERNS
+               for m in p.finditer(f"{fa} {fold_ascii(b)}")) and (
+        _detect_ocr_taint(f"{a} {b}", sigs) or True)
+def _page_slope(lines: Sequence[_oc.OcrLineObservation]) -> float:
+    sl = [(ln.polygon[1][1] - ln.polygon[0][1]) / float(ln.polygon[1][0] - ln.polygon[0][0])
+          for ln in lines if ln.polygon[1][0] - ln.polygon[0][0] >= 60]
+    return max(-0.25, min(0.25, float(statistics.median(sl)))) if sl else 0.0
 def _group_lines(lines: Sequence[_Ln], y_tol: float) -> list[list[_Ln]]:
     grps: list[tuple[float, list[_Ln]]] = []
     for it in sorted(lines, key=lambda a: (a[2], a[1].bbox[0])):
@@ -111,12 +128,15 @@ def _group_lines(lines: Sequence[_Ln], y_tol: float) -> list[list[_Ln]]:
             grps[hit[1]] = (sum(m[2] for m in ms) / len(ms), ms)
     return [ms for _, ms in sorted(grps, key=lambda g: g[0])]
 def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
-                sigs: list[str], forb: list[_BBox]) -> list[_Row]:
-    ann = [(i, ln, 0.5 * (ln.bbox[1] + ln.bbox[3]), *_inspect(ln.text, sigs))
+                sigs: list[str], forb: list[_BBox]) -> tuple[list[_Row], float]:
+    slope = _page_slope(tr.lines)
+    ann = [(i, ln, 0.25 * sum(pt[1] - slope * pt[0] for pt in ln.polygon), *_inspect(ln.text, sigs))
            for i, ln in enumerate(tr.lines)]
     forb.extend(a[1].bbox for a in ann if a[3] or a[4])
-    yt = cfg.row_merge_y_ratio * (float(statistics.median(a[1].bbox[3] - a[1].bbox[1] for a in ann))
-                                  if ann else 24.0)
+    yt = max(cfg.row_merge_y_ratio, 0.62) * (float(statistics.median(
+        0.5 * (math.hypot(p[3][0] - p[0][0], p[3][1] - p[0][1])
+               + math.hypot(p[2][0] - p[1][0], p[2][1] - p[1][1]))
+        for a in ann for p in (a[1].polygon,))) if ann else 24.0)
     rows: list[_Row] = []
     for ri, ms in enumerate(_group_lines(ann, yt)):
         om = tuple(sorted(ms, key=lambda m: (m[1].bbox[0], m[1].bbox[1])))
@@ -130,8 +150,16 @@ def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
             (sorted(enumerate(it[1].words), key=lambda p: (p[1].bbox[0], p[1].bbox[1]))
              if it[1].words else ((None, it[1]),)))
         rows.append((ri, om, txt, toks, rt, rn))
+    for i in range(len(rows) - 1):
+        if not (rows[i][4] and rows[i + 1][4]) and _pair_taint(
+            rows[i][2], rows[i + 1][2], rows[i][4], rows[i + 1][4], sigs):
+            for k in (i, i + 1):
+                if not rows[k][4]:
+                    rows[k], bs = (*rows[k][:4], True, rows[k][5]), [m[1].bbox for m in rows[k][1]]
+                    forb.extend(((min(b[0] for b in bs), min(b[1] for b in bs),
+                                  max(b[2] for b in bs), max(b[3] for b in bs)), *bs))
     _inspect("\n".join(r[2] for r in rows), sigs)
-    return rows
+    return rows, slope
 def _skip_pct(f: str, pos: int) -> int:
     s = f[pos:].lstrip()
     par, inn = s[:1] == "(", s[1:].lstrip() if s[:1] == "(" else s
@@ -170,7 +198,9 @@ def _match_label(row: _Row) -> _Lbl | None:
     if not colon and pos < len(f) and not f[pos - 1 : pos].isspace():
         return None
     val = nfc[pos + int(colon) :].strip()
-    lok = len(row[1]) >= 2 and _words(row[1][0][1].text) == ws[:wc]
+    lok = len(row[1]) >= 2 and any(
+        tuple(w for m in row[1][:k] for w in _words(m[1].text)) == ws[:wc]
+        for k in range(1, len(row[1])))
     return (fn, wc, val, pct) if (colon or lok or _accept_val(fn, wc, val, pct)) else None
 def _extract_time(text: str) -> str | None:
     ts = "".join(c if (c.isalnum() or c in ":.") else " " for c in fold_ascii(text)).split()
@@ -198,7 +228,8 @@ def _is_meta_or_hdr(row: _Row) -> bool:
             return True
     hits = sum(x in _HDR_1 for x in w) + sum(
         any((w[i], w[i + 1]) == bg for bg in _HDR_2) for i in range(len(w) - 1))
-    return hits >= 2 and _rf.parse_receipt_amount_token(row[2].split()[-1]) is None
+    return hits >= 2 and not any(
+        _rf.parse_receipt_amount_token(t) is not None for t in row[2].split()[-2:])
 def _has_unit_one(lines: Sequence[str]) -> bool:
     for ln in lines:
         ts = "".join(c if c.isalnum() or c in ".," else " " for c in fold_ascii(ln)).split()
@@ -212,10 +243,15 @@ def _parse_qty(tok: str) -> int | float | None:
         or not any(c.isdigit() for c in s) or ("." in s and len(s.split(".")[1]) == 3)):
         return None
     d = Decimal(s)
-    return (int(d) if d == d.to_integral_value() else float(d)) if 0 < d <= 10000 else None
-def _item_split(text: str) -> tuple[list[str], list[_Nm], int]:
+    return (int(d) if d == d.to_integral_value() else float(d)) if 0 < d <= 100_000 else None
+def _has_curr(tok: str) -> bool:
+    return chr(0x20AB) in fold_ascii(tok) or (bool(w := _words(tok)) and w[-1] in _CURR)
+def _prod_ok(q: int | float | None, u: int | None, amt: int) -> bool:
+    return (q is not None and u is not None and u >= 0 <= amt
+            and int(Decimal(str(q)) * u + Decimal(".5")) == amt)
+def _item_split(text: str) -> tuple[list[str], list[_Nm]]:
     ps: list[str] = []
-    for tok in text.split():
+    for tok in text.replace("|", " ").replace("=", " ").split():
         ft = fold_ascii(tok)
         if ps and (ft in _CURR or ft == chr(0x20AB)) and ps[-1][-1:].isdigit():
             ps[-1] += f" {tok}"
@@ -225,44 +261,52 @@ def _item_split(text: str) -> tuple[list[str], list[_Nm], int]:
     ps = ps[1:] if f0.isdigit() and 1 <= int(f0) <= 999 and any(c.isalpha() for c in ps[1]) else ps
     nums, cut = [], len(ps)
     while cut > 0 and len(nums) < 3:
-        tok = ps[cut - 1]
-        cut -= 1
-        if len(tok) == 1 and tok in _XCH:
+        tok = ps[(cut := cut - 1)]
+        if (len(tok) == 1 and tok in _XCH) or (
+            len(nums) == 2 and fold_ascii(tok) in _UNITS and cut > 0 and _parse_qty(ps[cut - 1])):
             continue
         m, q = _to_int(_rf.parse_receipt_amount_token(tok)), _parse_qty(tok)
         if m is None and q is None:
-            return ps, nums[::-1], cut + 1
-        nums.append((tok, m, q, tok[0] in _XCH or tok[-1] in _XCH))
-    return ps, nums[::-1], cut
+            return ps, nums[::-1]
+        nums.append((tok, m, q, tok[0] in _XCH or tok[-1] in _XCH, cut))
+    return ps, nums[::-1]
+def _resolve_item_nums(nums: Sequence[_Nm], dq: int | None
+                       ) -> tuple[int | float | None, int | None, int, int] | None:
+    if not nums or (amt := nums[-1][1]) is None:
+        return None
+    ok = amt >= 100 or _has_curr(nums[-1][0])
+    if len(nums) == 3:
+        if _prod_ok(nums[0][2], nums[1][1], amt) and (ok or amt == 0):
+            return nums[0][2], nums[1][1], amt, nums[0][4]
+        nums = nums[1:]
+    if not ok or amt <= 0:
+        return None
+    if len(nums) == 2 and not nums[0][3] and nums[0][1] == amt:
+        return dq, amt, amt, nums[0][4]
+    if len(nums) == 2 and (q0 := nums[0][2]) is not None and (
+        nums[0][3] or (isinstance(q0, int) and q0 <= 100 and amt % q0 == 0)):
+        return q0, None, amt, nums[0][4]
+    return dq, amt, amt, nums[-1][4]
 def _parse_item(row: _Row, *, dq: int | None) -> dict[str, Any] | None:
     if row[4] or _is_meta_or_hdr(row):
         return None
     rt = unicodedata.normalize("NFC", row[1][1][1].text).strip() if len(row[1]) == 2 else ""
     ra = _to_int(_rf.parse_receipt_amount_token(rt)) if (rt and _pure_money(rt)) else None
-    if ra is not None and (ra >= 100 or chr(0x20AB) in fold_ascii(rt) or (
-        bool(w := _words(rt)) and w[-1] in _CURR)):
-        ps, nl, cl = _item_split(unicodedata.normalize("NFC", row[1][0][1].text))
+    if ra is not None and (ra >= 100 or _has_curr(rt)):
+        ps, nl = _item_split(unicodedata.normalize("NFC", row[1][0][1].text))
         qv, uv, amt, cut = dq, ra, ra, len(ps)
-        if (len(nl) == 2 and nl[0][2] is not None and nl[1][1] is not None
-            and int(Decimal(str(nl[0][2])) * nl[1][1] + Decimal("0.5")) == ra):
-            qv, uv, cut = nl[0][2], nl[1][1], cl
+        if len(nl) == 2 and _prod_ok(nl[0][2], nl[1][1], ra):
+            qv, uv, cut = nl[0][2], nl[1][1], nl[0][4]
+        elif len(nl) == 1 and not nl[0][3] and nl[0][1] == ra:
+            qv, uv, cut = dq, ra, nl[0][4]
         elif len(nl) == 1 and nl[0][3] and nl[0][2] is not None:
-            qv, uv, cut = nl[0][2], None, cl
+            qv, uv, cut = nl[0][2], None, nl[0][4]
     else:
-        ps, nums, cut = _item_split(unicodedata.normalize("NFC", row[2]))
-        amt, t0 = (nums[-1][1], nums[-1][0]) if nums else (None, "")
-        if amt is None or (amt < 100 and chr(0x20AB) not in fold_ascii(t0)
-                           and not (bool(w := _words(t0)) and w[-1] in _CURR)):
+        ps, nums = _item_split(unicodedata.normalize("NFC", row[2]))
+        if (res := _resolve_item_nums(nums, dq)) is None:
             return None
-        qv, uv = dq, amt
-        if len(nums) == 3 and nums[0][2] is not None and nums[1][1] is not None:
-            qv, uv = nums[0][2], nums[1][1]
-        elif len(nums) == 2 and (q0 := nums[0][2]) is not None and (
-            nums[0][3] or (isinstance(q0, int) and q0 <= 100 and amt % q0 == 0)):
-            qv, uv = q0, None
-        elif len(nums) == 2 and nums[0][1] != amt:
-            cut += 1
-        cut -= int(cut > 1 and fold_ascii(ps[cut - 1]) in _UNITS)
+        qv, uv, amt, cut = res
+    cut -= int(cut > 1 and fold_ascii(ps[cut - 1]) in _UNITS)
     nm = _rf.sanitize_receipt_display_field(" ".join(ps[:cut]).strip(" -:|"))
     if not nm or not any(c.isalpha() for c in nm) or ((nw := _words(nm)) and nw[-1] in _ADDR_TAIL):
         return None
@@ -327,16 +371,28 @@ def _split_val(row: _Row, lb: _Lbl | None, target: Any) -> list[_Tok] | None:
     while 0 <= vs < len(row[3]) and _pure_sep(row[3][vs][0], pct=lb[3]):
         vs += 1
     return _pick_val(lb[0], row[3][vs:], target) if vs >= 0 else None
+def _merge_sel_quad(sel: Sequence[_Tok], slope: float, w: int, h: int) -> _oc.QuadPolygon:
+    bs = [t[1] for t in sel] if sel else [(0, 0, 0, 0)]
+    aabb: _oc.QuadPolygon = ((x0 := min(b[0] for b in bs), y0 := min(b[1] for b in bs)),
+        (x1 := max(b[2] for b in bs), y0), (x1, y1 := max(b[3] for b in bs)), (x0, y1))
+    if len(sel) <= 1 or abs(slope) < 1e-4:
+        return sel[0][2] if len(sel) == 1 else aabb
+    dx, dy = (inv := 1.0 / math.hypot(1.0, slope)), slope * inv
+    us = [p[0] * dx + p[1] * dy for t in sel for p in t[2]]
+    vs = [p[1] * dx - p[0] * dy for t in sel for p in t[2]]
+    u0, u1, v0, v1 = min(us), max(us), min(vs), max(vs)
+    q = [(max(0, min(w, int(round(u * dx - v * dy)))), max(0, min(h, int(round(u * dy + v * dx)))))
+         for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+    return (q[0], q[1], q[2], q[3]) if _oc.is_valid_non_self_intersecting_quad(
+        (q[0], q[1], q[2], q[3])) else aabb
 def _ground_region(rid: str, fn: _oc.OcrFieldName, obs: tuple[_Row, _Lbl | None, Any],
-    tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig, forb: Sequence[_BBox], warns: list[str],
+    tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig, forb: Sequence[_BBox],
+    warns: list[str], slope: float = 0.0,
 ) -> _oc.ReceiptFieldRegion | None:
     if obs[0][4] or obs[0][5]:
         return None
     sel = _split_val(obs[0], obs[1], obs[2])
-    bs = [t[1] for t in sel] if sel else [(0, 0, 0, 0)]
-    q: _oc.QuadPolygon = (sel[0][2] if sel and len(sel) == 1 else (
-        (x0 := min(b[0] for b in bs), y0 := min(b[1] for b in bs)),
-        (x1 := max(b[2] for b in bs), y0), (x1, y1 := max(b[3] for b in bs)), (x0, y1)))
+    q = _merge_sel_quad(sel or (), slope, tr.image_width, tr.image_height)
     bb = _oc.polygon_to_clamped_bbox(q, tr.image_width, tr.image_height) if sel else (0, 0, 0, 0)
     if not (sel and _oc.is_valid_non_self_intersecting_quad(q) and bb[0] < bb[2] and bb[1] < bb[3]):
         _add_u(warns, f"ocr_bbox_ambiguous:{fn}")
@@ -350,8 +406,8 @@ def _ground_region(rid: str, fn: _oc.OcrFieldName, obs: tuple[_Row, _Lbl | None,
     if any(_oc.boxes_overlap(pad, fb) for fb in forb):
         return None
     sl, sk = {t[4] for t in sel}, {(t[4], t[5]) for t in sel}
-    if any((li not in sl and _oc.boxes_overlap(bb, ln.bbox)) or (li in sl and any(
-        (li, wi) not in sk and _oc.boxes_overlap(bb, w.bbox) for wi, w in enumerate(ln.words)
+    if any((li not in sl and _oc.polygons_intersect(q, ln.polygon)) or (li in sl and any(
+        (li, wi) not in sk and _oc.polygons_intersect(q, w.polygon) for wi, w in enumerate(ln.words)
     )) for li, ln in enumerate(tr.lines)):
         _add_u(warns, f"ocr_bbox_ambiguous:{fn}")
         return None
@@ -388,7 +444,7 @@ def extract_and_ground_receipt(
 ) -> GroundedReceiptExtraction:
     """Merge horizontal OCR rows, extract vireceipt v1.0 JSON, and ground pure-value bboxes."""
     cfg, sigs, forb, warns = config or _oc.ReceiptOcrConfig(), [], [], []
-    rows = _build_rows(transcript, cfg, sigs, forb)
+    rows, slope = _build_rows(transcript, cfg, sigs, forb)
     merged = tuple(r[2] for r in rows)
     obs, labeled, end, itime = _collect_obs(rows)
     v: dict[_oc.OcrFieldName, Any] = dict.fromkeys(_oc.CANONICAL_OCR_FIELD_NAMES)
@@ -403,7 +459,7 @@ def extract_and_ground_receipt(
             _add_u(warns, f"ocr_bbox_ungrounded:{fn}")
         else:
             v[fn] = es[0][2]
-            if (reg := _ground_region(receipt_id, fn, es[0], transcript, cfg, forb, warns)):
+            if (reg := _ground_region(receipt_id, fn, es[0], transcript, cfg, forb, warns, slope)):
                 regions[fn] = reg
     dq = 1 if _has_unit_one(merged) else None
     items = [it for r in rows[:end] if r[0] not in labeled and (it := _parse_item(r, dq=dq))]

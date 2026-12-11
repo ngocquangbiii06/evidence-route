@@ -35,18 +35,15 @@ class ReceiptImageInputError(ReceiptOcrError): ...
 
 def is_hex_digest(value: str, *, length: int = 64) -> bool:
     return isinstance(value, str) and 0 < length == len(value) and all(c in _HEX for c in value)
-
 def is_safe_relpath(relpath: str) -> bool:
     ok = isinstance(relpath, str) and bool(relpath) and relpath.strip() == relpath
     bad = not ok or "\\" in relpath or ":" in relpath or relpath[0] == "/" or relpath[-1] == "/"
     return (not bad and all(ord(c) >= 32 for c in relpath)
         and all(p not in ("", ".", "..") for p in relpath.split("/")))
-
 def _req_hex(v: str, n: int = 64) -> str:
     if not is_hex_digest(v, length=n):
         raise ValueError(f"Expected a {n}-char lowercase hex digest.")
     return v
-
 def _req_num(v: object, lo: float, hi: float, open_lo: bool = False) -> float:
     x = float(v) if not isinstance(v, bool) and isinstance(v, int | float) else float("nan")
     if not math.isfinite(x) or x > hi or (x <= lo if open_lo else x < lo):
@@ -82,10 +79,17 @@ def polygon_to_clamped_bbox(poly: QuadPolygon, image_width: int, image_height: i
     xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     return (max(0, min(image_width, min(xs))), max(0, min(image_height, min(ys))),
         max(0, min(image_width, max(xs))), max(0, min(image_height, max(ys))))
-
 def boxes_overlap(a: _BBox, b: _BBox) -> bool:
     return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-
+def polygons_intersect(poly_a: QuadPolygon, poly_b: QuadPolygon) -> bool:
+    axes = [(u[1] - v[1], v[0] - u[0]) for p in (poly_a, poly_b)
+            for u, v in zip(p, (*p[1:], p[0]), strict=True) if u != v]
+    for nx, ny in axes:
+        pa = [q[0] * nx + q[1] * ny for q in poly_a]
+        pb = [q[0] * nx + q[1] * ny for q in poly_b]
+        if max(pa) <= min(pb) or max(pb) <= min(pa):
+            return False
+    return bool(axes)
 def compute_bbox_iou(a: _BBox, b: _BBox) -> float:
     inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
     union = (max(0, a[2] - a[0]) * max(0, a[3] - a[1])

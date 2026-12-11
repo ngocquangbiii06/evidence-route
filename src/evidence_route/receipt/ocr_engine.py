@@ -28,6 +28,7 @@ _JSON_ERR = (UnicodeDecodeError, ValidationError, ValueError)
 _IMG_ERR = (OSError, ValueError, SyntaxError, Image.DecompressionBombError)
 _F32 = NDArray[np.float32]
 _U8 = NDArray[np.uint8]
+_Ink = tuple[float, float, float, float, NDArray[np.bool_] | None]
 _Chars = tuple[str, ...]
 _Quad = c.QuadPolygon
 _Line = c.OcrLineObservation
@@ -138,12 +139,36 @@ def _warp_and_prep_crop(rgb: _U8, quad: _F32, rec_h: int) -> _F32 | None:
         strip = (255 - strip).astype(np.uint8)
     rcrop = rs(strip, (max(16, round(w_c * rec_h / h_c)), rec_h), interpolation=cv2.INTER_LINEAR)
     return (rcrop.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
-def _interp_word_quad(lp: _Quad, t0: int, t1: int, tot: int, w: int, h: int) -> _Quad:
-    u0, u1 = max(0.0, (t0 - 0.6) / float(tot)), min(1.0, (t1 + 1.6) / float(tot))
-    p0, p1, p2, p3 = lp
-    def _l(a: tuple[int, int], b: tuple[int, int], u: float) -> tuple[int, int]:
-        return (_ci(a[0] + (b[0] - a[0]) * u, w), _ci(a[1] + (b[1] - a[1]) * u, h))
-    poly: _Quad = (_l(p0, p1, u0), _l(p0, p1, u1), _l(p3, p2, u1), _l(p3, p2, u0))
+def _ink_profile(rgb: _U8, quad: _F32) -> _Ink:
+    import cv2
+    norm = np.linalg.norm
+    raw = np.column_stack((np.clip(quad[:, 0], 0.0, rgb.shape[1]),
+                           np.clip(quad[:, 1], 0.0, rgb.shape[0]))).astype(np.float32)
+    w_r = int(round(float(max(norm(raw[1] - raw[0]), norm(raw[2] - raw[3])))))
+    h_r = int(round(float(max(norm(raw[3] - raw[0]), norm(raw[2] - raw[1])))))
+    if w_r < 4 or h_r < 6:
+        return 0.0, 1.0, 0.0, 1.0, None
+    dst = np.array([[0., 0.], [w_r, 0.], [w_r, h_r], [0., h_r]], np.float32)
+    gray = cv2.warpPerspective(rgb, cv2.getPerspectiveTransform(raw, dst), (w_r, h_r),
+                               borderMode=cv2.BORDER_REPLICATE).mean(axis=2, dtype=np.float32)
+    bdr = np.concatenate((gray[0, :], gray[-1, :]))
+    bg, mad = float(np.median(bdr)), float(np.median(np.abs(bdr - np.median(bdr))))
+    ink, mpx = np.abs(gray - bg) > min(45.0, max(20.0, 4.0 * mad)), (2 if mad > 3.0 else 1)
+    ys = np.flatnonzero(ink.sum(axis=1) >= mpx)
+    if ys.size == 0 or int(ys[-1] - ys[0] + 1) < 6:
+        return 0.0, 1.0, 0.0, 1.0, None
+    cols = ink[int(ys[0]) : int(ys[-1]) + 1, :].sum(axis=0) >= mpx
+    xs = np.flatnonzero(cols)
+    u0, u1 = ((max(0.0, (int(xs[0]) - 0.5) / w_r), min(1.0, (int(xs[-1]) + 1.5) / w_r))
+              if xs.size > 0 and int(xs[-1] - xs[0] + 1) >= 4 else (0.0, 1.0))
+    return u0, u1, max(0.0, (int(ys[0]) - 0.5) / h_r), min(1.0, (int(ys[-1]) + 1.5) / h_r), cols
+def _quad_subbox(q: _F32, u0: float, u1: float, v0: float, v1: float,
+                 w: int, h: int, fb: _Quad) -> _Quad:
+    p0, p1, p2, p3 = q[0], q[1], q[2], q[3]
+    def _pt(u: float, v: float) -> tuple[int, int]:
+        r = (p0 + (p1 - p0) * u) * (1.0 - v) + (p3 + (p2 - p3) * u) * v
+        return (_ci(float(r[0]), w), _ci(float(r[1]), h))
+    poly: _Quad = (_pt(u0, v0), _pt(u1, v0), _pt(u1, v1), _pt(u0, v1))
     wb = _BBOX(poly, w, h)
     if c.is_valid_non_self_intersecting_quad(poly) and wb[0] < wb[2] and wb[1] < wb[3]:
         return poly
@@ -151,8 +176,21 @@ def _interp_word_quad(lp: _Quad, t0: int, t1: int, tot: int, w: int, h: int) -> 
     x0, x1 = ((x0, x0 + 1) if x0 + 1 <= w else (max(0, x0 - 1), x0)) if x0 == x1 else (x0, x1)
     y0, y1 = ((y0, y0 + 1) if y0 + 1 <= h else (max(0, y0 - 1), y0)) if y0 == y1 else (y0, y1)
     rep: _Quad = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
-    return rep if c.is_valid_non_self_intersecting_quad(rep) else lp
-def _decode_ctc_line(logits: _F32, cs: _Chars, poly: _Quad, w: int, h: int) -> _Line | None:
+    return rep if c.is_valid_non_self_intersecting_quad(rep) else fb
+def _word_u_span(t0: int, t1: int, pt1: int | None, nt0: int | None,
+                 tot: int, cols: NDArray[np.bool_] | None) -> tuple[float, float]:
+    lo = (pt1 + t0 + 1.0) / (2.0 * tot) if pt1 is not None and t0 > pt1 else 0.0
+    hi = (t1 + nt0 + 1.0) / (2.0 * tot) if nt0 is not None and nt0 > t1 else 1.0
+    u0, u1 = max(lo, (t0 - 0.6) / float(tot)), min(hi, (t1 + 1.6) / float(tot))
+    if cols is not None and u1 > u0:
+        c0 = 0 if pt1 is None else max(0, int(u0 * len(cols)))
+        c1 = len(cols) if nt0 is None else min(len(cols), int(u1 * len(cols) + 0.9999))
+        if c1 > c0 and (xs := np.flatnonzero(cols[c0:c1])).size > 0:
+            u0 = max(lo, (c0 + int(xs[0]) - 0.5) / len(cols))
+            u1 = min(hi, (c0 + int(xs[-1]) + 1.5) / len(cols))
+    return (u0, u1) if u1 > u0 else (max(lo, t0 / float(tot)), min(hi, (t1 + 1.0) / float(tot)))
+def _decode_ctc_line(logits: _F32, cs: _Chars, quad: _F32, poly: _Quad,
+                     w: int, h: int, ink: _Ink) -> _Line | None:
     lp = logits[:, 0, :] if logits.ndim == 3 else logits
     if lp.ndim != 2 or lp.shape[0] == 0 or lp.shape[1] != len(cs):
         return None
@@ -165,14 +203,18 @@ def _decode_ctc_line(logits: _F32, cs: _Chars, poly: _Quad, w: int, h: int) -> _
     txt = nfc("NFC", "".join(x[0] for x in em))
     if not em or not txt.strip():
         return None
+    lu0, lu1, v0, v1, cols = ink
+    poly = _quad_subbox(quad, lu0, lu1, v0, v1, w, h, poly) if cols is not None else poly
+    runs = [list(grp) for is_ws, grp in groupby(em, key=lambda x: x[0].isspace()) if not is_ws]
     words, tot = [], int(lp.shape[0])
-    for is_ws, grp in groupby(em, key=lambda x: x[0].isspace()):
-        if not is_ws:
-            run = list(grp)
-            wp = _interp_word_quad(poly, run[0][1], run[-1][1], tot, w, h)
-            wc = min(1.0, max(0.0, round(sum(x[2] for x in run) / len(run), 6)))
-            wt = nfc("NFC", "".join(x[0] for x in run))
-            words.append(c.OcrWordBox(text=wt, bbox=_BBOX(wp, w, h), polygon=wp, confidence=wc))
+    for i, run in enumerate(runs):
+        wu0, wu1 = ((lu0, lu1) if len(runs) == 1 and cols is not None else _word_u_span(
+            run[0][1], run[-1][1], runs[i - 1][-1][1] if i else None,
+            runs[i + 1][0][1] if i + 1 < len(runs) else None, tot, cols))
+        wp = _quad_subbox(quad, wu0, wu1, v0, v1, w, h, poly)
+        wc = min(1.0, max(0.0, round(sum(x[2] for x in run) / len(run), 6)))
+        wt = nfc("NFC", "".join(x[0] for x in run))
+        words.append(c.OcrWordBox(text=wt, bbox=_BBOX(wp, w, h), polygon=wp, confidence=wc))
     lc = min(1.0, max(0.0, round(sum(x[2] for x in em) / len(em), 6)))
     return _Line(text=txt, bbox=_BBOX(poly, w, h), polygon=poly, confidence=lc, words=tuple(words))
 def _init_runtimes(
@@ -235,7 +277,8 @@ class OnnxPpOcrEngine:
             od = _order_and_clamp_quad(box, w, h)
             if od is not None and (ten := _warp_and_prep_crop(rgb, od[0], rec_h)) is not None:
                 logits = np.asarray(self._rec.run(None, {self._rec_in: ten})[0], np.float32)
-                if (obs := _decode_ctc_line(logits, self._chars, od[1], w, h)) is not None:
+                prof = _ink_profile(rgb, od[0])
+                if (obs := _decode_ctc_line(logits, self._chars, od[0], od[1], w, h, prof)):
                     lines.append(obs)
         lines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
         return _Page(image_sha256=sha256, image_width=w, image_height=h,

@@ -19,6 +19,7 @@ from evidence_route.receipt.fields import (
     sanitize_receipt_display_field,
 )
 from evidence_route.receipt.ocr_contracts import ReceiptFieldRegion, ReceiptImageMeta
+from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.untrusted_text import inspect_untrusted_text
 
 RECEIPT_SOURCE_VERSION = "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
@@ -61,9 +62,17 @@ def _iter_taint_candidates(receipt_payload: Any, safe_ocr_text: str | None) -> l
 
 
 def _extend_taint_candidates(candidates: list[str], extra_taint_texts: Sequence[str]) -> list[str]:
+    prev: str | None = None
     for text in extra_taint_texts:
-        if isinstance(text, str) and text.strip():
-            candidates.append(text)
+        if not isinstance(text, str) or not text.strip():
+            prev = None
+            continue
+        for item in (text, f"{prev} {text}") if prev is not None else (text,):
+            candidates.append(item)
+            folded = fold_ascii(item)
+            if folded != item:
+                candidates.append(folded)
+        prev = text
     return candidates
 
 

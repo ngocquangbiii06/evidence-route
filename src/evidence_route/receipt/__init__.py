@@ -42,6 +42,7 @@ from evidence_route.receipt.ocr_contracts import (
     is_valid_non_self_intersecting_quad,
     polygon_signed_area2,
     polygon_to_clamped_bbox,
+    polygons_intersect,
 )
 from evidence_route.receipt.ocr_engine import (
     OnnxPpOcrEngine,
@@ -90,6 +91,6 @@ __all__ = ["CANONICAL_OCR_FIELD_NAMES", "DEFAULT_OCR_MODEL_SUBDIR", "DEFAULT_PIN
     "is_valid_non_self_intersecting_quad", "load_and_verify_receipt_fixture",
     "parse_receipt_amount_token", "parse_receipt_date_token", "parse_receipt_payment_token",
     "parse_receipt_tax_code_token", "polygon_signed_area2", "polygon_to_clamped_bbox",
-    "render_masked_evidence_crop", "resolve_default_ocr_model_dir",
+    "polygons_intersect", "render_masked_evidence_crop", "resolve_default_ocr_model_dir",
     "resolve_default_receipt_images_dir", "resolve_receipt_runtime_config",
     "sanitize_receipt_display_field", "verify_and_build_receipt_result"]
