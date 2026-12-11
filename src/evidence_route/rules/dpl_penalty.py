@@ -61,12 +61,28 @@ def _check_dpl_2027_incomplete(
     )
 
 
-def _has_seg_scope(p: Mapping[str, Any] | BaseModel | None) -> bool:
-    return bool(
-        p.get("bi_segment_filter")
-        if isinstance(p, Mapping)
-        else getattr(p, "bi_segment_filter", None)
+def _dpl_premise_flags(p: Mapping[str, Any] | BaseModel | None) -> tuple[bool, bool]:
+    s, k, vy = "bi_segment_filter", "missing_premise_keys", "violation_year"
+    seg, has_k, raw = (
+        (bool(p.get(s)), k in p, p.get(k)) if isinstance(p, Mapping)
+        else (bool(getattr(p, s, None)), hasattr(p, k), getattr(p, k, None))
+    )  # fmt: skip
+    return seg, not has_k or (isinstance(raw, tuple | list | set | frozenset) and vy in raw)
+
+
+def _dpl_missing_premises(has_seg: bool) -> _cm.RuleOutcome:
+    miss = ["violation_year"] if has_seg else ["violation_year", "entity_scope"]
+    tail = "" if has_seg else (
+        "; và (2) phạm vi pháp nhân / đơn vị bị xử phạt "
+        "(toàn công ty hay đơn vị hạch toán độc lập)"
+    )  # fmt: skip
+    q = (
+        f"{_DPL_CAP_PREFIX}là 5% doanh thu của năm trước liền kề tại Việt Nam "
+        "(tối thiểu 03 tỷ đồng nếu mức 5% thấp hơn hoặc không có doanh thu năm trước "
+        "liền kề). Để tính chính xác, vui lòng làm rõ: (1) năm xảy ra vi phạm "
+        f"(violation_year) để xác định năm doanh thu liền kề{tail}."
     )
+    return _dpl_clarify("missing_dpl_premises", q, miss)
 
 
 def _clarify_incomplete_period_slice(
@@ -112,23 +128,7 @@ def _check_dpl_bi_coverage(
     year_mismatch = expected_prior_year is not None and full_year != expected_prior_year
 
     if parsed.violation_year is None and not is_aggregate:
-        miss = ["violation_year"] if has_seg else ["violation_year", "entity_scope"]
-        scope_tail = (
-            ""
-            if has_seg
-            else "; và (2) phạm vi pháp nhân / đơn vị bị xử phạt "
-            "(toàn công ty hay đơn vị hạch toán độc lập)"
-        )
-        return _dpl_clarify(
-            "missing_dpl_premises",
-            (
-                f"{_DPL_CAP_PREFIX}là 5% doanh thu của năm trước liền kề tại Việt Nam "
-                "(tối thiểu 03 tỷ đồng nếu mức 5% thấp hơn hoặc không có doanh thu năm trước "
-                "liền kề). Để tính chính xác, vui lòng làm rõ: (1) năm xảy ra vi phạm "
-                f"(violation_year) để xác định năm doanh thu liền kề{scope_tail}."
-            ),
-            miss,
-        )
+        return _dpl_missing_premises(has_seg)
 
     if (
         expected_prior_year is not None
@@ -209,7 +209,7 @@ def classify_dpl_premise_needs(
     premises: Mapping[str, Any] | BaseModel | None = None, step_id: str | None = None,
 ) -> tuple[PremiseNeed, ...]:  # fmt: skip
     """Classify mandatory PremiseNeed entries for L91 Điều 8 khoản 4-5 penalty cap."""
-    parsed, has_seg = _cm._parse_premises(premises), _has_seg_scope(premises)
+    parsed, (has_seg, _) = _cm._parse_premises(premises), _dpl_premise_flags(premises)
     if bi_result is not None:
         issue = _check_dpl_bi_coverage(bi_result, parsed, has_seg=has_seg)
         keys = issue.missing_premises if issue is not None else []
@@ -247,7 +247,7 @@ def _primary_article_clause(source_ref: str) -> tuple[str, str]:
 
 
 def _select_dpl_statute_evidence(
-    legal_result: ToolResult | None, run_id: str
+    legal_result: ToolResult | None, run_id: str, miss_vy: bool = False, has_seg: bool = False
 ) -> tuple[list[EvidenceItem], _cm.RuleOutcome | None]:
     if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
         return [], _cm._abstain_outcome(_R_DPL, "legal_evidence_missing")
@@ -264,6 +264,8 @@ def _select_dpl_statute_evidence(
     if not k4_ids and not k5_ids:
         return [], _cm._abstain_outcome(_R_DPL, "legal_statute_mismatch")
     if not (k4_ids and k5_ids and len(k4_ids | k5_ids) >= 2):
+        if miss_vy:
+            return [], _dpl_missing_premises(has_seg)
         return [], _cm._abstain_outcome(_R_DPL, "missing_statutory_clause_mismatch")
     return matched, None
 
@@ -274,11 +276,12 @@ def evaluate_dpl_cross_border_penalty_cap(
 ) -> _cm.RuleOutcome:  # fmt: skip
     """Deterministically compute max cross-border DPL penalty cap under L91 Điều 8 khoản 4-5."""
     _cm._validate_run_id(run_id)
-    parsed, has_seg = _cm._parse_premises(premises), _has_seg_scope(premises)
-    if (coverage_issue := _check_dpl_bi_coverage(bi_result, parsed, has_seg=has_seg)) is not None:
-        return coverage_issue
+    parsed, (has_seg, miss_vy) = _cm._parse_premises(premises), _dpl_premise_flags(premises)
+    if (cov := _check_dpl_bi_coverage(bi_result, parsed, has_seg=has_seg)) is not None:
+        return cov
 
-    legal_evs, legal_issue = _select_dpl_statute_evidence(legal_result, run_id)
+    miss_p = parsed.violation_year is None and miss_vy
+    legal_evs, legal_issue = _select_dpl_statute_evidence(legal_result, run_id, miss_p, has_seg)
     if legal_issue is not None:
         return legal_issue
 
@@ -290,9 +293,6 @@ def evaluate_dpl_cross_border_penalty_cap(
     has_f = isinstance(scope, dict) and isinstance(scope.get("filters"), dict) and scope["filters"]
     sd = _cm._format_bi_scope_desc(bi_result)[0] if has_f else None
     return _build_dpl_penalty_outcome(
-        run_id=run_id,
-        prior_year_revenue=prior_year_revenue,
-        bi_evs=bi_evs,
-        legal_evs=legal_evs,
-        scope_desc=sd,
-    )
+        run_id=run_id, prior_year_revenue=prior_year_revenue,
+        bi_evs=bi_evs, legal_evs=legal_evs, scope_desc=sd,
+    )  # fmt: skip

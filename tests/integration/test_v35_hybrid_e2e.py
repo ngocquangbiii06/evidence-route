@@ -233,6 +233,19 @@ def test_w2_01_dpl_contiguous_primary_clause_guard() -> None:
         run_id=run_id, bi_result=bi_res, legal_result=k5_rev, premises=prems
     )
     assert ok.status == "ok"
+    leg4 = ToolResult(status="ok", evidence=[ev4])
+    q_m = "Dựa trên doanh thu công ty, tính mức phạt tối đa vi phạm chuyển dữ liệu xuyên biên giới."
+    for p_m in (None, {"violation_year": None}, extract_premises(q_m)):
+        om = _r.evaluate_dpl_cross_border_penalty_cap(
+            run_id=run_id, bi_result=bi_res, legal_result=leg4, premises=p_m
+        )
+        assert om.status == "needs_clarification" and not om.derived_claims and not om.calc_evidence
+    p25 = extract_premises("Dựa trên doanh thu năm 2025, tính mức phạt tối đa chuyển dữ liệu.")
+    assert p25.violation_year is None and not p25.missing_premise_keys
+    or25 = _r.evaluate_dpl_cross_border_penalty_cap(
+        run_id=run_id, bi_result=bi_res, legal_result=leg4, premises=p25
+    )
+    assert or25.status == "abstained" and or25.reason_code == "missing_statutory_clause_mismatch"
 
 
 def test_hybrid_e2e_dpl_and_ewallet_across_m_k_s_and_api(
