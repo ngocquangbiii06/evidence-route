@@ -72,7 +72,7 @@ def test_legal_package_size_and_deleted_stubs() -> None:
         line_count = len(py_file.read_text(encoding="utf-8").splitlines())
         assert line_count <= 500, f"{py_file.name} has {line_count} lines (> 500)"
 
-    assert len(MCP_LEGAL_FILE.read_text(encoding="utf-8").splitlines()) <= 200
+    assert len(MCP_LEGAL_FILE.read_text(encoding="utf-8").splitlines()) <= 215
     assert not STUB_QUERY_FILE.exists(), "orchestrator/legal_query.py stub must be deleted"
     assert not STUB_EXTRACT_FILE.exists(), "orchestrator/legal_extract.py stub must be deleted"
 

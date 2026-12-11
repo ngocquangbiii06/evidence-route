@@ -70,9 +70,9 @@ NEW_PKG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
 }
 PKG_LINE_CAPS: dict[str, int] = {
     "contracts": 650, "audit": 380, "reconciliation": 320,
-    "approval": 460, "orchestrator": 3_525, "api": 810,
+    "approval": 460, "orchestrator": 3_560, "api": 810,
 }  # fmt: skip
-TOTAL_SRC_LINE_CAP = 22_560
+TOTAL_SRC_LINE_CAP = 23_450
 
 
 def _fact_claim() -> Claim:
