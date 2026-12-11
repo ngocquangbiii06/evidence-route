@@ -227,6 +227,22 @@ def classify_dpl_premise_needs(
     )
 
 
+def _select_dpl_statute_evidence(
+    legal_result: ToolResult | None, run_id: str
+) -> tuple[list[EvidenceItem], _cm.RuleOutcome | None]:
+    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
+        return [], _cm._abstain_outcome(_R_DPL, "legal_evidence_missing")
+    sel = _cm._select_statute_evidence
+    both = sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("4", "5"))
+    has_k4 = bool(sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("4",)))
+    has_k5 = bool(sel(legal_result, run_id, doc_prefix="L91", article="8", clauses=("5",)))
+    if not has_k4 and not has_k5:
+        return [], _cm._abstain_outcome(_R_DPL, "legal_statute_mismatch")
+    if not (has_k4 and has_k5):
+        return [], _cm._abstain_outcome(_R_DPL, "missing_statutory_clause_mismatch")
+    return both, None
+
+
 def evaluate_dpl_cross_border_penalty_cap(
     *, run_id: str, bi_result: ToolResult, legal_result: ToolResult | None,
     premises: Mapping[str, Any] | BaseModel | None = None,
@@ -237,13 +253,9 @@ def evaluate_dpl_cross_border_penalty_cap(
     if (coverage_issue := _check_dpl_bi_coverage(bi_result, parsed, has_seg=has_seg)) is not None:
         return coverage_issue
 
-    if legal_result is None or legal_result.status != "ok" or not legal_result.evidence:
-        return _cm._abstain_outcome(_R_DPL, "legal_evidence_missing")
-    legal_evs = _cm._select_statute_evidence(
-        legal_result, run_id, doc_prefix="L91", article="8", clauses=("4", "5")
-    )
-    if not legal_evs:
-        return _cm._abstain_outcome(_R_DPL, "legal_statute_mismatch")
+    legal_evs, legal_issue = _select_dpl_statute_evidence(legal_result, run_id)
+    if legal_issue is not None:
+        return legal_issue
 
     prior_year_revenue, bi_evs = _cm._extract_bi_revenue(bi_result)
     if prior_year_revenue is None or prior_year_revenue < 0 or not bi_evs:

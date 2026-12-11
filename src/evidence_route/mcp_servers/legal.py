@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from mcp.server.mcpserver import MCPServer
@@ -18,6 +18,7 @@ from mcp.types import ToolAnnotations
 
 from evidence_route.contracts import EvidenceItem, LegalPassage, ToolResult
 from evidence_route.legal.retrieval import (
+    DEFAULT_LEGAL_CHUNKS_PATH,
     HttpLegalBackend,
     InMemoryLegalBackend,
     LegalBackend,
@@ -29,6 +30,11 @@ from evidence_route.legal.validation import (
     is_personal_case_query,
     make_legal_evidence_id,
     validate_lookup_args,
+)
+from evidence_route.legal.vector_contracts import (
+    VALID_LEGAL_RETRIEVAL_MODES,
+    LegalRetrievalMode,
+    LegalVectorError,
 )
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
@@ -102,7 +108,7 @@ def build_legal_server(
 
         try:
             raw_passages = await backend.lookup(clean_query, top_k)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, LegalVectorError) as exc:
             return ToolResult(
                 status="error",
                 evidence=[],
@@ -145,27 +151,41 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Serve the read-only EvidenceRoute legal MCP server over stdio."
     )
-    parser.add_argument("--passages", type=Path, default=None)
+    parser.add_argument("--passages", "--chunks-path", dest="passages", type=Path, default=None)
     parser.add_argument("--base-url", type=str, default=None)
     parser.add_argument("--endpoint", choices=("/search", "/ask"), default="/search")
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--default-run-id", type=str, default="run_local")
+    parser.add_argument("--retrieval-mode", type=str, default=None)
     args = parser.parse_args(argv)
+
+    mode_raw = (
+        args.retrieval_mode.strip().lower()
+        if args.retrieval_mode is not None
+        else (os.environ.get("EVIDENCE_ROUTE_LEGAL_RETRIEVAL_MODE", "").strip().lower() or "bm25")
+    )
+    if mode_raw not in VALID_LEGAL_RETRIEVAL_MODES:
+        parser.error(f"Unsupported retrieval mode: {mode_raw!r}.")
+    raw_url = (
+        args.base_url if args.base_url is not None else os.environ.get("EVIDENCE_ROUTE_LEGAL_URL")
+    )
+    base_url = (raw_url or "").strip()
+    if base_url and mode_raw != "bm25":
+        parser.error("--retrieval-mode != 'bm25' cannot be combined with a remote legal URL.")
 
     passages_path = args.passages or (
         Path(env_path) if (env_path := os.getenv("EVIDENCE_ROUTE_LEGAL_PASSAGES")) else None
     )
-    base_url = args.base_url or os.getenv("EVIDENCE_ROUTE_LEGAL_URL")
-
     backend: LegalBackend
-    if passages_path is not None:
-        backend = InMemoryLegalBackend.from_json_file(passages_path)
-    elif base_url:
+    if passages_path is None and base_url:
         backend = HttpLegalBackend(
             base_url=base_url, timeout_s=args.timeout, endpoint=args.endpoint
         )
     else:
-        backend = InMemoryLegalBackend([])
+        backend = InMemoryLegalBackend.from_json_file(
+            passages_path or DEFAULT_LEGAL_CHUNKS_PATH,
+            retrieval_mode=cast(LegalRetrievalMode, mode_raw),
+        )
 
     build_legal_server(backend, default_run_id=args.default_run_id).run("stdio")
 
