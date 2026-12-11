@@ -1,0 +1,24 @@
+{
+  "archive_sha256": "fe44b50fe7296f891509d799efb60b2e8db6264aa2f890b5e502beadba7a83e3",
+  "corpus_sha256": "8b6aa347ab3aa44434bea8f71fed55badb649b6bc895eb13caaf4a8116e88d4a",
+  "dtype": "float32",
+  "embeddings_npy_sha256": "04a7576e8218ca0d6e9abbadc079b7423afa926d4b5cc96fe4681e657db9b085",
+  "ev_rag_ids_sha256": "d10ab084a57c6d67ddc95ca8442cfb021e4dbe3f91d19fc755a2b76034c74dea",
+  "fingerprint": {
+    "dimension": 384,
+    "external_shards": [],
+    "max_length": 512,
+    "model_id": "intfloat/multilingual-e5-small",
+    "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+    "onnx_relpath": "onnx/model.onnx",
+    "onnx_sha256": "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665",
+    "passage_format_version": "v3.5-hier-1",
+    "passage_prefix": "passage: ",
+    "query_prefix": "query: ",
+    "tokenizer_relpath": "onnx/tokenizer.json",
+    "tokenizer_sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
+  },
+  "normalized_l2": true,
+  "passage_count": 376,
+  "schema_version": "1.0"
+}
