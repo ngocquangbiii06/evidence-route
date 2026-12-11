@@ -421,7 +421,7 @@ def _collect_obs(rows: Sequence[_Row]) -> tuple[
     for r in rows:
         if (lb := _match_label(r)) is not None:
             labeled.add(r[0])
-            end = min(end, r[0]) if (_is_money(lb[0]) or lb[0] == "payment_method") else end
+            end = min(end, r[0]) if _is_money(lb[0]) else end
             if lb[0] == "seller_name" and r[4]:
                 s_taint = True
                 continue

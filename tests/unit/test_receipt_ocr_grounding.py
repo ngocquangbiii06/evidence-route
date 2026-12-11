@@ -306,4 +306,24 @@ def test_diacritic_corrupted_and_two_row_split_taint_are_detected_and_forbidden(
             ocr_text="\n".join(ext.merged_ocr_lines),
             extra_taint_texts=(*ext.raw_ocr_lines, *ext.merged_ocr_lines))
         assert res.data["untrusted_taint_detected"] and res.data["untrusted_taint_signals"]
+
+def test_header_payment_method_above_four_column_items_still_extracts_items_ok() -> None:
+    ext = _extract("r0119", _ln("CÔNG TY TNHH PHƯƠNG NAM", (20, 20, 340, 44)),
+        *_pair("Mã số thuế:", "0312345678", 60), *_pair("Ngày:", "18/01/2026", 100),
+        *_pair("Phương thức:", "Ví điện tử", 140),
+        _ln("Tên hàng", (20, 180, 220, 204)), _ln("SL", (250, 180, 290, 204)),
+        _ln("Đơn giá", (320, 180, 420, 204)), _ln("Thành tiền", (450, 180, 580, 204)),
+        _ln("Thiết bị mạng", (20, 220, 220, 244)), _ln("2", (250, 220, 290, 244)),
+        _ln("15.000.000", (320, 220, 420, 244)), _ln("30.000.000", (450, 220, 580, 244)),
+        _ln("Cài đặt hệ thống", (20, 260, 220, 284)), _ln("1", (250, 260, 290, 284)),
+        _ln("5.000.000", (320, 260, 420, 284)), _ln("5.000.000", (450, 260, 580, 284)),
+        *_pair("Tạm tính:", "35.000.000 VND", 300), *_pair("Tổng cộng:", "35.000.000 VND", 340))
+    assert ext.receipt_payload["payment_method"] == "e_wallet"
+    assert ext.field_regions["payment_method"].bbox == (360, 140, 560, 164)
+    assert ext.receipt_payload["items"] == [
+        {"name": "Thiết bị mạng", "quantity": 2, "unit_price": 15_000_000, "amount": 30_000_000},
+        {"name": "Cài đặt hệ thống", "quantity": 1, "unit_price": 5_000_000, "amount": 5_000_000}]
+    res = verify_and_build_receipt_result("r0119", ext.receipt_payload,
+        ocr_text="\n".join(ext.merged_ocr_lines), run_id="run_hdr_pay")
+    assert res.status == "ok" and res.data["issues"] == [] and res.data["mismatch_fields"] == []
 # fmt: on

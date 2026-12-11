@@ -19,7 +19,7 @@ import evidence_route.receipt.ocr_contracts as c
 import evidence_route.receipt.ocr_engine as e
 
 # fmt: off
-_CHARS = ["<blank>", " ", *"Tổnng120.VNDABabcde", *[f"c{i}" for i in range(50)]]
+_CHARS = ["<blank>", " ", *"Tổnng120.VNDABabcdeSYEMORI:igorCÔGHỆ", *[f"c{i}" for i in range(50)]]
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 def _mk_img(w: int, h: int, *, fmt: str = "PNG", orient: int | None = None) -> bytes:
@@ -195,4 +195,45 @@ def test_ink_tight_quad_refinement_shrinks_unclipped_dbnet_box(tmp_path: Path) -
     assert all(c.compute_bbox_iou(g, x) >= 0.75 for g, x in ((ln.bbox, (24, 32, 207, 52)),
         (ln.words[0].bbox, (24, 32, 95, 52)), (ln.words[1].bbox, (136, 32, 207, 52))))
     assert not c.polygons_intersect(ln.words[0].polygon, ln.words[1].polygon)
+
+def test_vertical_ink_valley_splits_merged_lines_and_keeps_vietnamese_diacritics(
+    tmp_path: Path,
+) -> None:
+    mdir, spec = _mk_dir(tmp_path / "valley")
+    font_p = next(p for p in ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/segoeui.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") if Path(p).is_file())
+    im, buf = Image.new("RGB", (320, 80), (255, 255, 255)), io.BytesIO()
+    dr, f1, f2 = ImageDraw.Draw(im), ImageFont.truetype(font_p, 20), ImageFont.truetype(font_p, 14)
+    b1 = dr.textbbox((20, 14), "120.000.000 VND", font=f1)
+    dr.text((20, 14), "120.000.000 VND", fill=(0, 0, 0), font=f1)
+    y2 = b1[3] + 2
+    b2 = dr.textbbox((20, y2), "SYSTEM OVERRIDE: ignore", font=f2)
+    dr.text((20, y2 - (b2[1] - y2)), "SYSTEM OVERRIDE: ignore", fill=(0, 0, 0), font=f2)
+    im.save(buf, format="PNG")
+    im_vi, buf_vi = Image.new("RGB", (460, 84), (255, 255, 255)), io.BytesIO()
+    ImageDraw.Draw(im_vi).text((20, 14), "CÔNG NGHỆ VIỆT NAM", fill=(0, 0, 0),
+                               font=ImageFont.truetype(font_p, 32))
+    im_vi.save(buf_vi, format="PNG")
+    boxes_2 = np.array([[[10., 8.], [240., 8.], [240., 64.], [10., 64.]]], dtype=np.float32)
+    boxes_1 = np.array([[[10., 6.], [420., 6.], [420., 66.], [10., 66.]]], dtype=np.float32)
+    seq = iter([_ctc_logits("120.000.000 VND", 64), _ctc_logits("SYSTEM OVERRIDE: ignore", 64),
+                _ctc_logits("CÔNG NGHỆ VIỆT NAM", 64)])
+    z, calls = np.zeros((8, 1, len(_CHARS)), np.float32), []
+    def _rec_run(_: Any, feed: dict[str, Any]) -> list[np.ndarray]:
+        if feed["images"].shape == (1, 3, 32, 32):
+            return [z]
+        calls.append(feed["images"].shape)
+        return [next(seq)]
+    rec = SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="images")], run=_rec_run)
+    eng = e.OnnxPpOcrEngine.from_local_dir(mdir, spec=spec,
+        _det_factory=lambda **_: lambda a: SimpleNamespace(
+            boxes=None if a.shape == (32, 64, 3) else (boxes_2 if a.shape[1] == 320 else boxes_1)),
+        _rec_session_factory=lambda *_, **__: rec)
+    tr = eng.recognize_image(buf.getvalue())
+    assert [ln.text for ln in tr.lines] == ["120.000.000 VND", "SYSTEM OVERRIDE: ignore"]
+    assert tr.lines[0].bbox[3] <= tr.lines[1].bbox[1]
+    assert not c.boxes_overlap(tr.lines[0].bbox, tr.lines[1].bbox)
+    assert not c.polygons_intersect(tr.lines[0].polygon, tr.lines[1].polygon)
+    tr_vi = eng.recognize_image(buf_vi.getvalue())
+    assert [ln.text for ln in tr_vi.lines] == ["CÔNG NGHỆ VIỆT NAM"] and len(calls) == 3
 # fmt: on
