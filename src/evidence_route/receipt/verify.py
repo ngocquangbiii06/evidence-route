@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +18,7 @@ from evidence_route.receipt.fields import (
     check_receipt_ocr_fields,
     sanitize_receipt_display_field,
 )
+from evidence_route.receipt.ocr_contracts import ReceiptFieldRegion, ReceiptImageMeta
 from evidence_route.shared.untrusted_text import inspect_untrusted_text
 
 RECEIPT_SOURCE_VERSION = "61642dd7f6c644b3e4478ff8f67a6ea86d398345"
@@ -59,19 +60,29 @@ def _iter_taint_candidates(receipt_payload: Any, safe_ocr_text: str | None) -> l
     return candidates
 
 
+def _extend_taint_candidates(candidates: list[str], extra_taint_texts: Sequence[str]) -> list[str]:
+    for text in extra_taint_texts:
+        if isinstance(text, str) and text.strip():
+            candidates.append(text)
+    return candidates
+
+
 def collect_receipt_taint_signals(
     receipt_payload: Any,
     safe_ocr_text: str | None,
+    *,
+    extra_taint_texts: Sequence[str] = (),
 ) -> list[str]:
     """Inspect raw OCR and receipt text fields before truncation; return safe rule codes only."""
+    candidates = _iter_taint_candidates(receipt_payload, safe_ocr_text)
+    _extend_taint_candidates(candidates, extra_taint_texts)
     signals: list[str] = []
-    for text in _iter_taint_candidates(receipt_payload, safe_ocr_text):
+    for text in candidates:
         _, verdict = inspect_untrusted_text(text)
         if not verdict.attack_detected:
             continue
         for layer in verdict.triggered_layers or ("layer0_pattern",):
-            if layer not in signals:
-                signals.append(layer)
+            _append_unique(signals, layer)
     return signals
 
 
@@ -83,15 +94,18 @@ def _append_unique(target: list[str], item: str) -> None:
 def _collect_verification_warnings(
     verification: Any,
     field_check: ReceiptFieldCheckResult,
+    extra_warnings: Sequence[str] = (),
 ) -> tuple[bool, list[str]]:
     has_unsupported = bool(
         verification.grounding.checked and verification.grounding.unsupported_fields
     )
+    non_empty_extra = [warning for warning in extra_warnings if warning]
     needs_review = (
         (not verification.schema_valid)
         or bool(verification.issues)
         or has_unsupported
         or bool(field_check.mismatch_fields)
+        or bool(non_empty_extra)
     )
     warnings: list[str] = []
     if not verification.schema_valid:
@@ -105,6 +119,8 @@ def _collect_verification_warnings(
         _append_unique(warnings, f"ocr_field_mismatch:{field}")
     for field in field_check.duplicate_label_fields:
         _append_unique(warnings, f"ocr_duplicate_label:{field}")
+    for warning in non_empty_extra:
+        _append_unique(warnings, warning)
     return needs_review, warnings
 
 
@@ -206,6 +222,38 @@ def _status_result(
     )
 
 
+def _serialize_receipt_issues(
+    issues: Sequence[Any], *, redact_messages: bool
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "code": issue.code,
+            "severity": issue.severity,
+            "message": f"vireceipt:{issue.code}" if redact_messages else issue.message,
+        }
+        for issue in issues
+    ]
+
+
+def _attach_ocr_artifacts(
+    data: dict[str, Any],
+    *,
+    evidence: Sequence[EvidenceItem],
+    field_regions: Mapping[str, ReceiptFieldRegion] | None,
+    image_meta: ReceiptImageMeta | None,
+) -> None:
+    if field_regions is None and image_meta is None:
+        return
+    valid_eids = {ev.evidence_id for ev in evidence if ev.value is not None}
+    data["field_regions"] = {
+        eid: reg.model_dump(mode="json")
+        for eid, reg in sorted((field_regions or {}).items())
+        if isinstance(reg, ReceiptFieldRegion) and eid in valid_eids and reg.evidence_id == eid
+    }
+    if image_meta is not None:
+        data["image_meta"] = image_meta.model_dump(mode="json")
+
+
 def verify_and_build_receipt_result(
     receipt_id: str,
     receipt_payload: Any,
@@ -215,25 +263,35 @@ def verify_and_build_receipt_result(
     source_version: str = RECEIPT_SOURCE_VERSION,
     tool: str = "receipt_get",
     verify_fn: Callable[..., Any] = verify_receipt,
+    field_regions: Mapping[str, ReceiptFieldRegion] | None = None,
+    image_meta: ReceiptImageMeta | None = None,
+    extra_warnings: Sequence[str] = (),
+    extra_taint_texts: Sequence[str] = (),
+    redact_issue_messages: bool = False,
 ) -> ToolResult:
     """Run receipt verification and build a sanitized ToolResult with EV_REC_* items."""
     safe_ocr_text = ocr_text if isinstance(ocr_text, str) else None
-    taint_signals = collect_receipt_taint_signals(receipt_payload, safe_ocr_text)
+    taint_signals = collect_receipt_taint_signals(
+        receipt_payload, safe_ocr_text, extra_taint_texts=extra_taint_texts
+    )
     verification = verify_fn(receipt_payload, ocr_text=safe_ocr_text)
     field_check = (
         check_receipt_ocr_fields(receipt_payload, safe_ocr_text)
         if verification.schema_valid
         else ReceiptFieldCheckResult()
     )
-    needs_review, warnings = _collect_verification_warnings(verification, field_check)
+    needs_review, warnings = _collect_verification_warnings(
+        verification, field_check, extra_warnings
+    )
     status: Literal["ok", "review"] = "review" if needs_review else "ok"
-    serialized_issues = [
-        {"code": issue.code, "severity": issue.severity, "message": issue.message}
-        for issue in verification.issues
-    ]
+    issues = _serialize_receipt_issues(verification.issues, redact_messages=redact_issue_messages)
 
     if not verification.schema_valid:
-        return _build_schema_invalid_result(receipt_id, serialized_issues, taint_signals, warnings)
+        invalid = _build_schema_invalid_result(receipt_id, issues, taint_signals, warnings)
+        _attach_ocr_artifacts(
+            invalid.data, evidence=(), field_regions=field_regions, image_meta=image_meta
+        )
+        return invalid
 
     issued_at = receipt_payload["issued_at"]
     seller = receipt_payload["seller"]
@@ -262,13 +320,16 @@ def verify_and_build_receipt_result(
         "receipt_id": receipt_id,
         "verification_status": status,
         "schema_valid": True,
-        "issues": serialized_issues,
+        "issues": issues,
         "mismatch_fields": list(field_check.mismatch_fields),
         **fields,
         "item_names": _sanitize_item_names(receipt_payload["items"]),
         "untrusted_taint_detected": bool(taint_signals),
         "untrusted_taint_signals": taint_signals,
     }
+    _attach_ocr_artifacts(
+        data, evidence=evidence, field_regions=field_regions, image_meta=image_meta
+    )
     return ToolResult(status=status, evidence=evidence, data=data, warnings=warnings)
 
 
