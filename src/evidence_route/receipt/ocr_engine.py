@@ -40,7 +40,6 @@ _Fp = c.OcrEngineFingerprint
 _Spec = c.PinnedOcrModelSpec
 _Cfg = c.ReceiptOcrConfig
 _BBOX, _Meta = c.polygon_to_clamped_bbox, c.PrecomputedOcrFixtureMeta
-_PAD_Y = np.array([-1.5, -1.5, 1.5, 1.5], dtype=np.float32)
 def _req(ok: bool, err: type[c.ReceiptOcrError], code: str) -> None:
     if not ok:
         raise err(code)
@@ -121,86 +120,173 @@ def _order_and_clamp_quad(raw_box: Any, w: int, h: int) -> tuple[_F32, _Quad] | 
     lb = _BBOX(poly, w, h)
     ok = c.is_valid_non_self_intersecting_quad(poly) and lb[2] - lb[0] >= 4 and lb[3] - lb[1] >= 4
     return (quad, poly) if ok else None
-def _warp_and_prep_crop(rgb: _U8, quad: _F32, rec_h: int) -> _F32 | None:
+def _bilerp_quad(q: _F32, u0: float, u1: float, v0: float, v1: float) -> _F32:
+    return np.array([(q[0] + (q[1] - q[0]) * u) * (1. - v) + (q[3] + (q[2] - q[3]) * u) * v
+                     for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))], dtype=np.float32)
+def _warp_quad(rgb: _U8, quad: _F32, pad: float = 0.0, mw: int = 4,
+               mh: int = 4) -> tuple[_F32, _U8, _F32, float, float] | None:
     import cv2
-    h_f, w_f, norm = float(rgb.shape[0]), float(rgb.shape[1]), np.linalg.norm
-    src = quad.copy()
-    src[:, 0], src[:, 1] = np.clip(src[:, 0], 0.0, w_f), np.clip(src[:, 1] + _PAD_Y, 0.0, h_f)
-    w_c = int(round(float(max(norm(src[1] - src[0]), norm(src[2] - src[3])))))
-    h_c = int(round(float(max(norm(src[3] - src[0]), norm(src[2] - src[1])))))
-    if w_c < 4 or h_c < 4:
+    src, nrm = quad.copy(), np.linalg.norm
+    src[:, 0] = np.clip(src[:, 0], 0.0, float(rgb.shape[1]))
+    src[:, 1] = np.clip(src[:, 1] + np.array([-pad, -pad, pad, pad], np.float32), 0., rgb.shape[0])
+    wc = int(round(float(max(nrm(src[1] - src[0]), nrm(src[2] - src[3])))))
+    hc = int(round(float(max(nrm(src[3] - src[0]), nrm(src[2] - src[1])))))
+    if wc < mw or hc < mh:
         return None
-    dst = np.array([[0., 0.], [w_c - 1., 0.], [w_c - 1., h_c - 1.], [0., h_c - 1.]], np.float32)
-    wp, pt, rs = cv2.warpPerspective, cv2.getPerspectiveTransform, cv2.resize
-    strip = wp(rgb, pt(src, dst), (w_c, h_c), borderMode=cv2.BORDER_REPLICATE)
-    gray = strip.mean(axis=2, dtype=np.float32)
-    med_b = float(np.median(np.concatenate((gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]))))
-    hm, wm = max(1, h_c // 6), max(1, w_c // 6)
-    ctr = gray[hm:max(hm + 1, h_c - hm), wm:max(wm + 1, w_c - wm)]
-    d_br = float(np.percentile(ctr, 90)) - med_b
-    if d_br > (med_b - float(np.percentile(ctr, 10))) and d_br > 20.0:
-        strip = (255 - strip).astype(np.uint8)
-    rcrop = rs(strip, (max(16, round(w_c * rec_h / h_c)), rec_h), interpolation=cv2.INTER_LINEAR)
-    return (rcrop.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
-def _warp_ink(rgb: _U8, quad: _F32, min_w: int = 4, min_h: int = 6) -> tuple[Any, ...] | None:
-    import cv2
-    norm = np.linalg.norm
-    raw = np.column_stack((np.clip(quad[:, 0], 0.0, rgb.shape[1]),
-                           np.clip(quad[:, 1], 0.0, rgb.shape[0]))).astype(np.float32)
-    w_r = int(round(float(max(norm(raw[1] - raw[0]), norm(raw[2] - raw[3])))))
-    h_r = int(round(float(max(norm(raw[3] - raw[0]), norm(raw[2] - raw[1])))))
-    if w_r < min_w or h_r < min_h:
+    dst = np.array([[0., 0.], [wc - 1., 0.], [wc - 1., hc - 1.], [0., hc - 1.]], np.float32)
+    st = np.asarray(cv2.warpPerspective(rgb, cv2.getPerspectiveTransform(src, dst), (wc, hc),
+                                        borderMode=cv2.BORDER_REPLICATE), np.uint8)
+    g = st.mean(axis=2, dtype=np.float32)
+    return src, st, g, (bg := float(np.median(g))), float(np.median(np.abs(g - bg)))
+def _trim_rows(rc: Any, hc: int, wc: int, mpx: int, top: bool, bot: bool) -> tuple[int, int, bool]:
+    mid, vl = hc // 2, max(1, int(0.02 * wc))
+    lo = (next((v + 1 for v in range(min(hc - 5, max(2, mid + 2)), 0, -1) if int(rc[v]) <= vl
+                and (rc[:v] > vl).any() and int((rc[v + 1 :] >= mpx).sum()) >= 6), 0)
+          if top and (rc[: min(5, mid)] >= mpx).any() else 0)
+    hi = (next((v - 1 for v in range(max(4, mid - 2), hc - 1) if int(rc[v]) <= vl
+                and (rc[v + 1 :] > vl).any() and int((rc[lo:v] >= mpx).sum()) >= 6), hc - 1)
+          if bot and (rc[max(mid + 1, hc - 5) :] >= mpx).any() else hc - 1)
+    return lo, hi, lo > 0 or hi < hc - 1
+def _warp_and_prep_crop(rgb: _U8, quad: _F32, top_ov: bool = False,
+                        bot_ov: bool = False) -> tuple[_U8, _Mask, _Ink | None] | None:
+    if (wq := _warp_quad(rgb, quad, 1.5)) is None:
         return None
-    dst = np.array([[0., 0.], [w_r, 0.], [w_r, h_r], [0., h_r]], np.float32)
-    gray = cv2.warpPerspective(rgb, cv2.getPerspectiveTransform(raw, dst), (w_r, h_r),
-                               borderMode=cv2.BORDER_REPLICATE).mean(axis=2, dtype=np.float32)
-    bdr = np.concatenate((gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]))
-    bg, mad = float(np.median(bdr)), float(np.median(np.abs(bdr - np.median(bdr))))
-    return raw, w_r, h_r, np.abs(gray - bg), min(45.0, max(20.0, 4.0 * mad)), 2 if mad > 3 else 1
-def _band_stats(ink: _Mask, dn: _F32, a: int, b: int, mpx: int) -> float | None:
-    rc = ink[a:b].sum(axis=1) if b - a >= 10 else np.empty(0, np.intp)
-    if (ys := np.flatnonzero(rc >= mpx)).size < 8:
+    src, st, g, bg, mad = wq
+    (hc, wc), hm, wm = st.shape[:2], max(1, st.shape[0] // 6), max(1, st.shape[1] // 6)
+    ctr = g[hm : max(hm + 1, hc - hm), wm : max(wm + 1, wc - wm)]
+    if float(np.percentile(ctr, 90)) - bg > max(20.0, bg - float(np.percentile(ctr, 10))):
+        st, g, bg = (255 - st).astype(np.uint8), 255.0 - g, 255.0 - bg
+    p99, mpx = float(np.percentile(diff := np.abs(g - bg), 99.5)), 1 + int(mad > 3.0)
+    work, ink = st, diff > min(40.0, max(12.0, 3.5 * mad, 0.22 * p99))
+    lo, hi, tr = _trim_rows(rc := ink.sum(axis=1), hc, wc, mpx, top_ov, bot_ov)
+    ys, t_ink = np.flatnonzero(rc[lo : hi + 1] >= mpx), None
+    if ys.size >= 4:
+        iy0, iy1, ih = lo + int(ys[0]), lo + int(ys[-1]), int(ys[-1] - ys[0]) + 1
+        if tr:
+            p99 = float(np.percentile(diff[iy0 : iy1 + 1], 99.5))
+            cols, tp = ink[iy0 : iy1 + 1].sum(axis=0) >= mpx, float(quad[0, 1] - src[0, 1])
+            xs, qh = np.flatnonzero(cols), max(1.0, hc - tp - float(src[3, 1] - quad[3, 1]))
+            u0, u1 = ((max(0., (int(xs[0]) - .5) / wc), min(1., (int(xs[-1]) + 1.5) / wc))
+                      if xs.size else (0.0, 1.0))
+            t_ink = (u0, u1, max(0., (iy0 - .5 - tp) / qh), min(1., (iy1 + 1.5 - tp) / qh), cols)
+        if ih >= 5 and (tr or (ih < 0.62 * hc and wc >= 14 * ih)):
+            pv, bv = max(2, round(0.30 * ih)), int(round(max(0.0, min(255.0, bg))))
+            work = np.pad(st[iy0 : iy1 + 1], ((pv, pv), (0, 0), (0, 0)), constant_values=bv)
+            ink = np.pad(ink[iy0 : iy1 + 1], ((pv, pv), (0, 0)))
+    if 14.0 < p99 < 145.0 and mad < 5.0:
+        lv = float(np.percentile(work, 0.5))
+        work = np.clip((work - lv) * (255.0 / max(20.0, bg - lv)), 0, 255).astype(np.uint8)
+    return work, ink, t_ink
+def _warp_ink(rgb: _U8, quad: _F32, mw: int = 4, mh: int = 6) -> tuple[Any, ...] | None:
+    return None if (wq := _warp_quad(rgb, quad, 0.0, mw, mh)) is None else (
+        wq[0], wq[1].shape[1], wq[1].shape[0], np.abs(wq[2] - wq[3]),
+        min(45., max(20., 4. * wq[4])), 1 + int(wq[4] > 3))
+def _band_stats(ink: _Mask, a: int, b: int, mpx: int) -> tuple[int, int, int, int, int] | None:
+    if b - a < 7 or (ys := np.flatnonzero((rc := ink[a:b].sum(axis=1)) >= mpx)).size < 6:
         return None
     y0, y1 = a + int(ys[0]), a + int(ys[-1])
-    if y1 - y0 + 1 < 10 or int((dn[y0 : y1 + 1] > 0.015).sum()) < 8:
+    if y1 - y0 < 6 or not (xs := np.flatnonzero((cc := ink[y0 : y1 + 1].sum(axis=0)) >= mpx)).size:
         return None
-    xs = np.flatnonzero(ink[y0 : y1 + 1].sum(axis=0) >= mpx)
-    bw, pk = (int(xs[-1] - xs[0] + 1) if xs.size else 0), float(dn[y0 : y1 + 1].max())
-    return pk if bw >= 16 and (pk > 0.08 or (pk > 0.04 and float(rc.max()) / bw > 0.25)) else None
-def _split_ink_bands(ink: _Mask, dn: _F32, lo: int, hi: int, mpx: int, d: int = 0) -> list[_Band]:
-    if (ys := np.flatnonzero(ink[lo:hi].sum(axis=1) >= mpx)).size == 0:
+    x0, x1 = int(xs[0]), int(xs[-1])
+    if (bw := x1 - x0 + 1) < 16 or float((cc[x0 : x1 + 1] >= mpx).mean()) < 0.30:
+        return None
+    src = rc[y0 - a : y1 - a + 1]
+    ok = int((src >= max(mpx, int(0.06 * bw))).sum()) >= 5 and (mx := int(src.max())) / bw >= 0.20
+    return (y0, y1, x0, x1, mx) if ok else None
+def _split_ink_bands(ink: _Mask, lo: int, hi: int, mpx: int, d: int = 0) -> list[_Band]:
+    if not (ys := np.flatnonzero(ink[lo:hi].sum(axis=1) >= mpx)).size:
         return []
     y0, y1 = lo + int(ys[0]), lo + int(ys[-1])
-    if d < 3 and y1 - y0 + 1 >= 21:
-        cands = sorted((v for v in range(y0 + 10, y1 - 9) if float(dn[v]) <= 0.012),
-                       key=lambda v: (round(float(dn[v]), 6), abs(v - 0.5 * (y0 + y1))))
-        for v in cands:
-            pt, pb = _band_stats(ink, dn, lo, v, mpx), _band_stats(ink, dn, v + 1, hi, mpx)
-            if pt is not None and pb is not None and float(dn[v]) <= min(0.012, 0.15 * min(pt, pb)):
-                return (_split_ink_bands(ink, dn, lo, v, mpx, d + 1)
-                        + _split_ink_bands(ink, dn, v + 1, hi, mpx, d + 1))
+    if d < 4 and y1 - y0 >= 14:
+        rc, vl = ink.sum(axis=1), max(mpx, int(0.03 * ink.shape[1]))
+        for v in sorted((v for v in range(y0 + 7, y1 - 6) if int(rc[v]) <= vl),
+                        key=lambda v: (int(rc[v]), abs(v - 0.5 * (y0 + y1)))):
+            st, sb = _band_stats(ink, lo, v, mpx), _band_stats(ink, v + 1, hi, mpx)
+            if st and sb and int(rc[v]) <= int(0.15 * min(st[4], sb[4])):
+                a, b_ = (st, sb) if st[1] - st[0] < sb[1] - sb[0] else (sb, st)
+                sh, lh, sw = a[1] - a[0] + 1, b_[1] - b_[0] + 1, a[3] - a[2] + 1
+                if not (sh < 10 and sh < 0.28 * lh and sw < 4 * sh):
+                    return (_split_ink_bands(ink, lo, v, mpx, d + 1)
+                            + _split_ink_bands(ink, v + 1, hi, mpx, d + 1))
     xs = np.flatnonzero(ink[y0 : y1 + 1].sum(axis=0) >= mpx)
     return [(y0, y1, int(xs[0]), int(xs[-1]))] if xs.size else []
+def _split_horiz_band(ink: _Mask, band: _Band, mpx: int) -> list[_Band]:
+    y0, y1, x0, x1 = band
+    gmin = max(32, round(2.6 * (y1 - y0 + 1)), round(0.15 * ink.shape[1]))
+    on = ink[y0 : y1 + 1, x0 : x1 + 1].sum(axis=0) >= mpx
+    pad = np.concatenate(([False], ~on, [False]))
+    cuts = [(int(s), int(e)) for s, e in np.flatnonzero(pad[1:] != pad[:-1]).reshape(-1, 2)
+            if 0 < s and e < len(on) and e - s >= gmin]
+    edges = [0, *(k for s, e in cuts for k in (s - 1, e)), len(on) - 1] if cuts else []
+    out = []
+    for sx0, sx1 in zip(edges[::2], edges[1::2], strict=True):
+        sys = np.flatnonzero(ink[y0 : y1 + 1, x0 + sx0 : x0 + sx1 + 1].sum(axis=1) >= mpx)
+        if sx1 - sx0 < 7 or not sys.size or int(sys[-1] - sys[0]) < 5:
+            return [band]
+        out.append((y0 + int(sys[0]), y0 + int(sys[-1]), x0 + sx0, x0 + sx1))
+    return out or [band]
+def _collect_split_bands(h_r: int, diff: _F32, thr0: float, mpx: int) -> list[_Band]:
+    p98 = float(np.percentile(diff, 98))
+    for t in dict.fromkeys((thr0, max(thr0, 0.22 * p98), max(thr0, 0.35 * p98))):
+        k, out = diff > t, []
+        for hb in [h for b in _split_ink_bands(k, 0, h_r, mpx)
+                   for h in _split_horiz_band(k, b, mpx)]:
+            sv = _split_ink_bands(k[:, hb[2] : hb[3] + 1], hb[0], hb[1] + 1, mpx)
+            out.extend([(a, d, hb[2] + e, hb[2] + f) for a, d, e, f in sv]
+                       if len(sv) > 1 else (hb,))
+        if len(out) >= 2:
+            return out
+    return []
 def _split_merged_quad(rgb: _U8, quad: _F32, poly: _Quad, w: int, h: int) -> list[_QPair]:
-    if (wi := _warp_ink(rgb, quad, 16, 40)) is None:
+    if not (wi := _warp_ink(rgb, quad, 16, 20)) or len(bs := _collect_split_bands(*wi[2:])) < 2:
         return [(quad, poly)]
-    raw, w_r, h_r, diff, thr0, mpx = wi
-    hi_t = max(thr0, 0.30 * float(np.percentile(diff, 98)))
-    bands = next((bs for t in ((thr0, hi_t) if hi_t > thr0 + 5.0 else (thr0,)) if len(bs :=
-        _split_ink_bands(k := diff > t, k.mean(axis=1, dtype=np.float32), 0, h_r, mpx)) >= 2), [])
-    if len(bands) < 2:
-        return [(quad, poly)]
-    out, (p0, p1, p2, p3) = [], (raw[0], raw[1], raw[2], raw[3])
-    for i, (by0, by1, bx0, bx1) in enumerate(bands):
-        tl = 0.0 if i == 0 else 0.5 * (bands[i - 1][1] + 1 + by0)
-        bl = float(h_r) if i + 1 == len(bands) else 0.5 * (by1 + 1 + bands[i + 1][0])
-        v0, v1 = max(tl, by0 - 1.5) / float(h_r), min(bl, by1 + 2.5) / float(h_r)
-        u0, u1 = max(0.0, bx0 - 2.0) / float(w_r), min(float(w_r), bx1 + 3.0) / float(w_r)
-        pts = [(p0 + (p1 - p0) * u) * (1.0 - v) + (p3 + (p2 - p3) * u) * v
-               for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
-        if (od := _order_and_clamp_quad(np.array(pts, dtype=np.float32), w, h)) is not None:
+    raw, w_r, h_r, out = wi[0], wi[1], wi[2], []
+    for by0, by1, bx0, bx1 in bs:
+        ov = [ob for ob in bs if min(bx1, ob[3]) > max(bx0, ob[2])]
+        tl = max((0.5 * (ob[1] + 1 + by0) for ob in ov if ob[1] < by0), default=0.0)
+        bl = min((0.5 * (by1 + 1 + ob[0]) for ob in ov if ob[0] > by1), default=float(h_r))
+        q = _bilerp_quad(raw, max(0., bx0 - 2.) / w_r, min(float(w_r), bx1 + 3.) / w_r,
+                         max(tl, by0 - 1.5) / h_r, min(bl, by1 + 2.5) / h_r)
+        if (od := _order_and_clamp_quad(q, w, h)) is not None:
             out.append(od)
     return out if len(out) >= 2 else [(quad, poly)]
+def _detect_faint_boxes(det: Any, rgb: _U8, qpairs: list[_QPair], w: int, h: int) -> list[_QPair]:
+    import cv2
+    g = rgb.mean(axis=2, dtype=np.float32)
+    d = np.maximum(0.0, cv2.morphologyEx(g, cv2.MORPH_CLOSE,
+                   cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))) - g)
+    if (mad := float(np.median(np.abs(d - float(np.median(d)))))) > 4.0:
+        return []
+    fthr = max(14.0, 5.0 * mad)
+    dk = cv2.dilate((d >= 120.0).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    faint, pbbs = np.where((~dk) & (d > fthr), d, 0.0), [_BBOX(sp, w, h) for _, sp in qpairs]
+    uncov = faint.copy()
+    for x0, y0, x1, y1 in pbbs:
+        uncov[y0:y1, x0:x1] = 0.0
+    if int(((uncov > fthr).sum(axis=1) >= 12).sum()) < 5:
+        return []
+    enh = np.clip(255.0 - 4.5 * np.maximum(0.0, faint - 0.4 * fthr), 0., 255.).astype(np.uint8)
+    rboxes = getattr(res := det(np.ascontiguousarray(np.dstack((enh, enh, enh)))), "boxes", res)
+    def _cov(b: _Band) -> bool:
+        a = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+        return any((ix := max(0, min(b[2], p[2]) - max(b[0], p[0]))
+                    * max(0, min(b[3], p[3]) - max(b[1], p[1]))) > 0.8 * a
+                   or ix > 0.45 * (a + (p[2] - p[0]) * (p[3] - p[1]) - ix) for p in pbbs)
+    return [qp for box in (() if rboxes is None else rboxes)
+            if (od := _order_and_clamp_quad(box, w, h)) is not None and not _cov(_BBOX(od[1], w, h))
+            for qp in _split_merged_quad(rgb, od[0], od[1], w, h)]
+def _segment_strip_xs(col_cnt: Any, ww: int, wh: int, rec_h: int) -> list[tuple[int, int]]:
+    tw, mw, segs, cur = max(64, round(360 * wh / rec_h)), max(80, round(540 * wh / rec_h)), [], 0
+    while ww - cur > mw:
+        slo, shi = cur + int(0.55 * tw), min(ww - 4, cur + mw)
+        zs = np.flatnonzero(col_cnt[slo:shi] == 0)
+        b = (max(np.split(zs, np.flatnonzero(np.diff(zs) > 1) + 1),
+                 key=lambda r: (len(r), -abs(slo + int(r[len(r) // 2]) - cur - tw)))
+             if zs.size else None)
+        sx = slo + (int(b[len(b) // 2]) if b is not None else int(np.argmin(col_cnt[slo:shi])))
+        segs.append((cur, sx))
+        cur = sx
+    return [*segs, (cur, ww)] if cur < ww else segs
 def _ink_profile(rgb: _U8, quad: _F32) -> _Ink:
     if (wi := _warp_ink(rgb, quad)) is None:
         return 0.0, 1.0, 0.0, 1.0, None
@@ -215,11 +301,8 @@ def _ink_profile(rgb: _U8, quad: _F32) -> _Ink:
     return u0, u1, max(0.0, (int(ys[0]) - 0.5) / h_r), min(1.0, (int(ys[-1]) + 1.5) / h_r), cols
 def _quad_subbox(q: _F32, u0: float, u1: float, v0: float, v1: float,
                  w: int, h: int, fb: _Quad) -> _Quad:
-    p0, p1, p2, p3 = q[0], q[1], q[2], q[3]
-    def _pt(u: float, v: float) -> tuple[int, int]:
-        r = (p0 + (p1 - p0) * u) * (1.0 - v) + (p3 + (p2 - p3) * u) * v
-        return (_ci(float(r[0]), w), _ci(float(r[1]), h))
-    poly: _Quad = (_pt(u0, v0), _pt(u1, v0), _pt(u1, v1), _pt(u0, v1))
+    pts = [(_ci(float(p[0]), w), _ci(float(p[1]), h)) for p in _bilerp_quad(q, u0, u1, v0, v1)]
+    poly: _Quad = (pts[0], pts[1], pts[2], pts[3])
     wb = _BBOX(poly, w, h)
     if c.is_valid_non_self_intersecting_quad(poly) and wb[0] < wb[2] and wb[1] < wb[3]:
         return poly
@@ -275,7 +358,7 @@ def _init_runtimes(
     ep, t = "EngineConfig.onnxruntime", max(1, int(threads))
     params: dict[str, Any] = {
         "Global.use_det": True, "Global.use_cls": False, "Global.use_rec": False,
-        "Global.log_level": "CRITICAL", "Det.model_path": str(det_p),
+        "Global.log_level": "CRITICAL", "Det.model_path": str(det_p), "Det.score_mode": "slow",
         "Det.limit_side_len": fp.det_limit_side_len, "Det.limit_type": fp.det_limit_type,
         f"{ep}.use_cuda": False, f"{ep}.intra_op_num_threads": t, f"{ep}.inter_op_num_threads": 1}
     if det_f is None:
@@ -319,23 +402,51 @@ class OnnxPpOcrEngine:
     @property
     def fingerprint(self) -> _Fp:
         return self._spec.fingerprint
+    def _rec_quad(self, rgb: _U8, quad: _F32, poly: _Quad, w: int, h: int,
+                  top_ov: bool, bot_ov: bool) -> _Line | None:
+        import cv2
+        rh, run, key = self._spec.fingerprint.rec_input_height, self._rec.run, self._rec_in
+        if rh <= 0 or (prep := _warp_and_prep_crop(rgb, quad, top_ov, bot_ov)) is None:
+            return None
+        def _run(crop: _U8, rw: int) -> _F32:
+            rc = np.asarray(cv2.resize(crop, (rw, rh)), np.float32) / 255.0
+            return np.asarray(run(None, {key: rc.transpose(2, 0, 1)[None]})[0], np.float32)
+        work, w_ink, t_ink = prep
+        (wh, ww), prof = work.shape[:2], t_ink or _ink_profile(rgb, quad)
+        if (full_rw := max(16, round(ww * rh / wh))) <= 560:
+            return _decode_ctc_line(_run(work, full_rw), self._chars, quad, poly, w, h, prof)
+        lpoly = _quad_subbox(quad, *prof[:4], w, h, poly) if prof[4] is not None else poly
+        v0, v1, cols, parts = prof[2], prof[3], prof[4], []
+        for sx0, sx1 in _segment_strip_xs(w_ink.sum(axis=0), ww, wh, rh):
+            su0, su1 = sx0 / float(ww), sx1 / float(ww)
+            sc = None if cols is None else cols[int(su0 * len(cols)) : max(1, int(su1 * len(cols)))]
+            lg = _run(work[:, sx0:sx1], max(16, min(960, round((sx1 - sx0) * rh / wh))))
+            if (obs := _decode_ctc_line(
+                    lg, self._chars, _bilerp_quad(quad, su0, su1, 0.0, 1.0),
+                    _quad_subbox(quad, su0, su1, v0, v1, w, h, lpoly), w, h, (0., 1., v0, v1, sc))):
+                parts.append(obs)
+        return None if not parts else _Line(
+            text=" ".join(o.text for o in parts), bbox=_BBOX(lpoly, w, h), polygon=lpoly,
+            confidence=min(1.0, max(0.0, round(sum(o.confidence for o in parts) / len(parts), 6))),
+            words=tuple(wd for o in parts for wd in o.words))
     def recognize_image(self, image_bytes: bytes, *, receipt_id: str | None = None) -> _Page:
         rgb, w, h, sha256 = _decode_and_normalize_image_bytes(image_bytes, self._cfg)
-        det_out = self._det(np.ascontiguousarray(rgb[:, :, ::-1]))
-        raw_boxes = det_out.boxes if hasattr(det_out, "boxes") else det_out
-        lines, rec_h = [], self._spec.fingerprint.rec_input_height
-        for box in () if raw_boxes is None else raw_boxes:
-            if (od := _order_and_clamp_quad(box, w, h)) is None:
-                continue
-            for sq, sp in _split_merged_quad(rgb, od[0], od[1], w, h):
-                if (ten := _warp_and_prep_crop(rgb, sq, rec_h)) is not None:
-                    logits = np.asarray(self._rec.run(None, {self._rec_in: ten})[0], np.float32)
-                    prof = _ink_profile(rgb, sq)
-                    if (obs := _decode_ctc_line(logits, self._chars, sq, sp, w, h, prof)):
-                        lines.append(obs)
-        lines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+        raw = getattr(res := self._det(np.ascontiguousarray(rgb[:, :, ::-1])), "boxes", res)
+        qpairs = [qp for box in (() if raw is None else raw)
+                  if (od := _order_and_clamp_quad(box, w, h)) is not None
+                  for qp in _split_merged_quad(rgb, od[0], od[1], w, h)]
+        qpairs.extend(_detect_faint_boxes(self._det, rgb, qpairs, w, h))
+        bbs, lines = [_BBOX(sp, w, h) for _, sp in qpairs], []
+        for i, (sq, sp) in enumerate(qpairs):
+            x0, y0, x1, y1, cy = *bbs[i], 0.5 * (bbs[i][1] + bbs[i][3])
+            ovs = [0.5 * (b[1] + b[3]) for j, b in enumerate(bbs) if i != j
+                   and min(x1, b[2]) > max(x0, b[0]) + 2 and b[3] > y0 - 2 and b[1] < y1 + 2]
+            if (obs := self._rec_quad(rgb, sq, sp, w, h, any(o < cy - 3. for o in ovs),
+                                      any(o > cy + 3. for o in ovs))):
+                lines.append(obs)
         return _Page(image_sha256=sha256, image_width=w, image_height=h,
-                     ocr_fingerprint_id=self._spec.fingerprint.fingerprint_id, lines=tuple(lines))
+                     ocr_fingerprint_id=self._spec.fingerprint.fingerprint_id,
+                     lines=tuple(sorted(lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))))
     def __repr__(self) -> str:
         return f"OnnxPpOcrEngine(fp={self._spec.fingerprint.fingerprint_id[:12]!r}, redacted=True)"
     __str__ = __repr__
