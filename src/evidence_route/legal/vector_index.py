@@ -235,16 +235,18 @@ class LegalVectorIndex:
 
 
 @functools.lru_cache(maxsize=1)
-def _default_passage_inputs_sha256() -> str | None:
+def _default_corpus_digests() -> tuple[str | None, str | None]:
     try:
-        raw = json.loads(_DEFAULT_CHUNKS_PATH.read_text(encoding="utf-8"))
+        raw_b = _DEFAULT_CHUNKS_PATH.read_bytes()
+        raw = json.loads(raw_b.decode("utf-8"))
         items = raw["passages"] if isinstance(raw, dict) else raw
-        return (
+        p_sha = (
             compute_passage_inputs_sha256([LegalPassage.model_validate(x) for x in items])
             if isinstance(items, list) and items else None
         )  # fmt: skip
+        return hashlib.sha256(raw_b).hexdigest(), p_sha
     except (OSError, UnicodeDecodeError, ValueError):
-        return None
+        return None, None
 
 
 type _MetaOpt = vc.LegalVectorMeta | None
@@ -275,7 +277,7 @@ def _init_vector_token(
     if vi is not None:
         return f"idx:{vi.embeddings_npy_sha256}:{vi.embed_inputs_sha256}"
     ein, (r_ip, r_mp, m) = compute_embed_inputs_sha256(ps, fp), _vec_meta(*paths)
-    exp, is_def = paths != (None, None), p_sha == _default_passage_inputs_sha256()
+    exp, is_def = paths != (None, None), p_sha == _default_corpus_digests()[1]
     if m and _meta_ok(m, len(ps), ein, fp) and (exp or is_def):
         return f"meta:{m.embeddings_npy_sha256}:{m.embed_inputs_sha256}"
     if exp:
@@ -292,7 +294,7 @@ def _compute_cache_descriptor(
     p_sha: str, vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
     emb: vc.QueryEmbedder | None, cfg: vc.HybridRetrievalConfig,
 ) -> str:  # fmt: skip
-    if mode == "bm25" and min_s == def_min and p_sha == _default_passage_inputs_sha256():
+    if mode == "bm25" and min_s == def_min and p_sha == _default_corpus_digests()[1]:
         return "bm25:default"
     fp = emb.fingerprint if emb else vc.DEFAULT_PINNED_E5_MODEL.fingerprint
     tok = _init_vector_token(mode, ps, p_sha, vi, paths, fp, emb is not None)
@@ -314,7 +316,7 @@ def _resolve_vector_index(
     ip, mp, m = _vec_meta(*paths)
     if mp is None:
         raise _UE(f"Invalid legal vector index path ({ip}) for {mode}.")
-    ein, is_def = compute_embed_inputs_sha256(ps, fp), p_sha == _default_passage_inputs_sha256()
+    ein, is_def = compute_embed_inputs_sha256(ps, fp), p_sha == _default_corpus_digests()[1]
     ok = bool(
         is_def and m and _meta_ok(m, len(ps), ein, fp)
         and (corpus_sha is None or m.corpus_sha256 == corpus_sha)

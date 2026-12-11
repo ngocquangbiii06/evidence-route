@@ -457,19 +457,21 @@ def test_w2_rev_tai_khoan_folding_and_foreign_instrument_suffixes() -> None:
     ):  # fmt: skip
         assert hy.extract_explicit_citations(text) == (frozenset(exp_p), frozenset(exp_a))
     q_vbhn12 = "Điều 8 khoản 4 của 12/VBHN-NHNN về dữ liệu cá nhân"
+    q_comma = "Khoản 4 Điều 8, 12/VBHN-NHNN quy định gì về dữ liệu cá nhân?"
+    q_date = "Từ ngày 01/01/2026 quy định bảo vệ dữ liệu cá nhân xử phạt thế nào?"
     q_qh15 = "Điều 8 khoản 4 Luật 15/2023/QH15 về dữ liệu cá nhân"
     q_mixed = "Theo 12/VBHN-NHNN và Luật 91/2025/QH15 Điều 8 khoản 4"
     for oos in (
-        q_vbhn12, q_qh15, "Điều 8 khoản 4 của 08/VBHN-NHNN về ví điện tử",
-        "Điều 8 khoản 4 của 76/VBHN-BTC về ví điện tử",
+        q_vbhn12, q_comma, q_qh15, "Điều 8 khoản 4 của 08/VBHN-NHNN về ví điện tử",
+        "Khoản 4 Điều 8, 08/VBHN-NHNN về ví điện tử", "Điều 8 khoản 4 của 76/VBHN-BTC",
         "Luật Bảo vệ dữ liệu cá nhân số 15/2023/QH15 Điều 8 khoản 4",
         "Lãi suất tiền gửi theo VBHN-NHNN", "Thuế GTGT theo QH15",
     ):  # fmt: skip
         assert legal.is_unanchored_out_of_scope_domain(oos) is True
     for ok_q in (
-        q_mixed, "So sánh 12/VBHN-NHNN với 76/VBHN-NHNN",
+        q_mixed, q_date, "So sánh 12/VBHN-NHNN với 76/VBHN-NHNN",
         "Theo 12/VBHN-NHNN và 76/VBHN Điều 26 khoản 1",
-        "So sánh 12/VBHN-NHNN với Luật Bảo vệ dữ liệu cá nhân",
+        "So sánh 12/VBHN-NHNN với Luật Bảo vệ dữ liệu cá nhân", "Hạn mức 100/tháng theo V76",
     ):  # fmt: skip
         assert legal.is_unanchored_out_of_scope_domain(ok_q) is False
     cls = legal.InMemoryLegalBackend
@@ -484,7 +486,8 @@ def test_w2_rev_tai_khoan_folding_and_foreign_instrument_suffixes() -> None:
     async def run() -> None:
         for bk in bks:
             assert {p.ref for p in await bk.lookup(q_tai, 2)} == {refs[0], refs[2]}
-            assert await bk.lookup(q_vbhn12, 3) == [] and await bk.lookup(q_qh15, 3) == []
+            assert await bk.lookup(q_vbhn12, 3) == [] and await bk.lookup(q_comma, 3) == []
+            assert await bk.lookup(q_qh15, 3) == [] and await bk.lookup(q_date, 3)
             assert any(p.ref.startswith(refs[0]) for p in await bk.lookup(q_mixed, 3))
 
     asyncio.run(run())

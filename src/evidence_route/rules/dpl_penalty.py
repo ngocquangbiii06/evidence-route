@@ -227,23 +227,23 @@ def classify_dpl_premise_needs(
     )
 
 
-def _primary_article_clause(source_ref: str) -> tuple[str | None, str | None]:
-    folded = _cm._strip_diacritics(source_ref)
-    for sep in (",", ";", "("):
+_L91_HDR = frozenset({"l91", "luat", "91", "2025", "qh15", "so"})
+
+
+def _primary_article_clause(source_ref: str) -> tuple[str, str]:
+    folded = " ".join(_cm._strip_diacritics(source_ref).split())
+    for sep in (",", ";", "(", "\u2013", "\u2014", " - "):
         folded = folded.split(sep, 1)[0]
     toks = "".join(c if (c.isascii() and c.isalnum()) else " " for c in folded).split()
-    art, cl, cl_idx = "", "", -1
-    for i in range(len(toks) - 1):
-        t, nxt = toks[i], toks[i + 1]
-        if t == "dieu" and nxt[0].isdigit():
-            if art or (cl and i > cl_idx + 3):
-                break
-            art = str(int(nxt)) if nxt.isdigit() else nxt
-        elif not cl and t == "khoan" and nxt.isdigit():
-            cl, cl_idx = str(int(nxt)), i
-        if art and cl:
-            break
-    return (art or None), (cl or None)
+    i = next((k for k, t in enumerate(toks) if t == "dieu" or t == "khoan"), -1)
+    if i < 0 or i + 4 > len(toks) or any(t not in _L91_HDR for t in toks[:i]):
+        return "", ""
+    w0, w1, w2, w3 = toks[i : i + 4]
+    if "dieu" in toks[i + 4 :] or not (w1.isdigit() and w3.isdigit()):
+        return "", ""
+    if w0 == "dieu" and w2 == "khoan":
+        return str(int(w1)), str(int(w3))
+    return (str(int(w3)), str(int(w1))) if (w0 == "khoan" and w2 == "dieu") else ("", "")
 
 
 def _select_dpl_statute_evidence(

@@ -104,7 +104,15 @@ def test_require_complete_failure_modes(
     chk1 = _V76.model_copy(update={"case_id": "dev_v3_check_001", "split": "dev_v3_check"})
     ds_c1, rr_c1 = anyio.run(_seed, tmp_path, "chk1", [chk1], [_LP])
     rc, p, _, _ = _cli(capsys, "dev_v3_check", ds_c1, rr_c1)
-    assert rc == 1 and p["error_code"] == "population_mismatch"
+    assert rc == 1 and p["error_code"] == "population_mismatch" and p["dataset"] == "dev_v3_check"
+    rc_al, p_al, _, _ = _cli(capsys, "some_alias", ds_c1, rr_c1)
+    assert rc_al == 1 and p_al["error_code"] == "population_mismatch"
+    assert p_al["dataset"] == "redacted_check_dataset"
+    mix_c = _DPL.model_copy(update={"case_id": "dev_tune_002", "split": "dev_tune"})
+    ds_mix, rr_mix = anyio.run(_seed, tmp_path, "mix", [_V76, mix_c], [_LP, _DP])
+    rc_m, p_m, _, _ = _cli(capsys, "mix_alias", ds_mix, rr_mix)
+    assert rc_m == 1 and p_m["error_code"] == "population_mismatch"
+    assert p_m["dataset"] == "custom_dataset"
     sorted((rr2 / "rep_1/M_v3/llm").glob("*.json"))[-1].unlink()
     rc, p, _, _ = _cli(capsys, "ds2", ds2, rr2)
     assert rc == 1 and p["error_type"] == "StrictAblationMissError"
@@ -121,7 +129,10 @@ def test_require_complete_failure_modes(
     assert rc == 1 and p["error_code"] == "zero_vector_queries"
 
 
-def test_three_arm_synthetic_m_v3_offline_replay(tmp_path: Path) -> None:
+def test_three_arm_synthetic_m_v3_offline_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(mod.KNOWN_SPLIT_COUNTS, "dev", 2)
     ds, rr = anyio.run(_seed, tmp_path, "synth", [_V76, _DPL], [_LP, _DP])
     res = mod.run_offline_m_v3_replay(dataset_name="synth", dataset_path=ds, replay_root=rr,
         use_precomputed_fixture=True, require_complete=True)  # fmt: skip
@@ -139,7 +150,10 @@ def test_three_arm_synthetic_m_v3_offline_replay(tmp_path: Path) -> None:
     }  # fmt: skip
 
 
-def test_mcp_vs_final_evidence_recall_on_abstain(tmp_path: Path) -> None:
+def test_mcp_vs_final_evidence_recall_on_abstain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(mod.KNOWN_SPLIT_COUNTS, "dev", 1)
     abst = EvalCase(
         case_id="dev_004", split="dev", scenario_id="rec_rev_abstain",
         scenario_family="receipt_legal", attached_receipt_ids=["r0009"],
@@ -166,14 +180,17 @@ def test_mcp_vs_final_evidence_recall_on_abstain(tmp_path: Path) -> None:
             "hybrid_minus_bm25_final_evidence_recall_ci"} <= set(res["paired_cis"])  # fmt: skip
 
 
-def test_check_split_leak_proof_guard(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_check_split_leak_proof_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(mod.KNOWN_SPLIT_COUNTS, "dev_v3_check", 2)
     cq, sp = "Quy định CANARY_QUERY_SECRET_9900 về hạn mức ví điện tử là gì?", "dev_v3_check"
     cs = [_V76.model_copy(update={"case_id": f"{sp}_001", "split": sp, "scenario_id": "chk_1"}),
           _V76.model_copy(update={"case_id": f"{sp}_778", "split": sp,
                                   "scenario_id": "canary_id_7788", "query": cq})]  # fmt: skip
     ds, rr, out = *anyio.run(_seed, tmp_path, "custom_eval", cs, [_LP, _LP]), tmp_path / "o.json"
     rc0, d0, o0, e0 = _cli(capsys, "canary_id_7788", ds, rr, "--output-json", str(out))
-    assert rc0 == 0 and d0["aggregate_only"] is True and d0["dataset"] == sp
+    assert rc0 == 0 and d0["aggregate_only"] is True and d0["dataset"] == "redacted_check_dataset"
     bad_dir = tmp_path / "dir_canary_id_7788"
     bad_dir.mkdir()
     rc_w = mod.main(["--skip-benchmark", "--use-precomputed-fixture", "--dataset", "canary_id_7788",
@@ -198,7 +215,7 @@ def test_check_split_leak_proof_guard(tmp_path: Path, capsys: pytest.CaptureFixt
                   encoding="utf-8")  # fmt: skip
     rc2, d2, o2, e2 = _cli(capsys, "canary_id_7788", ds, rr, "--output-json", str(out))
     assert rc1 == 1 and rc2 == 1 and e1 == "" and e2 == ""
-    assert d1["dataset"] == sp and d2["dataset"] == "custom_dataset"
+    assert d1["dataset"] == "redacted_check_dataset" and d2["dataset"] == "custom_dataset"
     for s in ("canary_id_7788", f"{sp}_778", "CANARY_QUERY_SECRET_9900"):
         assert all(s not in b for b in (o0, e0, io_w.out, io_w.err, o1, o2, out.read_text("utf-8")))
 

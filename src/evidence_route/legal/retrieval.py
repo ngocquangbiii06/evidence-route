@@ -245,6 +245,7 @@ class InMemoryLegalBackend:
         vector_index: LegalVectorIndex | None = None, vector_index_path: Path | str | None = None,
         vector_meta_path: Path | str | None = None, embedder: _vc.QueryEmbedder | None = None,
         hybrid_config: _vc.HybridRetrievalConfig | None = None,
+        allow_in_memory_index_build: bool = False,
     ) -> None:  # fmt: skip
         if min_score < 0:
             raise ValueError("min_score must be non-negative.")
@@ -260,7 +261,7 @@ class InMemoryLegalBackend:
         self._vec_paths = (p_ip, Path(mp) if mp is not None else None)
         self._hybrid_config = hybrid_config or _vc.HybridRetrievalConfig()
         self._vector_lock, self._source_corpus_sha256 = threading.Lock(), None
-        self._source_chunks_path: Path | None = None
+        self._allow_in_memory_index_build, self._from_json_file = allow_in_memory_index_build, False
         self._passage_inputs_sha256 = _vi.compute_passage_inputs_sha256(self._passages)
         self._cache_descriptor = _vi._compute_cache_descriptor(
             self._retrieval_mode, self._min_score, _DEFAULT_MIN_SCORE, self._passages,
@@ -301,6 +302,7 @@ class InMemoryLegalBackend:
         vector_index: LegalVectorIndex | None = None, vector_index_path: Path | str | None = None,
         vector_meta_path: Path | str | None = None, embedder: _vc.QueryEmbedder | None = None,
         hybrid_config: _vc.HybridRetrievalConfig | None = None,
+        allow_in_memory_index_build: bool = False,
     ) -> InMemoryLegalBackend:  # fmt: skip
         raw_bytes = Path(path).read_bytes()
         raw = json.loads(raw_bytes.decode("utf-8"))
@@ -314,13 +316,16 @@ class InMemoryLegalBackend:
                 "an object containing a 'passages' list."
             )
         passages = [LegalPassage.model_validate(item) for item in items]
+        res, def_p = Path(path).resolve(), DEFAULT_LEGAL_CHUNKS_PATH.resolve()
+        sib = vector_index_path is None and not allow_in_memory_index_build and res != def_p
+        v_ip = res.parent / "legal_vectors.npz" if sib else vector_index_path
         backend = cls(
             passages, min_score=min_score, retrieval_mode=retrieval_mode, vector_index=vector_index,
-            vector_index_path=vector_index_path, vector_meta_path=vector_meta_path,
-            embedder=embedder, hybrid_config=hybrid_config,
+            vector_index_path=v_ip, vector_meta_path=vector_meta_path, embedder=embedder,
+            hybrid_config=hybrid_config, allow_in_memory_index_build=allow_in_memory_index_build,
         )  # fmt: skip
         backend._source_corpus_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-        backend._source_chunks_path = Path(path).resolve()
+        backend._from_json_file = True
         return backend
 
     @property
@@ -334,7 +339,13 @@ class InMemoryLegalBackend:
     def _ensure_vector_ready(self) -> Any:
         with self._vector_lock:
             if self._resolved_vector is None:
-                req = self._source_chunks_path == DEFAULT_LEGAL_CHUNKS_PATH.resolve()
+                def_c, def_p = _vi._default_corpus_digests()
+                shipped = self._passage_inputs_sha256 == def_p or (
+                    self._source_corpus_sha256 is not None and self._source_corpus_sha256 == def_c
+                )
+                req = self._vec_paths != (None, None) or (
+                    not self._allow_in_memory_index_build and (self._from_json_file or shipped)
+                )
                 idx, emb = _vi._resolve_vector_index(
                     self._passages, self._passage_inputs_sha256, self._retrieval_mode,
                     self._vector_index, self._vec_paths, self._embedder,

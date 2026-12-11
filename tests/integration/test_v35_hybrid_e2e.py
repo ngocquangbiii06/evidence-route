@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -201,6 +202,37 @@ def test_dpl_penalty_requires_both_clauses_and_hard_abstains() -> None:
     assert [i for i in orv.derived_claims[0].evidence_ids if i.startswith("EV_RAG_")] == [
         ev5.evidence_id, ev4.evidence_id,
     ]  # fmt: skip
+
+
+def test_w2_01_dpl_contiguous_primary_clause_guard() -> None:
+    run_id, trace_id = "run_w201_r2", "trace_w201_r2"
+    bi_res, prems = _bi_2025_result(run_id), {"violation_year": 2026}
+    ev4, ev5 = _legal_result(["L91:Điều 8 khoản 4", "L91:Điều 8 khoản 5"], run_id=run_id).evidence
+    for spoof_ref in (
+        "L91:Điều 8 \u2013 xem khoản 5 Điều 9",
+        "L91:Điều 8 xem khoản 5 Điều 9",
+        "L91:Điều 8 - xem khoản 5 Điều 9",
+        "L91:Điều 8 khoản 5 Điều 9",
+    ):
+        leg_s = ToolResult(
+            status="ok", evidence=[ev4, ev5.model_copy(update={"source_ref": spoof_ref})]
+        )
+        out = _r.evaluate_dpl_cross_border_penalty_cap(
+            run_id=run_id, bi_result=bi_res, legal_result=leg_s, premises=prems
+        )
+        assert out.status == "abstained" and out.reason_code == "missing_statutory_clause_mismatch"
+        rs, es, _ = evaluate_rules_and_verify(
+            run_id=run_id, trace_id=trace_id, query=DPL_QUERY, premises=extract_premises(DPL_QUERY),
+            subtask_results={"bi_1": bi_res, "leg_1": leg_s}, planned_agents=("bi", "legal"),
+        )  # fmt: skip
+        assert rs.status == "abstained" and not es
+    k5_rev = ToolResult(
+        status="ok", evidence=[ev4, ev5.model_copy(update={"source_ref": "L91:Khoản 5 Điều 8"})]
+    )
+    ok = _r.evaluate_dpl_cross_border_penalty_cap(
+        run_id=run_id, bi_result=bi_res, legal_result=k5_rev, premises=prems
+    )
+    assert ok.status == "ok"
 
 
 def test_hybrid_e2e_dpl_and_ewallet_across_m_k_s_and_api(
@@ -418,7 +450,36 @@ def test_w2_04_default_corpus_snapshot_fails_closed_with_injected_embedder(
             assert spy.passage_calls == 0
 
     custom_spy = _SpyEmbedder()
-    sub = _lg.InMemoryLegalBackend.from_json_file()._passages[:3]
-    custom_bk = _lg.InMemoryLegalBackend(sub, retrieval_mode="hybrid", embedder=custom_spy)
+    full_376 = _lg.InMemoryLegalBackend.from_json_file()._passages
+    custom_bk = _lg.InMemoryLegalBackend(full_376[:3], retrieval_mode="hybrid", embedder=custom_spy)
     assert anyio.run(lambda: custom_bk.lookup("dịch vụ trung gian thanh toán", 2))
     assert custom_spy.passage_calls == 1
+
+    # W2-04 R2: cloned repo_root with byte-identical legal_chunks.json must fail closed on missing
+    # .npz or corrupt .meta.json (0 in-memory rebuilds), and direct 376-passage init also requires
+    # a verified snapshot.
+    tmp_repo = tmp_path / "cloned_repo"
+    (tmp_repo / "data" / "replay").mkdir(parents=True)
+    shutil.copy2(LEGAL_CHUNKS_PATH, tmp_repo / "data/replay/legal_chunks.json")
+    shutil.copytree(REPO_ROOT / "configs", tmp_repo / "configs")
+    shutil.copytree(REPO_ROOT / "data/receipts", tmp_repo / "data/receipts")
+    for setup_corrupt in (False, True):
+        if setup_corrupt:
+            shutil.copy2(_lg.DEFAULT_LEGAL_VECTORS_PATH, tmp_repo / "data/replay/legal_vectors.npz")
+            (tmp_repo / "data/replay/legal_vectors.meta.json").write_text("{bad", encoding="utf-8")
+        spy_r = _SpyEmbedder(precomputed_embedder)
+        for emb in (precomputed_embedder, spy_r):
+            pool_r = build_default_mcp_pool(
+                repo_root=tmp_repo, mode="offline",
+                legal_retrieval_mode="hybrid", legal_embedder=emb,
+            )  # fmt: skip
+            res_r = anyio.run(lambda p=pool_r: p.call_tool(**kw))
+            assert res_r.status == "error" and res_r.warnings == ["LEGAL_BACKEND_ERROR"]
+        assert spy_r.passage_calls == 0
+    with monkeypatch.context() as mp:
+        mp.setattr(_lg.vector_contracts, "DEFAULT_LEGAL_VECTORS_PATH", tmp_path / "no_shipped.npz")
+        spy_376 = _SpyEmbedder(precomputed_embedder)
+        bk_376 = _lg.InMemoryLegalBackend(full_376, retrieval_mode="hybrid", embedder=spy_376)
+        with pytest.raises(_lg.LegalVectorUnavailableError):
+            anyio.run(bk_376.lookup, DPL_LEGAL_QUERY, 3)
+        assert spy_376.passage_calls == 0

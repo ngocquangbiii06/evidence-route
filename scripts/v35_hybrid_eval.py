@@ -79,13 +79,7 @@ def _safe_dataset_label(
 ) -> str:
     if raw_name in _KNOWN_DATASETS:
         return raw_name
-    if (
-        cases
-        and len(sp := {c.split for c in cases}) == 1
-        and (only := next(iter(sp))) in _KNOWN_DATASETS
-    ):
-        return only
-    if check_locked or "check" in text_norm.fold_ascii(raw_name):
+    if check_locked or _is_check(raw_name, Path("x"), cases):
         return "redacted_check_dataset"
     return "custom_dataset"
 
@@ -325,9 +319,14 @@ def _check_replay_completeness(
     dataset_name: str, cases: Sequence[Any], arms: dict[_lg.LegalRetrievalMode, _ArmRun],
     cached_llm_files: int,
 ) -> str | None:  # fmt: skip
+    splits = {c.split for c in cases}
+    sp = next(iter(splits)) if len(splits) == 1 else None
     exp_n = KNOWN_SPLIT_COUNTS.get(dataset_name)
-    split_bad = exp_n is not None and (
-        len(cases) != exp_n or any(c.split != dataset_name for c in cases)
+    sp_n = KNOWN_SPLIT_COUNTS.get(sp) if sp is not None else None
+    split_bad = (
+        sp is None
+        or (exp_n is not None and (sp != dataset_name or len(cases) != exp_n))
+        or (sp_n is not None and len(cases) != sp_n)
     )
     pop_bad = split_bad or any(
         len(a.grades) != len(cases) or a.consumed_files != cached_llm_files for a in arms.values()

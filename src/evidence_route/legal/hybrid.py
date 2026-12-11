@@ -41,6 +41,9 @@ _OOS_COOCCUR = ((("ky", "quy"), ("chung", "khoan")),)
 _V76_CIRCULAR_YEARS = {"40": "2024", "41": "2025", "22": "2026"}
 _NAMED_INST = frozenset({("thong", "tu"), ("nghi", "dinh"), ("quyet", "dinh")})
 _INST_KINDS, _REV_SKIP = frozenset({"tt", "nd", "qd", "vbhn"}), frozenset({",", "cua"})
+_STAT_TAGS = frozenset(
+    "vbhn tt nd qd nq ttlt pl ct cv tb hd nhnn btc bca cp ttg bct bxd byt btp tct ubck".split()
+)
 _CL_SEP, _CL_JOIN = frozenset({",", "+", "&"}), frozenset({",", "+", "&", "va", "hoac"})
 _CL_UNITS = frozenset("trieu ty nghin dong vnd ngay thang nam gio phut lan nguoi".split())
 
@@ -134,21 +137,38 @@ def _has_l91_title(toks: tuple[str, ...]) -> bool:
     return False
 
 
+def _classify_slash_code(seg: str) -> tuple[bool, bool, bool, bool]:
+    p = [x for x in seg.replace("-", "/").split("/") if x]
+    if len(p) < 2 or not _is_digits(num := p[0]):
+        return _INST0
+    yr, r = (p[1], p[2:]) if len(p) >= 3 and _is_year(p[1]) else (None, p[1:])
+    if not (any(x in _STAT_TAGS or _is_qh(x) for x in r) or (yr and any(x.isalpha() for x in r))):
+        return _INST0
+    ey = _V76_CIRCULAR_YEARS.get(num)
+    ok_v = (yr is None and num == "76" and r in (["vbhn"], ["vbhn", "nhnn"])) or (
+        r == ["tt", "nhnn"] and ey is not None and (yr is None or yr == ey)
+    )
+    ok_l = yr == "2025" and num == "91" and r == ["qh15"]
+    ok_13 = yr == "2023" and num == "13" and r == ["nd", "cp"]
+    return ok_v, ok_l, ok_13, not (ok_v or ok_l or ok_13)
+
+
 def _scan_instrument_refs(
     toks: tuple[str, ...], raw_text: str | None = None
 ) -> tuple[bool, bool, bool, bool]:
     v76, l91, trans, bad = _INST0
     for i in range(len(toks)):
         named = toks[i] == "luat" or toks[i : i + 2] in _NAMED_INST
-        v, lk, tr, c = (_check_named_inst if named else _classify_inst_code)(toks, i)
-        v76, l91, trans, bad = v76 or v, l91 or lk, trans or tr, bad or c
-    for ch in "".join(
+        if named or raw_text is None:
+            v, lk, tr, c = (_check_named_inst if named else _classify_inst_code)(toks, i)
+            v76, l91, trans, bad = v76 or v, l91 or lk, trans or tr, bad or c
+    for tok in "".join(
         c if c.isascii() and (c.isalnum() or c in ("/", "-")) else " "
         for c in fold_ascii(raw_text or "")
     ).split():
-        if (p := [x for x in ch.replace("-", "/").split("/") if x])[:2] == ["76", "vbhn"]:
-            ok = len(p) == 2 or (len(p) == 3 and p[2] == "nhnn")
-            v76, bad = v76 or ok, bad or (not ok)
+        if "/" in (seg := tok.strip("/-")):
+            v, lk, tr, c = _classify_slash_code(seg)
+            v76, l91, trans, bad = v76 or v, l91 or lk, trans or tr, bad or c
     return v76, l91, trans, bad
 
 
