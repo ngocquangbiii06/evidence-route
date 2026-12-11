@@ -38,7 +38,7 @@
     .eval-bar-inner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-top: 10px; padding-bottom: 10px; font-size: 14px; }
     .eval-note { color: #6B4A06; } .variant-pills { display: flex; flex-wrap: wrap; gap: 8px; }
     .tab-pill { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px; cursor: pointer; border: 1px solid #98A2B3; background: var(--paper); color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; text-align: left; }
-    .tab-pill:hover:not(:disabled) { border-color: var(--ink); } .tab-pill[aria-selected="true"], .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
+    .tab-pill:hover:not(:disabled) { border-color: var(--ink); } .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
     .tab-pill:disabled, .chip-btn:disabled, .attach-btn:disabled, .btn-secondary:disabled, .chip-remove:disabled { opacity: 0.55; cursor: not-allowed; }
     .query-band { background: var(--paper); border-bottom: 1px solid var(--line); }
     .query-band-inner { padding-top: 16px; padding-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
@@ -47,8 +47,9 @@
     .composer-label { display: block; font-size: 14px; font-weight: 600; color: #344054; margin-bottom: 6px; }
     .composer-input { width: 100%; min-height: 56px; resize: vertical; border: 0; padding: 2px 0; background: transparent; font-size: 18px; line-height: 1.6; color: var(--text); } .composer-input:focus { outline: none; }
     .receipt-strip, .attached-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .receipt-strip { margin-top: 10px; }
-    .attached-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; background: #FFF4CC; color: #5C3D00; border-radius: 6px; padding: 4px 10px; min-height: 36px; }
-    .chip-remove { border: 0; background: none; color: #5C3D00; font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
+    .attached-chip { display: inline-flex; align-items: center; gap: 2px; font-size: 14px; font-weight: 500; background: #FFF4CC; color: #5C3D00; border-radius: 8px; padding: 0 0 0 12px; min-height: 44px; }
+    .chip-remove { display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: #5C3D00; font-size: 18px; line-height: 1; min-width: 44px; min-height: 44px; padding: 0; cursor: pointer; border-radius: 8px; }
+    .chip-remove:hover:not(:disabled) { background: rgba(92, 61, 0, 0.1); }
     .attach-btn { font-size: 14px; background: none; border: 1px dashed #667085; border-radius: 8px; padding: 8px 12px; color: var(--text-2); cursor: pointer; min-height: 44px; } .attach-btn:hover:not(:disabled) { border-color: var(--ink); background: #F8F9FB; }
     .receipt-tray { margin-top: 10px; padding-top: 10px; border-top: 1px solid #EEF1F5; display: flex; flex-direction: column; gap: 8px; }
     .receipt-tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
@@ -96,7 +97,7 @@
     .premise-src { color: var(--mute); }
 
     .receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip-btn { min-height: 44px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-family: var(--font-mono); font-size: 13px; color: var(--text-2); cursor: pointer; }
+    .chip-btn { min-width: 44px; min-height: 44px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-family: var(--font-mono); font-size: 13px; color: var(--text-2); cursor: pointer; }
     .chip-btn:hover:not(:disabled) { border-color: var(--ink); background: #F8F9FB; }
     .chip-btn[aria-pressed="true"] { background: var(--rec-bg); border-color: var(--rec); color: var(--rec-t); font-weight: 700; }
     .btn-secondary { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #B8C1CE; background: var(--paper); font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; }
@@ -129,16 +130,17 @@
     .result-headline { margin: 0; font-size: 34px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 700; max-width: 19em; color: var(--text); }
     .stamp-svg { flex: none; transform: rotate(-9deg); opacity: 0.92; } .explanation-wrap { display: flex; flex-direction: column; gap: 16px; }
     .claim-p { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; } .claim-p-sub { font-size: 16px; line-height: 1.75; color: var(--text-2); }
-    .mk { display: inline; text-align: left; font: inherit; font-weight: 600; color: var(--text); border: 0; border-radius: 4px; padding: 1px 5px; margin: 0 1px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+    .mk { display: inline; text-align: left; font: inherit; font-weight: 600; color: var(--text); border: solid transparent; border-width: 11px 4px; border-radius: 8px / 15px; background-clip: padding-box; padding: 1px 6px; margin: 0 -3px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
     .mk sup { font-size: 12px; font-weight: 700; margin-left: 3px; line-height: 0; }
     .mk-rec { background: var(--rec-bg); } .mk-rec sup { color: var(--rec-t); } .mk-rag { background: var(--rag-bg); } .mk-rag sup { color: var(--rag-t); }
     .mk-calc { background: var(--calc-bg); } .mk-calc sup { color: var(--calc-t); } .mk-bi { background: var(--bi-bg); } .mk-bi sup { color: var(--bi-t); }
-    .fn-chip { font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; border: 0; border-radius: 5px; padding: 0 7px; margin-left: 4px; cursor: pointer; vertical-align: 1px; }
+    .fn-chip { font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; height: 44px; border: 9px solid transparent; border-radius: 14px; background-clip: padding-box; padding: 0 7px; margin: -9px -5px -9px -3px; cursor: pointer; vertical-align: middle; }
     .fn-chip.mk-rec { color: var(--rec-t); } .fn-chip.mk-rag { color: var(--rag-t); } .fn-chip.mk-calc { color: var(--calc-t); } .fn-chip.mk-bi { color: var(--bi-t); }
-    .mk.on, .fn-chip.on { box-shadow: 0 0 0 2px var(--text); text-decoration: underline; text-underline-offset: 3px; }
+    .mk.on, .fn-chip.on { box-shadow: inset 0 0 0 2px var(--text); text-decoration: underline; text-underline-offset: 3px; }
     .law-block { display: flex; flex-direction: column; gap: 10px; } .law-toggle { align-self: flex-start; background: none; border: 0; padding: 6px 0; color: var(--stamp); font-size: 15px; font-weight: 600; cursor: pointer; min-height: 44px; } .law-toggle:hover { text-decoration: underline; }
     .law-quotes { display: flex; flex-direction: column; gap: 12px; } .law-quote { margin: 0; padding: 14px 18px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 18px; line-height: 1.7; color: var(--text); }
     .law-quote-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-family: var(--font-sans); font-size: 14px; color: var(--mute); }
+    .law-quote-foot .mk { margin: 0; }
 
     /* Evidence Flow (4 Zones + Replay) */
     .flow-section { margin-top: 24px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
@@ -159,7 +161,7 @@
     .flow-zone-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
     .flow-wave-row { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; align-items: stretch; }
     .flow-step { flex: 1 1 150px; min-width: 0; background: var(--paper); border-radius: 10px; padding: 9px 11px; border: 1px solid #E4E7EC; transition: opacity 0.25s, box-shadow 0.25s, border-color 0.25s; display: flex; flex-direction: column; gap: 2px; text-align: left; }
-    .flow-step-btn { cursor: pointer; font: inherit; color: inherit; }
+    .flow-step-btn { cursor: pointer; font: inherit; color: inherit; min-height: 44px; }
     .flow-step-btn:hover { border-color: var(--ink); }
     .flow-step.dim { opacity: 0.32; }
     .flow-step.cur { border-color: var(--stamp); box-shadow: 0 0 0 2px var(--stamp); opacity: 1; }
@@ -257,7 +259,7 @@
 
   <section class="query-band" aria-label="Đặt câu hỏi">
     <div class="container query-band-inner">
-      <div id="preset-tabs" class="preset-tabs" role="tablist" aria-label="Kịch bản mẫu"></div>
+      <div id="preset-tabs" class="preset-tabs" role="group" aria-label="Kịch bản mẫu"></div>
       <div class="composer-row">
         <div class="composer-box">
           <label for="query-input" class="composer-label">Câu hỏi</label>
@@ -583,9 +585,8 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "tab-pill";
-          btn.setAttribute("role", "tab");
           btn.setAttribute("data-preset-id", preset.preset_id);
-          btn.setAttribute("aria-selected", state.activePresetId === preset.preset_id ? "true" : "false");
+          btn.setAttribute("aria-pressed", state.activePresetId === preset.preset_id ? "true" : "false");
           btn.disabled = state.running;
           btn.title = preset.description || "";
           btn.textContent = String(preset.title || "").replace(/\s*→\s*/g, " — ");
@@ -598,7 +599,7 @@
       function highlightActivePreset() {
         el.presetTabs.querySelectorAll("[data-preset-id]").forEach(function (btn) {
           const id = btn.getAttribute("data-preset-id");
-          btn.setAttribute("aria-selected", id === state.activePresetId ? "true" : "false");
+          btn.setAttribute("aria-pressed", id === state.activePresetId ? "true" : "false");
         });
       }
 
@@ -694,13 +695,16 @@
         return formatValueDisplay(item.value, item.unit);
       }
 
-      function selectEvidence(eid) {
+      function selectEvidence(eid, shouldScroll) {
         state.selectedEvidenceId = eid;
         syncEvidenceHighlights();
         renderEvidenceInspector(state.evidenceMap.get(eid) || null, eid);
-        const rect = el.evDetailCard.getBoundingClientRect();
-        if (!el.evDetailCard.classList.contains("hidden") && (rect.top > window.innerHeight - 40 || rect.bottom < 40)) {
-          el.evDetailCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        if (shouldScroll) {
+          const rect = el.evDetailCard.getBoundingClientRect();
+          if (!el.evDetailCard.classList.contains("hidden") && (rect.top > window.innerHeight - 40 || rect.bottom < 40)) {
+            const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            el.evDetailCard.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "nearest" });
+          }
         }
       }
 
@@ -801,9 +805,19 @@
         if (!raw) return [];
         if (ev.unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
           const ascii = formatDotsNumber(raw, false);
-          return [ascii + " VND", formatDotsNumber(raw, true) + " ₫", ascii + " ₫"];
+          const typo = formatDotsNumber(raw, true);
+          return raw.startsWith("-")
+            ? [ascii + " VND", typo + " VND", typo + " ₫", ascii + " ₫"]
+            : [ascii + " VND", ascii + " ₫"];
         }
-        if (ev.unit === "percent" && /^-?\d+(?:\.\d+)?$/.test(raw)) return [raw + "%", raw.replace(".", ",") + "%"];
+        if (ev.unit === "percent" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
+          const toks = [raw + "%", raw.replace(".", ",") + "%"];
+          if (raw.startsWith("-")) {
+            const typo = raw.replace("-", "\u2212");
+            toks.push(typo + "%", typo.replace(".", ",") + "%");
+          }
+          return toks.filter(function (t, i, arr) { return arr.indexOf(t) === i; });
+        }
         if (ev.evidence_id.startsWith("EV_RAG_")) return [raw.replace(":", " "), raw];
         return (ev.evidence_id.indexOf("_verdict_") !== -1 || raw.length < 4) ? [] : [raw];
       }
@@ -815,7 +829,7 @@
         btn.setAttribute("data-evidence-id", eid);
         if (isChip) { btn.setAttribute("aria-label", "Mở bằng chứng chú thích " + fn); btn.textContent = String(fn); }
         else { btn.appendChild(document.createTextNode(labelText)); const sup = document.createElement("sup"); sup.textContent = String(fn); btn.appendChild(sup); }
-        btn.addEventListener("click", function () { selectEvidence(eid); });
+        btn.addEventListener("click", function () { selectEvidence(eid, true); });
         return btn;
       }
       function buildAnnotatedParagraph(claim, extraClass) {
@@ -831,10 +845,13 @@
           let found = null;
           for (let ti = 0; ti < c.tokens.length && !found; ti++) {
             let pos = 0, tok = c.tokens[ti];
+            const tokStartsNum = /^[0-9+\-\u2212\u2013]/.test(tok);
             while ((pos = text.indexOf(tok, pos)) !== -1) {
               const end = pos + tok.length;
-              const leftOk = pos === 0 || !/[0-9.,-]/.test(text[pos - 1]) || !/^[0-9-]/.test(tok);
-              const rightOk = end === text.length || !/[0-9A-Za-zÀ-ỹ]/.test(text[end]) || !/[0-9A-Za-zÀ-ỹ]$/.test(tok);
+              const leftOk = pos === 0 || !tokStartsNum || !/[0-9.,+\-\u2212\u2013]/.test(text[pos - 1]);
+              const rightOk = end === text.length
+                || (!(/[0-9A-Za-zÀ-ỹ]$/.test(tok) && /[0-9A-Za-zÀ-ỹ]/.test(text[end]))
+                  && !(/[0-9]$/.test(tok) && /^[.,][0-9]/.test(text.slice(end, end + 2))));
               if (leftOk && rightOk && !used.some(function (u) { return pos < u[1] && end > u[0]; })) {
                 found = { start: pos, end: end, text: tok, eid: c.eid }; break;
               }
@@ -1031,7 +1048,7 @@
         el.abstainSlot.classList.toggle("hidden", panel.childNodes.length === 0);
       }
 
-      const PREMISE_LABELS = { payment_method: "Phương thức thanh toán", merchant_contract_exempt: "Là ĐVCNTT được miễn trừ", monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng", essential_service: "Dịch vụ thiết yếu (hạn mức 300 triệu)" };
+      const PREMISE_LABELS = { payment_method: "Phương thức thanh toán", merchant_contract_exempt: "Là ĐVCNTT được miễn trừ", monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng", essential_service: "Dịch vụ thiết yếu" };
       const PREMISE_VALUES = { e_wallet: "ví điện tử cá nhân", bank_transfer: "chuyển khoản", card: "thẻ", cash: "tiền mặt", other: "khác", true: "có", false: "không" };
       const PREMISE_SOURCES = { user_stated: "người dùng khai", receipt: "từ hoá đơn", receipt_inferred: "suy từ hoá đơn" };
       const RULE_TITLES = { ewallet_monthly_limit: "Phiếu tính hạn mức ví điện tử", dpl_cross_border_penalty_cap: "Phiếu tính mức phạt tối đa", receipt_to_segment_revenue_ratio: "Phiếu tính tỷ lệ doanh thu" };
@@ -1068,20 +1085,26 @@
         return band;
       }
 
-      function buildWaterfallFigure(priorNum, recTotals, cumEv, excessEv, limitEv) {
+      function isNonNegNumericValue(v) {
+        return v !== null && v !== undefined && /^\d+(?:\.\d+)?$/.test(String(v));
+      }
+
+      function buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) {
+        if (!limitEv || !isNonNegNumericValue(limitEv.value) || !cumEv || !isNonNegNumericValue(cumEv.value)) return null;
+        const priorNum = priorEv && isNonNegNumericValue(priorEv.value) ? Number(priorEv.value) : null;
         const bars = [];
-        if (priorNum !== null) bars.push({ label: "Đã chi trước (khai báo)", from: 0, to: priorNum, val: formatCompactTr(priorNum), cls: "wf-bar-prior", color: "#344054" });
+        if (priorNum !== null) bars.push({ label: "Đã chi trước", from: 0, to: priorNum, val: formatCompactTr(priorNum), cls: "wf-bar-prior", color: "#344054" });
         const singleRec = recTotals.length === 1 ? recTotals[0] : null;
         if (singleRec) {
           const rv = Number(singleRec.value), rid = singleRec.evidence_id.split("_")[2] || "";
-          const canStack = priorNum !== null && cumEv && Number(cumEv.value) >= priorNum;
+          const canStack = priorNum !== null && Number(cumEv.value) >= priorNum;
           bars.push({ label: rid ? "Hoá đơn " + rid : "Hoá đơn", from: canStack ? priorNum : 0, to: canStack ? Number(cumEv.value) : rv, val: formatCompactTr(rv), cls: "wf-bar-rec", color: "#7A4B00" });
         }
-        if (cumEv) bars.push({ label: "Tổng chi tháng", from: 0, to: Number(cumEv.value), val: formatCompactTr(Number(cumEv.value)), cls: "wf-bar-cum", color: "#0B5F55" });
-        if (excessEv) bars.push({ label: "Phần vượt", from: 0, to: Number(excessEv.value), val: formatCompactTr(Number(excessEv.value)), cls: "wf-bar-over", color: "#B42318" });
+        bars.push({ label: "Tổng chi tháng", from: 0, to: Number(cumEv.value), val: formatCompactTr(Number(cumEv.value)), cls: "wf-bar-cum", color: "#0B5F55" });
+        if (excessEv && isNonNegNumericValue(excessEv.value)) bars.push({ label: "Phần vượt", from: 0, to: Number(excessEv.value), val: formatCompactTr(Number(excessEv.value)), cls: "wf-bar-over", color: "#B42318" });
         if (bars.length < 2) return null;
-        const limitNum = limitEv ? Number(limitEv.value) : null;
-        const maxVal = Math.max.apply(null, bars.map(function (b) { return b.to; }).concat(limitNum ? [limitNum] : [1]));
+        const limitNum = Number(limitEv.value);
+        const maxVal = Math.max.apply(null, bars.map(function (b) { return b.to; }).concat([limitNum, 1]));
         const H = 220, nice = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].map(function (x) { return x * 1e6; });
         const step = nice.find(function (x) { return x >= (maxVal * 1.18) / 3; }) || nice[nice.length - 1];
         const vmax = step * 3, px = function (v) { return Math.round((v / vmax) * H); };
@@ -1135,13 +1158,12 @@
 
           const split = document.createElement("div"); split.className = "calc-split";
           const isEwallet = claim.rule_id === "ewallet_monthly_limit";
-          const priorPart = premises.find(function (p) { return p.key === "monthly_prior_spend_vnd" && /^\d+(?:\.\d+)?$/.test(p.raw); });
-          const priorNum = priorPart ? Number(priorPart.raw) : null;
-          const recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
-          const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
-          const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
-          const limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1) && /^\d+(?:\.\d+)?$/.test(String(ev.value || "")); });
-          const wf = isEwallet && cumEv ? buildWaterfallFigure(priorNum, recTotals, cumEv, excessEv, limitEv) : null;
+          const priorEv = evs.find(function (ev) { return ev.unit === "VND" && ev.evidence_id.indexOf("_prior_") !== -1 && isNonNegNumericValue(ev.value); });
+          const recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && isNonNegNumericValue(ev.value); });
+          const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && isNonNegNumericValue(ev.value); });
+          const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && isNonNegNumericValue(ev.value); });
+          const limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1) && isNonNegNumericValue(ev.value); });
+          const wf = isEwallet && cumEv && limitEv ? buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) : null;
           if (wf) split.appendChild(wf);
 
           const wrap = document.createElement("div"); wrap.className = "ledger-wrap";
@@ -1149,7 +1171,7 @@
           const cap = document.createElement("caption"); cap.textContent = wf ? "Bảng số của biểu đồ" : "Chi tiết tính toán tất định";
           const tbody = document.createElement("tbody");
           const rows = [];
-          if (isEwallet && priorNum !== null) rows.push({ label: "Đã chi qua ví trước đó", eid: null, val: formatDotsNumber(priorPart.raw, true) + " ₫", quote: "" });
+          if (isEwallet && priorEv) rows.push({ label: evidenceTitles(priorEv).short, eid: priorEv.evidence_id, val: formatEvidenceValue(priorEv), quote: "" });
           if (isEwallet) recTotals.forEach(function (ev) { rows.push({ label: evidenceTitles(ev).full, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: "" }); });
           const numericCalcs = calcEvs.filter(function (ev) { return ev.unit !== null && ev.value !== null; });
           const otherCalcs = calcEvs.filter(function (ev) { return !(ev.unit !== null && ev.value !== null); });
@@ -1270,6 +1292,22 @@
         el.flowZones.replaceChildren(); el.flowZones.classList.add("hidden");
       }
 
+      const TOOL_TO_AGENT = {
+        receipt_get: "receipt",
+        receipt_extract_image: "receipt",
+        legal_lookup: "legal",
+        aggregate_metric: "bi",
+        compare_periods: "bi",
+        breakdown_change: "bi",
+        describe_dataset: "bi"
+      };
+
+      function resolveSpecialistAgent(step) {
+        if (step && (step.agent === "receipt" || step.agent === "legal" || step.agent === "bi")) return step.agent;
+        if (step && !step.agent && typeof step.tool === "string" && TOOL_TO_AGENT[step.tool]) return TOOL_TO_AGENT[step.tool];
+        return null;
+      }
+
       function renderEvidenceFlow(traceRecord, queryData) {
         stopFlowReplay();
         const steps = (traceRecord && Array.isArray(traceRecord.trace)) ? traceRecord.trace : [];
@@ -1282,68 +1320,96 @@
         const specialistAgents = [];
         let totalAgentSteps = 0;
         steps.forEach(function (st) {
-          if (st.agent === "receipt" || st.agent === "legal" || st.agent === "bi") {
+          if (isGuardStep(st)) return;
+          const ag = resolveSpecialistAgent(st);
+          if (ag) {
             totalAgentSteps += 1;
-            if (specialistAgents.indexOf(st.agent) === -1) specialistAgents.push(st.agent);
+            if (specialistAgents.indexOf(ag) === -1) specialistAgents.push(ag);
           }
         });
 
         steps.forEach(function (st, idx) {
           const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
           const isLast = idx === steps.length - 1;
+          const started = Number(st.started_ms || 0);
+          const stepNum = Number(st.step || (idx + 1));
+          const resolvedAgent = resolveSpecialistAgent(st);
           if (isGuardStep(st)) {
-            guardItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm tra an toàn", tool: st.tool || "guard", out: st.status, outClass: "out-err", evidenceIds: evIds });
-          } else if (st.agent === "receipt" || st.agent === "legal" || st.agent === "bi") {
-            agentSteps.push(st);
+            guardItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm tra an toàn", tool: st.tool || "guard", out: st.status, outClass: "out-err", evidenceIds: evIds, wave: 0 });
+          } else if (resolvedAgent) {
+            agentSteps.push({ step: st, agent: resolvedAgent, started: started, stepNum: stepNum });
           } else if (st.agent === "rules") {
             const stLow = String(st.status || "").toLowerCase();
             const outTxt = stLow === "ok" ? evIds.length + " bằng chứng" : (stLow === "needs_clarification" ? "Chờ tiền đề" : "Không áp dụng");
             const outCls = stLow === "ok" ? "out-calc" : (stLow === "needs_clarification" ? "out-wait" : "out-err");
-            detItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Quy tắc tất định", tool: st.tool || "rules", out: outTxt, outClass: outCls, evidenceIds: evIds });
+            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Quy tắc tất định", tool: st.tool || "rules", out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
+          } else if (st.status === "llm_turn") {
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Tác tử đơn (LLM)", tool: "single_agent", out: "Lượt gọi mô hình", outClass: "out-ok", evidenceIds: [], wave: 0 });
           } else if (st.status === "routed" || (!isLast && st.status === "abstained" && states[0] === "route")) {
             const routedLbl = specialistAgents.length > 0 ? specialistAgents.map(function (a) { return AGENT_LABELS[a] || a; }).join(", ") : "Ngoài phạm vi";
-            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [] });
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [], wave: 0 });
           } else if (st.status === "decomposed") {
-            llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [] });
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
           } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "pending_approval" || st.status === "abstained") {
             const stMeta = STATUS_META[st.status];
             const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || "verify, respond";
             const outCls = st.status === "answered" ? "out-ok" : ((st.status === "needs_clarification" || st.status === "pending_approval") ? "out-ask" : "out-wait");
             const outTxt = (stMeta ? stMeta.label : st.status) + (evIds.length > 0 ? ", " + evIds.length + " bằng chứng" : "");
-            detItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds });
+            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
           }
         });
-        if (llmItems.length === 0 && variant === "S") llmItems.push({ started: 0, stepLabel: "Biến thể S", msLabel: "—", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [] });
+        if (llmItems.length === 0 && variant === "S") {
+          llmItems.push({ started: -1, stepNum: 0, stepLabel: "Biến thể S", msLabel: "—", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
+        }
+
+        const chronoSort = function (a, b) { return a.started - b.started || a.stepNum - b.stepNum; };
+        guardItems.sort(chronoSort);
+        llmItems.sort(chronoSort);
+        detItems.sort(chronoSort);
 
         const agentWaves = [];
         let hasParallel = false;
-        agentSteps.slice().sort(function (a, b) { return a.started_ms - b.started_ms || a.step - b.step; }).forEach(function (st) {
-          const end = st.started_ms + st.latency_ms;
+        agentSteps.slice().sort(chronoSort).forEach(function (entry) {
+          const st = entry.step;
+          const end = entry.started + Number(st.latency_ms || 0);
           const prev = agentWaves.length > 0 ? agentWaves[agentWaves.length - 1] : null;
-          if (prev && (st.started_ms === prev.start || st.started_ms < prev.maxEnd)) {
-            prev.items.push(st); prev.maxEnd = Math.max(prev.maxEnd, end); hasParallel = true;
-          } else { agentWaves.push({ start: st.started_ms, maxEnd: end, items: [st] }); }
+          if (variant !== "S" && prev && (entry.started < prev.maxEnd || (entry.started === prev.start && entry.stepNum === prev.maxStep + 1))) {
+            prev.items.push(entry);
+            prev.maxEnd = Math.max(prev.maxEnd, end);
+            prev.minStep = Math.min(prev.minStep, entry.stepNum);
+            prev.maxStep = Math.max(prev.maxStep, entry.stepNum);
+            hasParallel = true;
+          } else {
+            agentWaves.push({ start: entry.started, maxEnd: end, minStep: entry.stepNum, maxStep: entry.stepNum, items: [entry], wave: 0 });
+          }
         });
 
-        let waveCounter = 0;
+        const timelineEvents = [];
+        guardItems.forEach(function (it) { timelineEvents.push({ started: it.started, stepNum: it.stepNum, assign: function (w) { it.wave = w; } }); });
+        llmItems.forEach(function (it) { timelineEvents.push({ started: it.started, stepNum: it.stepNum, assign: function (w) { it.wave = w; } }); });
+        agentWaves.forEach(function (wg) { timelineEvents.push({ started: wg.start, stepNum: wg.minStep, assign: function (w) { wg.wave = w; } }); });
+        detItems.forEach(function (it) { timelineEvents.push({ started: it.started, stepNum: it.stepNum, assign: function (w) { it.wave = w; } }); });
+        timelineEvents.sort(chronoSort);
+        timelineEvents.forEach(function (ev, idx) { ev.assign(idx); });
+        state.replayMaxWave = timelineEvents.length > 0 ? timelineEvents.length - 1 : -1;
+
         const zoneDefs = [
-          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), emptyNote: "Không ghi nhận bước chặn riêng", rows: [guardItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
-          { name: "Mô hình ngôn ngữ", tone: "blue", flex: Math.max(1, llmItems.length), rows: [llmItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
+          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), emptyNote: "Không ghi nhận bước chặn riêng", rows: [guardItems.map(function (it) { return { item: it, wave: it.wave }; })] },
+          { name: "Mô hình ngôn ngữ", tone: "blue", flex: Math.max(1, llmItems.length), rows: [llmItems.map(function (it) { return { item: it, wave: it.wave }; })] },
           {
             name: hasParallel ? "Agent và công cụ, chạy song song" : "Agent và công cụ", tone: "grey", flex: Math.max(1, agentSteps.length),
             rows: agentWaves.map(function (w) {
-              const wIdx = waveCounter++;
-              return w.items.map(function (st) {
+              return w.items.map(function (entry) {
+                const st = entry.step;
                 const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
-                const okCls = st.agent === "receipt" ? "out-rec" : (st.agent === "legal" ? "out-rag" : "out-bi");
+                const okCls = entry.agent === "receipt" ? "out-rec" : (entry.agent === "legal" ? "out-rag" : "out-bi");
                 const isOk = String(st.status || "").toLowerCase() === "ok";
-                return { item: { stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: AGENT_LABELS[st.agent] || st.agent, tool: st.tool || "-", out: isOk ? evIds.length + " bằng chứng" : st.status, outClass: isOk ? okCls : "out-err", evidenceIds: evIds }, wave: wIdx };
+                return { item: { stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: AGENT_LABELS[entry.agent] || entry.agent, tool: st.tool || "-", out: isOk ? evIds.length + " bằng chứng" : st.status, outClass: isOk ? okCls : "out-err", evidenceIds: evIds }, wave: w.wave };
               });
             })
           },
-          { name: "Tất định, nơi tính mọi con số", tone: "green", flex: Math.max(1, detItems.length), rows: [detItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] }
+          { name: "Tất định, nơi tính mọi con số", tone: "green", flex: Math.max(1, detItems.length), rows: [detItems.map(function (it) { return { item: it, wave: it.wave }; })] }
         ];
-        state.replayMaxWave = waveCounter > 0 ? waveCounter - 1 : -1;
 
         const frag = document.createDocumentFragment();
         zoneDefs.forEach(function (z) {
