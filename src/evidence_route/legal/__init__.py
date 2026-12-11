@@ -66,7 +66,9 @@ from evidence_route.legal.vector_contracts import (
 )
 from evidence_route.legal.vector_index import (
     LegalVectorIndex,
+    compute_embed_inputs_sha256,
     compute_ev_rag_ids_sha256,
+    compute_passage_inputs_sha256,
     save_deterministic_npz,
 )
 
@@ -96,7 +98,8 @@ __all__ = [
     "is_hex_digest", "normalize_query_for_embedding", "resolve_statutory_parent_context",
     "IntraArticleCompanionGraph", "LegalVectorIndex", "OnnxMultilingualE5Embedder",
     "PrecomputedQueryEmbedder", "build_intra_article_companion_graph",
-    "compute_ev_rag_ids_sha256", "execute_non_bm25_lookup", "hash_npy_array", "hash_string_lines",
+    "compute_embed_inputs_sha256", "compute_ev_rag_ids_sha256", "compute_passage_inputs_sha256",
+    "execute_non_bm25_lookup", "hash_npy_array", "hash_string_lines",
     "is_unanchored_out_of_scope_domain", "pin_intra_article_companions", "rank_hybrid_rrf",
     "rank_vector_only", "resolve_default_embed_model_dir", "save_deterministic_npz",
 ]  # fmt: skip

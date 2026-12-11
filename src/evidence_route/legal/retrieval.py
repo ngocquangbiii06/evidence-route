@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import hashlib
 import json
 import math
 import re
@@ -17,6 +17,7 @@ import httpx
 from evidence_route.contracts import LegalPassage
 from evidence_route.legal import hybrid as _hy
 from evidence_route.legal import vector_contracts as _vc
+from evidence_route.legal import vector_index as _vi
 from evidence_route.legal.scoring import (
     _COMPOUND_ID_RE,
     _DEFAULT_MIN_SCORE,
@@ -255,9 +256,16 @@ class InMemoryLegalBackend:
         self._retrieval_mode: _vc.LegalRetrievalMode = retrieval_mode
         self._vector_index, self._embedder, self._resolved_vector = vector_index, embedder, None
         ip, mp = vector_index_path, vector_meta_path
-        self._vec_paths = (Path(ip) if ip else None, Path(mp) if mp else None)
+        p_ip = Path(ip) if ip is not None else None
+        self._vec_paths = (p_ip, Path(mp) if mp is not None else None)
         self._hybrid_config = hybrid_config or _vc.HybridRetrievalConfig()
-        self._vector_lock, self._is_default_corpus = threading.Lock(), False
+        self._vector_lock, self._source_corpus_sha256 = threading.Lock(), None
+        self._passage_inputs_sha256 = _vi.compute_passage_inputs_sha256(self._passages)
+        self._cache_descriptor = _vi._compute_cache_descriptor(
+            self._retrieval_mode, self._min_score, _DEFAULT_MIN_SCORE, self._passages,
+            self._passage_inputs_sha256, self._vector_index, self._vec_paths,
+            self._embedder, self._hybrid_config,
+        )  # fmt: skip
         self._indexed: list[_IndexedPassage] = []
         self._doc_freq: Counter[str] = Counter()
         self._known_doc_ids: set[str] = set()
@@ -293,7 +301,8 @@ class InMemoryLegalBackend:
         vector_meta_path: Path | str | None = None, embedder: _vc.QueryEmbedder | None = None,
         hybrid_config: _vc.HybridRetrievalConfig | None = None,
     ) -> InMemoryLegalBackend:  # fmt: skip
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw_bytes = Path(path).read_bytes()
+        raw = json.loads(raw_bytes.decode("utf-8"))
         if isinstance(raw, list):
             items = raw
         elif isinstance(raw, dict) and isinstance(raw.get("passages"), list):
@@ -309,8 +318,7 @@ class InMemoryLegalBackend:
             vector_index_path=vector_index_path, vector_meta_path=vector_meta_path,
             embedder=embedder, hybrid_config=hybrid_config,
         )  # fmt: skip
-        with contextlib.suppress(OSError):
-            backend._is_default_corpus = Path(path).resolve() == DEFAULT_LEGAL_CHUNKS_PATH.resolve()
+        backend._source_corpus_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         return backend
 
     @property
@@ -319,21 +327,18 @@ class InMemoryLegalBackend:
 
     @property
     def cache_descriptor(self) -> str:
-        return _hy._compute_cache_descriptor(
-            self._retrieval_mode, self._min_score, _DEFAULT_MIN_SCORE, self._is_default_corpus,
-            self._passages, self._vector_index, self._vec_paths,
-            self._embedder, self._hybrid_config,
-        )  # fmt: skip
+        return self._cache_descriptor
 
     def _ensure_vector_ready(self) -> Any:
         with self._vector_lock:
             if self._resolved_vector is None:
-                idx, emb = _hy._resolve_vector_index(
-                    self._passages, self._retrieval_mode, self._vector_index, self._vec_paths,
-                    self._embedder,
+                idx, emb = _vi._resolve_vector_index(
+                    self._passages, self._passage_inputs_sha256, self._retrieval_mode,
+                    self._vector_index, self._vec_paths, self._embedder,
+                    self._source_corpus_sha256,
                 )  # fmt: skip
                 g = _hy.build_intra_article_companion_graph(self._indexed)
-                self._vector_index, self._embedder, self._resolved_vector = idx, emb, (idx, emb, g)
+                self._resolved_vector = (idx, emb, g)
             return self._resolved_vector
 
     def _idf(self, token: str) -> float:
@@ -406,14 +411,12 @@ class InMemoryLegalBackend:
         return candidates
 
     async def lookup(self, query: str, top_k: int) -> list[LegalPassage]:
-        if not self._indexed or top_k <= 0:
-            return []
-
-        qf = self._build_query_features(query)
-        if qf is None:
+        if not self._indexed or top_k <= 0 or (qf := self._build_query_features(query)) is None:
             return []
 
         if self._retrieval_mode != "bm25":
+            if _hy.is_unanchored_out_of_scope_domain(query):
+                return []
             vec_idx, emb, graph = self._ensure_vector_ready()
             return _hy.execute_non_bm25_lookup(
                 query, top_k, self._retrieval_mode, self._indexed, qf, self._avg_len,

@@ -2,6 +2,7 @@
   "archive_sha256": "fe44b50fe7296f891509d799efb60b2e8db6264aa2f890b5e502beadba7a83e3",
   "corpus_sha256": "8b6aa347ab3aa44434bea8f71fed55badb649b6bc895eb13caaf4a8116e88d4a",
   "dtype": "float32",
+  "embed_inputs_sha256": "99358793e779e8f6490e2558703fa8378cccc6d2473720e020ed6c191fda8ef8",
   "embeddings_npy_sha256": "04a7576e8218ca0d6e9abbadc079b7423afa926d4b5cc96fe4681e657db9b085",
   "ev_rag_ids_sha256": "d10ab084a57c6d67ddc95ca8442cfb021e4dbe3f91d19fc755a2b76034c74dea",
   "fingerprint": {

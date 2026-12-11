@@ -82,8 +82,23 @@ def test_lazy_ort_import_and_onnx_external_scanner() -> None:
     c_node = _f(4, b"Constant") + _f(5, _f(1, b"value") + _f(5, _ext_t("c", [2], 1, "a.data")))
     m_ext = _f(1, 8) + _f(7, _f(1, c_node) + _f(5, _ext_t("w", [2], 1, "b.data")))
     assert scan_ext(m_ext) == ("a.data", "b.data")
+    sp_init = _f(1, _ext_t("sv", [2], 1, "s_val.data")) + _f(2, _ext_t("si", [2], 7, "s_idx.data"))
+    sp_attr = _f(1, _ext_t("cv", [1], 1, "c_sp.data"))
+    sp_list = _f(1, _ext_t("lv", [1], 1, "l_sp.data"))
+    sp_node = (
+        _f(4, b"Constant")
+        + _f(5, _f(1, b"sparse_value") + _f(22, sp_attr))
+        + _f(5, _f(1, b"sparse_values") + _f(23, sp_list))
+    )
+    m_sp = _f(1, 8) + _f(7, _f(1, sp_node) + _f(15, sp_init))
+    assert scan_ext(m_sp) == ("c_sp.data", "l_sp.data", "s_idx.data", "s_val.data")
     bad = ("../escape.data", "/abs.data", "C:\\win.data", "sub\\x.data", "", None)
-    for p in (*(_f(1, 8) + _f(7, _f(5, _ext_t("w", [2], 1, b))) for b in bad), b"", b"\x3a\x05"):
+    bad_sp = _f(1, 8) + _f(7, _f(15, _f(1, _ext_t("sv", [1], 1, "../bad.data"))))
+    bad_payloads = (
+        *(_f(1, 8) + _f(7, _f(5, _ext_t("w", [2], 1, b))) for b in bad),
+        bad_sp, b"", b"\x3a\x05",
+    )  # fmt: skip
+    for p in bad_payloads:
         with pytest.raises(vc.LegalVectorIntegrityError):
             scan_ext(p)
 

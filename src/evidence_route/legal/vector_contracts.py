@@ -104,6 +104,7 @@ class LegalVectorMeta(ContractModel):
     corpus_sha256: Hex64Str
     passage_count: StrictInt = Field(ge=1)
     ev_rag_ids_sha256: Hex64Str
+    embed_inputs_sha256: Hex64Str
     embeddings_npy_sha256: Hex64Str
     archive_sha256: Hex64Str
 
@@ -172,9 +173,9 @@ def resolve_statutory_parent_context(passage: LegalPassage) -> str:
 
 def normalize_query_for_embedding(query: str, *, prefix: str = "query: ") -> str:
     """Normalize text with NFC + collapsed whitespace and an idempotent E5 prefix."""
-    cleaned, step = _nfc_ws(query), len(prefix)
-    while step and cleaned[:step] == prefix:
-        cleaned = cleaned[step:].lstrip()
+    cleaned, p_trim, step = _nfc_ws(query), prefix.strip(), len(prefix)
+    while cleaned and ((step and cleaned[:step] == prefix) or (p_trim and cleaned == p_trim)):
+        cleaned = "" if (p_trim and cleaned == p_trim) else cleaned[step:].lstrip()
     return f"{prefix}{cleaned}"
 
 

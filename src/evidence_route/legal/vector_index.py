@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -19,12 +21,18 @@ from pydantic import ValidationError
 
 from evidence_route.contracts import LegalPassage
 from evidence_route.legal import vector_contracts as vc
-from evidence_route.legal.embedder import _check_unit_vecs, hash_npy_array, hash_string_lines
+from evidence_route.legal.embedder import (
+    OnnxMultilingualE5Embedder,
+    _check_unit_vecs,
+    hash_npy_array,
+    hash_string_lines,
+)
 from evidence_route.legal.validation import make_legal_evidence_id
 
 type _FP = vc.EmbedderFingerprint
 _IE, _UE, _F4 = vc.LegalVectorIntegrityError, vc.LegalVectorUnavailableError, np.dtype("<f4")
 _ZIP_TIME, _UNIX_ATTR = (2026, 1, 1, 0, 0, 0), 0o644 << 16
+_DEFAULT_CHUNKS_PATH = vc.DEFAULT_LEGAL_VECTORS_PATH.parent / "legal_chunks.json"
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -66,6 +74,20 @@ def compute_ev_rag_ids_sha256(passages: Sequence[LegalPassage]) -> tuple[tuple[s
     return ids, hash_string_lines(ids)
 
 
+def compute_passage_inputs_sha256(passages: Sequence[LegalPassage]) -> str:
+    """Return a SHA-256 hex digest covering all retrieval-relevant fields of ``passages``."""
+    return hash_string_lines([json.dumps(
+        [p.doc_id, p.so_hieu, p.ref, p.dieu, p.khoan, p.diem, p.parent_context, p.quote],
+        ensure_ascii=False, separators=(",", ":"),
+    ) for p in passages])  # fmt: skip
+
+
+def compute_embed_inputs_sha256(passages: Sequence[LegalPassage], fp: _FP) -> str:
+    """Return a SHA-256 hex digest of formatted E5 embedding inputs for ``passages``."""
+    fmt, pfx = vc.format_passage_for_embedding, fp.passage_prefix
+    return hash_string_lines([json.dumps(fmt(p, prefix=pfx), ensure_ascii=False) for p in passages])
+
+
 def _load_embeddings_from_npz(raw_npz: bytes, meta: vc.LegalVectorMeta) -> NDArray[np.float32]:
     if not zipfile.is_zipfile(io.BytesIO(raw_npz)):
         raise _IE("Legal vector archive is not a valid .npz zip file.")
@@ -84,12 +106,13 @@ class LegalVectorIndex:
     """Verified, immutable in-memory dense vector index aligned to legal passages."""
 
     def __init__(
-        self, fp: _FP, emb: NDArray[np.float32], ev_sha: str, emb_sha: str, corpus_sha: str,
-        ev_ids: tuple[str, ...] = (), meta: vc.LegalVectorMeta | None = None,
+        self, fp: _FP, emb: NDArray[np.float32], ev_sha: str, emb_in_sha: str, emb_sha: str,
+        corpus_sha: str, ev_ids: tuple[str, ...] = (), meta: vc.LegalVectorMeta | None = None,
     ) -> None:  # fmt: skip
         emb.setflags(write=False)
         self._fp, self._emb, self._meta, self._ev_ids = fp, emb, meta, ev_ids
-        self._ev_sha, self._emb_sha, self._corpus_sha = ev_sha, emb_sha, corpus_sha
+        self._ev_sha, self._embed_inputs_sha = ev_sha, emb_in_sha
+        self._emb_sha, self._corpus_sha = emb_sha, corpus_sha
 
     @property
     def fingerprint(self) -> _FP:
@@ -110,6 +133,10 @@ class LegalVectorIndex:
     @property
     def ev_rag_ids_sha256(self) -> str:
         return self._ev_sha
+
+    @property
+    def embed_inputs_sha256(self) -> str:
+        return self._embed_inputs_sha
 
     @property
     def embeddings_npy_sha256(self) -> str:
@@ -133,7 +160,8 @@ class LegalVectorIndex:
             raise _IE("QueryEmbedder.encode_passages must return a NumPy ndarray.")
         emb = _check_unit_vecs(raw, len(passages), fp.dimension).copy()
         ev_ids, ev_sha = compute_ev_rag_ids_sha256(passages)
-        return cls(fp, emb, ev_sha, hash_npy_array(emb), corpus_sha256, ev_ids)
+        emb_in_sha = compute_embed_inputs_sha256(passages, fp)
+        return cls(fp, emb, ev_sha, emb_in_sha, hash_npy_array(emb), corpus_sha256, ev_ids)
 
     def save_deterministic(
         self, npz_path: Path | str, meta_path: Path | str, *, corpus_sha256: str | None = None
@@ -145,13 +173,21 @@ class LegalVectorIndex:
         arc_sha = save_deterministic_npz(npz_path, {"embeddings": self._emb})
         meta = vc.LegalVectorMeta(
             fingerprint=self._fp, corpus_sha256=c_sha, passage_count=self.passage_count,
-            ev_rag_ids_sha256=self._ev_sha, embeddings_npy_sha256=self._emb_sha,
-            archive_sha256=arc_sha,
+            ev_rag_ids_sha256=self._ev_sha, embed_inputs_sha256=self._embed_inputs_sha,
+            embeddings_npy_sha256=self._emb_sha, archive_sha256=arc_sha,
         )  # fmt: skip
         js = json.dumps(meta.model_dump(mode="json"), indent=2, sort_keys=True, ensure_ascii=False)
         _atomic_write_bytes(Path(meta_path), f"{js}\n".encode())
         self._corpus_sha, self._meta = c_sha, meta
         return meta
+
+    def verify_passages(self, passages: Sequence[LegalPassage]) -> tuple[str, ...]:
+        """Verify ``passages`` match count, ``ev_rag_ids_sha256``, and ``embed_inputs_sha256``."""
+        ev_ids, ev_sha = compute_ev_rag_ids_sha256(passages)
+        got = (len(passages), ev_sha, compute_embed_inputs_sha256(passages, self._fp))
+        if got != (self.passage_count, self._ev_sha, self._embed_inputs_sha):
+            raise _IE("Legal vector passage count, ev_rag_ids, or embed_inputs mismatch.")
+        return ev_ids
 
     @classmethod
     def load_verified(
@@ -173,15 +209,13 @@ class LegalVectorIndex:
         if bad_fp or bad_c or hashlib.sha256(raw_npz).hexdigest() != meta.archive_sha256:
             raise _IE("Legal vector snapshot fingerprint, corpus_sha256, or archive mismatch.")
         emb = _load_embeddings_from_npz(raw_npz, meta)
-        ev_ids: tuple[str, ...] = ()
-        if passages is not None:
-            ev_ids, ev_sha = compute_ev_rag_ids_sha256(passages)
-            if len(passages) != meta.passage_count or ev_sha != meta.ev_rag_ids_sha256:
-                raise _IE("Legal vector passage count or ev_rag_ids_sha256 mismatch.")
-        return cls(
-            meta.fingerprint, emb, meta.ev_rag_ids_sha256,
-            meta.embeddings_npy_sha256, meta.corpus_sha256, ev_ids, meta,
+        idx = cls(
+            meta.fingerprint, emb, meta.ev_rag_ids_sha256, meta.embed_inputs_sha256,
+            meta.embeddings_npy_sha256, meta.corpus_sha256, (), meta,
         )  # fmt: skip
+        if passages is not None:
+            idx._ev_ids = idx.verify_passages(passages)
+        return idx
 
     def verify_compatible_embedder(self, embedder: vc.QueryEmbedder) -> None:
         """Raise ``LegalVectorIntegrityError`` if ``embedder`` has a different fingerprint."""
@@ -200,4 +234,101 @@ class LegalVectorIndex:
         return scores
 
 
-__all__ = ["LegalVectorIndex", "compute_ev_rag_ids_sha256", "save_deterministic_npz"]
+@functools.lru_cache(maxsize=1)
+def _default_passage_inputs_sha256() -> str | None:
+    try:
+        raw = json.loads(_DEFAULT_CHUNKS_PATH.read_text(encoding="utf-8"))
+        items = raw["passages"] if isinstance(raw, dict) else raw
+        return (
+            compute_passage_inputs_sha256([LegalPassage.model_validate(x) for x in items])
+            if isinstance(items, list) and items else None
+        )  # fmt: skip
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+type _MetaOpt = vc.LegalVectorMeta | None
+
+
+def _meta_ok(m: _MetaOpt, n: int, ein: str, fp: _FP) -> bool:
+    return bool(m and (m.passage_count, m.embed_inputs_sha256, m.fingerprint) == (n, ein, fp))
+
+
+def _vec_meta(ip: Path | None, mp: Path | None) -> tuple[Path, Path | None, _MetaOpt]:
+    r_ip, d_mp = ip or vc.DEFAULT_LEGAL_VECTORS_PATH, vc.DEFAULT_LEGAL_VECTORS_META_PATH
+    try:
+        r_mp = mp or (d_mp if ip is None else r_ip.with_suffix(".meta.json"))
+    except ValueError:
+        return r_ip, None, None
+    try:
+        return r_ip, r_mp, vc.LegalVectorMeta.model_validate_json(r_mp.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return r_ip, r_mp, None
+
+
+def _init_vector_token(
+    mode: vc.LegalRetrievalMode, ps: Sequence[LegalPassage], p_sha: str,
+    vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None], fp: _FP, has_emb: bool,
+) -> str:  # fmt: skip
+    if mode == "bm25":
+        return "none"
+    if vi is not None:
+        return f"idx:{vi.embeddings_npy_sha256}:{vi.embed_inputs_sha256}"
+    ein, (r_ip, r_mp, m) = compute_embed_inputs_sha256(ps, fp), _vec_meta(*paths)
+    exp, is_def = paths != (None, None), p_sha == _default_passage_inputs_sha256()
+    if m and _meta_ok(m, len(ps), ein, fp) and (exp or is_def):
+        return f"meta:{m.embeddings_npy_sha256}:{m.embed_inputs_sha256}"
+    if exp:
+        for p in (r_mp, r_ip):
+            with contextlib.suppress(OSError):
+                if p is not None and p.is_file():
+                    return f"file:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+        return f"path:{r_ip}"
+    return f"build:{ein}" if has_emb else f"default:{r_ip}"
+
+
+def _compute_cache_descriptor(
+    mode: vc.LegalRetrievalMode, min_s: float, def_min: float, ps: Sequence[LegalPassage],
+    p_sha: str, vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
+    emb: vc.QueryEmbedder | None, cfg: vc.HybridRetrievalConfig,
+) -> str:  # fmt: skip
+    if mode == "bm25" and min_s == def_min and p_sha == _default_passage_inputs_sha256():
+        return "bm25:default"
+    fp = emb.fingerprint if emb else vc.DEFAULT_PINNED_E5_MODEL.fingerprint
+    tok = _init_vector_token(mode, ps, p_sha, vi, paths, fp, emb is not None)
+    raw = "\n".join((mode, f"{min_s:.6f}", p_sha, tok, fp.model_dump_json(), cfg.model_dump_json()))
+    return f"{mode}:{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
+
+
+def _resolve_vector_index(
+    ps: Sequence[LegalPassage], p_sha: str, mode: vc.LegalRetrievalMode,
+    vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
+    emb: vc.QueryEmbedder | None, corpus_sha: str | None = None,
+) -> tuple[LegalVectorIndex, vc.QueryEmbedder]:  # fmt: skip
+    inj, r_emb = emb is not None, emb or OnnxMultilingualE5Embedder.from_local_dir()
+    fp = r_emb.fingerprint
+    if vi is not None:
+        vi.verify_compatible_embedder(r_emb)
+        vi.verify_passages(ps)
+        return vi, r_emb
+    ip, mp, m = _vec_meta(*paths)
+    if mp is None:
+        raise _UE(f"Invalid legal vector index path ({ip}) for {mode}.")
+    ein, is_def = compute_embed_inputs_sha256(ps, fp), p_sha == _default_passage_inputs_sha256()
+    ok = bool(
+        is_def and m and _meta_ok(m, len(ps), ein, fp)
+        and (corpus_sha is None or m.corpus_sha256 == corpus_sha)
+    )  # fmt: skip
+    if paths != (None, None) or (ip.is_file() and (ok or (not inj and mp.is_file()))):
+        return LegalVectorIndex.load_verified(
+            ip, mp, passages=ps, expected_corpus_sha256=corpus_sha, expected_fingerprint=fp
+        ), r_emb
+    if inj:
+        return LegalVectorIndex.build_from_passages(ps, embedder=r_emb), r_emb
+    raise _UE(f"Missing legal vector snapshot ({ip}) for {mode}.")
+
+
+__all__ = [
+    "LegalVectorIndex", "compute_embed_inputs_sha256", "compute_ev_rag_ids_sha256",
+    "compute_passage_inputs_sha256", "save_deterministic_npz",
+]  # fmt: skip

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,8 +11,7 @@ from numpy.typing import NDArray
 from evidence_route.contracts import LegalPassage
 from evidence_route.legal import scoring as sc
 from evidence_route.legal import vector_contracts as vc
-from evidence_route.legal.embedder import OnnxMultilingualE5Embedder
-from evidence_route.legal.vector_index import LegalVectorIndex, compute_ev_rag_ids_sha256
+from evidence_route.legal.vector_index import LegalVectorIndex
 from evidence_route.shared.text_norm import fold_ascii
 
 _ANCHOR_SINGLETONS = frozenset({"v76", "l91", "vbhn", "qh15"})
@@ -228,59 +224,6 @@ def pin_intra_article_companions(
             if len(out) >= top_k:
                 break
     return out
-
-
-def _vec_meta(ip: Path | None, mp: Path | None) -> tuple[Path, Path, vc.LegalVectorMeta | None]:
-    r_ip = ip or vc.DEFAULT_LEGAL_VECTORS_PATH
-    r_mp = mp or (r_ip.with_suffix(".meta.json") if ip else vc.DEFAULT_LEGAL_VECTORS_META_PATH)
-    try:
-        return r_ip, r_mp, vc.LegalVectorMeta.model_validate_json(r_mp.read_text("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return r_ip, r_mp, None
-
-
-def _compute_cache_descriptor(
-    mode: vc.LegalRetrievalMode, min_s: float, def_min: float, def_corp: bool,
-    ps: Sequence[LegalPassage], vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
-    emb: vc.QueryEmbedder | None, cfg: vc.HybridRetrievalConfig,
-) -> str:  # fmt: skip
-    if mode == "bm25" and def_corp and min_s == def_min:
-        return "bm25:default"
-    ev = compute_ev_rag_ids_sha256(ps)[1]
-    sig = vi.embeddings_npy_sha256 if vi else ("none" if mode == "bm25" else "")
-    if not sig:
-        r_ip, r_mp, m = _vec_meta(*paths)
-        if m and (m.passage_count, m.ev_rag_ids_sha256) == (len(ps), ev):
-            sig = m.embeddings_npy_sha256
-        for p in () if sig else (r_mp, r_ip):
-            with contextlib.suppress(OSError):
-                sig = hashlib.sha256(p.read_bytes()).hexdigest()
-                break
-        sig = sig or f"missing:{r_ip.name}"
-    fp = emb.fingerprint if emb else vc.DEFAULT_PINNED_E5_MODEL.fingerprint
-    raw = "\n".join((mode, f"{min_s:.6f}", ev, sig, fp.model_dump_json(), cfg.model_dump_json()))
-    return f"{mode}:{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
-
-
-def _resolve_vector_index(
-    ps: Sequence[LegalPassage], mode: vc.LegalRetrievalMode, vi: LegalVectorIndex | None,
-    paths: tuple[Path | None, Path | None], emb: vc.QueryEmbedder | None,
-) -> tuple[LegalVectorIndex, vc.QueryEmbedder]:  # fmt: skip
-    inj, r_emb = emb is not None, emb or OnnxMultilingualE5Embedder.from_local_dir()
-    ev, fp = compute_ev_rag_ids_sha256(ps)[1], r_emb.fingerprint
-    if vi is not None:
-        vi.verify_compatible_embedder(r_emb)
-        if vi.passage_count != len(ps) or vi.ev_rag_ids_sha256 != ev:
-            raise vc.LegalVectorIntegrityError("Injected LegalVectorIndex mismatches passages.")
-        return vi, r_emb
-    ip, mp, m = _vec_meta(*paths)
-    exp = paths[0] is not None or paths[1] is not None
-    ok = bool(m and (m.passage_count, m.ev_rag_ids_sha256, m.fingerprint) == (len(ps), ev, fp))
-    if exp or (ip.is_file() and (ok or (not inj and mp.is_file()))):
-        return LegalVectorIndex.load_verified(ip, mp, passages=ps, expected_fingerprint=fp), r_emb
-    if inj:
-        return LegalVectorIndex.build_from_passages(ps, embedder=r_emb), r_emb
-    raise vc.LegalVectorUnavailableError(f"Missing legal vector snapshot ({ip}) for {mode}.")
 
 
 def execute_non_bm25_lookup(

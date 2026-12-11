@@ -69,17 +69,24 @@ def _scan_tensor(v: memoryview, start: int, end: int, ls: set[str]) -> None:
         raise _IE("Invalid or incomplete ONNX external tensor metadata.")
 
 
+def _scan_sparse_tensor(v: memoryview, start: int, end: int, ls: set[str]) -> None:
+    for _, ts, te in _sub(v, start, end, (1, 2)):
+        _scan_tensor(v, ts, te, ls)
+
+
 def _scan_graph(v: memoryview, start: int, end: int, ls: set[str], d: int) -> None:
     if d > _MAX_DEPTH:
         raise _IE("ONNX subgraph nesting depth exceeded.")
-    for fno, s, e in _sub(v, start, end, (1, 5)):
-        if fno == 5:
-            _scan_tensor(v, s, e, ls)
+    for fno, s, e in _sub(v, start, end, (1, 5, 15)):
+        if fno in (5, 15):
+            (_scan_tensor if fno == 5 else _scan_sparse_tensor)(v, s, e, ls)
             continue
         for _, a, b in _sub(v, s, e, (5,)):
-            for af, ts, te in _sub(v, a, b, (5, 6, 10, 11)):
+            for af, ts, te in _sub(v, a, b, (5, 6, 10, 11, 22, 23)):
                 if af in (5, 10):
                     _scan_tensor(v, ts, te, ls)
+                elif af in (22, 23):
+                    _scan_sparse_tensor(v, ts, te, ls)
                 else:
                     _scan_graph(v, ts, te, ls, d + 1)
 

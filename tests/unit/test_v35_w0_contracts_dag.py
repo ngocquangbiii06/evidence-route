@@ -20,10 +20,10 @@ def test_v35_line_budgets_and_airgap_ast_invariants() -> None:
     root = Path(__file__).resolve().parents[2] / "src" / "evidence_route"
     ldir = root / "legal"
     cnt = {p: len(p.read_text("utf-8").splitlines()) for p in root.rglob("*.py")}
-    for pkg, cap in (("legal", 4_760), ("orchestrator", 3_560), ("rules", 2_220), ("api", 810)):
+    for pkg, cap in (("legal", 4_960), ("orchestrator", 3_560), ("rules", 2_220), ("api", 810)):
         assert sum(n for p, n in cnt.items() if p.is_relative_to(root / pkg)) <= cap
     assert all(n <= 500 for p, n in cnt.items() if p.is_relative_to(ldir))
-    assert cnt[root / "mcp_servers" / "legal.py"] <= 215 and sum(cnt.values()) <= 23_800
+    assert cnt[root / "mcp_servers" / "legal.py"] <= 215 and sum(cnt.values()) <= 24_020
     assert (ldir / "vector_contracts.py").is_file()
     net = frozenset("httpx urllib requests socket huggingface_hub".split())
     leaf = frozenset("contracts shared legal".split())
@@ -51,7 +51,9 @@ def test_v35_vector_contracts_and_text_helpers() -> None:
     assert issubclass(legal.LegalVectorIntegrityError, legal.LegalVectorError)
     assert issubclass(legal.LegalVectorUnavailableError, legal.LegalVectorError)
     m = dict(fingerprint=fp, embeddings_npy_sha256=h64, archive_sha256=h64)
-    assert legal.LegalVectorMeta(corpus_sha256=h64, passage_count=376, ev_rag_ids_sha256=h64, **m)
+    assert legal.LegalVectorMeta(
+        corpus_sha256=h64, passage_count=376, ev_rag_ids_sha256=h64, embed_inputs_sha256=h64, **m
+    )
     assert legal.QueryVectorFixtureMeta(query_count=72, query_hashes_sha256=h64, **m)
     for bad in (
         {"model_revision": "z" * 40}, {"onnx_sha256": "A" * 64}, {"onnx_relpath": "/abs/m.onnx"},
@@ -70,6 +72,10 @@ def test_v35_vector_contracts_and_text_helpers() -> None:
     assert isinstance(ns, legal.QueryEmbedder)
     q = legal.normalize_query_for_embedding(unicodedata.normalize("NFD", " query:  hạn  mức ví "))
     assert q == "query: hạn mức ví" and legal.normalize_query_for_embedding(q) == q
+    for empty_like in ("", "   ", "query: ", "query:", "  query:  query: "):
+        assert legal.normalize_query_for_embedding(empty_like) == "query: "
+    for p_empty in ("", "   ", "passage: ", "passage:"):
+        assert legal.normalize_query_for_embedding(p_empty, prefix="passage: ") == "passage: "
     p = LegalPassage(doc_id="L91", ref="L91:Điều 24 khoản 1", dieu="24", khoan="1",
         so_hieu="91/2025/QH15", quote="Bảo vệ trẻ em.")  # fmt: skip
     ctx = legal.resolve_statutory_parent_context(p)

@@ -127,6 +127,19 @@ def test_duplicate_quote_passages_swap_detected_via_ev_rag_ids(tmp_path: Path) -
         with pytest.raises(vc.LegalVectorIntegrityError):
             vi.LegalVectorIndex.load_verified(npz_p, meta_p, passages=bad)
 
+    # W1-06: mutating parent_context changes passage_inputs & embed_inputs digests and fails verify.
+    p53_ctx = p53.model_copy(update={"parent_context": "Bối cảnh điều luật đã sửa."})
+    assert vi.compute_passage_inputs_sha256([p52, p53]) != vi.compute_passage_inputs_sha256(
+        [p52, p53_ctx]
+    )
+    assert vi.compute_embed_inputs_sha256([p52, p53], fp) != vi.compute_embed_inputs_sha256(
+        [p52, p53_ctx], fp
+    )
+    with pytest.raises(vc.LegalVectorIntegrityError):
+        idx.verify_passages([p52, p53_ctx])
+    with pytest.raises(vc.LegalVectorIntegrityError):
+        vi.LegalVectorIndex.load_verified(npz_p, meta_p, passages=[p52, p53_ctx])
+
 
 def test_load_verified_tamper_missing_and_mismatches(tmp_path: Path) -> None:
     fp, load = vc.DEFAULT_PINNED_E5_MODEL.fingerprint, vi.LegalVectorIndex.load_verified
