@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import evidence_route.receipt.ocr_contracts as c
 import evidence_route.receipt.ocr_engine as e
@@ -418,4 +418,34 @@ def test_real_onnx_touching_l_shape_and_r_stack_tilted_recover_total_and_withhol
         assert res.data["untrusted_taint_detected"] is True
         assert f"EV_REC_{rid}_total" not in (res.data.get("field_regions") or {})
     assert capsys.readouterr().err == ""
+@_SKIP_LOCAL
+def test_real_onnx_optical_degraded_header_rejects_spurious_dark_core_splits() -> None:
+    tf, eng = ImageFont.truetype, e.OnnxPpOcrEngine.from_local_dir()
+    f24, f22, f20 = tf(fpb := _bold_font(), 24), tf(fpb, 22), tf(_sys_font(), 20)
+    expected, fbs, (yy, xx) = "CÔNG TY CỔ PHẦN THƯƠNG MẠI ĐẠI VIỆT", 0, np.mgrid[0:320, 0:760]
+    shade = (1.0 - 0.26 * (xx / 760.0) - 0.08 * (yy / 320.0))[:, :, None]
+    for deg in (3.5, -3.5):
+        im = Image.new("RGB", (760, 320), (248, 246, 240))
+        dr, ov = ImageDraw.Draw(im), Image.new("RGBA", im.size, (0, 0, 0, 0))
+        dr.text((35, 38), expected, fill=(18, 18, 22), font=f24)
+        dr.text((35, 112), "Ngày lập: 15/05/2025", fill=(22, 22, 26), font=f20)
+        dr.text((35, 154), "Tổng cộng: 48.000.000 đ", fill=(18, 18, 22), font=f22)
+        ImageDraw.Draw(ov).ellipse((497, 26, 573, 102), outline=(200, 34, 38, 155), width=3)
+        ImageDraw.Draw(ov).ellipse((502, 31, 568, 97), outline=(200, 34, 38, 155), width=2)
+        arr = np.asarray(Image.alpha_composite(im.convert("RGBA"), ov).convert("RGB"), np.float32)
+        png = _to_png(Image.fromarray(np.clip(arr * shade, 0, 255).astype(np.uint8)).rotate(
+            deg, resample=Image.Resampling.BICUBIC, fillcolor=(236, 234, 228)
+        ).filter(ImageFilter.GaussianBlur(radius=0.8)))
+        rgb, w, h, _ = e._decode_and_normalize_image_bytes(png, c.ReceiptOcrConfig())
+        raw = getattr(res := eng._det(np.ascontiguousarray(rgb[:, :, ::-1])), "boxes", res)
+        fbs += sum(bool((fl := []) or (e._split_merged_quad(rgb, *qd, w, h, fl) and fl and fl[0]))
+            for b in (() if raw is None else raw) if (qd := e._order_and_clamp_quad(b, w, h)))
+        tr = eng.recognize_image(png)
+        assert all(ln.confidence >= 0.75 and ln.words and all(wd.confidence >= 0.70
+            for wd in ln.words) for ln in tr.lines), [(ln.text, ln.confidence) for ln in tr.lines]
+        assert not any(c.polygons_intersect(a.polygon, b.polygon)
+            for i, a in enumerate(tr.lines) for b in tr.lines[i + 1 :])
+        ext = extract_and_ground_receipt("r0001", tr)
+        assert ext.receipt_payload["seller"]["name"] == expected and not ext.warnings
+    assert fbs >= 1
 # fmt: on

@@ -13,6 +13,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image, ImageOps
@@ -39,7 +40,7 @@ _Page = c.OcrPageTranscript
 _Fp = c.OcrEngineFingerprint
 _Spec = c.PinnedOcrModelSpec
 _Cfg = c.ReceiptOcrConfig
-_BBOX, _Meta = c.polygon_to_clamped_bbox, c.PrecomputedOcrFixtureMeta
+_BBOX, _Meta, _PINT = c.polygon_to_clamped_bbox, c.PrecomputedOcrFixtureMeta, c.polygons_intersect
 def _req(ok: bool, err: type[c.ReceiptOcrError], code: str) -> None:
     if not ok:
         raise err(code)
@@ -55,7 +56,6 @@ def _try[T](fn: Callable[[], T], exc_t: Any, err: type[c.ReceiptOcrError], code:
     except exc_t as exc:
         raise err(code) from exc
 def resolve_default_ocr_model_dir() -> Path:
-    """Resolve local OCR model directory from env override, checkout, or main git worktree."""
     if env_val := os.environ.get(c.ENV_OCR_MODEL_DIR, "").strip():
         return Path(env_val).expanduser().resolve()
     local, git_f = _REPO_ROOT / "models" / (sub := c.DEFAULT_OCR_MODEL_SUBDIR), _REPO_ROOT / ".git"
@@ -70,7 +70,6 @@ def resolve_default_ocr_model_dir() -> Path:
                 return md
     return local
 def _verify_pinned_ocr_artifacts(mdir: Path, spec: _Spec) -> tuple[Path, Path, _Chars]:
-    _req(mdir.is_dir(), _UE, "ocr_model_dir_missing")
     base, fp, out = mdir.resolve(), spec.fingerprint, {}
     for tag in ("det", "rec", "charset"):
         cur, rel, sha = mdir, getattr(fp, f"{tag}_relpath"), getattr(fp, f"{tag}_sha256")
@@ -78,7 +77,6 @@ def _verify_pinned_ocr_artifacts(mdir: Path, spec: _Spec) -> tuple[Path, Path, _
         for part in rel.split("/"):
             _req(not (cur := cur / part).is_symlink(), _IE, f"ocr_unsafe_relpath:{tag}")
         _req((res := cur.resolve()).is_relative_to(base), _IE, f"ocr_unsafe_relpath:{tag}")
-        _req(res.is_file(), _UE, f"ocr_missing_artifact:{tag}")
         data = _try(res.read_bytes, OSError, _UE, f"ocr_unreadable_artifact:{tag}")
         _req(_sha(data) == sha, _IE, f"ocr_sha256_mismatch:{tag}")
         _req(tag == "charset" or not any(m in data for m in _SHARD_MARKERS),
@@ -94,14 +92,10 @@ def _decode_and_normalize_image_bytes(image_bytes: bytes, cfg: _Cfg) -> tuple[_U
     b, mx, mb = image_bytes, cfg.max_image_pixels, cfg.max_image_bytes
     _req(isinstance(b, bytes) and 0 < len(b) <= mb, _BE, "image_bytes_out_of_bounds")
     _req(b[:8] == _PNG_MAGIC or b[:3] == _JPEG_MAGIC, _BE, "image_format_unsupported")
-    def _chk(sz: tuple[int, int]) -> None:
-        ok = 16 <= sz[0] <= 4096 and 16 <= sz[1] <= 4096 and sz[0] * sz[1] <= mx
-        _req(ok, _BE, "image_dimensions_out_of_bounds")
     def _open() -> tuple[_U8, int, int]:
         with Image.open(io.BytesIO(b)) as opened:
-            _chk(opened.size)
+            _req(16 <= min(s := opened.size) and max(s) <= 4096 and s[0] * s[1] <= mx, _BE, "dims")
             img = ImageOps.exif_transpose(opened) or opened
-            _chk(img.size)
             return np.ascontiguousarray(np.asarray(img.convert("RGB"), np.uint8)), *img.size
     return (*_try(_open, _IMG_ERR, _BE, "image_decode_failed"), _sha(b))
 def _order_and_clamp_quad(raw_box: Any, w: int, h: int) -> tuple[_F32, _Quad] | None:
@@ -111,8 +105,7 @@ def _order_and_clamp_quad(raw_box: Any, w: int, h: int) -> tuple[_F32, _Quad] | 
     lt, rt = sorted(bx[:2], key=lambda pt: pt[1]), sorted(bx[2:], key=lambda pt: pt[1])
     quad = np.array([lt[0], rt[0], rt[1], lt[1]], dtype=np.float32)
     pts = [(_ci(float(p[0]), w), _ci(float(p[1]), h)) for p in quad]
-    poly: _Quad = (pts[0], pts[1], pts[2], pts[3])
-    lb = _BBOX(poly, w, h)
+    lb = _BBOX(poly := (pts[0], pts[1], pts[2], pts[3]), w, h)
     ok = c.is_valid_non_self_intersecting_quad(poly) and lb[2] - lb[0] >= 4 and lb[3] - lb[1] >= 4
     return (quad, poly) if ok else None
 def _bilerp_quad(q: _F32, u0: float, u1: float, v0: float, v1: float) -> _F32:
@@ -120,7 +113,6 @@ def _bilerp_quad(q: _F32, u0: float, u1: float, v0: float, v1: float) -> _F32:
                      for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))], dtype=np.float32)
 def _warp_quad(rgb: _U8, quad: _F32, pad: float = 0.0, mw: int = 4,
                mh: int = 4) -> tuple[_F32, _U8, _F32, float, float, Any] | None:
-    import cv2
     src, nrm = quad.copy(), np.linalg.norm
     src[:, 0] = np.clip(src[:, 0], 0.0, float(rgb.shape[1]))
     src[:, 1] = np.clip(src[:, 1] + np.array([-pad, -pad, pad, pad], np.float32), 0., rgb.shape[0])
@@ -142,8 +134,8 @@ def _trim_rows(rc: Any, hc: int, wc: int, mpx: int, top: bool, bot: bool) -> tup
                 and (rc[v + 1 :] > vl).any() and int((rc[lo:v] >= mpx).sum()) >= 6), hc - 1)
           if bot and (rc[max(mid + 1, hc - 5) :] >= mpx).any() else hc - 1)
     return lo, hi, lo > 0 or hi < hc - 1
-def _warp_and_prep_crop(rgb: _U8, quad: _F32, top_ov: bool = False,
-                        bot_ov: bool = False) -> tuple[_U8, _Mask, _Ink | None] | None:
+def _warp_and_prep_crop(rgb: _U8, quad: _F32, top_ov: bool = False, bot_ov: bool = False,
+        pbg: bool = False, thi: bool = False) -> tuple[_U8, _Mask, _Ink | None] | None:
     if (wq := _warp_quad(rgb, quad, 1.5)) is None:
         return None
     src, st, g, bg, mad, _ = wq
@@ -154,6 +146,9 @@ def _warp_and_prep_crop(rgb: _U8, quad: _F32, top_ov: bool = False,
     p99, mpx = float(np.percentile(diff := np.abs(g - bg), 99.5)), 1 + int(mad > 3.0)
     work, ink = st, diff > min(40.0, max(12.0, 3.5 * mad, 0.22 * p99))
     lo, hi, tr = _trim_rows(rc := ink.sum(axis=1), hc, wc, mpx, top_ov, bot_ov)
+    if thi and not tr and p99 > 60. and mad < 5. and (t2 := _trim_rows(
+            r2 := (i2 := diff > max(40, .35 * p99)).sum(1), hc, wc, mpx, top_ov, bot_ov))[2]:
+        ink, rc, (lo, hi, tr) = i2, r2, t2
     ys, t_ink = np.flatnonzero(rc[lo : hi + 1] >= mpx), None
     if ys.size >= 4:
         iy0, iy1, ih = lo + int(ys[0]), lo + int(ys[-1]), int(ys[-1] - ys[0]) + 1
@@ -164,7 +159,7 @@ def _warp_and_prep_crop(rgb: _U8, quad: _F32, top_ov: bool = False,
             u0, u1 = ((max(0., (int(xs[0]) - .5) / wc), min(1., (int(xs[-1]) + 1.5) / wc))
                       if xs.size else (0.0, 1.0))
             t_ink = (u0, u1, max(0., (iy0 - .5 - tp) / qh), min(1., (iy1 + 1.5 - tp) / qh), cols)
-        if ih >= 5 and (tr or (ih < 0.62 * hc and wc >= 14 * ih)):
+        if ih >= 5 and (tr or pbg or (ih < 0.62 * hc and wc >= 14 * ih)):
             pv, bv = max(2, round(0.30 * ih)), int(round(max(0.0, min(255.0, bg))))
             work = np.pad(st[iy0 : iy1 + 1], ((pv, pv), (0, 0), (0, 0)), constant_values=bv)
             ink = np.pad(ink[iy0 : iy1 + 1], ((pv, pv), (0, 0)))
@@ -204,26 +199,28 @@ def _band_stats(k: _Mask, a: int, b: int, mp: int, e: int = 0) -> tuple[int, ...
             >= 1.45 * bw and float((sp[2][sp[0] : sp[1] + 1] >= mp).mean()) >= .3
             and (mx := int(src.max())) >= .2 * bw and int((tr >= 4).sum()) >= 5
             and int((src >= max(mp, int(.06 * bw), int(.3 * mx))).sum()) >= 5 else None)
-def _split_ok(k: _Mask, v: int, st: tuple[int, ...], sb: tuple[int, ...]) -> bool:
+def _split_ok(k: _Mask, v: int, st: tuple[int, ...], sb: tuple[int, ...], dk: bool = True) -> bool:
     a, b = (st, sb) if st[1] - st[0] < sb[1] - sb[0] else (sb, st)
     if (sh := a[1] - a[0] + 1) < 10 and sh < .28 * (b[1] - b[0] + 1) and a[3] - a[2] + 1 < 4 * sh:
         return False
     x0, x1 = max(st[2], sb[2]), min(st[3], sb[3])
-    return (int((row := k[v] & k[v + 1]).sum()) <= .22 * min(st[4], sb[4])
+    return (int(k[v].sum()) <= int(.15 * min(st[4], sb[4])) if not dk else
+            int((row := k[v] & k[v + 1]).sum()) <= .22 * min(st[4], sb[4])
             or (16 <= x1 - x0 + 1 < .85 * (max(st[3] - st[2], sb[3] - sb[2]) + 1) and (mn := min(
                 int(k[u[0] : u[1] + 1, x0 : x1 + 1].sum(1).max()) for u in (st, sb))) >= 6
                 and int(row[x0 : x1 + 1].sum()) <= .25 * mn))
-def _split_v(k: _Mask, lo: int, hi: int, mp: int, d: int = 0, e: int = 0) -> list[_Band]:
+def _split_v(k: _Mask, lo: int, hi: int, mp: int, d: int = 0, e: int = 0, dk: bool = True) -> Any:
     if not (ys := np.flatnonzero(k[lo:hi].sum(1) >= mp)).size:
         return []
     y0, y1 = lo + int(ys[0]), lo + int(ys[-1])
     if d < 4 and y1 - y0 >= 14:
-        sm, rm = (k[:-1] & k[1:]).sum(1), max(1, int(k[y0 : y1 + 1].sum(1).max()))
-        for v in sorted((v for v in range(y0 + 6, y1 - 6) if sm[v] <= .28 * rm),
+        sm, sv = (k[:-1] & k[1:]).sum(1) if dk else k.sum(1), _split_v
+        lim = .28 * max(1, int(k[y0:y1+1].sum(1).max())) if dk else max(mp, k.shape[1] * 3 // 100)
+        for v in sorted((v for v in range(y0 + 7 - dk, y1 - 6) if sm[v] <= lim),
                         key=lambda v: (int(sm[v]), abs(v - .5 * (y0 + y1)))):
-            st, sb = _band_stats(k, lo, v + 1, mp, 1), _band_stats(k, v + 1, hi, mp, -1)
-            if st and sb and _split_ok(k, v, st, sb):
-                return _split_v(k, lo, v + 1, mp, d + 1, 1) + _split_v(k, v + 1, hi, mp, d + 1, -1)
+            st, sb = _band_stats(k, lo, v + dk, mp, dk), _band_stats(k, v + 1, hi, mp, -dk)
+            if st and sb and _split_ok(k, v, st, sb, dk):
+                return sv(k, lo, v + dk, mp, d + 1, dk, dk) + sv(k, v + 1, hi, mp, d + 1, -dk, dk)
     return [(y0, y1, sp[0], sp[1])] if (sp := _xspan(k, y0, y1, mp, e)) else []
 def _split_horiz_band(ink: _Mask, band: _Band, mpx: int) -> list[_Band]:
     (y0, y1, x0, _), on = band, ink[band[0] : band[1] + 1, band[2] : band[3] + 1].sum(0) >= mpx
@@ -237,41 +234,43 @@ def _split_horiz_band(ink: _Mask, band: _Band, mpx: int) -> list[_Band]:
             return [band]
         out.append((y0 + int(sys[0]), y0 + int(sys[-1]), x0 + sx0, x0 + sx1))
     return out or [band]
-def _collect_split_bands(hr: int, df: _F32, t0: float, mp: int) -> tuple[list[_Band], bool]:
-    tl = max(t0, .22 * (p99 := float(np.percentile(df, 99.5))))
-    for t in dict.fromkeys((t0, *(max(t0, f * p99) for f in (.22, .35, .48, .56)))):
-        k, out = df > t, []
-        for h in [x for b in _split_v(k, 0, hr, mp) for x in _split_horiz_band(k, b, mp)]:
-            sv = _split_v(k[:, h[2] : h[3] + 1], h[0], h[1] + 1, mp)
+def _collect_split_bands(hr: int, df: _F32, t0: float, mp: int, dk: bool = True) -> Any:
+    p, fs = float(np.percentile(df, 99.5 if dk else 98.)), (.22, .35, .48, .56)[: 2 + 2 * dk]
+    for t in dict.fromkeys((t0, *(max(t0, f * p) for f in fs))):
+        hv, out = len(vb := _split_v(k := df > t, 0, hr, mp, dk=dk)) >= 2, []
+        for h in [x for b in vb for x in _split_horiz_band(k, b, mp)]:
+            hv |= len(sv := _split_v(k[:, h[2] : h[3] + 1], h[0], h[1] + 1, mp, dk=dk)) > 1
             out += [(a, d, h[2] + e, h[2] + f) for a, d, e, f in sv] if len(sv) > 1 else [h]
-        if len(out) >= 2:
-            return out, t > tl
+        if len(out) >= 2 and (hv or not dk):
+            return out, dk and t > max(t0, .22 * p)
     return [], False
-def _bands_to_quads(bs: list[_Band], ht: bool, fr: Any, w: int, h: int, cv: Any) -> list[_QPair]:
-    hi, (fw, fh, _), out = np.linalg.inv(fr[2]), fr, []
+def _bands_to_quads(bs: list[_Band], ht: bool, fr: Any, w: int, h: int) -> list[_QPair]:
+    hi, (fw, fh, _), pt, out = np.linalg.inv(fr[2]), fr, cv2.perspectiveTransform, []
     for y0, y1, x0, x1 in bs:
-        ov, p = [o for o in bs if min(x1, o[3]) > max(x0, o[2])], int(ht and y1 - y0 <= 12)
-        tl = max((.5 * (o[1] + 1 + y0) for o in ov if o[1] < y0), default=0.)
-        bl = min((.5 * (y1 + 1 + o[0]) for o in ov if o[0] > y1), default=float(fh))
+        ov = [o for o in bs if min(x1, o[3]) + 6 + 3 * ht > max(x0, o[2])]
+        tl = max((.5 * (o[1] + 1 + y0) + .5 for o in ov if o[1] < y0), default=0.)
+        bl = min((.5 * (y1 + 1 + o[0]) - .5 for o in ov if o[0] > y1), default=float(fh))
         a0, a1 = max(0., x0 - 2. - 2 * ht), min(fw - 1., x1 + 3. + ht)
-        b0, b1 = max(tl - p, y0 - 1.5 - ht), min(bl + p, y1 + 2.5 + p)
+        b0, b1 = max(tl, y0 - 1.5 - ht), min(bl, y1 + 2.5 + int(ht and y1 - y0 <= 12))
         pts = np.array([[[a0, b0], [a1, b0], [a1, b1], [a0, b1]]], np.float32)
-        if (od := _order_and_clamp_quad(cv.perspectiveTransform(pts, hi)[0], w, h)):
+        if b1 > b0 and a1 > a0 and (od := _order_and_clamp_quad(pt(pts, hi)[0], w, h)):
             out.append(od)
-    return out
-def _split_merged_quad(rgb: _U8, quad: _F32, poly: _Quad, w: int, h: int) -> list[_QPair]:
-    import cv2
-    if not (wq := _warp_quad(rgb, quad, 0., 16, 20)):
-        return [(quad, poly)]
-    (hr, wr), df, t0 = wq[1].shape[:2], np.abs(wq[2] - wq[3]), min(45., max(20., 4. * wq[4]))
-    dk = _deskew_frame(rgb, df, wq[3], max(t0, .35 * float(np.percentile(df, 99.5))), wq[5], cv2)
-    for da, *fr in ([dk, (df, wr, hr, wq[5])] if dk else [(df, wr, hr, wq[5])]):
-        bs, ht = _collect_split_bands(fr[1], da, t0, 1 + int(wq[4] > 3))
-        if len(bs) >= 2 and len(out := _bands_to_quads(bs, ht, fr, w, h, cv2)) >= 2:
-            return out
-    return [(quad, poly)]
+    return [] if len(out) < len(bs) or any(_PINT(out[i][1], out[j][1])
+        for i in range(len(out)) for j in range(i + 1, len(out))) else out
+def _split_merged_quad(rgb: _U8, q: _F32, p: _Quad, w: int, h: int, fb: Any = None) -> list[_QPair]:
+    if not (wq := _warp_quad(rgb, q, 0., 16, 20)):
+        return [(q, p)]
+    (hr, wr), df, mp = wq[1].shape[:2], np.abs(wq[2] - wq[3]), 1 + int(wq[4] > 3)
+    t0, fr0 = min(45., max(20., 4. * wq[4])), (wr, hr, wq[5])
+    for is_dk in (False, True):
+        dk = (_deskew_frame(rgb, df, wq[3], max(t0, .35 * float(np.percentile(df, 99.5))),
+                            wq[5], cv2) if is_dk else None)
+        for da, *fr in ([dk, (df, *fr0)] if dk else [(df, *fr0)]):
+            bs, ht = _collect_split_bands(fr[1], da, t0, mp, is_dk)
+            if len(bs) >= 2 and len(out := _bands_to_quads(bs, ht, fr, w, h)) >= 2:
+                return out if fb is None else (fb.append(is_dk) or out)
+    return [(q, p)]
 def _detect_faint_boxes(det: Any, rgb: _U8, qpairs: list[_QPair], w: int, h: int) -> list[_QPair]:
-    import cv2
     g = rgb.mean(axis=2, dtype=np.float32)
     d = np.maximum(0.0, cv2.morphologyEx(g, cv2.MORPH_CLOSE,
                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))) - g)
@@ -291,9 +290,8 @@ def _detect_faint_boxes(det: Any, rgb: _U8, qpairs: list[_QPair], w: int, h: int
         return any((ix := max(0, min(b[2], p[2]) - max(b[0], p[0]))
                     * max(0, min(b[3], p[3]) - max(b[1], p[1]))) > 0.8 * a
                    or ix > 0.45 * (a + (p[2] - p[0]) * (p[3] - p[1]) - ix) for p in pbbs)
-    return [qp for box in (() if rboxes is None else rboxes)
-            if (od := _order_and_clamp_quad(box, w, h)) is not None and not _cov(_BBOX(od[1], w, h))
-            for qp in _split_merged_quad(rgb, od[0], od[1], w, h)]
+    return [od for box in (() if rboxes is None else rboxes)
+            if (od := _order_and_clamp_quad(box, w, h)) and not _cov(_BBOX(od[1], w, h))]
 def _segment_strip_xs(col_cnt: Any, ww: int, wh: int, rec_h: int) -> list[tuple[int, int]]:
     tw, mw, segs, cur = max(64, round(360 * wh / rec_h)), max(80, round(540 * wh / rec_h)), [], 0
     while ww - cur > mw:
@@ -319,8 +317,7 @@ def _ink_profile(rgb: _U8, quad: _F32) -> _Ink:
 def _quad_subbox(q: _F32, u0: float, u1: float, v0: float, v1: float,
                  w: int, h: int, fb: _Quad) -> _Quad:
     pts = [(_ci(float(p[0]), w), _ci(float(p[1]), h)) for p in _bilerp_quad(q, u0, u1, v0, v1)]
-    poly: _Quad = (pts[0], pts[1], pts[2], pts[3])
-    wb = _BBOX(poly, w, h)
+    wb = _BBOX(poly := (pts[0], pts[1], pts[2], pts[3]), w, h)
     if c.is_valid_non_self_intersecting_quad(poly) and wb[0] < wb[2] and wb[1] < wb[3]:
         return poly
     x0, y0, x1, y1 = wb
@@ -351,8 +348,7 @@ def _decode_ctc_line(logits: _F32, cs: _Chars, quad: _F32, poly: _Quad,
     s0 = next((k for k, x in enumerate(em) if not x[0].isspace()), len(em))
     s1 = next((k + 1 for k in range(len(em) - 1, -1, -1) if not em[k][0].isspace()), 0)
     em, nfc = em[s0:s1], unicodedata.normalize
-    txt = nfc("NFC", "".join(x[0] for x in em))
-    if not em or not txt.strip():
+    if not em or not (txt := nfc("NFC", "".join(x[0] for x in em))).strip():
         return None
     lu0, lu1, v0, v1, cols = ink
     poly = _quad_subbox(quad, lu0, lu1, v0, v1, w, h, poly) if cols is not None else poly
@@ -396,8 +392,16 @@ def _init_runtimes(det_p: Path, rec_p: Path, fp: _Fp, threads: int,
     det(np.full((32, 64, 3), 255, np.uint8))
     rec.run(None, {rec_in: np.ones((1, 3, fp.rec_input_height, 32), np.float32)})
     return det, rec, rec_in
+def _ov(bb: _Band, bs: list[_Band], skip: int = -1, gap: int = -2) -> tuple[bool, bool]:
+    d = [b[1] + b[3] - bb[1] - bb[3] for j, b in enumerate(bs) if j != skip and min(bb[2], b[2])
+         > max(bb[0], b[0]) + 2 and min(bb[3], b[3]) - max(bb[1], b[1]) > gap]
+    return any(x < -6 for x in d), any(x > 6 for x in d)
+def _fb_ok(ss: list[_Line], n: int, oq: _Quad, ps: list[_Line]) -> bool:
+    return (len(ss) >= max(2, n) and all(x.confidence >= .75 and x.words and all(u.confidence >= .7
+        for u in x.words) for x in ss) and not any(_PINT(a.polygon, b.polygon) for a in ss for b in
+        ss if a is not b) and not any(p.confidence >= .75 and _PINT(s.polygon, p.polygon) and (not
+        _PINT(oq, p.polygon) or c.compute_bbox_iou(s.bbox, p.bbox) > .25) for s in ss for p in ps))
 class OnnxPpOcrEngine:
-    """Air-gapped local OCR engine pairing PP-OCRv5 detector with AsterNet Vietnamese recognizer."""
     def __init__(self, spec: _Spec, cfg: _Cfg, rt: tuple[Any, Any, str], cs: _Chars) -> None:
         self._spec, self._cfg, (self._det, self._rec, self._rec_in), self._chars = spec, cfg, rt, cs
     @classmethod
@@ -412,11 +416,10 @@ class OnnxPpOcrEngine:
     @property
     def fingerprint(self) -> _Fp:
         return self._spec.fingerprint
-    def _rec_quad(self, rgb: _U8, quad: _F32, poly: _Quad, w: int, h: int,
-                  top_ov: bool, bot_ov: bool) -> _Line | None:
-        import cv2
+    def _rec_quad(self, rgb: _U8, quad: _F32, poly: _Quad, w: int, h: int, top_ov: bool,
+                  bot_ov: bool, *, pad_bg: bool = False, trim_hi: bool = False) -> _Line | None:
         rh, run, key = self._spec.fingerprint.rec_input_height, self._rec.run, self._rec_in
-        if rh <= 0 or (prep := _warp_and_prep_crop(rgb, quad, top_ov, bot_ov)) is None:
+        if rh <= 0 or not (prep := _warp_and_prep_crop(rgb, quad, top_ov, bot_ov, pad_bg, trim_hi)):
             return None
         def _run(crop: _U8, rw: int) -> _F32:
             rc = np.asarray(cv2.resize(crop, (rw, rh)), np.float32) / 255.0
@@ -440,30 +443,31 @@ class OnnxPpOcrEngine:
     def recognize_image(self, image_bytes: bytes, *, receipt_id: str | None = None) -> _Page:
         rgb, w, h, sha256 = _decode_and_normalize_image_bytes(image_bytes, self._cfg)
         raw = getattr(res := self._det(np.ascontiguousarray(rgb[:, :, ::-1])), "boxes", res)
-        qpairs = [qp for b in (() if raw is None else raw) if (od := _order_and_clamp_quad(b, w, h))
-                  for qp in _split_merged_quad(rgb, od[0], od[1], w, h)]
-        qpairs.extend(_detect_faint_boxes(self._det, rgb, qpairs, w, h))
-        bbs, lines = [_BBOX(sp, w, h) for _, sp in qpairs], []
-        for i, (sq, sp) in enumerate(qpairs):
-            x0, y0, x1, y1, cy = *bbs[i], 0.5 * (bbs[i][1] + bbs[i][3])
-            ovs = [0.5 * (b[1] + b[3]) for j, b in enumerate(bbs) if i != j
-                   and min(x1, b[2]) > max(x0, b[0]) + 2 and b[3] > y0 - 2 and b[1] < y1 + 2]
-            if (obs := self._rec_quad(rgb, sq, sp, w, h, any(o < cy - 3. for o in ovs),
-                                      any(o > cy + 3. for o in ovs))):
-                lines.append(obs)
+        pl = [(o, _split_merged_quad(rgb, *o, w, h, f := []), bool(f and f[0])) for b in
+              (() if raw is None else raw) if (o := _order_and_clamp_quad(b, w, h))]
+        pl += [(o, _split_merged_quad(rgb, *o, w, h, f := []), bool(f and f[0])) for o in
+        _detect_faint_boxes(self._det, rgb, [q for o, p, f in pl for q in ([o] if f else p)], w, h)]
+        base, fbs = [q for _, ps, f in pl if not f for q in ps], [(o, ps) for o, ps, f in pl if f]
+        b0, bf = [_BBOX(p, w, h) for _, p in base], [_BBOX(o[1], w, h) for o, _ in fbs]
+        ls = [o for i, (sq, sp) in enumerate(base)
+              if (o := self._rec_quad(rgb, sq, sp, w, h, *_ov(b0[i], [*b0, *bf], i)))]
+        for fi, (orig, subs) in enumerate(fbs):
+            ob, sb = [*b0, *bf[:fi], *bf[fi + 1 :]], [_BBOX(p, w, h) for _, p in subs]
+            sl = [o for si, (sq, sp) in enumerate(subs) if (o := self._rec_quad(
+                rgb, sq, sp, w, h, *_ov(sb[si], [*ob, *sb], len(ob) + si), pad_bg=True))]
+            ls += (sl if _fb_ok(sl, len(subs), orig[1], ls) else [o0] if (o0 := self._rec_quad(
+                rgb, *orig, w, h, *_ov(bf[fi], ob), trim_hi=any(_ov(bf[fi], ob, gap=3)))) else [])
         return _Page(image_sha256=sha256, image_width=w, image_height=h,
                      ocr_fingerprint_id=self._spec.fingerprint.fingerprint_id,
-                     lines=tuple(sorted(lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))))
+                     lines=tuple(sorted(ls, key=lambda ln: (ln.bbox[1], ln.bbox[0]))))
     def __repr__(self) -> str:
         return f"OnnxPpOcrEngine(fp={self._spec.fingerprint.fingerprint_id[:12]!r}, redacted=True)"
 class PrecomputedOcrEngine:
-    """Offline OCR engine backed by SHA-256 verified precomputed OcrPageTranscript JSONL."""
     def __init__(self, fp: _Fp, by_sha256: dict[str, _Page], cfg: _Cfg) -> None:
         self._fp, self._by_sha256, self._cfg = fp, by_sha256, cfg
     @classmethod
     def from_files(cls, jsonl_path: Path, meta_path: Path, *, config: _Cfg | None = None,
                    expected_fingerprint: _Fp | None = None) -> PrecomputedOcrEngine:
-        _req(jsonl_path.is_file() and meta_path.is_file(), _UE, "precomputed_file_missing")
         m_raw, j_raw = _try(lambda: (meta_path.read_bytes(), jsonl_path.read_bytes()),
                             OSError, _UE, "precomputed_read_failed")
         _req(m_raw[:3] != _UTF8_BOM and j_raw[:3] != _UTF8_BOM, _IE, "precomputed_bom")
@@ -472,14 +476,11 @@ class PrecomputedOcrEngine:
         _req(_sha(j_raw) == meta.transcripts_jsonl_sha256, _IE, "precomputed_jsonl_sha256")
         index, fp_id, val_p = {}, meta.fingerprint.fingerprint_id, _Page.model_validate_json
         for line in _try(lambda: j_raw.decode().splitlines(), _JSON_ERR, _IE, "precomputed_utf8"):
-            _req(bool(line.strip()), _IE, "precomputed_jsonl_empty_line")
             tr = _try(lambda ln=line: val_p(ln), _JSON_ERR, _IE, "precomputed_row")
-            _req(tr.ocr_fingerprint_id == fp_id, _IE, "precomputed_row_fp_mismatch")
-            _req(tr.image_sha256 not in index, _IE, "precomputed_duplicate_sha256")
+            _req(tr.ocr_fingerprint_id == fp_id and tr.image_sha256 not in index, _IE, "row_bad")
             index[tr.image_sha256] = tr
         _req(len(index) == meta.image_count, _IE, "precomputed_count_mismatch")
-        h_sha = _sha("\n".join(sorted(index)).encode())
-        _req(h_sha == meta.image_hashes_sha256, _IE, "precomputed_hashes")
+        _req(_sha("\n".join(sorted(index)).encode()) == meta.image_hashes_sha256, _IE, "hashes")
         return cls(meta.fingerprint, index, config or c.ReceiptOcrConfig())
     @property
     def fingerprint(self) -> _Fp:
