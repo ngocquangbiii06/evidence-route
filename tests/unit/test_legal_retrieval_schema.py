@@ -26,6 +26,13 @@ from scripts.v35_retrieval_metrics import (
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "legal_retrieval_v35.jsonl"
 CORPUS = ROOT / "data" / "replay" / "legal_chunks.json"
+TUNE_DATASETS = tuple(
+    ROOT / "eval" / "datasets" / name for name in ("dev_v3_tune.jsonl", "dev_tune.jsonl")
+)
+PARAPHRASE_CITATION = re.compile(
+    r"\bdieu\s+\d|\bkhoan\s+\d|\b(?:thong\s+tu|nghi\s+dinh)\s+(?:so\s+)?\d"
+    r"|\bv76\b|\bl91\b|vbhn|qh15|\b\d{1,3}/\d{4}\b"
+)
 
 
 def _folded_sixgrams(text: str) -> set[tuple[str, ...]]:
@@ -45,7 +52,11 @@ def test_v35_retrieval_fixture_schema_and_clause_existence() -> None:
     cases = load_legal_retrieval_cases(FIXTURE)
     passages: list[dict[str, str]] = json.loads(CORPUS.read_text(encoding="utf-8"))["passages"]
     refs = {passage["ref"] for passage in passages}
-    corpus_spans = {span for passage in passages for span in _folded_sixgrams(passage["quote"])}
+    reference_spans = {span for passage in passages for span in _folded_sixgrams(passage["quote"])}
+    for path in TUNE_DATASETS:
+        with path.open(encoding="utf-8") as dataset:
+            for line in dataset:
+                reference_spans.update(_folded_sixgrams(json.loads(line)["query"]))
 
     for cohort, prefix, count in (
         ("paraphrase", "para", 40),
@@ -71,8 +82,10 @@ def test_v35_retrieval_fixture_schema_and_clause_existence() -> None:
         assert set(case.expected_articles) <= refs, case.query_id
         assert len(set(case.expected_articles)) == len(case.expected_articles), case.query_id
         if case.cohort == "paraphrase":
-            assert not re.search(r"\bdieu\s|\bkhoan\s+\d|76/vbhn|91/2025", fold_ascii(case.query))
-            assert not (overlap := _folded_sixgrams(case.query) & corpus_spans), (
+            assert not PARAPHRASE_CITATION.search(fold_ascii(case.query)), case.query_id
+            query_spans = _folded_sixgrams(case.query)
+            assert query_spans, case.query_id
+            assert not (overlap := query_spans & reference_spans), (
                 case.query_id,
                 sorted(overlap),
             )
@@ -114,11 +127,15 @@ def test_compound_hits_deduplicate_evidence_before_cutoff() -> None:
 
     partial = score_retrieval_case(case, [first_hit, first_hit, unrelated, second_hit], k=2)
     full = score_retrieval_case(case, [first_hit, first_hit, second_hit], k=2)
+    ranked_second = score_retrieval_case(case, [unrelated, unrelated, second_hit], k=2)
     assert partial.retrieved_count == full.retrieved_count == 2
     assert (partial.recall_at_k, partial.all_clauses_hit_at_k) == (0.5, 0.0)
     assert (full.recall_at_k, full.all_clauses_hit_at_k) == (1.0, 1.0)
+    assert partial.mrr_at_k == full.mrr_at_k == 1.0
+    assert ranked_second.mrr_at_k == 0.5
     summary = aggregate_retrieval_metrics([partial, full])["direct_citation"]
     assert (summary.recall_at_k, summary.all_clauses_hit_at_k) == (0.75, 0.5)
+    assert summary.mrr_at_k == 1.0
 
 
 @pytest.mark.parametrize("wrong_ref", ["V76:Điều 8 khoản 1", "V76:Điều 8 khoản 4"])
