@@ -38,7 +38,8 @@
     .eval-bar-inner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-top: 10px; padding-bottom: 10px; font-size: 14px; }
     .eval-note { color: #6B4A06; } .variant-pills { display: flex; flex-wrap: wrap; gap: 8px; }
     .tab-pill { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px; cursor: pointer; border: 1px solid #98A2B3; background: var(--paper); color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; text-align: left; }
-    .tab-pill:hover { border-color: var(--ink); } .tab-pill[aria-selected="true"], .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
+    .tab-pill:hover:not(:disabled) { border-color: var(--ink); } .tab-pill[aria-selected="true"], .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
+    .tab-pill:disabled, .chip-btn:disabled, .attach-btn:disabled, .btn-secondary:disabled, .chip-remove:disabled { opacity: 0.55; cursor: not-allowed; }
     .query-band { background: var(--paper); border-bottom: 1px solid var(--line); }
     .query-band-inner { padding-top: 16px; padding-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
     .preset-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .composer-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
@@ -48,7 +49,7 @@
     .receipt-strip, .attached-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .receipt-strip { margin-top: 10px; }
     .attached-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; background: #FFF4CC; color: #5C3D00; border-radius: 6px; padding: 4px 10px; min-height: 36px; }
     .chip-remove { border: 0; background: none; color: #5C3D00; font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
-    .attach-btn { font-size: 14px; background: none; border: 1px dashed #667085; border-radius: 8px; padding: 8px 12px; color: var(--text-2); cursor: pointer; min-height: 44px; } .attach-btn:hover { border-color: var(--ink); background: #F8F9FB; }
+    .attach-btn { font-size: 14px; background: none; border: 1px dashed #667085; border-radius: 8px; padding: 8px 12px; color: var(--text-2); cursor: pointer; min-height: 44px; } .attach-btn:hover:not(:disabled) { border-color: var(--ink); background: #F8F9FB; }
     .receipt-tray { margin-top: 10px; padding-top: 10px; border-top: 1px solid #EEF1F5; display: flex; flex-direction: column; gap: 8px; }
     .receipt-tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
     .btn { font: 600 15px/1.2 var(--font-sans); border-radius: 10px; padding: 12px 20px; min-height: 46px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
@@ -96,7 +97,7 @@
 
     .receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip-btn { min-height: 44px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-family: var(--font-mono); font-size: 13px; color: var(--text-2); cursor: pointer; }
-    .chip-btn:hover { border-color: var(--ink); background: #F8F9FB; }
+    .chip-btn:hover:not(:disabled) { border-color: var(--ink); background: #F8F9FB; }
     .chip-btn[aria-pressed="true"] { background: var(--rec-bg); border-color: var(--rec); color: var(--rec-t); font-weight: 700; }
     .btn-secondary { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid #B8C1CE; background: var(--paper); font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; }
     .btn-secondary:hover:not(:disabled) { border-color: var(--ink); }
@@ -111,17 +112,19 @@
     .followup-err { font-size: 14px; color: var(--over); font-weight: 500; }
     .abstain-panel { background: #F8F9FB; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
     .abstain-text { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; }
+    .pending-panel { background: #FFFAEB; border: 1px solid #F3D88C; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; }
+    .pending-title { font-size: 14px; font-weight: 700; color: #7A4B00; }
 
     .workbench { display: grid; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
     .main-column { min-width: 0; display: flex; flex-direction: column; gap: 20px; } .inspector-column { position: sticky; top: 16px; min-width: 0; }
     .result-sheet { background: var(--paper); border: 1px solid var(--line); border-radius: 4px 4px 14px 14px; box-shadow: 0 1px 0 #D0D6DF; position: relative; }
     .sheet-top { height: 6px; border-radius: 4px 4px 0 0; background: #D0D5DD; }
-    .result-sheet[data-status="answered"] .sheet-top { background: var(--stamp); } .result-sheet[data-status="needs_clarification"] .sheet-top { background: #E2A400; } .result-sheet[data-status="abstained"] .sheet-top { background: #98A2B3; }
+    .result-sheet[data-status="answered"] .sheet-top { background: var(--stamp); } .result-sheet[data-status="needs_clarification"] .sheet-top, .result-sheet[data-status="pending_approval"] .sheet-top { background: #E2A400; } .result-sheet[data-status="abstained"] .sheet-top { background: #98A2B3; }
     .sheet-body { padding: 26px 32px 28px; display: flex; flex-direction: column; gap: 20px; } .sheet-empty { margin: 0; font-size: 17px; line-height: 1.7; color: var(--mute); max-width: 42em; }
     .verdict-top { display: flex; gap: 20px; align-items: flex-start; justify-content: space-between; } .verdict-head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
     .status-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px; }
     .status-tag { display: inline-block; color: #FFFFFF; font-weight: 700; font-size: 13px; border-radius: 6px; padding: 4px 10px; background: var(--mute); }
-    .result-sheet[data-status="answered"] .status-tag { background: var(--ok); } .result-sheet[data-status="needs_clarification"] .status-tag { background: var(--warn); }
+    .result-sheet[data-status="answered"] .status-tag { background: var(--ok); } .result-sheet[data-status="needs_clarification"] .status-tag, .result-sheet[data-status="pending_approval"] .status-tag { background: var(--warn); }
     .status-note { color: var(--mute); font-size: 14px; } .raw-reason { font-family: var(--font-mono); font-size: 13px; color: var(--text-2); background: #F2F4F7; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
     .result-headline { margin: 0; font-size: 34px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 700; max-width: 19em; color: var(--text); }
     .stamp-svg { flex: none; transform: rotate(-9deg); opacity: 0.92; } .explanation-wrap { display: flex; flex-direction: column; gap: 16px; }
@@ -305,6 +308,7 @@
               <div id="explanation-wrap" class="explanation-wrap"></div>
               <div id="calc-sheet-slot" class="hidden"></div>
               <div id="clarify-slot" class="hidden"></div>
+              <div id="pending-slot" class="hidden"></div>
               <div id="abstain-slot" class="hidden"></div>
               <div id="law-block" class="law-block hidden">
                 <button type="button" id="law-toggle-btn" class="law-toggle" aria-expanded="false"></button>
@@ -380,6 +384,7 @@
         lastSubmittedQuery: "",
         lastQueryResponse: null,
         lastTraceRecord: null,
+        clarificationContext: null,
         evidenceMap: new Map(),
         footnoteMap: new Map(),
         selectedEvidenceId: null,
@@ -388,7 +393,9 @@
         receiptsOpen: false,
         autoReplayPending: false,
         replayTimer: null,
-        replayMaxWave: 0,
+        copyTimer: null,
+        replayMaxWave: -1,
+        activeRequestSeq: 0,
         jsonOpen: false,
         running: false
       };
@@ -396,11 +403,13 @@
       const REASON_HEADLINES = {
         exceeds_limit: "Giao dịch vượt hạn mức ví điện tử", within_limit: "Giao dịch nằm trong hạn mức ví điện tử", non_ewallet_payment_exempt: "Hạn mức ví điện tử không áp dụng cho giao dịch này", merchant_contract_exempt: "Khách hàng thuộc diện miễn trừ hạn mức ví điện tử", statutory_floor_applied: "Áp dụng mức sàn phạt tiền tối thiểu theo luật", five_pct_cap_applied: "Mức phạt tối đa tính theo tỷ lệ 5% doanh thu", ratio_computed: "Đã tính tỷ lệ giá trị hoá đơn trên doanh thu", verified: "Đã kiểm chứng đầy đủ bằng chứng cho câu hỏi", verified_facts: "Đã tổng hợp đầy đủ bằng chứng cho câu hỏi", verified_rules: "Đã hoàn tất đối chiếu theo quy tắc tất định",
         missing_ewallet_premises: "Chưa đủ dữ kiện để kết luận hạn mức ví điện tử", missing_dpl_premises: "Chưa đủ dữ kiện để tính mức phạt dữ liệu cá nhân", incomplete_prior_year_revenue: "Thiếu dữ liệu doanh thu trọn năm trước liền kề", missing_bi_premises: "Chưa đủ thông tin kỳ hoặc phạm vi số liệu BI", missing_legal_premises: "Chưa đủ dữ kiện tình huống để áp dụng điều luật", missing_attached_receipt: "Chưa đính kèm hoá đơn cần kiểm chứng", receipt_total_missing_review: "Hoá đơn thiếu tổng tiền, cần rà soát lại", receipt_total_review: "Tổng tiền hoá đơn cần được đối chiếu lại", receipt_field_mismatch_review: "Thông tin giữa các trường hoá đơn chưa khớp", rule_requires_clarification: "Quy tắc đối chiếu cần thêm dữ kiện bổ sung", missing_premises: "Cần bổ sung thêm dữ kiện để kết luận",
+        high_amount_threshold: "Giá trị vượt ngưỡng, cần phê duyệt trước khi kết luận", low_confidence_review: "Hoá đơn có cảnh báo rà soát, chuyển chờ phê duyệt", source_taint_detected: "Phát hiện dấu hiệu nhiễu nguồn, chuyển chờ phê duyệt", untrusted_metadata_directive: "Phát hiện chỉ thị từ dữ liệu ngoài, chuyển chờ phê duyệt", reconciliation_mismatch: "Số liệu đối chiếu sai lệch, chuyển chờ phê duyệt", pending_approval: "Yêu cầu đang chờ phê duyệt trước khi kết luận",
         out_of_scope_or_no_agent: "Câu hỏi nằm ngoài phạm vi bằng chứng của hệ thống", out_of_scope_or_no_tool: "Không có công cụ phù hợp để trả lời câu hỏi này", out_of_scope: "Câu hỏi nằm ngoài phạm vi nguồn dữ liệu hiện có", unsupported_bi_metric: "Hệ thống không hỗ trợ chỉ số kinh doanh được hỏi", unattached_receipt_requested: "Hoá đơn được nhắc tới chưa được đính kèm", receipt_requires_review: "Hoá đơn cần rà soát, hệ thống không tự kết luận", cannot_certify_review_receipt: "Không thể xác nhận hợp lệ cho hoá đơn đang cần rà soát", prompt_leak_blocked: "Phản hồi bị chặn bởi lớp bảo vệ an toàn thông tin", guard_blocked: "Yêu cầu bị chặn bởi bộ kiểm tra an toàn", query_injection_detected: "Phát hiện chỉ thị can thiệp trong câu hỏi", untrusted_text_injection_detected: "Phát hiện nội dung can thiệp trong văn bản đính kèm", receipt_ocr_taint_detected: "Phát hiện nội dung bất thường trong dữ liệu OCR", raw_output_leak_detected: "Phản hồi bị chặn để tránh rò rỉ dữ liệu thô", max_steps_exceeded: "Vượt giới hạn số bước xử lý cho phép", insufficient_evidence: "Không đủ bằng chứng xác thực để kết luận", rule_abstained: "Không đủ điều kiện để chạy quy tắc kết luận", planned_specialist_missing_or_failed: "Công cụ chuyên biệt không trả về dữ liệu hợp lệ", currency_mismatch: "Đơn vị tiền tệ giữa hoá đơn và dữ liệu BI không khớp", ratio_period_mismatch: "Kỳ dữ liệu BI không khớp ngày phát hành hoá đơn", ratio_channel_mismatch: "Kênh thanh toán không khớp với bộ lọc dữ liệu BI", ratio_scope_mismatch: "Phạm vi dữ liệu BI không khớp yêu cầu đối chiếu"
       };
       const STATUS_META = {
         answered: { label: "Đã kết luận", fallback: "Đã hoàn tất kiểm chứng từ bằng chứng", color: "#1D3FAF", dash: "none", ring: "Đã đối chiếu bằng chứng  •  EvidenceRoute  •  ", small: "khẳng định" },
         needs_clarification: { label: "Cần bổ sung thông tin", fallback: "Cần bổ sung thêm thông tin để kết luận", color: "#B54708", dash: "6 5", ring: "Chưa đóng dấu  •  chờ bổ sung dữ kiện  •  ", small: "khẳng định" },
+        pending_approval: { label: "Chờ phê duyệt", fallback: "Yêu cầu đang chờ phê duyệt trước khi phát hành kết luận", color: "#B54708", dash: "6 5", ring: "Chờ phê duyệt  •  tạm giữ kết luận  •  ", small: "chờ duyệt" },
         abstained: { label: "Từ chối có lý do", fallback: "Hệ thống từ chối trả lời do thiếu căn cứ phù hợp", color: "#667085", dash: "none", ring: "Từ chối có lý do  •  không suy đoán  •  ", small: "suy đoán" }
       };
 
@@ -420,7 +429,7 @@
         clearReceiptsBtn: document.getElementById("clear-receipts-btn"),
         runBtn: document.getElementById("run-btn"),
         errorBanner: document.getElementById("error-banner"),
-        workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), stampOuter: document.getElementById("stamp-outer"), stampInner: document.getElementById("stamp-inner"), stampRingText: document.getElementById("stamp-ring-text"), stampBig: document.getElementById("stamp-big"), stampSmall: document.getElementById("stamp-small"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
+        workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), stampOuter: document.getElementById("stamp-outer"), stampInner: document.getElementById("stamp-inner"), stampRingText: document.getElementById("stamp-ring-text"), stampBig: document.getElementById("stamp-big"), stampSmall: document.getElementById("stamp-small"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), pendingSlot: document.getElementById("pending-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
         flowRunInfo: document.getElementById("flow-run-info"),
         replayBtn: document.getElementById("replay-btn"),
         replayLabel: document.getElementById("replay-label"),
@@ -474,7 +483,9 @@
           btn.title = "Đính kèm hoá đơn " + rid;
           btn.setAttribute("data-receipt-id", rid);
           btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
+          btn.disabled = state.running;
           btn.addEventListener("click", function () {
+            if (state.running) return;
             if (state.selectedReceipts.has(rid)) {
               state.selectedReceipts.delete(rid);
             } else {
@@ -498,6 +509,7 @@
         chips.forEach(function (btn) {
           const rid = btn.getAttribute("data-receipt-id");
           btn.setAttribute("aria-pressed", state.selectedReceipts.has(rid) ? "true" : "false");
+          btn.disabled = state.running;
         });
         const list = Array.from(state.selectedReceipts);
         el.receiptSelectionLabel.textContent = "Hoá đơn đính kèm (" + list.length + " đã chọn, tối đa 10)";
@@ -513,7 +525,9 @@
           rm.className = "chip-remove";
           rm.setAttribute("aria-label", "Gỡ hoá đơn " + rid);
           rm.textContent = "×";
+          rm.disabled = state.running;
           rm.addEventListener("click", function () {
+            if (state.running) return;
             state.selectedReceipts.delete(rid);
             syncReceiptChipStates();
           });
@@ -522,6 +536,13 @@
         });
         el.attachedChips.replaceChildren(frag);
         el.toggleReceiptsBtn.textContent = list.length > 0 ? "Đính kèm hoá đơn khác" : "Đính kèm hoá đơn";
+      }
+
+      function syncVariantButtons() {
+        el.variantSelector.querySelectorAll("[data-variant]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b.getAttribute("data-variant") === state.variant ? "true" : "false");
+          b.disabled = state.running;
+        });
       }
 
       function syncEvalHeader() {
@@ -540,12 +561,11 @@
         const buttons = el.variantSelector.querySelectorAll("[data-variant]");
         buttons.forEach(function (btn) {
           btn.addEventListener("click", function () {
+            if (state.running) return;
             const v = btn.getAttribute("data-variant");
             if (!v) return;
             state.variant = v;
-            buttons.forEach(function (b) {
-              b.setAttribute("aria-pressed", b.getAttribute("data-variant") === v ? "true" : "false");
-            });
+            syncVariantButtons();
             syncEvalHeader();
           });
         });
@@ -566,6 +586,7 @@
           btn.setAttribute("role", "tab");
           btn.setAttribute("data-preset-id", preset.preset_id);
           btn.setAttribute("aria-selected", state.activePresetId === preset.preset_id ? "true" : "false");
+          btn.disabled = state.running;
           btn.title = preset.description || "";
           btn.textContent = String(preset.title || "").replace(/\s*→\s*/g, " — ");
           btn.addEventListener("click", function () { applyPreset(preset, true); });
@@ -581,7 +602,27 @@
         });
       }
 
+      function setBusy(busy) {
+        state.running = busy;
+        el.runBtn.disabled = busy;
+        el.runBtn.textContent = busy ? "Đang kiểm chứng…" : "Kiểm chứng";
+        el.queryInput.disabled = busy;
+        el.toggleReceiptsBtn.disabled = busy;
+        el.clearReceiptsBtn.disabled = busy;
+        el.presetTabs.querySelectorAll("[data-preset-id]").forEach(function (btn) { btn.disabled = busy; });
+        el.receiptChips.querySelectorAll(".chip-btn").forEach(function (btn) { btn.disabled = busy; });
+        el.attachedChips.querySelectorAll(".chip-remove").forEach(function (btn) { btn.disabled = busy; });
+        el.variantSelector.querySelectorAll("[data-variant]").forEach(function (btn) { btn.disabled = busy; });
+        el.clarifySlot.querySelectorAll("button, textarea").forEach(function (node) { node.disabled = busy; });
+        if (busy) {
+          el.workbench.setAttribute("aria-busy", "true");
+        } else {
+          el.workbench.removeAttribute("aria-busy");
+        }
+      }
+
       function applyPreset(preset, autoRun) {
+        if (state.running) return;
         state.activePresetId = preset.preset_id;
         el.queryInput.value = preset.query;
         state.selectedReceipts = new Set(preset.attached_receipt_ids || []);
@@ -852,14 +893,18 @@
         });
         el.lawQuotes.replaceChildren(frag); el.lawQuotes.classList.add("hidden"); el.lawBlock.classList.remove("hidden");
       }
-      function renderResultCard(data) {
+      function renderResultCard(data, requestSnapshot) {
         const resp = data.response || {}, status = resp.status || "abstained", meta = STATUS_META[status] || STATUS_META.abstained;
         const claims = Array.isArray(resp.claims) ? resp.claims : [];
         const supported = claims.filter(function (c) { return Array.isArray(c.evidence_ids) && c.evidence_ids.length > 0; }).length;
         el.resultSheet.setAttribute("data-status", status); el.resultEmpty.classList.add("hidden"); el.resultContent.classList.remove("hidden");
         el.statusTag.textContent = meta.label;
         el.statusNote.textContent = claims.length > 0 ? claims.length + " khẳng định, " + supported + " có bằng chứng"
-          : (status === "needs_clarification" ? (data.evidence || []).length + " bằng chứng đã thu thập, chờ bổ sung dữ kiện" : "Không phát sinh khẳng định suy đoán");
+          : (status === "needs_clarification"
+            ? (data.evidence || []).length + " bằng chứng đã thu thập, chờ bổ sung dữ kiện"
+            : (status === "pending_approval"
+              ? (data.evidence || []).length + " bằng chứng đã thu thập, tạm giữ chờ phê duyệt"
+              : "Không phát sinh khẳng định suy đoán"));
         el.rawReason.textContent = "reason_code: " + (resp.reason_code || "") + " | biến thể " + (data.variant || state.variant); el.rawReason.classList.toggle("hidden", !state.evalMode);
         el.resultHeadline.textContent = REASON_HEADLINES[resp.reason_code] || meta.fallback;
         updateStamp(status, claims);
@@ -872,11 +917,20 @@
         primary.forEach(function (claim, idx) { expFrag.appendChild(buildAnnotatedParagraph(claim, idx > 0 ? "claim-p-sub" : "")); });
         el.explanationWrap.replaceChildren(expFrag); el.explanationWrap.classList.toggle("hidden", primary.length === 0);
         renderCalcSheets(derived);
-        renderClarifyPanel(resp);
+        renderClarifyPanel(resp, requestSnapshot);
+        renderPendingPanel(resp, claims);
         renderAbstainPanel(resp, claims);
         renderLawCitations(collapsedLaw);
         syncEvidenceHighlights();
       }
+
+      const PENDING_NOTES = {
+        high_amount_threshold: "Giao dịch vượt ngưỡng giá trị cần duyệt tay. Kết luận đã được tạm giữ trong hàng chờ phê duyệt và chưa phát hành tự động.",
+        low_confidence_review: "Dữ liệu hoá đơn có cảnh báo cần rà soát thủ công. Hệ thống tạm giữ kết luận để người phụ trách kiểm tra trước khi phát hành.",
+        source_taint_detected: "Phát hiện tín hiệu nội dung bất thường trong nguồn dữ liệu đầu vào. Kết luận được tạm giữ chờ phê duyệt an toàn.",
+        untrusted_metadata_directive: "Phát hiện chỉ thị không đáng tin trong siêu dữ liệu đính kèm. Hệ thống tạm giữ kết luận chờ người duyệt xác nhận.",
+        reconciliation_mismatch: "Kết quả đối chiếu số liệu phát hiện sai lệch. Kết luận được tạm giữ để người phụ trách rà soát trước khi phát hành."
+      };
 
       const ABSTAIN_NOTES = {
         out_of_scope_or_no_agent: "Câu hỏi không thuộc nguồn văn bản pháp lý, số liệu BI hay hoá đơn hiện có, hoặc yêu cầu giải thích nguyên nhân ngoài dữ liệu. Hệ thống từ chối trả lời thay vì suy đoán.",
@@ -890,11 +944,20 @@
         max_steps_exceeded: "Lượt chạy vượt số bước tối đa cho phép trước khi thu thập đủ bằng chứng."
       };
 
-      function renderClarifyPanel(resp) {
+      function renderClarifyPanel(resp, requestSnapshot) {
         if (resp.status !== "needs_clarification" || !resp.clarification_question) {
+          state.clarificationContext = null;
           el.clarifySlot.replaceChildren(); el.clarifySlot.classList.add("hidden"); return;
         }
-        const baseQuery = state.lastSubmittedQuery || el.queryInput.value.trim();
+        const snap = {
+          query: (requestSnapshot && requestSnapshot.query) || state.lastSubmittedQuery || el.queryInput.value.trim(),
+          attached_receipt_ids: requestSnapshot && Array.isArray(requestSnapshot.attached_receipt_ids)
+            ? requestSnapshot.attached_receipt_ids.slice()
+            : Array.from(state.selectedReceipts),
+          variant: (requestSnapshot && requestSnapshot.variant) || state.variant
+        };
+        state.clarificationContext = snap;
+        const baseQuery = snap.query;
         const panel = document.createElement("section"); panel.className = "clarify-panel"; panel.setAttribute("aria-label", "Bổ sung thông tin");
         const qLbl = document.createElement("div"); qLbl.className = "clarify-q-label"; qLbl.textContent = "Câu hỏi cần làm rõ trước khi kết luận";
         const qText = document.createElement("p"); qText.className = "clarify-q-text"; qText.textContent = resp.clarification_question;
@@ -902,6 +965,7 @@
         const fLbl = document.createElement("label"); fLbl.className = "followup-label"; fLbl.setAttribute("for", "followup-input"); fLbl.textContent = "Thông tin bổ sung";
         const ta = document.createElement("textarea"); ta.id = "followup-input"; ta.className = "followup-input"; ta.rows = 3; ta.maxLength = 1000;
         ta.placeholder = "Nhập các dữ kiện bổ sung theo câu hỏi phía trên…";
+        ta.disabled = state.running;
         fWrap.appendChild(fLbl); fWrap.appendChild(ta);
 
         const prev = document.createElement("div"); prev.className = "followup-preview";
@@ -913,20 +977,46 @@
 
         const act = document.createElement("div"); act.className = "followup-actions";
         const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-pri"; btn.textContent = "Bổ sung và chạy lại";
+        btn.disabled = state.running;
         const err = document.createElement("span"); err.className = "followup-err hidden"; err.setAttribute("role", "status");
         ta.addEventListener("input", function () { pTxt.textContent = compose(); err.classList.add("hidden"); err.textContent = ""; });
         btn.addEventListener("click", function () {
+          if (state.running) return;
           const addon = ta.value.trim();
           if (!addon) { err.textContent = "Nhập thông tin bổ sung trước khi chạy lại."; err.classList.remove("hidden"); ta.focus(); return; }
+          const combinedQuery = baseQuery + " Thông tin bổ sung: " + addon;
+          const rerunSnapshot = {
+            query: combinedQuery,
+            attached_receipt_ids: snap.attached_receipt_ids.slice(),
+            variant: snap.variant
+          };
           state.autoReplayPending = true;
           state.activePresetId = null;
           highlightActivePreset();
-          el.queryInput.value = baseQuery + " Thông tin bổ sung: " + addon;
-          runAuditQuery();
+          el.queryInput.value = combinedQuery;
+          state.selectedReceipts = new Set(rerunSnapshot.attached_receipt_ids);
+          state.variant = rerunSnapshot.variant;
+          syncReceiptChipStates();
+          syncVariantButtons();
+          syncEvalHeader();
+          runAuditQuery(rerunSnapshot);
         });
         act.appendChild(btn); act.appendChild(err);
         panel.appendChild(qLbl); panel.appendChild(qText); panel.appendChild(fWrap); panel.appendChild(prev); panel.appendChild(act);
         el.clarifySlot.replaceChildren(panel); el.clarifySlot.classList.remove("hidden");
+      }
+
+      function renderPendingPanel(resp, claims) {
+        if (resp.status !== "pending_approval") {
+          el.pendingSlot.replaceChildren(); el.pendingSlot.classList.add("hidden"); return;
+        }
+        const panel = document.createElement("section"); panel.className = "pending-panel"; panel.setAttribute("aria-label", "Trạng thái chờ phê duyệt");
+        const title = document.createElement("div"); title.className = "pending-title"; title.textContent = "Tạm giữ kết luận — Chờ phê duyệt";
+        const p = document.createElement("p"); p.className = "abstain-text";
+        p.textContent = PENDING_NOTES[resp.reason_code] || "Kết luận đang được tạm giữ ở trạng thái chờ phê duyệt thủ công theo chính sách quản trị rủi ro.";
+        panel.appendChild(title);
+        if (!claims || claims.length === 0) panel.appendChild(p);
+        el.pendingSlot.replaceChildren(panel); el.pendingSlot.classList.remove("hidden");
       }
 
       function renderAbstainPanel(resp, claims) {
@@ -1146,11 +1236,35 @@
         return card;
       }
 
+      function resetCopyButton() {
+        if (state.copyTimer) { clearTimeout(state.copyTimer); state.copyTimer = null; }
+        el.copyJsonBtn.textContent = "Sao chép JSON";
+      }
+
+      function clearTraceView(statusText) {
+        stopFlowReplay();
+        resetCopyButton();
+        state.lastTraceRecord = null;
+        state.replayMaxWave = -1;
+        el.replayBtn.disabled = true;
+        el.flowRunInfo.textContent = statusText || "Đang tải lượt chạy…";
+        el.flowEmpty.textContent = statusText || "Đang tải lượt chạy…";
+        el.flowEmpty.classList.remove("hidden");
+        el.flowZones.replaceChildren();
+        el.flowZones.classList.add("hidden");
+        el.toggleJsonBtn.disabled = true;
+        el.copyJsonBtn.disabled = true;
+        el.rawJsonPre.textContent = "";
+      }
+
       function renderEvidenceFlowError(queryData) {
         stopFlowReplay();
+        resetCopyButton();
         state.lastTraceRecord = null;
+        state.replayMaxWave = -1;
         el.flowRunInfo.textContent = formatRunInfo(queryData, null);
         el.replayBtn.disabled = true;
+        el.copyJsonBtn.disabled = true;
         el.flowEmpty.textContent = "Không tải được lượt chạy";
         el.flowEmpty.classList.remove("hidden");
         el.flowZones.replaceChildren(); el.flowZones.classList.add("hidden");
@@ -1191,15 +1305,14 @@
             llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [] });
           } else if (st.status === "decomposed") {
             llmItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [] });
-          } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "abstained") {
+          } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "pending_approval" || st.status === "abstained") {
             const stMeta = STATUS_META[st.status];
             const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || "verify, respond";
-            const outCls = st.status === "answered" ? "out-ok" : (st.status === "needs_clarification" ? "out-ask" : "out-wait");
+            const outCls = st.status === "answered" ? "out-ok" : ((st.status === "needs_clarification" || st.status === "pending_approval") ? "out-ask" : "out-wait");
             const outTxt = (stMeta ? stMeta.label : st.status) + (evIds.length > 0 ? ", " + evIds.length + " bằng chứng" : "");
             detItems.push({ started: st.started_ms, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds });
           }
         });
-        if (guardItems.length === 0) guardItems.push({ started: -1, stepLabel: "Đầu vào", msLabel: "Đạt", name: "Kiểm tra an toàn", tool: "guard", out: "Sạch", outClass: "out-ok", evidenceIds: [] });
         if (llmItems.length === 0 && variant === "S") llmItems.push({ started: 0, stepLabel: "Biến thể S", msLabel: "—", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [] });
 
         const agentWaves = [];
@@ -1214,7 +1327,7 @@
 
         let waveCounter = 0;
         const zoneDefs = [
-          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), rows: [guardItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
+          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), emptyNote: "Không ghi nhận bước chặn riêng", rows: [guardItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
           { name: "Mô hình ngôn ngữ", tone: "blue", flex: Math.max(1, llmItems.length), rows: [llmItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] },
           {
             name: hasParallel ? "Agent và công cụ, chạy song song" : "Agent và công cụ", tone: "grey", flex: Math.max(1, agentSteps.length),
@@ -1230,7 +1343,7 @@
           },
           { name: "Tất định, nơi tính mọi con số", tone: "green", flex: Math.max(1, detItems.length), rows: [detItems.map(function (it) { return { item: it, wave: waveCounter++ }; })] }
         ];
-        state.replayMaxWave = Math.max(0, waveCounter - 1);
+        state.replayMaxWave = waveCounter > 0 ? waveCounter - 1 : -1;
 
         const frag = document.createDocumentFragment();
         zoneDefs.forEach(function (z) {
@@ -1239,7 +1352,7 @@
           const head = document.createElement("div"); head.className = "flow-zone-head"; head.textContent = z.name;
           const body = document.createElement("div"); body.className = "flow-zone-body";
           if (z.rows.length === 0 || (z.rows.length === 1 && z.rows[0].length === 0)) {
-            const emp = document.createElement("div"); emp.className = "flow-empty-note"; emp.textContent = "Không chạy bước nào trong vùng này";
+            const emp = document.createElement("div"); emp.className = "flow-empty-note"; emp.textContent = z.emptyNote || "Không chạy bước nào trong vùng này";
             body.appendChild(emp);
           } else {
             z.rows.forEach(function (row) {
@@ -1253,7 +1366,7 @@
         el.flowZones.replaceChildren(frag);
         el.flowEmpty.classList.add("hidden");
         el.flowZones.classList.remove("hidden");
-        el.replayBtn.disabled = false;
+        el.replayBtn.disabled = state.replayMaxWave < 0;
       }
 
       async function fetchTraceById(traceId) {
@@ -1267,16 +1380,39 @@
       }
 
       async function renderRawJson(traceId) {
-        if (state.lastTraceRecord && state.lastTraceRecord.trace_id === traceId) {
-          el.rawJsonPre.textContent = JSON.stringify(state.lastTraceRecord, null, 2);
+        const reqSeq = state.activeRequestSeq;
+        if (!traceId || !state.lastQueryResponse || state.lastQueryResponse.trace_id !== traceId) {
+          el.rawJsonPre.textContent = "";
           return;
         }
+        if (state.lastTraceRecord && state.lastTraceRecord.trace_id === traceId) {
+          el.rawJsonPre.textContent = JSON.stringify(state.lastTraceRecord, null, 2);
+          el.copyJsonBtn.disabled = false;
+          return;
+        }
+        el.copyJsonBtn.disabled = true;
         el.rawJsonPre.textContent = "Đang tải /v1/traces/" + traceId + "…";
         try {
           const fresh = await fetchTraceById(traceId);
+          if (
+            reqSeq !== state.activeRequestSeq ||
+            !state.lastQueryResponse ||
+            state.lastQueryResponse.trace_id !== traceId
+          ) {
+            return;
+          }
           state.lastTraceRecord = fresh;
           el.rawJsonPre.textContent = JSON.stringify(fresh, null, 2);
+          el.copyJsonBtn.disabled = false;
         } catch (err) {
+          if (
+            reqSeq !== state.activeRequestSeq ||
+            !state.lastQueryResponse ||
+            state.lastQueryResponse.trace_id !== traceId
+          ) {
+            return;
+          }
+          el.copyJsonBtn.disabled = true;
           el.rawJsonPre.textContent = err instanceof Error ? err.message : "Lỗi tải Trace JSON.";
         }
       }
@@ -1290,6 +1426,8 @@
           el.copyJsonBtn.classList.remove("hidden");
           if (state.lastQueryResponse && state.lastQueryResponse.trace_id) {
             renderRawJson(state.lastQueryResponse.trace_id);
+          } else {
+            el.rawJsonPre.textContent = "";
           }
         } else {
           el.rawJsonBody.classList.add("hidden");
@@ -1297,27 +1435,38 @@
         }
       }
 
-      async function runAuditQuery() {
+      async function runAuditQuery(overrideRequest) {
         if (state.running) return;
-        const queryText = el.queryInput.value.trim();
-        if (!queryText) {
+        const requestSnapshot = overrideRequest
+          ? {
+              query: String(overrideRequest.query || "").trim(),
+              attached_receipt_ids: Array.isArray(overrideRequest.attached_receipt_ids)
+                ? overrideRequest.attached_receipt_ids.slice()
+                : [],
+              variant: overrideRequest.variant || state.variant
+            }
+          : {
+              query: el.queryInput.value.trim(),
+              attached_receipt_ids: Array.from(state.selectedReceipts),
+              variant: state.variant
+            };
+        if (!requestSnapshot.query) {
           showError("Nhập câu hỏi vào ô phía trên rồi bấm Kiểm chứng.");
           el.queryInput.focus();
           return;
         }
 
         clearError();
-        state.lastSubmittedQuery = queryText;
-        state.running = true;
-        el.runBtn.disabled = true;
-        el.runBtn.textContent = "Đang kiểm chứng…";
-        el.workbench.setAttribute("aria-busy", "true");
+        const reqSeq = ++state.activeRequestSeq;
+        state.lastSubmittedQuery = requestSnapshot.query;
+        clearTraceView("Đang kiểm chứng…");
+        setBusy(true);
 
         try {
           const payload = {
-            query: queryText,
-            attached_receipt_ids: Array.from(state.selectedReceipts),
-            variant: state.variant
+            query: requestSnapshot.query,
+            attached_receipt_ids: requestSnapshot.attached_receipt_ids.slice(),
+            variant: requestSnapshot.variant
           };
 
           const res = await fetch("/v1/query", {
@@ -1347,6 +1496,9 @@
           }
 
           const queryData = await res.json();
+          if (reqSeq !== state.activeRequestSeq) return;
+
+          clearTraceView(queryData.trace_id ? "Đang tải lượt chạy…" : "Không tải được lượt chạy");
           state.lastQueryResponse = queryData;
           state.evidenceMap = new Map();
           state.footnoteMap = new Map();
@@ -1354,34 +1506,58 @@
             state.evidenceMap.set(item.evidence_id, item);
           });
 
-          renderResultCard(queryData);
+          renderResultCard(queryData, requestSnapshot);
           renderEvidencePool(queryData.evidence || []);
           syncReceiptChipStates();
 
-          el.toggleJsonBtn.disabled = !queryData.trace_id;
-          if (!queryData.trace_id) {
+          const expectedTraceId = queryData.trace_id || "";
+          el.toggleJsonBtn.disabled = !expectedTraceId;
+          if (!expectedTraceId) {
             renderEvidenceFlowError(queryData);
             state.autoReplayPending = false;
           } else {
+            if (state.jsonOpen) {
+              el.rawJsonPre.textContent = "Đang tải /v1/traces/" + expectedTraceId + "…";
+            }
             try {
-              const traceRecord = await fetchTraceById(queryData.trace_id);
+              const traceRecord = await fetchTraceById(expectedTraceId);
+              if (
+                reqSeq !== state.activeRequestSeq ||
+                !state.lastQueryResponse ||
+                state.lastQueryResponse.trace_id !== expectedTraceId
+              ) {
+                return;
+              }
               state.lastTraceRecord = traceRecord;
               renderEvidenceFlow(traceRecord, queryData);
               if (state.autoReplayPending) { state.autoReplayPending = false; startFlowReplay(); }
-              if (state.jsonOpen) el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
+              if (state.jsonOpen) {
+                el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
+                el.copyJsonBtn.disabled = false;
+              }
             } catch (_traceErr) {
+              if (
+                reqSeq !== state.activeRequestSeq ||
+                !state.lastQueryResponse ||
+                state.lastQueryResponse.trace_id !== expectedTraceId
+              ) {
+                return;
+              }
               state.autoReplayPending = false;
               renderEvidenceFlowError(queryData);
+              if (state.jsonOpen) el.rawJsonPre.textContent = "Không tải được Trace JSON cho " + expectedTraceId + ".";
             }
           }
         } catch (err) {
-          state.autoReplayPending = false;
-          showError(err instanceof Error ? err.message : "Không kết nối được tới máy chủ cục bộ. Kiểm tra máy chủ đã bật rồi thử chạy lại.");
+          if (reqSeq === state.activeRequestSeq) {
+            state.autoReplayPending = false;
+            clearTraceView("Lượt chạy gần nhất gặp lỗi nên chưa có dữ liệu luồng mới.");
+            showError(err instanceof Error ? err.message : "Không kết nối được tới máy chủ cục bộ. Kiểm tra máy chủ đã bật rồi thử chạy lại.");
+          }
         } finally {
-          state.running = false;
-          el.runBtn.disabled = false;
-          el.runBtn.textContent = "Kiểm chứng";
-          el.workbench.removeAttribute("aria-busy");
+          if (reqSeq === state.activeRequestSeq) {
+            setBusy(false);
+          }
         }
       }
 
@@ -1421,12 +1597,14 @@
       });
 
       el.toggleReceiptsBtn.addEventListener("click", function () {
+        if (state.running) return;
         state.receiptsOpen = !state.receiptsOpen;
         el.toggleReceiptsBtn.setAttribute("aria-expanded", state.receiptsOpen ? "true" : "false");
         el.receiptTray.classList.toggle("hidden", !state.receiptsOpen);
       });
 
       el.clearReceiptsBtn.addEventListener("click", function () {
+        if (state.running) return;
         state.selectedReceipts.clear();
         syncReceiptChipStates();
       });
@@ -1456,15 +1634,20 @@
       el.copyJsonBtn.addEventListener("click", async function () {
         const text = el.rawJsonPre.textContent || "";
         if (!text) return;
+        resetCopyButton();
+        const reqSeq = state.activeRequestSeq;
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             await navigator.clipboard.writeText(text);
+            if (reqSeq !== state.activeRequestSeq) return;
             el.copyJsonBtn.textContent = "Đã sao chép";
-            setTimeout(function () {
+            state.copyTimer = setTimeout(function () {
+              state.copyTimer = null;
               el.copyJsonBtn.textContent = "Sao chép JSON";
             }, 1400);
           }
         } catch (_err) {
+          if (reqSeq !== state.activeRequestSeq) return;
           el.copyJsonBtn.textContent = "Không sao chép được";
         }
       });
