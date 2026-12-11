@@ -1058,8 +1058,8 @@
         if (!item) return [];
         const out = [];
         item.quote.split("; ").forEach(function (part) {
-          const m = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
-          if (m) out.push({ key: m[1], raw: m[2], src: m[3] });
+          const match = /^([a-z_]+)=(.+) \[([a-z_]+)\]$/.exec(part);
+          if (match) out.push({ key: match[1], raw: match[2], src: match[3] });
         });
         return out;
       }
