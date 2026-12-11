@@ -30,13 +30,7 @@ from evidence_route.contracts import (
 from evidence_route.orchestrator import OrchestratorEngine
 from evidence_route.orchestrator.runtime import build_audit_tool_calls
 from evidence_route.receipt import default_fixtures_dir
-from evidence_route.reconciliation import (
-    RULE_BANK_RECEIPT_RECONCILIATION,
-    LedgerEntrySnapshot,
-    ReceiptReconSnapshot,
-    ReconciliationResult,
-    make_reconciliation_calc_evidence,
-)
+from evidence_route.reconciliation import ReconciliationResult
 from evidence_route.reconciliation import rule as recon_rule
 
 
@@ -79,29 +73,8 @@ class _SingleAgentReceiptMockLLM:
         )  # fmt: skip
 
 
-def _dummy_mismatch_rule(
-    *, run_id: str, receipt: ReceiptReconSnapshot, ledger_entries: Sequence[LedgerEntrySnapshot],
-    tolerance_vnd: Decimal = Decimal("0"), max_date_window_days: int = 3,
-) -> ReconciliationResult:  # fmt: skip
-    assert receipt.total_evidence_id == "EV_REC_r0038_total"
-    assert len(ledger_entries) == 1
-    entry = ledger_entries[0]
-    assert entry.evidence_id.startswith("EV_BI_ledger_")
-    delta = receipt.total_vnd - entry.amount_vnd
-    calc = make_reconciliation_calc_evidence(
-        run_id=run_id, receipt_id=receipt.receipt_id, entry_id=entry.entry_id,
-        delta_vnd=delta, quote="Delta 50.000 VND",
-    )  # fmt: skip
-    claim = Claim(
-        claim_id="c_recon_1", kind="derived",
-        text="Hóa đơn r0038 lệch 50.000 VND so với giao dịch ngân hàng LED_20260121_001.",
-        evidence_ids=[receipt.total_evidence_id, entry.evidence_id, calc.evidence_id],
-        rule_id=RULE_BANK_RECEIPT_RECONCILIATION,
-    )  # fmt: skip
-    return ReconciliationResult(
-        status="amount_mismatch", matched_entry_id=entry.entry_id, delta_vnd=delta,
-        calc_evidence=(calc,), derived_claim=claim,
-    )  # fmt: skip
+def _raise_not_implemented(**_: Any) -> ReconciliationResult:
+    raise NotImplementedError("stub")
 
 
 def test_default_app_preserves_answered_behavior_without_governance() -> None:
@@ -340,11 +313,12 @@ def test_reconcile_endpoint_501_validation_and_mismatch_governance(
             assert all("input" not in e and "ctx" not in e for e in r422.json()["detail"])
         assert client.post("/v1/reconcile", json={"receipt_id": "r9999"}).status_code == 404
         assert client.post("/v1/reconcile", json={"receipt_id": "r0009"}).status_code == 422
-        r501 = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]})
-        assert r501.status_code == 501
-        monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _dummy_mismatch_rule)
         rec = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": [row]})
         assert rec.status_code == 200
+        with monkeypatch.context() as mp:
+            mp.setattr(recon_rule, "reconcile_receipt_with_ledger", _raise_not_implemented)
+            r501 = client.post("/v1/reconcile", json={"receipt_id": "r0038", "ledger_entries": []})
+            assert r501.status_code == 501
         body = rec.json()
         assert body["reconciliation_status"] == "amount_mismatch" and body["evidence"] == []
         assert body["matched_entry_id"] is None and body["delta_vnd"] is None
@@ -366,21 +340,6 @@ def test_w201_reconcile_answered_scrub_and_w207_pending_bound(
 ) -> None:
     secret = "sk-ant-synth-match-5566"
     monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
-
-    def _matched(
-        *, run_id: str, receipt: ReceiptReconSnapshot,
-        ledger_entries: Sequence[LedgerEntrySnapshot], **_: Any,
-    ) -> ReconciliationResult:  # fmt: skip
-        e = ledger_entries[0]
-        calc = make_reconciliation_calc_evidence(run_id=run_id, receipt_id=receipt.receipt_id,
-            entry_id=e.entry_id, delta_vnd=Decimal("0"), quote="Matched")  # fmt: skip
-        cl = Claim(claim_id="c_m1", kind="derived", text=f"Matched {e.entry_id}.",
-            evidence_ids=[receipt.total_evidence_id, e.evidence_id, calc.evidence_id],
-            rule_id=RULE_BANK_RECEIPT_RECONCILIATION)  # fmt: skip
-        return ReconciliationResult(status="matched", matched_entry_id=e.entry_id,
-            delta_vnd=Decimal("0"), calc_evidence=(calc,), derived_claim=cl)  # fmt: skip
-
-    monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _matched)
     row = {"entry_id": f"LED_{secret}_001", "booking_date": "2026-01-21", "amount_vnd": "48000000",
            "channel": "BankTransfer", "reference_receipt_id": "r0038"}  # fmt: skip
     with TestClient(create_app(mode="offline")) as client:
@@ -398,7 +357,6 @@ def test_w201_reconcile_answered_scrub_and_w207_pending_bound(
         )
     app_b = create_app(mode="offline", trace_max_entries=1,
         approval_policy=ApprovalPolicy.standard(), audit_log_path=tmp_path / "b.jsonl")  # fmt: skip
-    monkeypatch.setattr(recon_rule, "reconcile_receipt_with_ledger", _dummy_mismatch_rule)
     pm = {"receipt_id": "r0038", "ledger_entries": [{**row, "entry_id": "LED_20260121_001",
         "amount_vnd": "47950000"}]}  # fmt: skip
     with TestClient(app_b) as client:

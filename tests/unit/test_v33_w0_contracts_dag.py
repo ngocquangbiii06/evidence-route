@@ -72,7 +72,7 @@ PKG_LINE_CAPS: dict[str, int] = {
     "contracts": 650, "audit": 380, "reconciliation": 320,
     "approval": 460, "orchestrator": 3_525, "api": 810,
 }  # fmt: skip
-TOTAL_SRC_LINE_CAP = 22_560
+TOTAL_SRC_LINE_CAP = 22_580
 
 
 def _fact_claim() -> Claim:
@@ -369,9 +369,9 @@ def test_reconciliation_extractor_stub_and_sample_fixture() -> None:
     )
     assert ok_snap is not None and ok_snap.total_vnd == Decimal("48000000")
 
-    assert USER_AUTHORED_RULE_IMPLEMENTED is False
-    with pytest.raises(NotImplementedError):
-        reconcile_receipt_with_ledger(run_id="run_rec", receipt=snap, ledger_entries=())
+    assert USER_AUTHORED_RULE_IMPLEMENTED is True
+    empty_res = reconcile_receipt_with_ledger(run_id="run_rec", receipt=snap, ledger_entries=())
+    assert empty_res.status == "missing_ledger_entry"
 
     scenarios = json.loads(SAMPLE_FIXTURE.read_text(encoding="utf-8"))["scenarios"]
     assert len(scenarios) == 7
