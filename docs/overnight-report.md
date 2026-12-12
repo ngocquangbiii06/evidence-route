@@ -51,8 +51,8 @@
 
 ---
 
-## 4. Kết Quả `W-DeepAudit` & Mục Chờ Người Dùng Duyệt
+## 4. Kết Quả `W-DeepAudit`, Gói Triển Khai Bổ Sung & Trạng Thái Sẵn Sàng Merge
 
-- **Nhóm A (`12` mục an toàn tuyệt đối, `0` đổi hash replay):** Đã tự động sửa gọn trong commit tách biệt **`df590df`** (`183` dòng diff trên `14` file; giảm `approval/` từ `530` xuống `528/530` dòng), được `gemini-4-neon` (`xhigh`) review chéo Read-Only đạt **`PASS` (`0 P0 / 0 P1 / 0 P2`)**, và vượt trọn bộ `Check` + `pytest -q` + `G1` + `G4` + **`Unwaived G2 240/240 (0 misses) match bd82356`**.
-- **Nhóm B (`35` đề xuất có `Before -> After` diff & số đo tiết kiệm token/ms/LOC):** Đã đóng gói thành báo cáo HTML tương tác độc lập tại **`docs/reports/v3.4-deep-audit-review.html`** (có bộ lọc nhóm/ưu tiên, ô tìm kiếm, checkbox lưu `localStorage` và nút 1-click sao chép lệnh duyệt gửi T3 Code).
-- Nhánh `feat/v3.4` đã xanh trọn bộ cổng kiểm định (`$0.00` API live) và dừng sạch chờ người dùng duyệt báo cáo HTML / quyết định merge (không tự push/merge lên `main`).
+- **Nhóm A (`12` mục an toàn tuyệt đối, `0` đổi hash replay):** Đã tự động sửa gọn trong commit **`df590df`** (`183` dòng diff trên `14` file; giảm `approval/` từ `530` xuống `528/530` dòng), được `gemini-4-neon` (`xhigh`) review chéo Read-Only đạt **`PASS` (`0 P0 / 0 P1 / 0 P2`)**.
+- **Gói A + Gói C bổ sung theo lệnh duyệt người dùng (`B10, B11, B14–B19, B34, B35` + Trace UI `/crop`):** Đã thêm `tools/check.ps1` (`Fast|Standard|Full` khớp `1-1` với CI), rút gọn `AGENTS.md` còn `34` dòng, khóa `--expected-outputs g2_unwaived_bd82356.json` trong `replay_check.py`, khóa tập mẫu `golden_check.py`, nối hộp thoại xem ảnh cắt đa giác `/crop` chuẩn `CSP img-src 'self' data:` + focus-trap & biểu đồ waterfall `B35` trên `api/static/index.html`, và tối ưu Playbook/Skills toàn cục (`-44,30%` dung lượng, `152/152` SHA-256 khớp qua `sync-playbook.ps1`).
+- **Nhóm B còn lại (`v3.6` backlog):** Lưu đầy đủ `Before -> After` diff trong **`docs/reports/v3.4-deep-audit-review.html`** để mở nhánh `v3.6` riêng ở đợt kế tiếp.

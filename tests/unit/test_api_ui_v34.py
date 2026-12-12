@@ -78,14 +78,40 @@ def test_index_html_v34_crop_and_b35_waterfall_contracts() -> None:
     with TestClient(create_app(mode="offline")) as client:
         res = client.get("/")
     assert res.status_code == 200 and "text/html" in res.headers["content-type"]
+    csp = res.headers["content-security-policy"]
+    assert "img-src 'self' data:" in csp and "blob:" not in csp
     html = res.text
     tokens = (
         'role="dialog"', "encodeURIComponent(tid)", "encodeURIComponent(eid)", "/crop",
-        'cache: "no-store"', "URL.createObjectURL", "URL.revokeObjectURL", "field_regions",
-        "#F3F4F6", "HTTP 409", "HTTP 404", "extractEwalletWaterfallData",
-        "monthly_prior_spend_vnd", "cumulative_vnd", "limit_vnd", "EV_CALC_",
+        'cache: "no-store"', "new FileReader()", "readAsDataURL", "data:image/png",
+        "state.cropReqSeq", "field_regions", "#F3F4F6", "HTTP 409", "HTTP 404",
+        "extractEwalletWaterfallData", "monthly_prior_spend_vnd", "cumulative_vnd",
+        "limit_vnd", "EV_CALC_",
     )  # fmt: skip
     assert all(tok in html for tok in tokens)
+    m_open = re.search(
+        r"(?m)^(?P<ind>[ \t]*)async function openCropModal\b.*?\n(?P=ind)\}", html, re.DOTALL
+    )
+    assert m_open is not None
+    open_crop = m_open.group(0)
+    assert "URL.createObjectURL" not in open_crop and "URL.createObjectURL" not in html
+    assert "URL.revokeObjectURL" not in html
+    crop_tokens = (
+        "new FileReader()", "reader.readAsDataURL(blob)", "data:image/png",
+        "seq !== state.cropReqSeq", "seq === state.cropReqSeq", "reader.onerror",
+    )  # fmt: skip
+    assert all(tok in open_crop for tok in crop_tokens)
+    m_key = re.search(
+        r'(?m)^(?P<ind>[ \t]*)document\.addEventListener\("keydown".*?\n(?P=ind)\}\);',
+        html,
+        re.DOTALL,
+    )
+    assert m_key is not None
+    key_tokens = (
+        '"Escape"', "closeCropModal()", '"Tab"', "e.shiftKey",
+        "el.cropModal.querySelectorAll", "e.preventDefault()",
+    )  # fmt: skip
+    assert all(tok in m_key.group(0) for tok in key_tokens)
     assert all(s not in html for s in ("innerHTML", "outerHTML", "insertAdjacentHTML"))
     assert "document.write" not in html and re.search(r"\binnerHTML\s*=", html) is None
 

@@ -16,6 +16,14 @@ function Invoke-ProjectCheck {
 
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
+    $env:PYTHONHASHSEED = "1"
+    git show-ref --verify --quiet "refs/remotes/origin/$BaseRef"
+    switch ($LASTEXITCODE) {
+        0 { $resolvedBase = "origin/$BaseRef" }
+        1 { $resolvedBase = $BaseRef }
+        default { exit $LASTEXITCODE }
+    }
+
     Invoke-ProjectCheck ruff format --check .
     Invoke-ProjectCheck ruff check .
     if ($Mode -ne "Fast") {
@@ -23,13 +31,14 @@ try {
         Invoke-ProjectCheck python scripts/build_leak_index.py --check
         Invoke-ProjectCheck python tools/quality_gates.py check
     }
-    Invoke-ProjectCheck python tools/quality_gates.py check --base-ref $BaseRef
+    Invoke-ProjectCheck python tools/quality_gates.py check --base-ref $resolvedBase
 
     $golden = @("python", "scripts/golden_check.py", "--verify")
     if ($Mode -eq "Fast") {
         Invoke-ProjectCheck pytest -q -p no:cacheprovider -m "not slow" @TestPaths
         $golden += @("--datasets", "dev")
     } else {
+        Invoke-ProjectCheck python tools/quality_gates.py commits "$resolvedBase..HEAD"
         Invoke-ProjectCheck python scripts/build_legal_vectors.py --verify-committed
         Invoke-ProjectCheck python scripts/build_receipt_ocr_fixtures.py --verify-committed
         Invoke-ProjectCheck pytest -q -p no:cacheprovider
@@ -46,13 +55,6 @@ try {
     }
 
     if ($Mode -eq "Full") {
-        git show-ref --verify --quiet "refs/remotes/origin/$BaseRef"
-        switch ($LASTEXITCODE) {
-            0 { $range = "origin/$BaseRef..HEAD" }
-            1 { $range = "$BaseRef..HEAD" }
-            default { exit $LASTEXITCODE }
-        }
-        Invoke-ProjectCheck python tools/quality_gates.py commits $range
         Invoke-ProjectCheck python scripts/replay_check.py --verify --allow-output-diff tests/golden/g2_allow_diff.json --expected-outputs $ExpectedG2Outputs
     }
 } finally {

@@ -418,7 +418,7 @@
         lastTraceRecord: null,
         clarificationContext: null,
         evidenceMap: new Map(), fieldRegions: new Map(), footnoteMap: new Map(),
-        selectedEvidenceId: null, cropObjectUrl: null, cropReqSeq: 0, cropAbort: null, cropReturnFocus: null,
+        selectedEvidenceId: null, cropReqSeq: 0, cropAbort: null, cropReturnFocus: null,
         lawOpen: false,
         evalMode: false,
         receiptsOpen: false,
@@ -760,13 +760,9 @@
       function getFieldRegion(eid) {
         return (typeof eid === "string" && eid.startsWith("EV_REC_") && activeTraceId()) ? (state.fieldRegions.get(eid) || null) : null;
       }
-      function revokeCropUrl() {
-        if (state.cropObjectUrl) { URL.revokeObjectURL(state.cropObjectUrl); state.cropObjectUrl = null; }
-      }
       function closeCropModal() {
         state.cropReqSeq += 1;
         if (state.cropAbort) { state.cropAbort.abort(); state.cropAbort = null; }
-        revokeCropUrl();
         el.cropImg.onload = null; el.cropImg.onerror = null; el.cropImg.removeAttribute("src"); el.cropImg.classList.add("hidden");
         el.cropStatus.textContent = ""; el.cropStatus.classList.remove("is-err"); el.cropModal.classList.add("hidden");
         if (state.cropReturnFocus && typeof state.cropReturnFocus.focus === "function" && document.contains(state.cropReturnFocus)) state.cropReturnFocus.focus();
@@ -795,7 +791,6 @@
         if (state.cropAbort) state.cropAbort.abort();
         state.cropAbort = typeof AbortController === "function" ? new AbortController() : null;
         state.cropReturnFocus = triggerEl || document.activeElement;
-        revokeCropUrl();
         const ev = state.evidenceMap.get(eid);
         el.cropModalTitle.textContent = "Vùng ảnh OCR — " + (ev ? evidenceTitles(ev).full : eid);
         renderCropMeta(region);
@@ -812,21 +807,18 @@
           const ctype = (res.headers.get("content-type") || "").toLowerCase(), blob = await res.blob();
           if (seq !== state.cropReqSeq) return;
           if (!blob.size || (ctype && ctype.indexOf("image/png") === -1)) { setCropError("Phản hồi ảnh bằng chứng không hợp lệ."); return; }
-          const objUrl = URL.createObjectURL(blob); state.cropObjectUrl = objUrl;
-          let triedDataUrl = false;
+          if (typeof FileReader !== "function") { setCropError("Trình duyệt không hỗ trợ đọc dữ liệu ảnh vùng bằng chứng."); return; }
           el.cropImg.alt = "Vùng ảnh OCR cho " + eid;
           el.cropImg.onload = function () { if (seq === state.cropReqSeq) { el.cropStatus.classList.add("hidden"); el.cropImg.classList.remove("hidden"); } };
-          el.cropImg.onerror = function () {
+          el.cropImg.onerror = function () { if (seq === state.cropReqSeq) setCropError("Không thể hiển thị ảnh vùng bằng chứng."); };
+          const reader = new FileReader();
+          reader.onload = function () {
             if (seq !== state.cropReqSeq) return;
-            if (!triedDataUrl && typeof FileReader === "function") {
-              triedDataUrl = true; revokeCropUrl();
-              const rdr = new FileReader();
-              rdr.onload = function () { if (seq === state.cropReqSeq && typeof rdr.result === "string") el.cropImg.src = rdr.result; };
-              rdr.readAsDataURL(blob); return;
-            }
-            setCropError("Không thể hiển thị ảnh vùng bằng chứng.");
+            if (typeof reader.result === "string" && reader.result.startsWith("data:image/png")) el.cropImg.src = reader.result;
+            else setCropError("Phản hồi ảnh bằng chứng không hợp lệ.");
           };
-          el.cropImg.src = objUrl;
+          reader.onerror = function () { if (seq === state.cropReqSeq) setCropError("Không thể đọc dữ liệu ảnh vùng bằng chứng."); };
+          reader.readAsDataURL(blob);
         } catch (err) {
           if (seq !== state.cropReqSeq || (err && err.name === "AbortError")) return;
           setCropError("Không kết nối được tới máy chủ để tải vùng ảnh.");
@@ -1888,7 +1880,17 @@
 
       el.cropCloseBtn.addEventListener("click", closeCropModal);
       el.cropModal.addEventListener("click", function (e) { if (e.target === el.cropModal) closeCropModal(); });
-      document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !el.cropModal.classList.contains("hidden")) closeCropModal(); });
+      document.addEventListener("keydown", function (e) {
+        if (el.cropModal.classList.contains("hidden")) return;
+        if (e.key === "Escape") { e.preventDefault(); closeCropModal(); return; }
+        if (e.key !== "Tab") return;
+        const focusables = Array.from(el.cropModal.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(function (n) { return !n.hidden && !n.closest(".hidden"); });
+        if (!focusables.length) { e.preventDefault(); return; }
+        const first = focusables[0], last = focusables[focusables.length - 1], active = document.activeElement;
+        if (e.shiftKey ? (active === first || focusables.indexOf(active) === -1) : (active === last || focusables.indexOf(active) === -1)) {
+          e.preventDefault(); (e.shiftKey ? last : first).focus();
+        }
+      });
 
       el.copyJsonBtn.addEventListener("click", async function () {
         const text = el.rawJsonPre.textContent || "";
