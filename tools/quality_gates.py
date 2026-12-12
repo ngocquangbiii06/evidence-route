@@ -113,12 +113,19 @@ def matches(path: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, pat) for pat in patterns)
 
 
+def git_output(root: Path, command: str, *args: str) -> str:
+    out = run_git(root, command, *args)
+    if out.returncode != 0:
+        raise GateError(f"git {command} failed: {out.stderr.strip()}")
+    return out.stdout
+
+
+def git_paths(root: Path, command: str, *args: str) -> set[str]:
+    return {p for p in git_output(root, command, *args, "-z").split("\0") if p}
+
+
 def source_files(root: Path, cfg: dict) -> list[str]:
-    out = run_git(root, "ls-files", "-co", "--exclude-standard")
-    if out.returncode == 0:
-        paths = out.stdout.splitlines()
-    else:
-        paths = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+    paths = git_paths(root, "ls-files", "-co", "--exclude-standard")
     return sorted(
         p
         for p in paths
@@ -319,8 +326,7 @@ def legacy_allowance(root: Path, cfg: dict, ref: str, anchor: dict[str, int]) ->
 
 
 def staged_paths(root: Path) -> set[str]:
-    out = run_git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
-    return set(out.stdout.splitlines())
+    return git_paths(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
 
 
 def finish(report: Report, baseline: dict, found: tuple[list, list, list], nfiles: int) -> int:
@@ -383,7 +389,7 @@ def cmd_staged() -> int:
         return 0
     root = repo_root()
     cfg = load_config(root)
-    total = diff_lines(run_git(root, "diff", "--cached", "-M", "--numstat", "-z").stdout, cfg)
+    total = diff_lines(git_output(root, "diff", "--cached", "-M", "--numstat", "-z"), cfg)
     if total > cfg["max_commit_lines"]:
         print(
             f"[BLOCKED by quality-gates] staged diff is {total} lines "
@@ -404,10 +410,10 @@ def cmd_commits(rev_range: str) -> int:
         raise GateError(f"cannot list commits of {rev_range!r}: {revs.stderr.strip()}")
     shas, over = revs.stdout.split(), 0
     for sha in shas:
-        tree = run_git(
+        tree = git_output(
             root, "diff-tree", "--no-commit-id", "--root", "-r", "-M", "--numstat", "-z", sha
         )
-        total = diff_lines(tree.stdout, cfg)
+        total = diff_lines(tree, cfg)
         if total > cfg["max_commit_lines"]:
             over += 1
             print(f"FAIL commit {sha[:10]}: {total} diff lines (limit {cfg['max_commit_lines']})")

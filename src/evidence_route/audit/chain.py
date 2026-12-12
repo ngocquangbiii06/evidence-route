@@ -199,9 +199,9 @@ class AppendOnlyAuditLogger:
             )  # fmt: skip
             entry = entry.model_copy(update={"entry_hash": compute_entry_hash(entry)})
             line = canonical_entry_line_bytes(entry) + b"\n"
+            self._write_failed = True
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("ab") as stream:
-                self._write_failed = True
                 stream.write(line)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -217,6 +217,6 @@ class AppendOnlyAuditLogger:
 
     def read_entries(self) -> list[models.AuditEntry]:
         with self._lock:
-            report, entries = _read_verified(self._path)
+            report, entries = _read_verified(self._path, self._seq, self._head_hash)
             _require_valid(report)
             return entries

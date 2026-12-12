@@ -99,7 +99,7 @@ class TraceStore:
                 while len(self._entries) >= self._max_entries:
                     self._entries.popitem(last=False)
             self._entries[sanitized.trace_id] = sanitized
-        return sanitized
+        return sanitized.model_copy(deep=True)
 
     def upsert_resolved(
         self, record: StoredTraceRecord, *, secrets: Sequence[str] = ()
@@ -109,7 +109,8 @@ class TraceStore:
 
     def get(self, trace_id: str) -> StoredTraceRecord | None:
         with self._lock:
-            return self._entries.get(trace_id)
+            record = self._entries.get(trace_id)
+        return record.model_copy(deep=True) if record is not None else None
 
     def __len__(self) -> int:
         with self._lock:

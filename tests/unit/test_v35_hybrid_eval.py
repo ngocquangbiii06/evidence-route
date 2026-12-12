@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import anyio
 import pytest
@@ -224,7 +225,11 @@ def test_cli_benchmark_only_precomputed(tmp_path: Path, capsys: pytest.CaptureFi
     assert mod.main([]) == 2
     capsys.readouterr()
     f = tmp_path / "b.json"
-    assert mod.main(["--benchmark-only", "--use-precomputed-fixture", "--output-json", str(f)]) == 0
+    backend = _lg.InMemoryLegalBackend
+    args = ["--benchmark-only", "--use-precomputed-fixture", "--output-json", str(f)]
+    with patch.object(backend, "from_json_file", wraps=backend.from_json_file) as build:
+        assert mod.main(args) == 0
+    assert sum(c.kwargs["retrieval_mode"] == "hybrid" for c in build.call_args_list) == 1
     d = json.loads(capsys.readouterr().out)["retrieval_benchmark"]
     co, md = {"paraphrase", "direct_citation", "out_of_scope"}, d["clean_room_72"]["modes"]
     assert d["status"] == "ok" and d["clean_room_72"]["case_count"] == 72

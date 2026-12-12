@@ -394,9 +394,9 @@ def test_trace_store_bounded_fifo_eviction() -> None:
         assert client.get(f"/v1/traces/{trace_ids[2]}").status_code == 200
 
 
-def test_trace_store_scrubs_stored_record_fields() -> None:
-    store = TraceStore(max_entries=4)
-    record = StoredTraceRecord(
+@pytest.fixture
+def trace_record() -> StoredTraceRecord:
+    return StoredTraceRecord(
         trace_id="trace_scrub_1",
         run_id="run_scrub_1",
         variant="M",
@@ -437,10 +437,29 @@ def test_trace_store_scrubs_stored_record_fields() -> None:
         ],
         states_visited=["route", "verify", "respond"],
     )
-    saved = store.put(record, secrets=("tok_demo99",))
+
+
+def test_trace_store_scrubs_stored_record_fields(trace_record: StoredTraceRecord) -> None:
+    saved = TraceStore().put(trace_record, secrets=("tok_demo99",))
     quote = saved.evidence[0].quote or ""
     assert "tok_demo99" not in quote
     assert "ghi chú ocr" not in quote.lower()
+
+
+@pytest.mark.parametrize("method", ["put", "get", "upsert_resolved"])
+def test_trace_store_isolates_nested_state(trace_record: StoredTraceRecord, method: str) -> None:
+    store = TraceStore()
+    saved = store.put(trace_record)
+    if method == "get":
+        saved = store.get(trace_record.trace_id)
+    elif method == "upsert_resolved":
+        saved = store.upsert_resolved(trace_record)
+    assert saved is not None
+    saved.evidence.clear()
+    saved.trace[0].evidence_ids.clear()
+    trace_record.trace.clear()
+    cached = store.get(trace_record.trace_id)
+    assert cached and cached.evidence and cached.trace[0].evidence_ids == ["EV_REC_scrub1"]
 
 
 def test_internal_error_returns_scrubbed_500() -> None:

@@ -5,12 +5,7 @@ from __future__ import annotations
 import re
 
 from evidence_route.legal.vocab import _COMMON_QUERY_EN_EXPANSIONS
-from evidence_route.shared.untrusted_text import (
-    ROUTER_XML_INJECTION_TAGS,
-    ROUTER_XML_PRE_STRIP_PATTERNS,
-)
-
-_XML_TAG_NAMES = ROUTER_XML_INJECTION_TAGS
+from evidence_route.shared.untrusted_text import ROUTER_XML_PRE_STRIP_PATTERNS
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     ROUTER_XML_PRE_STRIP_PATTERNS[0],

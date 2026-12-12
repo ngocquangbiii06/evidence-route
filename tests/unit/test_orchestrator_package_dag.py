@@ -124,6 +124,8 @@ def _iter_imported_modules(
                 )
             elif node.module:
                 imports.append(node.module)
+                if node.module in {"evidence_route", base_pkg}:
+                    imports.extend(f"{node.module}.{alias.name}" for alias in node.names)
     return imports
 
 
@@ -136,6 +138,17 @@ def _internal_core_edges(path: Path, modules: set[str]) -> set[str]:
             if sub in modules and sub != mod_name:
                 edges.add(sub)
     return edges
+
+
+def test_package_imports_create_dag_edges(tmp_path: Path) -> None:
+    path = tmp_path / "example.py"
+    path.write_text(
+        "from evidence_route.orchestrator import result_select as select, runtime\n"
+        "from evidence_route import api as web\n",
+        encoding="utf-8",
+    )
+    assert _internal_core_edges(path, set(ALLOWED_CORE_EDGES)) == {"result_select", "runtime"}
+    assert "evidence_route.api" in _iter_imported_modules(path)
 
 
 def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports(
@@ -163,7 +176,7 @@ def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports(
 
 
 def test_orchestrator_core_line_and_function_budgets() -> None:
-    """Core files <= 500L, functions <= 80L, total core <= 3,525L (v3.3 budget)."""
+    """Core files <= 500 lines, functions <= 80 lines, total core <= 3,640 lines."""
     total_core_lines = 0
     for path in sorted(ORCH_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8")

@@ -52,7 +52,7 @@ jobs:
             REV_RANGE="$BASE_REF..HEAD"
           else
             BASE_REF="HEAD"
-            REV_RANGE="HEAD~1..HEAD"
+            REV_RANGE="HEAD"
           fi
           uv run --python 3.12 python scripts/build_leak_index.py --check
           uv run --python 3.12 python scripts/build_legal_vectors.py --verify-committed

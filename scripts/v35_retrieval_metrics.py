@@ -77,6 +77,8 @@ def load_legal_retrieval_cases(path: Path) -> list[LegalRetrievalCase]:
         raise ValueError(f"UTF-8 BOM is disallowed in {path}.")
     cls = LegalRetrievalCase
     cases = [cls.model_validate_json(s) for s in raw.decode("utf-8").splitlines() if s.strip()]
+    if not cases:
+        raise ValueError("Retrieval benchmark must contain at least one case.")
     if len({c.query_id for c in cases}) != len(cases):
         raise ValueError(f"Duplicate query_id in {path}.")
     return cases

@@ -178,8 +178,12 @@ def run_retrieval_benchmark(*, fixture_path: Path = DEFAULT_RETRIEVAL_FIXTURE_PA
         src, act, timed_emb, h_bk, cold_ms = await _init_bench_embedder(
             mk, ch, qs, pre, hyb_pre, embedder, use_precomputed_fixture, embed_model_dir
         )
-        bks = {m: mk(ch, retrieval_mode=m, embedder=None if m == "bm25" else act) for m in MODES}
-        bks["hybrid"] = h_bk or bks["hybrid"]
+        bks = {
+            m: h_bk
+            if m == "hybrid" and h_bk is not None
+            else mk(ch, retrieval_mode=m, embedder=None if m == "bm25" else act)
+            for m in MODES
+        }
         m_rep, errs, f = dict[str, Any](), 0, rm.score_retrieval_case
         warm_enc_ms, warm_lkp_ms = None, None
         for m in MODES:
