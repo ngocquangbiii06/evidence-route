@@ -75,9 +75,11 @@ class _LazyRuntimeDeps:
         if self._pool is None or self._llm is None:
             with self._lock:
                 lm, le = self._legal_mode, self._legal_emb
+                rm = self.receipt_ocr_config.backend_mode if self.receipt_ocr_config else None
                 self._pool = self._pool or build_default_mcp_pool(
-                    mode=self._mode, legal_retrieval_mode=lm, legal_embedder=le
-                )
+                    mode=self._mode, legal_retrieval_mode=lm, legal_embedder=le,
+                    receipt_backend_mode=rm, receipt_images_dir=self.receipt_images_dir,
+                )  # fmt: skip
                 self._llm = self._llm or build_default_llm_client(mode=self._mode)
         return self._pool, self._llm
 
