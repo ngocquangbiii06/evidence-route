@@ -263,6 +263,46 @@ def test_a04_external_stdio_local_ocr_bypasses_v2_replay_cache(
     anyio.run(_run)
 
 
+def test_a04_abbrev_cli_and_case_insensitive_env_bypass_v2_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A04-R2: reject --backend abbrev in receipt CLI; bypass v2 replay for abbrev/case env."""
+    [monkeypatch.delenv(v, raising=False) for v in _ENV]
+    (img := tmp_path / "a04r2").mkdir()
+    st, env = ReplayStore(tmp_path / "a4r2"), {k: v for k, v in os.environ.items() if k not in _ENV}
+    st.put_tool(compute_replay_key("tool", "receipt.receipt_get", {"receipt_id": "r0001"},
+        version="v2"), contracts.ToolResult(status="ok", evidence=[],
+        data={"receipt_id": "r0001", "total": 120_000_000}, warnings=[]))
+    mod, em = ["-m", "evidence_route.mcp_servers.receipt"], receipt.ENV_RECEIPT_BACKEND_MODE
+    for bad in (["--backend", "local_ocr"], ["--backend=local_ocr"]):
+        pr = subprocess.run([sys.executable, *mod, *bad], capture_output=True, text=True,
+            timeout=30, env=env)
+        assert pr.returncode == 2 and pr.stderr.strip() == "error: code=INVALID_CLI_ARGS"
+        assert "local_ocr" not in pr.stderr + pr.stdout
+    miss = ("error", ["REPLAY_CACHE_MISS"])
+    cases: tuple[tuple[list[str], dict[str, str] | None, bool, tuple[str, list[str]]], ...] = (
+        (["--backend", "local_ocr"], env, True, miss),
+        (["--backend=local_ocr"], env, True, miss),
+        (["--backend=local_ocr"], env, False, ("error", ["TOOL_INVOCATION_ERROR"])),
+        ([], {**env, em.lower(): "local_ocr"}, True, miss),
+        ([], {**env, em.lower(): "local_ocr"}, False, ("error", ["receipt_id_not_attached"])),
+        ([], {**env, em: "fixture_json", em.lower(): "local_ocr"}, True, miss),
+        (["--backend-mode", "fixture_json"], {**env, em.lower(): "local_ocr"}, True, ("ok", [])),
+    )
+    async def _run() -> None:
+        for ex, emap, ro, exp in cases:
+            ssp = Ssp(command=sys.executable, env=emap, args=[*mod, *ex, "--images-dir", str(img)])
+            p = orchestrator.MCPToolPool(servers={"receipt": ssp}, replay_store=st,
+                replay_only=ro, record_replay=not ro)
+            assert ((r := await _get(p, "r0001", "a4", att=("r0001",))).status, r.warnings) == exp
+        monkeypatch.setenv(em, "local_ocr")
+        ssp_i = Ssp(command=sys.executable, env=None, args=[*mod, "--images-dir", str(img)])
+        pi = orchestrator.MCPToolPool(servers={"receipt": ssp_i}, replay_store=st, replay_only=True)
+        assert ((r := await _get(pi, "r0001", "a4i", att=("r0001",))).status, r.warnings) == miss
+        assert len(list(st.tools_dir.glob("*.json"))) == 1
+    anyio.run(_run)
+
+
 def test_a05_a06_a07_a08_config_descriptor_timeout_and_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

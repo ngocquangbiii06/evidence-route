@@ -52,7 +52,7 @@ def _reg_info(e: Any, r: Any) -> tuple[set[str], tuple[str, ...]]:
     k = _ev_kind(e) or _ev_kind(re) or ("seller" if fn == "seller_name" else "tax"
         if fn == "tax_code" or fn == "seller_tax_code" else "")
     return sc, tuple({x for x in (e, re, k) if isinstance(x, str) and x})
-def _res_sc(res: ToolResult, idx: int = 0) -> tuple[set[str], set[str], int]:
+def _res_sc(res: ToolResult, idx: int = 0) -> tuple[set[str], set[str], int, set[str]]:
     d = res.data if isinstance(res.data, _M) else {}
     mt = m if isinstance(m := d.get("image_meta"), _M) else d.get("receipt_ocr_meta")
     s, p = (mt.get("image_sha256"), mt.get("crop_padding_px")) if isinstance(mt, _M) else (0, 0)
@@ -62,9 +62,9 @@ def _res_sc(res: ToolResult, idx: int = 0) -> tuple[set[str], set[str], int]:
         res.evidence if (r := _eid_rid(e.evidence_id))} or {x[4:] for x in sc if x[:4] == "rid:"}
     scs = {*(f"rid:{r}" for r in rids), *({f"sha:{s}"} if isinstance(s, str) and s else {x
         for x in sc if x[:4] == "sha:"})} or {f"idx:{idx}"}
-    return rids, scs, max(6, p) if type(p) is int and p >= 0 else 6
-def _ground(trs: _S[ToolResult], rss: list[set[str]], bad: set[str], req: set[tuple[str, str]],
-    taint: set[str]) -> dict[str, list[Any]]:
+    return rids, scs, max(6, p) if type(p) is int and p >= 0 else 6, scs | sc
+def _ground(trs: _S[ToolResult], rss: list[set[str]], cs: list[set[str]], bad: set[str],
+    req: set[tuple[str, str]], taint: set[str], pads: dict[str, int]) -> dict[str, list[Any]]:
     fb, got = dict[str, list[Any]](), set[tuple[str, str]]()
     for rs, ts, b in ((tscs | sc, ts, _parse_raw_bbox(r.get("bbox")))
         for res, tscs in zip(trs, rss, strict=True) if isinstance(res.data, _M)
@@ -76,21 +76,23 @@ def _ground(trs: _S[ToolResult], rss: list[set[str]], bad: set[str], req: set[tu
         else:
             got.update((s, t) for s in rs for t in ts)
             fb.update({s: [*fb.get(s, ()), b] for s in rs})
-    taint.update(sc for sc, t in req if (sc, t) not in got)
-    taint.update(sc for scs in rss if scs & taint for sc in scs)
-    return fb
+    taint.update(sc for cp in cs if cp & (taint | {s for s, _ in req - got}) for sc in cp)
+    pads.update({s: max((pads.get(u, 6) for u in cp), default=6) for cp in cs for s in cp})
+    req.update((s, t) for cp in cs for t in {x for u, x in req if u in cp} for s in cp)
+    return {s: list(dict.fromkeys(b for u in cp for b in fb.get(u, ()))) for cp in cs for s in cp}
 def _build_scrub(trs: _S[ToolResult], fl: FlaggedReceiptMetadata) -> tuple[Any, ...]:
-    bad, taint, pads, rss = set(fl.flagged_evidence_ids), set[str](), dict[str, int](), []
+    bad, taint, pads, rss, cs = set(fl.flagged_evidence_ids), set[str](), dict[str, int](), [], []
     req = {(f"rid:{r}", _ev_kind(e) or e) for e in bad if (r := _eid_rid(e))}
     for idx, res in enumerate(trs):
         rss.append(scs := (rs := _res_sc(res, idx))[1])
+        cs = [c for c in cs if not (c & rs[3])] + [rs[3].union(*(c for c in cs if c & rs[3]))]
         pads.update({sc: max(pads.get(sc, 6), rs[2]) for sc in scs})
         if fs := fl.flagged_fields_by_idx.get(idx, ()):
             taint.update(scs if any(x == "item_names" for x in fs) else ())
             req.update((s, t) for s in scs for t in ({_ev_kind(e.evidence_id) or e.evidence_id
                 for e in res.evidence if e.evidence_id in bad} | {k for k, n in (("seller",
                 "seller_name"), ("tax", "seller_tax_code")) if any(x == n for x in fs)}))
-    return bad, req, taint, _ground(trs, rss, bad, req, taint), pads, rss
+    return bad, req, taint, _ground(trs, rss, cs, bad, req, taint, pads), pads, rss
 def detect_metadata_directive_clause(text: object) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False

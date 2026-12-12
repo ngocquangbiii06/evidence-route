@@ -102,10 +102,8 @@ def _extract_call_tool_result(call_result: types.CallToolResult) -> tuple[bool, 
         except json.JSONDecodeError:
             sc = call_result.structured_content
             return False, sc if sc is not None else combined_text
-    return (
-        False,
-        call_result.structured_content if call_result.structured_content is not None else {},
-    )
+    sc = call_result.structured_content
+    return False, sc if sc is not None else {}
 
 
 def _inject_missing_run_ids(payload: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -168,17 +166,18 @@ def _decode_raw_payload(raw: Any) -> tuple[Any, ToolResult | None]:
 # fmt: off
 def _stdio_local_ocr_mode(target: StdioServerParameters) -> bool:
     cli_mode: str | None = None
-    raw = [str(a) for a in (target.args or ())]
-    for i, a in enumerate(raw):
-        k, sep, v = a.partition("=")
-        if sep and k == "--backend-mode":
-            cli_mode = v.strip()
-        elif a == "--backend-mode" and i + 1 < len(raw):
-            cli_mode = raw[i + 1].strip()
+    raw, i = [str(a) for a in (target.args or ())], 0
+    while i < len(raw) and raw[i] != "--":
+        k, sep, v = raw[i].partition("=")
+        if k.startswith("--backend") and "--backend-mode".startswith(k):
+            cli_mode = v.strip() if sep else (raw[i + 1].strip() if i + 1 < len(raw) else "")
+            i += 1 - bool(sep)
+        i += 1
     if cli_mode is not None:
-        return cli_mode == "local_ocr"
+        return cli_mode.lower() != "fixture_json"
     env = target.env if isinstance(target.env, Mapping) else os.environ
-    return str(env.get("EVIDENCE_ROUTE_RECEIPT_BACKEND_MODE", "")).strip() == "local_ocr"
+    return any((m := str(v).strip().lower()) != "" and m != "fixture_json"
+        for ek, v in env.items() if str(ek).upper() == "EVIDENCE_ROUTE_RECEIPT_BACKEND_MODE")
 # fmt: on
 
 

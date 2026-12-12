@@ -166,7 +166,8 @@ class _SafeArgumentParser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None) -> None:
     """Serve the receipt verification MCP server over stdio."""
     parser = _SafeArgumentParser(
-        description="Serve EvidenceRoute receipt verification tools over MCP (stdio)."
+        description="Serve EvidenceRoute receipt verification tools over MCP (stdio).",
+        allow_abbrev=False,
     )
     parser.add_argument("--fixtures-dir", type=Path, default=None, help="Synthetic fixtures dir.")
     parser.add_argument("--allowed-receipt-ids", type=str, default=None, help="CSV allowlist.")
