@@ -9,7 +9,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Never
 
 import httpx
 
@@ -27,9 +27,8 @@ DEFAULT_META = DEFAULT_FIXTURE_DIR / "precomputed_ocr.meta.json"
 EXPECTED_CASE_COUNT = 24
 _SPEC = oc.DEFAULT_PINNED_PPOCR_V5_MODEL
 _ABS_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_])(?:[A-Za-z]:(?:\\|/)|/(?:home|Users|tmp|var|etc|opt|root)/)"
+    r"""[A-Za-z]:[\\/]|\\\\[^\\\s]+\\|(?:^|[\s"'=:(])/(?:[A-Za-z_][\w.-]*/)+[\w.-]+"""
 )
-_ERRS = (OSError, ValueError, oc.ReceiptOcrError, httpx.HTTPError)
 _Factory = Callable[[], oc.ReceiptOcrEngine]
 
 
@@ -42,14 +41,38 @@ def _req(cond: bool, msg: str) -> None:
         raise _VerifyError(msg)
 def _engine_fn(md: Path | None, spec: oc.PinnedOcrModelSpec, fn: _Factory | None) -> _Factory:
     return fn or (lambda: oe.OnnxPpOcrEngine.from_local_dir(md, spec=spec, intra_op_threads=1))
+# fmt: on
+
+
+def _failure_code(exc: Exception) -> str:
+    if isinstance(exc, OSError):
+        return "IO_ERROR"
+    if isinstance(exc, ValueError):
+        return "VALIDATION_ERROR"
+    if isinstance(exc, oc.ReceiptOcrError):
+        return "OCR_INTEGRITY_ERROR"
+    if isinstance(exc, httpx.HTTPError):
+        return "HTTP_ERROR"
+    if isinstance(exc, _VerifyError):
+        for code in (
+            "REBUILD_MISMATCH",
+            "REBUILD_NONDETERMINISTIC",
+            "MANIFEST_KEY_MISMATCH",
+            "IMAGE_HASH_MISMATCH",
+            "ABSOLUTE_PATH",
+        ):
+            if exc.args == (code,):
+                return code
+    return "SNAPSHOT_INVALID"
+
+
 def _run(label: str, action: Callable[[], str]) -> int:
     try:
         print(f"{label} ok: {action()}")
-    except (*_ERRS, _VerifyError) as exc:
-        print(f"{label} failed: {exc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"op={label} code={_failure_code(exc)}", file=sys.stderr)
         return 1
     return 0
-# fmt: on
 
 
 def _safe_child(base_dir: Path, relpath: str, *, must_exist: bool) -> Path:
@@ -69,6 +92,8 @@ def _load_verified_images(
 ) -> tuple[bytes, list[tuple[ReceiptOcrBenchmarkCase, bytes]]]:
     _req(manifest.is_file(), "manifest_missing")
     raw = manifest.read_bytes()
+    if expected_count == EXPECTED_CASE_COUNT and manifest != DEFAULT_MANIFEST:
+        _req(raw == DEFAULT_MANIFEST.read_bytes(), "unapproved_manifest")
     _req(not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw, "manifest_invalid_encoding")
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
@@ -79,7 +104,7 @@ def _load_verified_images(
     pairs: list[tuple[ReceiptOcrBenchmarkCase, bytes]] = []
     for case in sorted(cases, key=lambda c: c.image_sha256):
         img = _safe_child(manifest.parent, case.image_relpath, must_exist=True).read_bytes()
-        _req(_sha256(img) == case.image_sha256, f"image_sha256_mismatch:{case.case_id}")
+        _req(_sha256(img) == case.image_sha256, "IMAGE_HASH_MISMATCH")
         pairs.append((case, img))
     return raw, pairs
 
@@ -123,21 +148,43 @@ def _download_verified(client: httpx.Client, url: str, dest: Path, expected_sha:
         raise
 
 
+def _check_paths(value: object) -> None:
+    if isinstance(value, str):
+        _req(not _ABS_RE.search(value), "ABSOLUTE_PATH")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _check_paths(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_paths(item)
+
+
+def verify_candidate_snapshot(
+    manifest: Path, j_raw: bytes, m_raw: bytes, spec: oc.PinnedOcrModelSpec, count: int | None
+) -> None:
+    manifest_bytes, pairs = _load_verified_images(manifest, count)
+    _req(b"\r" not in j_raw and b"\r" not in m_raw, "crlf_disallowed")
+    meta = oc.PrecomputedOcrFixtureMeta.model_validate_json(m_raw)
+    _check_paths(meta.model_dump(mode="json"))
+    _req(meta.fingerprint == spec.fingerprint, "fingerprint_mismatch")
+    _req(meta.manifest_sha256 == _sha256(manifest_bytes), "manifest_sha256_mismatch")
+    _req(meta.transcripts_jsonl_sha256 == _sha256(j_raw), "snapshot_sha256_mismatch")
+    hashes: list[str] = []
+    for line in j_raw.decode("utf-8").splitlines():
+        row = oc.OcrPageTranscript.model_validate_json(line)
+        _check_paths(row.model_dump(mode="json"))
+        _req(row.ocr_fingerprint_id == spec.fingerprint.fingerprint_id, "row_fp_mismatch")
+        hashes.append(row.image_sha256)
+    approved = [case.image_sha256 for case, _ in pairs]
+    _req(sorted(hashes) == approved, "MANIFEST_KEY_MISMATCH")
+    _req(meta.image_count == len(approved), "image_count_mismatch")
+    _req(meta.image_hashes_sha256 == _sha256("\n".join(approved).encode()), "image_hashes_mismatch")
+
+
 def _check_committed(
     manifest: Path, jsonl: Path, meta_p: Path, spec: oc.PinnedOcrModelSpec, count: int | None
 ) -> None:
-    manifest_bytes, pairs = _load_verified_images(manifest, count)
-    oe.PrecomputedOcrEngine.from_files(jsonl, meta_p, expected_fingerprint=spec.fingerprint)
-    j_raw, m_raw = jsonl.read_bytes(), meta_p.read_bytes()
-    _req(b"\r" not in j_raw and b"\r" not in m_raw, "committed_crlf_disallowed")
-    j_txt, m_txt = j_raw.decode("utf-8"), m_raw.decode("utf-8")
-    _req(not (_ABS_RE.search(j_txt) or _ABS_RE.search(m_txt)), "committed_absolute_path_detected")
-    meta = oc.PrecomputedOcrFixtureMeta.model_validate_json(m_raw)
-    _req(meta.manifest_sha256 == _sha256(manifest_bytes), "committed_manifest_sha256_mismatch")
-    j_hashes = [json.loads(line)["image_sha256"] for line in j_txt.splitlines()]
-    m_hashes = {case.image_sha256 for case, _ in pairs}
-    ok_keys = len(j_hashes) == len(m_hashes) and set(j_hashes) == m_hashes
-    _req(ok_keys, "committed_manifest_key_mismatch")
+    verify_candidate_snapshot(manifest, jsonl.read_bytes(), meta_p.read_bytes(), spec, count)
 
 
 def bootstrap_model(model_dir: Path | None = None, *, spec: oc.PinnedOcrModelSpec = _SPEC) -> int:
@@ -157,16 +204,20 @@ def bootstrap_model(model_dir: Path | None = None, *, spec: oc.PinnedOcrModelSpe
                     _req(_sha256(dest.read_bytes()) == sha, f"model_sha256_mismatch:{tag}")
         return "3 verified artifacts"
 
-    return _run("bootstrap-model", _do)
+    return _run("bootstrap", _do)
 
 
 def verify_committed(
     manifest: Path = DEFAULT_MANIFEST, jsonl: Path = DEFAULT_JSONL, meta: Path = DEFAULT_META,
     *, spec: oc.PinnedOcrModelSpec = _SPEC, expected_case_count: int | None = EXPECTED_CASE_COUNT,
 ) -> int:  # fmt: skip
-    """Verify committed precomputed OCR fixtures offline without ONNX models (CI gate)."""
+    """Check the synthetic test/CI-only R08 three-way replay baseline.
+
+    Require one row per approved image hash in tests/fixtures/receipt_ocr_v34/manifest.jsonl
+    (24 images). Production LocalOcrReceiptBackend never consumes this fixture.
+    """
     return _run(
-        "verify-committed",
+        "verify_committed",
         lambda: _check_committed(manifest, jsonl, meta, spec, expected_case_count) or "verified",
     )
 
@@ -181,6 +232,7 @@ def build_precomputed_ocr(
 
     def _do() -> str:
         j_bytes, meta_obj, m_bytes = _render_snapshot(manifest, factory(), expected_case_count)
+        verify_candidate_snapshot(manifest, j_bytes, m_bytes, spec, expected_case_count)
         for out, data in ((jsonl, j_bytes), (meta, m_bytes)):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
@@ -206,16 +258,21 @@ def verify_rebuild(
         r1_j, r1_m, _ = _render_snapshot(manifest, factory(), expected_case_count)
         r2_j, r2_m, _ = _render_snapshot(manifest, factory(), expected_case_count)
         committed_m = oc.PrecomputedOcrFixtureMeta.model_validate_json(meta.read_bytes())
-        _req(r1_j == r2_j, "rebuild_nondeterministic:run_1!=run_2")
-        _req(r1_j == jsonl.read_bytes(), "rebuild_mismatch:run_1!=committed_jsonl")
-        _req(r1_m == r2_m and r1_m == committed_m, "rebuild_mismatch:meta_differs")
+        _req(r1_j == r2_j, "REBUILD_NONDETERMINISTIC")
+        _req(r1_j == jsonl.read_bytes(), "REBUILD_MISMATCH")
+        _req(r1_m == r2_m and r1_m == committed_m, "REBUILD_MISMATCH")
         return f"3-way match ({r1_m.image_count} images)"
 
-    return _run("verify-rebuild", _do)
+    return _run("verify_rebuild", _do)
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise ValueError("invalid_arguments")
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = _Parser(description=__doc__)
     grp = p.add_mutually_exclusive_group(required=True)
     for flag in ("--bootstrap-model", "--build", "--verify-rebuild", "--verify-committed"):
         grp.add_argument(flag, action="store_true")
@@ -224,14 +281,23 @@ def main(argv: list[str] | None = None) -> int:
         ("--out-jsonl", DEFAULT_JSONL), ("--out-meta", DEFAULT_META),
     ):  # fmt: skip
         p.add_argument(opt, type=Path, default=dft)
-    a = p.parse_args(argv)
-    if a.bootstrap_model:
-        return bootstrap_model(a.model_dir)
-    if a.build:
-        return build_precomputed_ocr(a.manifest, a.out_jsonl, a.out_meta, model_dir=a.model_dir)
-    if a.verify_rebuild:
-        return verify_rebuild(a.manifest, a.out_jsonl, a.out_meta, model_dir=a.model_dir)
-    return verify_committed(a.manifest, a.out_jsonl, a.out_meta)
+    op = "cli"
+    try:
+        a = p.parse_args(argv)
+        if a.bootstrap_model:
+            op = "bootstrap"
+            return bootstrap_model(a.model_dir)
+        if a.build:
+            op = "build"
+            return build_precomputed_ocr(a.manifest, a.out_jsonl, a.out_meta, model_dir=a.model_dir)
+        if a.verify_rebuild:
+            op = "verify_rebuild"
+            return verify_rebuild(a.manifest, a.out_jsonl, a.out_meta, model_dir=a.model_dir)
+        op = "verify_committed"
+        return verify_committed(a.manifest, a.out_jsonl, a.out_meta)
+    except Exception as exc:
+        print(f"op={op} code={_failure_code(exc)}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

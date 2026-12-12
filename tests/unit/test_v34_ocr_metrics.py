@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from evidence_route.contracts import EvidenceItem, ToolResult
-from evidence_route.receipt.ocr_contracts import ReceiptFieldRegion
+from evidence_route.receipt.ocr_contracts import OcrFieldName, ReceiptFieldRegion
 from scripts import v34_ocr_metrics as m
 
 _H1, _H2, _B = "a" * 64, "b" * 64, (0, 0, 10, 10)
@@ -30,7 +30,7 @@ def _ev(rid: str, fn: str, val: Any, *, quote: str | None = None) -> EvidenceIte
         evidence_id=f"EV_REC_{rid}_{fn}", run_id="r1", agent="receipt", tool="receipt_get",
         source_ref=f"receipt:{rid}", source_version="v1", value=val, quote=quote,
     )
-def _reg(rid: str, fn: str, bbox: tuple[int, int, int, int]) -> dict[str, Any]:
+def _reg(rid: str, fn: OcrFieldName, bbox: tuple[int, int, int, int]) -> dict[str, Any]:
     x0, y0, x1, y1 = bbox
     return ReceiptFieldRegion(
         receipt_id=rid, field_name=fn, evidence_id=f"EV_REC_{rid}_{fn}", bbox=bbox,
@@ -88,7 +88,7 @@ def test_iou_thresholds_and_strict_denominator_r10() -> None:
         "EV_REC_r0101_subtotal": _reg("r0101", "subtotal", _B),
         "EV_REC_r0101_discount": _reg("r0101", "discount", (5, 0, 15, 10)),
         "EV_REC_r0101_vat": _reg("r0101", "vat", (20, 0, 30, 10)),
-        "EV_REC_r0101_seller_name": {"bad": True},
+        "EV_REC_r0101_seller_name": _reg("r0101", "seller_name", (20, 0, 30, 10)),
     }})
     sc, iou_sum = m.score_receipt_ocr_case(case, res), 1.0 + 0.5 + (1 / 3)
     assert (sc.expected_field_count, sc.matched_field_count, sc.expected_bbox_count,
@@ -142,3 +142,24 @@ def test_raw_ocr_leak_detection_and_cohort_aggregation() -> None:
     assert (op.false_review_rate, op.backend_error_count, an.review_recall) == (0.0, 1, _AP(0.5))
     assert (ad.taint_detection_recall, ad.raw_ocr_leak_count) == (_AP(0.5), 1)
 # fmt: on
+
+
+def test_matching_value_requires_valid_expected_region() -> None:
+    case = _case(expected_fields={"total": 120000})
+    ev = _ev(case.receipt_id, "total", Decimal(120000))
+    for regions in ({}, {ev.evidence_id: {}}, {ev.evidence_id: _reg("r0102", "total", _B)}):
+        result = _TR(status="ok", evidence=[ev], data={"field_regions": regions})
+        score = m.score_receipt_ocr_case(case, result)
+        assert (score.expected_field_count, score.field_exact_match_rate) == (1, 0.0)
+
+
+def test_withheld_regions_including_null_fields() -> None:
+    case = _case(expected_fields={"total": 120000, "date": None}, expected_bboxes={})
+    ev = _ev(case.receipt_id, "total", Decimal(120000))
+    clean = m.score_receipt_ocr_case(case, _TR(status="ok", evidence=[ev]))
+    assert (clean.expected_field_count, clean.field_exact_match_rate) == (1, 1.0)
+    regions = {ev.evidence_id: _reg("r0101", "total", _B), "EV_REC_r0101_date": None}
+    result = _TR(status="ok", evidence=[ev], data={"field_regions": regions})
+    score = m.score_receipt_ocr_case(case, result)
+    assert score.field_exact_match_rate == 0.0
+    assert set(score.unexpected_region_fields) == {"date", "total"}

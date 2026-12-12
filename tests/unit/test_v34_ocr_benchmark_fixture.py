@@ -8,6 +8,7 @@ import json
 from functools import partial
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from evidence_route.receipt import ocr_contracts as oc
@@ -101,6 +102,7 @@ def test_v34_precomputed_ocr_benchmark_meets_exit_criteria() -> None:
     )
     res = {c.receipt_id: bk.get_receipt(c.receipt_id, run_id=f"b-{c.receipt_id}") for c in cases}
     scores = [m.score_receipt_ocr_case(c, res[c.receipt_id]) for c in cases]
+    assert not any(s.unexpected_region_fields for s in scores)
     agg = m.aggregate_receipt_ocr_metrics(scores)
     assert (agg["clean_printed"].case_count, agg["optical_degraded"].case_count) == (8, 6)
     cl = [s for s in scores if s.cohort in ("clean_printed", "optical_degraded")]
@@ -132,10 +134,10 @@ def test_verify_rebuild_fails_when_two_runs_match_each_other_but_differ_from_com
     assert b.verify_committed(mf, jp, mp, expected_case_count=1) == 0
     assert b.verify_rebuild(mf, jp, mp, expected_case_count=1, engine_factory=f_a) == 0
     assert b.verify_rebuild(mf, jp, mp, expected_case_count=1, engine_factory=f_b) == 1
-    assert "rebuild_mismatch:run_1!=committed_jsonl" in capsys.readouterr().err
+    assert capsys.readouterr().err == "op=verify_rebuild code=REBUILD_MISMATCH\n"
     seq = iter((_StubEngine("TOTAL 100000"), _StubEngine("TOTAL 200000")))
     assert b.verify_rebuild(mf, jp, mp, expected_case_count=1, engine_factory=seq.__next__) == 1
-    assert "rebuild_nondeterministic:run_1!=run_2" in capsys.readouterr().err
+    assert capsys.readouterr().err == "op=verify_rebuild code=REBUILD_NONDETERMINISTIC\n"
 
 
 def test_verify_committed_detects_manifest_key_mismatch_and_abs_paths(
@@ -146,11 +148,61 @@ def test_verify_committed_detects_manifest_key_mismatch_and_abs_paths(
     assert b.build_precomputed_ocr(mf, jp, mp, expected_case_count=1, engine_factory=f_a) == 0
     _write_signed(jp, mp, mf, _page("f" * 64, "TOTAL 100000"))
     assert b.verify_committed(mf, jp, mp, expected_case_count=1) == 1
-    assert "committed_manifest_key_mismatch" in capsys.readouterr().err
+    assert capsys.readouterr().err == "op=verify_committed code=MANIFEST_KEY_MISMATCH\n"
     _write_signed(jp, mp, mf, _page(sha, r"C:\Users\leak\r0101.png"))
     assert b.verify_committed(mf, jp, mp, expected_case_count=1) == 1
-    assert "committed_absolute_path_detected" in capsys.readouterr().err
+    assert capsys.readouterr().err == "op=verify_committed code=ABSOLUTE_PATH\n"
     assert b.build_precomputed_ocr(mf, jp, mp, expected_case_count=1, engine_factory=f_a) == 0
     img_p.write_bytes(img_p.read_bytes() + b"\x00")
     assert b.verify_committed(mf, jp, mp, expected_case_count=1) == 1
-    assert "image_sha256_mismatch" in capsys.readouterr().err
+    assert capsys.readouterr().err == "op=verify_committed code=IMAGE_HASH_MISMATCH\n"
+
+
+@pytest.mark.parametrize("code", ["IO_ERROR", "VALIDATION_ERROR"])
+def test_cli_redacts_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], code: str
+) -> None:
+    def fail(*args: object) -> None:
+        if code == "IO_ERROR":
+            raise OSError("secret /srv/reports/canary-771")
+        oc.OcrPageTranscript.model_validate({"image_width": "CANARY-VAL-882"})
+
+    monkeypatch.setattr(b, "_check_committed", fail)
+    flags = ["--manifest", "--out-jsonl", "--out-meta"]
+    args = [
+        arg
+        for flag, path in zip(flags, _mini_fixture(tmp_path)[:3], strict=True)
+        for arg in (flag, str(path))
+    ]
+    assert b.main(["--verify-committed", *args]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == f"op=verify_committed code={code}\n"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("path", ["/srv/reports/invoice", r"\\server\share\doc", "D:/reports/x"])
+def test_reject_path_before_publication(tmp_path: Path, existing: bool, path: str) -> None:
+    mf, jp, mp, _, _ = _mini_fixture(tmp_path)
+    if existing:
+        jp.write_bytes(b"original rows")
+        mp.write_bytes(b"original meta")
+    factory = partial(_StubEngine, f"invoice: {path}")
+    assert b.build_precomputed_ocr(mf, jp, mp, expected_case_count=1, engine_factory=factory) == 1
+    if existing:
+        assert (jp.read_bytes(), mp.read_bytes()) == (b"original rows", b"original meta")
+    else:
+        assert not jp.exists() and not mp.exists()
+
+
+def test_allow_dates_and_legal_codes(tmp_path: Path) -> None:
+    mf, jp, mp, _, _ = _mini_fixture(tmp_path)
+    factory = partial(_StubEngine, "15/06/2025 123/2020/N\u0110-CP")
+    assert b.build_precomputed_ocr(mf, jp, mp, expected_case_count=1, engine_factory=factory) == 0
+
+
+def test_cli_rejects_unknown_arguments_without_echo(capsys: pytest.CaptureFixture[str]) -> None:
+    assert b.main(["--verify-committed", "--bad-canary"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "op=cli code=VALIDATION_ERROR\n"

@@ -13,8 +13,8 @@
     "source_revision": "aec29ab0aaf26061e861cb4b3a301988744c5fa3"
   },
   "image_count": 24,
-  "image_hashes_sha256": "6119a3f3712c54ea940fdaad0610e75c8130c755920194ed4c91a79fc5685dd4",
-  "manifest_sha256": "3bc5e2e0d0c85441d61b25d5549a4d518acc11d154abda1d40363a539130db67",
+  "image_hashes_sha256": "545eaf2ed490eafe2ae6220faab3e28b8c701e851daa65360e076e764bf3e59b",
+  "manifest_sha256": "a91206c6bd6a392577d7a1befd4881edd0d6e47e4e190f1c4a6196e6b6f9f18a",
   "schema_version": "v3.4",
-  "transcripts_jsonl_sha256": "c85544f06f6424eb20d6a06a1d5af3d15633c3add513a7fad5378954810fdbac"
+  "transcripts_jsonl_sha256": "6e7aef9b2a57fce9aae3f7c73b405c36070861bc9c7376166c67614cb3609d8d"
 }

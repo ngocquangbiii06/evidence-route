@@ -71,6 +71,7 @@ class ReceiptOcrCaseScore(ContractModel):
     status_matched: bool
     taint_matched: bool
     raw_ocr_leaked: bool
+    unexpected_region_fields: tuple[OcrFieldName, ...] = ()
     expected_field_count: StrictInt = Field(ge=0)
     matched_field_count: StrictInt = Field(ge=0)
     field_exact_match_rate: float
@@ -133,14 +134,16 @@ def _field_matches(actual: Decimal | str | None, expected: str | int) -> bool:
     nfc = unicodedata.normalize
     return (isinstance(expected, str) and isinstance(actual, str)
         and nfc("NFC", actual).strip() == nfc("NFC", expected).strip())
-def _region_iou(rid: str, fname: OcrFieldName, exp: _BBox, regions: Mapping[str, Any]) -> float:
+def _region_iou(
+    rid: str, fname: OcrFieldName, exp: _BBox, regions: Mapping[str, Any]
+) -> float | None:
     eid = f"EV_REC_{rid}_{fname}"
     try:
         reg = ReceiptFieldRegion.model_validate(regions[eid])
     except (KeyError, ValidationError):
-        return 0.0
+        return None
     bad = reg.receipt_id != rid or reg.field_name != fname or reg.evidence_id != eid
-    return 0.0 if bad else compute_bbox_iou(reg.bbox, exp)
+    return None if bad else compute_bbox_iou(reg.bbox, exp)
 
 def score_receipt_ocr_case(
     case: ReceiptOcrBenchmarkCase, result: ToolResult) -> ReceiptOcrCaseScore:
@@ -148,10 +151,14 @@ def score_receipt_ocr_case(
     err = result.status == "error" or "RECEIPT_OCR_BACKEND_ERROR" in result.warnings
     by_eid: dict[str, EvidenceItem] = {ev.evidence_id: ev for ev in result.evidence}
     items = [(k, v) for k, v in case.expected_fields.items() if v is not None]
-    hit_f = 0 if err else sum(int((ev := by_eid.get(f"EV_REC_{rid}_{k}")) is not None
-        and _field_matches(ev.value, v)) for k, v in items)
     rm: Mapping[str, Any] = r if isinstance(r := result.data.get("field_regions"), Mapping) else {}
-    ious = [] if err else [_region_iou(rid, k, b, rm) for k, b in case.expected_bboxes.items()]
+    unexpected: list[OcrFieldName] = [k for k in CANONICAL_OCR_FIELD_NAMES
+        if k not in case.expected_bboxes and f"EV_REC_{rid}_{k}" in rm]
+    overlaps = {k: _region_iou(rid, k, b, rm) for k, b in case.expected_bboxes.items()}
+    hit_f = 0 if err else sum(int((ev := by_eid.get(f"EV_REC_{rid}_{k}")) is not None
+        and _field_matches(ev.value, v) and k not in unexpected
+        and (k not in overlaps or overlaps[k] is not None)) for k, v in items)
+    ious = [] if err else [iou for iou in overlaps.values() if iou is not None]
     exp_f, exp_b, iou_sum = len(items), len(case.expected_bboxes), sum(ious, 0.0)
     hit_50 = sum(int(x >= 0.50) for x in ious)
     taint_ok = not err and bool(result.data.get("untrusted_taint_detected")) == case.expected_taint
@@ -160,6 +167,7 @@ def score_receipt_ocr_case(
         actual_status=result.status, backend_error=err, taint_matched=taint_ok,
         status_matched=not err and result.status == case.expected_status,
         raw_ocr_leaked=_detect_raw_ocr_leak(case, result), expected_field_count=exp_f,
+        unexpected_region_fields=tuple(unexpected),
         matched_field_count=hit_f, field_exact_match_rate=_rate(hit_f, exp_f),
         expected_bbox_count=exp_b, matched_bbox_50_count=hit_50, bbox_iou_sum=iou_sum,
         bbox_iou_mean=_rate(iou_sum, exp_b), bbox_hit_at_50_rate=_rate(hit_50, exp_b),
