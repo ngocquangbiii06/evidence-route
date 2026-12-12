@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
-from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -18,10 +18,8 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
 
 from evidence_route.contracts import ToolResult
-from evidence_route.llm.replay import (
-    ReplayStore,
-    compute_replay_key,
-)
+from evidence_route.llm.replay import ReplayStore, compute_replay_key
+from evidence_route.receipt.ocr_pipeline import close_call_stage_scope, open_call_stage_scope
 from evidence_route.shared.json_utils import json_default as _json_default
 
 DEFAULT_AGENTS_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "agents.yaml"
@@ -167,6 +165,23 @@ def _decode_raw_payload(raw: Any) -> tuple[Any, ToolResult | None]:
     return raw, None
 
 
+# fmt: off
+def _stdio_local_ocr_mode(target: StdioServerParameters) -> bool:
+    cli_mode: str | None = None
+    raw = [str(a) for a in (target.args or ())]
+    for i, a in enumerate(raw):
+        k, sep, v = a.partition("=")
+        if sep and k == "--backend-mode":
+            cli_mode = v.strip()
+        elif a == "--backend-mode" and i + 1 < len(raw):
+            cli_mode = raw[i + 1].strip()
+    if cli_mode is not None:
+        return cli_mode == "local_ocr"
+    env = target.env if isinstance(target.env, Mapping) else os.environ
+    return str(env.get("EVIDENCE_ROUTE_RECEIPT_BACKEND_MODE", "")).strip() == "local_ocr"
+# fmt: on
+
+
 class MCPToolPool:
     """Dispatches specialist MCP tool calls with strict role allowlists and replay support."""
 
@@ -221,29 +236,23 @@ class MCPToolPool:
         self._agent_cache_descriptors: dict[str, Any] = dict(agent_cache_descriptors or {})
 
     # fmt: off
-    def _cache_key_fn(self, agent: str) -> tuple[Callable[..., Any] | None, Any]:
+    def _cache_key_fn(self, agent: str) -> Callable[..., Any] | None:
         desc = self._agent_cache_descriptors.get(agent)
         for t in (desc, self.invokers.get(agent), self.servers.get(agent)):
             if t is not None and not isinstance(t, str):
                 if callable(fn := getattr(t, "cache_key_for_call", None)):
-                    return fn, getattr(t, "_staged_owner", getattr(fn, "__self__", t))
+                    return fn
                 if callable(t) and t is desc:
-                    return t, getattr(t, "_staged_owner", getattr(t, "__self__", None))
-        return None, None
-    def _discard_staged(self, agent: str, args: Mapping[str, Any]) -> None:
-        _, owner = self._cache_key_fn(agent)
-        rid = args.get("receipt_id") if isinstance(args, Mapping) else None
-        staged, lock = getattr(owner, "_staged", None), getattr(owner, "_lock", None)
-        if isinstance(rid, str) and isinstance(staged, deque) and lock is not None:
-            with lock:
-                for i in range(len(staged) - 1, -1, -1):
-                    if staged[i][0] == rid:
-                        del staged[i]
-                        return
+                    return t
+        return None
+    def _is_uncached_external_local_ocr(self, agent: str) -> bool:
+        target = self.servers.get(agent)
+        return (self.invokers.get(agent) is None and self._cache_key_fn(agent) is None
+                and isinstance(target, StdioServerParameters) and _stdio_local_ocr_mode(target))
     def _effective_replay_version(self, agent: str, tool: str = "",
         args: Mapping[str, Any] | None = None, *,
         attached_receipt_ids: Sequence[str] | None = None) -> str:
-        if (fn := self._cache_key_fn(agent)[0]) is not None:
+        if (fn := self._cache_key_fn(agent)) is not None:
             kw = ({"attached_receipt_ids": attached_receipt_ids}
                   if inspect.signature(fn).parameters.get("attached_receipt_ids") else {})
             if isinstance(dyn := fn(tool, args or {}, **kw), str) and dyn:
@@ -252,6 +261,15 @@ class MCPToolPool:
         if agent == "legal" and isinstance(desc, str) and desc and desc != "bm25:default":
             return f"{self.replay_version}:{desc}"
         return self.replay_version
+    def _lookup_replay(self, agent: str, tool: str, args: dict[str, Any], run_id: str,
+        attached_receipt_ids: Sequence[str]) -> tuple[str | None, ToolResult | None]:
+        if self._is_uncached_external_local_ocr(agent):
+            return None, None
+        ver = self._effective_replay_version(
+            agent, tool, args, attached_receipt_ids=attached_receipt_ids)
+        key = compute_replay_key("tool", f"{agent}.{tool}", args, version=ver)
+        cached = self.replay_store.get_tool(key, run_id=run_id) if self.replay_store else None
+        return key, cached
     # fmt: on
 
     async def __aenter__(self) -> MCPToolPool:
@@ -271,14 +289,9 @@ class MCPToolPool:
         )
 
     async def _invoke_custom_handler(
-        self,
-        handler: Callable[..., Any],
-        tool: str,
-        args: dict[str, Any],
-        *,
-        run_id: str,
-        attached_receipt_ids: Sequence[str] = (),
-    ) -> Any:
+        self, handler: Callable[..., Any], tool: str, args: dict[str, Any],
+        *, run_id: str, attached_receipt_ids: Sequence[str] = (),
+    ) -> Any:  # fmt: skip
         sig = inspect.signature(handler)
         accepts_run_id = "run_id" in sig.parameters or any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
@@ -361,7 +374,6 @@ class MCPToolPool:
     ) -> tuple[Any, ToolResult | None]:  # fmt: skip
         invoker, server = self.invokers.get(agent), self.servers.get(agent)
         if invoker is None and server is None:
-            self._discard_staged(agent, args)
             return None, _tool_error("TOOL_BACKEND_NOT_CONFIGURED", {"agent": agent, "tool": tool})
         eff_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
         if eff_timeout <= 0:
@@ -384,47 +396,36 @@ class MCPToolPool:
         return raw, None
 
     async def call_tool(
-        self,
-        *,
-        role: str,
-        agent: str,
-        tool: str,
-        args: dict[str, Any],
-        run_id: str,
-        attached_receipt_ids: Sequence[str] = (),
-        timeout_ms: int | None = None,
-    ) -> ToolResult:
+        self, *, role: str, agent: str, tool: str, args: dict[str, Any], run_id: str,
+        attached_receipt_ids: Sequence[str] = (), timeout_ms: int | None = None,
+    ) -> ToolResult:  # fmt: skip
         """Enforce role allowlists and receipt attachment locks, then replay or invoke tool."""
         if not run_id.strip():
             raise ValueError("run_id must be a non-empty string.")
         policy_err = self._validate_call_policy(role, agent, tool, args, attached_receipt_ids)
         if policy_err is not None:
             return policy_err
-
-        version = self._effective_replay_version(
-            agent, tool, args, attached_receipt_ids=attached_receipt_ids
-        )
-        replay_key = compute_replay_key("tool", f"{agent}.{tool}", args, version=version)
-        if self.replay_store is not None:
-            cached = self.replay_store.get_tool(replay_key, run_id=run_id)
+        stage_tok = open_call_stage_scope()
+        try:
+            replay_key, cached = self._lookup_replay(
+                agent, tool, args, run_id, attached_receipt_ids
+            )
             if cached is not None:
-                self._discard_staged(agent, args)
                 return cached
-        if self.replay_only:
-            self._discard_staged(agent, args)
-            return _tool_error("REPLAY_CACHE_MISS", {"replay_key": replay_key})
-
-        raw, invoke_err = await self._invoke_backend(
-            agent, tool, args, run_id, timeout_ms, attached_receipt_ids=attached_receipt_ids
-        )
-        if invoke_err is not None:
-            return invoke_err
-        result = self._normalize_result(agent=agent, tool=tool, args=args, raw=raw, run_id=run_id)
-        if (
-            self.replay_store is not None
-            and self.record_replay
-            and result.status != "error"
-            and all(ev.run_id == run_id for ev in result.evidence)
-        ):
-            self.replay_store.put_tool(replay_key, result)
-        return result
+            if self.replay_only:
+                return _tool_error("REPLAY_CACHE_MISS", {"replay_key": replay_key or ""})
+            raw, invoke_err = await self._invoke_backend(
+                agent, tool, args, run_id, timeout_ms, attached_receipt_ids=attached_receipt_ids
+            )
+            if invoke_err is not None:
+                return invoke_err
+            result = self._normalize_result(
+                agent=agent, tool=tool, args=args, raw=raw, run_id=run_id
+            )
+            if (replay_key is not None and self.replay_store is not None and self.record_replay
+                and result.status != "error" and all(ev.run_id == run_id for ev in result.evidence)
+            ):  # fmt: skip
+                self.replay_store.put_tool(replay_key, result)
+            return result
+        finally:
+            close_call_stage_scope(stage_tok)

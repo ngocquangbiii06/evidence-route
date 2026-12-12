@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -156,9 +156,16 @@ def build_receipt_server(
     return server
 
 
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        del message
+        sys.stderr.write("error: code=INVALID_CLI_ARGS\n")
+        raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Serve the receipt verification MCP server over stdio."""
-    parser = argparse.ArgumentParser(
+    parser = _SafeArgumentParser(
         description="Serve EvidenceRoute receipt verification tools over MCP (stdio)."
     )
     parser.add_argument("--fixtures-dir", type=Path, default=None, help="Synthetic fixtures dir.")

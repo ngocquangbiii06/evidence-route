@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import uuid
@@ -18,10 +19,7 @@ from evidence_route import approval as _ap
 from evidence_route import audit as _au
 from evidence_route import legal as _lg
 from evidence_route import receipt as _rc
-from evidence_route.bi import (
-    build_bi_demo_server,
-    normalize_bi_result,
-)
+from evidence_route.bi import build_bi_demo_server, normalize_bi_result
 from evidence_route.contracts import (
     AgentName,
     EvidenceItem,
@@ -37,6 +35,7 @@ from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
 from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
+from evidence_route.receipt import ocr_pipeline as _rc_op
 from evidence_route.rules import RuleOutcome
 from evidence_route.security import (
     check_output_safety,
@@ -182,28 +181,42 @@ def _resolve_legal_backend(
 class _LocalOcrPoolInvoker:
     def __init__(self, backend: _rc.LocalOcrReceiptBackend) -> None:
         self._var: ContextVar[frozenset[str]] = ContextVar("rec_ocr_allow", default=frozenset())
-        self._staged_owner = self._backend = backend
+        self._backend = backend
         cast(Any, backend)._allowed_ids = self
     def __contains__(self, item: object) -> bool:
         return item in self._var.get()
-    def __call__(self, tool: str, args: Mapping[str, Any], *, run_id: str,
+    async def __call__(self, tool: str, args: Mapping[str, Any], *, run_id: str,
         attached_receipt_ids: Sequence[str] = ()) -> ToolResult:
-        rid = args.get("receipt_id") if isinstance(args, Mapping) else ""
-        return self._backend.get_receipt(rid if isinstance(rid, str) else "", run_id=run_id,
-            tool=tool, allowed_ids_override=attached_receipt_ids)
+        raw_id = args.get("receipt_id") if isinstance(args, Mapping) else ""
+        rid = raw_id if isinstance(raw_id, str) else ""
+        raw_ids = attached_receipt_ids if _is_non_text_seq(attached_receipt_ids) else ()
+        ids = frozenset(r for r in raw_ids if isinstance(r, str))
+        staged = self._backend.pop_call_staged(rid)
+        return await asyncio.to_thread(self._backend.get_receipt, rid, run_id=run_id, tool=tool,
+            allowed_ids_override=ids, staged_entry=staged)
     def cache_key_for_call(self, tool: str, args: Mapping[str, Any], *,
         attached_receipt_ids: Sequence[str] | None = None) -> str:
-        rid = args.get("receipt_id") if isinstance(args, Mapping) else None
-        ids = attached_receipt_ids if attached_receipt_ids is not None else (rid,)
+        ids = attached_receipt_ids if _is_non_text_seq(attached_receipt_ids) else ()
         tok = self._var.set(frozenset(r for r in ids if isinstance(r, str)))
         try:
-            return self._backend.cache_key_for_call(tool, args)
+            return self._backend.cache_key_for_call(
+                tool, args, stage=_rc_op.current_call_stage() is not None)
         finally:
             self._var.reset(tok)
-
-
-def build_default_mcp_pool(
-    *, repo_root: Path | None = None, config_path: Path | None = None,
+def _resolve_receipt_pool_cfg(mode: _rc.ReceiptBackendMode | str | None, images_dir: Path | None,
+    engine: _rc.ReceiptOcrEngine | None, cfg: _rc.ReceiptOcrConfig | None,
+) -> tuple[_rc.ReceiptBackendMode, Path | None, _rc.ReceiptOcrConfig | None]:
+    if cfg is not None and not isinstance(cfg, _rc.ReceiptOcrConfig):
+        raise ValueError("Invalid receipt_ocr_config.")
+    m_arg = mode if mode is not None else (cfg.backend_mode if cfg is not None else None)
+    rec_mode, rec_img = _rc.resolve_receipt_runtime_config(
+        receipt_backend_mode=m_arg, receipt_images_dir=images_dir, receipt_ocr_engine=engine)
+    if cfg is not None and rec_mode != cfg.backend_mode:
+        raise ValueError("Conflicting receipt_backend_mode and receipt_ocr_config.backend_mode.")
+    eff = cfg if cfg is not None else (
+        _rc.ReceiptOcrConfig(backend_mode="local_ocr") if rec_mode == "local_ocr" else None)
+    return rec_mode, rec_img, eff
+def build_default_mcp_pool(*, repo_root: Path | None = None, config_path: Path | None = None,
     replay_store: ReplayStore | None = None, replay_only: bool = False,
     record_replay: bool = False, mode: str | None = None, use_local_legal_corpus: bool = False,
     legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
@@ -211,6 +224,7 @@ def build_default_mcp_pool(
     receipt_backend_mode: _rc.ReceiptBackendMode | str | None = None,
     receipt_images_dir: Path | None = None, receipt_ocr_model_dir: Path | None = None,
     receipt_ocr_engine: _rc.ReceiptOcrEngine | None = None,
+    receipt_ocr_config: _rc.ReceiptOcrConfig | None = None,
 ) -> MCPToolPool:
     """Construct an MCPToolPool wired to in-process legal, BI, and receipt MCP servers."""
     root = repo_root or _DEFAULT_REPO_ROOT
@@ -218,11 +232,9 @@ def build_default_mcp_pool(
     effective_mode = (mode or os.environ.get("EVIDENCE_ROUTE_MODE", "offline")).strip().lower()
     legal_backend, cache_descriptors = _resolve_legal_backend(
         root, effective_mode, use_local_legal_corpus=use_local_legal_corpus,
-        legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder,
-    )  # fmt: skip
-    rec_mode, rec_img = _rc.resolve_receipt_runtime_config(
-        receipt_backend_mode=receipt_backend_mode, receipt_images_dir=receipt_images_dir,
-        receipt_ocr_engine=receipt_ocr_engine)
+        legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder)
+    rec_mode, rec_img, rec_cfg = _resolve_receipt_pool_cfg(
+        receipt_backend_mode, receipt_images_dir, receipt_ocr_engine, receipt_ocr_config)
     bi_srv = build_bi_demo_server(csv_path=(b := root / "configs" / "bi_demo") / "sales_vnd.csv",
         contract_path=b / "business_config.json", policy_path=b / "data_policy.json")
     servers: dict[str, Any] = {"legal": build_legal_server(legal_backend), "bi": bi_srv}
@@ -230,7 +242,7 @@ def build_default_mcp_pool(
     if rec_mode == "local_ocr":
         invokers = {"receipt": _LocalOcrPoolInvoker(_rc.LocalOcrReceiptBackend(
             images_root=rec_img, allowed_ids=None, model_dir=receipt_ocr_model_dir,
-            ocr_engine=receipt_ocr_engine))}
+            ocr_engine=receipt_ocr_engine, config=rec_cfg))}
     else:
         servers["receipt"] = build_receipt_server(root / "data" / "receipts", backend_mode=rec_mode)
     return MCPToolPool(config_path=resolved_config, servers=servers, invokers=invokers,
