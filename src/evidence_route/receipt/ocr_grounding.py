@@ -83,11 +83,8 @@ def _is_money(f: str) -> bool:
 def _to_int(v: Decimal | None) -> int | None:
     return int(v) if v is not None and v >= 0 and v == v.to_integral_value() else None
 def _spans(f: str) -> list[tuple[int, int, str]]:
-    s = "".join(c if (c.isascii() and c.isalnum()) else " " for c in f)
-    out, i = [], 0
-    for w in s.split():
-        out.append((j := s.find(w, i), i := j + len(w), w))
-    return out
+    s, i = "".join(c if (c.isascii() and c.isalnum()) else " " for c in f), 0
+    return [(j := s.find(w, i), i := j + len(w), w) for w in s.split()]
 def _words(s: str) -> tuple[str, ...]:
     return tuple(w for _, _, w in _spans(fold_ascii(s)))
 def _detect_ocr_taint(text: str, sigs: list[str]) -> bool:
@@ -243,10 +240,9 @@ def _is_meta_or_hdr(row: _Row) -> bool:
     w = _words(row[2])
     if not w or w[0] in _META_1 or any(w[: len(p)] == p for p in _META):
         return True
-    if w[0] in _GUARD_1:
-        aft = fold_ascii(row[2]).lstrip()[len(w[0]) :].lstrip()
-        if aft[:1] == ":" or (len(w) > 1 and w[1].isdigit()):
-            return True
+    if w[0] in _GUARD_1 and (fold_ascii(row[2]).lstrip()[len(w[0]) :].lstrip()[:1] == ":"
+                             or (len(w) > 1 and w[1].isdigit())):
+        return True
     hits = sum(x in _HDR_1 for x in w) + sum(
         any((w[i], w[i + 1]) == bg for bg in _HDR_2) for i in range(len(w) - 1))
     return hits >= 2 and not any(
@@ -331,20 +327,19 @@ def _find_seller(rows: Sequence[_Row], lb: set[int], end: int, iw: int) -> tuple
         elif r[4] and not cands:
             return None, False
         elif not r[4]:
-            cands.append(r)
-    return (cands[0], False) if len(cands) == 1 else (None, len(cands) >= 2 or m_seen)
+            n = len(r[1])
+            cands.append((r, sum(m[2] for m in r[1]) / n, sum(m[6] - m[5] for m in r[1]) / n))
+    amb = any(abs(y - cands[0][1]) <= 0.6 * max(1.0, min(cands[0][2], h)) for _, y, h in cands[1:])
+    return (cands[0][0], False) if cands and not amb else (None, amb or m_seen)
 def _pure_sep(text: str, *, pct: bool) -> bool:
-    f = fold_ascii(text).strip()
-    rest = f[(_skip_pct(f, 0) if pct else 0) :].strip() if f else ""
-    return not rest or all(not c.isalnum() for c in rest)
+    r = (f := fold_ascii(text).strip())[(_skip_pct(f, 0) if pct else 0) :].strip()
+    return not r or all(not c.isalnum() for c in r)
 def _pick_val(fn: _oc.OcrFieldName, toks: Sequence[_Tok], target: Any) -> list[_Tok] | None:
     if not toks or fn == "seller_name":
         return list(toks) if toks else None
-    src = toks[:5] if fn == "date" else toks
-    for k in range(len(src), 0, -1):
-        if _rf.is_exact_receipt_field_span(fn, " ".join(t[0] for t in src[:k]), target):
-            return list(src[:k])
-    return None
+    s = toks[:5] if fn == "date" else toks
+    return next((list(s[:k]) for k in range(len(s), 0, -1)
+        if _rf.is_exact_receipt_field_span(fn, " ".join(t[0] for t in s[:k]), target)), None)
 def _split_val(row: _Row, lb: _Lbl | None, target: Any) -> list[_Tok] | None:
     if lb is None:
         return list(row[3]) or None
@@ -375,17 +370,19 @@ def _merge_sel_quad(sel: Sequence[_Tok], slope: float, w: int, h: int) -> _oc.Qu
         (q[0], q[1], q[2], q[3])) else aabb
 def _ground_region(rid: str, fn: _oc.OcrFieldName, obs: tuple[_Row, _Lbl | None, Any],
     tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig, forb: Sequence[_BBox],
-    warns: list[str], slope: float = 0.0,
-) -> _oc.ReceiptFieldRegion | None:
+    warns: list[str], slope: float = 0.0) -> _oc.ReceiptFieldRegion | None:
     if obs[0][4] or obs[0][5]:
         return None
     sel = _split_val(obs[0], obs[1], obs[2])
+    if (sel and len({t[4] for t in sel}) == 1 and (ln := tr.lines[li := sel[0][4]]).words
+        and len(sel) == len(ln.words) and _rf.is_exact_receipt_field_span(fn, ln.text, obs[2])):
+        sel = [(ln.text, ln.bbox, ln.polygon, ln.confidence, li, None)]
     q = _merge_sel_quad(sel or (), slope, tr.image_width, tr.image_height)
     bb = _oc.polygon_to_clamped_bbox(q, tr.image_width, tr.image_height) if sel else (0, 0, 0, 0)
     if not (sel and _oc.is_valid_non_self_intersecting_quad(q) and bb[0] < bb[2] and bb[1] < bb[3]):
         _add_u(warns, f"ocr_bbox_ambiguous:{fn}")
         return None
-    conf = round(min(t[3] for t in sel), 6)
+    conf = round(sum(t[3] * len(t[0]) for t in sel) / sum(len(t[0]) for t in sel), 6)
     if conf < (cfg.min_text_confidence if fn == "seller_name" or fn == "payment_method"
                else cfg.min_numeric_confidence):
         _add_u(warns, f"ocr_low_confidence:{fn}")
@@ -394,9 +391,9 @@ def _ground_region(rid: str, fn: _oc.OcrFieldName, obs: tuple[_Row, _Lbl | None,
     if any(_oc.boxes_overlap(pad, fb) for fb in forb):
         return None
     sl, sk = {t[4] for t in sel}, {(t[4], t[5]) for t in sel}
-    if any((li not in sl and _oc.polygons_intersect(q, ln.polygon)) or (li in sl and any(
-        (li, wi) not in sk and _oc.polygons_intersect(q, w.polygon) for wi, w in enumerate(ln.words)
-    )) for li, ln in enumerate(tr.lines)):
+    if any((li not in sl and _oc.polygons_intersect(q, ln.polygon)) or (li in sl
+        and (li, None) not in sk and any((li, wi) not in sk and _oc.polygons_intersect(q, w.polygon)
+        for wi, w in enumerate(ln.words))) for li, ln in enumerate(tr.lines)):
         _add_u(warns, f"ocr_bbox_ambiguous:{fn}")
         return None
     return _oc.ReceiptFieldRegion(receipt_id=rid, field_name=fn, evidence_id=f"EV_REC_{rid}_{fn}",
@@ -433,9 +430,8 @@ def _collect_obs(rows: Sequence[_Row], img_w: int, ctx: _Ctx) -> tuple[
         labeled.add(sr[0])
         obs["seller_name"] = [(sr, None, sn)]
     return obs, labeled, end, itime
-def extract_and_ground_receipt(
-    receipt_id: str, transcript: _oc.OcrPageTranscript, config: _oc.ReceiptOcrConfig | None = None
-) -> GroundedReceiptExtraction:
+def extract_and_ground_receipt(receipt_id: str, transcript: _oc.OcrPageTranscript,
+    config: _oc.ReceiptOcrConfig | None = None) -> GroundedReceiptExtraction:
     """Merge horizontal OCR rows, extract vireceipt v1.0 JSON, and ground pure-value bboxes."""
     cfg, sigs, forb, warns = config or _oc.ReceiptOcrConfig(), [], [], []
     cx: _Ctx = (sigs, warns, forb)
@@ -448,14 +444,22 @@ def extract_and_ground_receipt(
         if not (es := obs.get(fn)):
             continue
         if len({e[2] for e in es}) > 1:
-            _add_u(warns, f"ocr_duplicate_label:{fn}")
-            _add_u(warns, f"ocr_bbox_ambiguous:{fn}")
+            [_add_u(warns, m) for m in (f"ocr_duplicate_label:{fn}", f"ocr_bbox_ambiguous:{fn}")]
         elif es[0][2] is None:
             _add_u(warns, f"ocr_bbox_ungrounded:{fn}")
         else:
             v[fn] = es[0][2]
             if (reg := _ground_region(receipt_id, fn, es[0], transcript, cfg, forb, warns, slope)):
                 regions[fn] = reg
+    rc, mn = {k: r.confidence for k, r in regions.items()}, cfg.min_numeric_confidence
+    if ((s := v["subtotal"]) is not None and (t := v["total"]) is not None
+        and rc.get("subtotal", -1.0) >= mn <= rc.get("total", -1.0)
+        and s - (v["discount"] or 0) + (v["vat"] or 0) == t):
+        drop = {f"ocr_low_confidence:{k}" for a, b in (("v", "d"), ("d", "v"))
+            if v[k := _FM[a]] == 0 and rc.get(k, -1.0) >= 0.75 and (lb := obs[k][0][1]) is not None
+            and (f := fold_ascii(lb[2])) and sum(c.isdigit() for c in f[_skip_pct(f, 0) :]) == 1
+            and (v[ot := _FM[b]] is None or rc.get(ot, -1.0) >= (0.75 if v[ot] == 0 else mn))}
+        warns[:] = [w for w in warns if not any(w == d for d in drop)]
     dq = 1 if _has_unit_one(merged) else None
     items = [it for r in rows[:end] if r[0] not in lbl and (it := _parse_item(r, dq=dq, ctx=cx))]
     payload: dict[str, Any] = {"schema_version": "1.0", "currency": "VND", "items": items,

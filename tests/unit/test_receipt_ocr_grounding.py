@@ -428,7 +428,7 @@ def test_a04_a05_right_margin_header_and_pure_value_span_consumption() -> None:
     assert (e_ok.receipt_payload["seller"]["name"], e_ok.field_regions["seller_name"].bbox) == (
         "CÔNG TY TNHH MINH ANH", (20, 44, 320, 68)) and _vext("r0130", e_ok).status == "ok"
     for rid, hdr in (("r0131", (_ln("Internal Copy", (420, 10, 580, 34)),)),
-        ("r0132", (_ln("Alpha Corp", (20, 20, 220, 44)), _ln("Beta Shop", (20, 52, 220, 76))))):
+        ("r0132", (_ln("Alpha Corp", (20, 20, 200, 44)), _ln("Beta Shop", (120, 26, 300, 50))))):
         ea = _extract(rid, *hdr, *_SHDR[1:], *_pair("Tổng cộng:", "50.000", 140))
         _assert_withheld(ea, rid, "seller_name")
         assert ea.receipt_payload["seller"]["name"] is None
@@ -445,4 +445,40 @@ def test_a04_a05_right_margin_header_and_pure_value_span_consumption() -> None:
             assert (ext.field_regions[fn].bbox == box if ok else fn not in ext.field_regions)
             assert (f"ocr_bbox_ambiguous:{fn}" in ext.warnings) is (not ok)
             assert ok or _vext(rid, ext).status == "review"
+
+def test_multiline_body_seller_header_and_zero_vnd_char_weighted_confidence() -> None:
+    def _wc(y: int, specs: tuple[tuple[str, int, int, float], ...]) -> tuple[oc.OcrWordBox, ...]:
+        return tuple(oc.OcrWordBox(text=t, bbox=(x0, y, x1, y + 24),
+            polygon=_quad((x0, y, x1, y + 24)), confidence=c) for t, x0, x1, c in specs)
+    em = _extract("r0136", _ln("Internal Copy", (420, 10, 580, 34)),
+        _ln("CÔNG TY TNHH ĐẠI VIỆT", (20, 44, 320, 68)),
+        _ln("Chi nhánh Trung tâm", (20, 76, 260, 100)), *_pair("Ngày:", "15/06/2025", 120),
+        *_pair("Trà 1 x 50.000", "50.000 VND", 160), *_pair("Tổng cộng:", "50.000 VND", 200))
+    assert (em.receipt_payload["seller"]["name"], em.field_regions["seller_name"].bbox) == (
+        "CÔNG TY TNHH ĐẠI VIỆT", (20, 44, 320, 68))
+    assert "ocr_bbox_ambiguous:seller_name" not in em.warnings
+    rm = _vext("r0136", em)
+    assert rm.status == "ok" and "seller_name_missing" not in rm.warnings
+    base = (*_SHDR, *_pair("Trà 1 x 50.000", "50.000 VND", 120),
+        *_pair("Tạm tính:", "50.000 VND", 160), *_pair("Tổng cộng:", "50.000 VND", 260))
+    w1 = _wc(210, (("Thuế", 20, 80, .96), ("GTGT:", 86, 150, .96), ("0", 165, 185, .79),
+                   ("VND", 192, 240, .97)))
+    w2 = _wc(210, (("0", 360, 380, .79), ("VND", 388, 450, .97)))
+    for rid, vlines, exp_c in (
+        ("r0137", (_ln("Thuế GTGT: 0 VND", (20, 210, 240, 234), conf=0.92, words=w1),), 0.925),
+        ("r0138", (_ln("Thuế GTGT:", (20, 210, 160, 234)),
+                   _ln("0 VND", (360, 210, 450, 234), conf=0.93, words=w2)), 0.93),
+        ("r0139", _pair("Thuế GTGT:", "0 VND", 210, rconf=0.81), 0.81)):
+        ev = _extract(rid, *base, *vlines)
+        assert ev.receipt_payload["vat"] == 0 and "ocr_low_confidence:vat" not in ev.warnings
+        assert ev.field_regions["vat"].confidence == pytest.approx(exp_c)
+        assert _vext(rid, ev).status == "ok"
+    el = _extract("r0140", *_SHDR, *_pair("Trà 1 x 50.000", "50.000 VND", 120),
+                  *_pair("Tổng cộng:", "50.000 VND", 160, rconf=0.70))
+    assert "ocr_low_confidence:total" in el.warnings and _vext("r0140", el).status == "review"
+    eb = _extract("r0141", *base, *_pair("Thuế GTGT:", "0 VND", 210, rconf=0.72))
+    assert "ocr_low_confidence:vat" in eb.warnings and _vext("r0141", eb).status == "review"
+    eu = _extract("r0142", *_SHDR, *_pair("Tạm tính:", "50.000 VND", 120),
+        *_pair("Thuế GTGT:", "0 VND", 160, rconf=0.81), *_pair("Tổng cộng:", "60.000 VND", 200))
+    assert "ocr_low_confidence:vat" in eu.warnings and _vext("r0142", eu).status == "review"
 # fmt: on
