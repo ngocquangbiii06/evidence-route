@@ -29,11 +29,12 @@ Every composite scenario family and single-agent topic in `eval/` **must** map s
 - **Deterministic Premise Requirements (`rules.py`):**
   1. Receipt verification must be `status == "ok"` (if `status == "review"` e.g. missing total or arithmetic mismatch, refuse threshold verdict and return `review`/`abstained` or `needs_clarification` depending on case).
   2. To decide personal e-wallet monthly limit compliance:
-     - Required premises: `payment_method`, whether customer is a contracted merchant (`is_merchant_contract_exempt`), whether category belongs to Điều 26 khoản 3 essential services (`is_essential_service_category`), and `monthly_prior_spend_vnd` (cumulative prior spend in the same month at the same provider).
+     - Establish `payment_method`, merchant exemption (`is_merchant_contract_exempt`) and service category (`is_essential_service_category`) to identify the applicable cap. Ask for missing context with `needs_clarification`.
+     - A verified transaction above that cap establishes `exceeds_limit` even without prior spend, since prior spend is nonnegative. An exact cumulative total or exact excess in VND requires `monthly_prior_spend_vnd` for the same month and provider. Return `needs_clarification` if it is missing for either calculation.
      - **120M VND Flagship Pair (`r0001`):**
-       - When the query lacks `payment_method` (which is `null` in `r0001`) and/or `monthly_prior_spend_vnd` (plus merchant/service context) → return `needs_clarification` asking specifically for those missing premises.
+       - With `payment_method` unknown (`null` in `r0001`), ask for it. Once the regular personal e-wallet cap applies, `120_000_000 > 100_000_000` proves `exceeds_limit` without assuming zero prior spend.
        - When the query explicitly states payment by non-merchant personal e-wallet for regular commercial goods and gives cumulative monthly spend context (e.g. first transaction in month, `monthly_prior_spend_vnd = 0`) → `total_month = 120_000_000 > 100_000_000` → `answered` with `derived` claim (`rule_id="ewallet_monthly_limit"`, citing both `EV_REC_*` and `EV_RAG_*` for `V76 Điều 26 khoản 1`).
-     - When `receipt.total <= 100_000_000` (e.g. `65_000_000` VND via `e_wallet` in `r0003`) and `monthly_prior_spend_vnd` is omitted → return `needs_clarification` (cannot rule out prior spend pushing total over 100M).
+     - At or below the applicable cap (e.g. `65_000_000` VND in `r0003`), missing prior spend leaves the threshold verdict uncertain. Return `needs_clarification`.
 
 ### 2.2 `bi_legal` — Rule `dpl_cross_border_penalty_cap` (`L91`)
 - **Verified Clauses (`L91_bao-ve-du-lieu-ca-nhan.md`):**

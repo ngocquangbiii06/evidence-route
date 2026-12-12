@@ -4,18 +4,12 @@ Follow `docs/plans/2026-12-11-v3.4-plan.md`, `docs/plans/2026-12-11-v3.5-plan.md
 
 ## Commands (Windows PowerShell 5.1 — never use `&&`)
 - Sync: `uv sync --python 3.12 --dev`
-- Lint: `uv run --python 3.12 ruff check .`
-- Format: `uv run --python 3.12 ruff format --check .`
-- Typecheck: `uv run --python 3.12 pyright`
 - Test: `uv run --python 3.12 pytest -q`
 - Parallel workers: `.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider <test_files>`
-- Gates (G3): `.\.venv\Scripts\python.exe tools/quality_gates.py check --base-ref main`
-- Check (G3 + G1 + G4): `uv run --python 3.12 ruff format --check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pyright; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe tools/quality_gates.py check --base-ref main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 pytest -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python scripts/golden_check.py --verify; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 python scripts/grade_golden.py --verify`
-- Check-fast (every worker commit; `slow` = `tests/integration/**` + subprocess suites, auto-marked in `tests/conftest.py`): `uv run --python 3.12 ruff format --check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --python 3.12 ruff check .; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe tools/quality_gates.py check --base-ref main; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider -m "not slow" <domain tests>; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; .\.venv\Scripts\python.exe scripts/golden_check.py --verify --datasets dev --allow-diff <manifest>`
-- Golden diff manifest (`tests/golden/allow_diff.json`, used by CI when present): `{"datasets": {"dev": [{"rule", "reason", "case_ids": [literal ids]}], "dev_check": {"rule", "reason", "max_changed": N}}}`; undeclared or declared-but-unchanged cases fail; `*_check` sets take counts only. Check-full = Check + `--allow-diff` + Check-G2.
-- Check-G2 (local replay): `uv run --python 3.12 python scripts/replay_check.py --verify --allow-output-diff tests/golden/g2_allow_diff.json`
-- Vector snapshot gate (CI model-free): `uv run --python 3.12 python scripts/build_legal_vectors.py --verify-committed`
-- Receipt OCR snapshot gate (CI model-free): `uv run --python 3.12 python scripts/build_receipt_ocr_fixtures.py --verify-committed`
+- Check with `powershell -ExecutionPolicy Bypass -File tools/check.ps1 -Mode Fast|Standard|Full` (choose one mode, default `Standard`).
+- `Fast` runs formatting, lint, anchored gates, non-slow tests (`-TestPaths`) and dev G1. `Standard` adds types, snapshots, all tests and G1/G4. `Full` adds commit limits and G2.
+- Use `-BaseRef main` or another base. `-AllowDiff` overrides automatic `tests/golden/allow_diff.json`. Waivers cover changed outputs only, literal IDs for open datasets and counts for `*_check`.
+- Check-G2 (local replay): `uv run --python 3.12 python scripts/replay_check.py --verify --allow-output-diff tests/golden/g2_allow_diff.json --expected-outputs tests/golden/g2_unwaived_bd82356.json`
 - Receipt OCR offline eval (`$0`): `uv run --python 3.12 python scripts/v34_ocr_eval.py --mode precomputed --require-complete`
 - Hybrid offline eval (`$0` replay): `uv run --python 3.12 python scripts/v35_hybrid_eval.py --skip-benchmark --dataset dev_v3_check --replay-root <dir> --require-complete --aggregate-only`
 - Eval schema: `uv run --python 3.12 python -m eval.datasets.schema eval/datasets/dev.jsonl`

@@ -121,8 +121,17 @@ def _envelope_problems(name: str, stored: Any, expected: dict[str, Any]) -> list
         return [f"{name}: golden top-level keys differ"]
     keys = ("schema_version", "dataset")
     found = [f"{name}: golden {k} differs" for k in keys if stored[k] != expected[k]]
-    if not isinstance(stored[body], dict) or set(stored[body]) != set(expected[body]):
+    if not isinstance(stored[body], dict) or stored[body].keys() - expected[body].keys():
         found.append(f"{name}: golden variants differ")
+        return found
+    for v, rows in expected[body].items():
+        old = stored[body].get(v)
+        if not isinstance(old, dict):
+            return [*found, f"{name}: case population differs for {v}"]
+        if old.keys() != rows.keys():
+            found.append(f"{name}: case population differs for {v}")
+    if found and is_hash_only(name):
+        found.extend(_digest_drift(name, stored, expected)[0])
     return found
 
 
