@@ -22,6 +22,7 @@ from evidence_route import contracts as _c
 from evidence_route import legal as _lg
 from evidence_route import reconciliation as _rc
 from evidence_route.api import schemas as _sc
+from evidence_route.api.evidence_crop import register_evidence_crop_routes
 from evidence_route.api.trace_store import TraceStore, collect_runtime_secrets, sanitize_trace_data
 from evidence_route.llm import build_default_llm_client
 from evidence_route.orchestrator.engine import OrchestratorEngine, build_default_mcp_pool
@@ -29,7 +30,11 @@ from evidence_route.orchestrator.mcp_pool import MCPToolPool
 from evidence_route.orchestrator.runtime import resolve_run_and_trace_ids
 from evidence_route.orchestrator.single_agent import SingleAgentRunner
 from evidence_route.orchestrator.verifier import verify_and_finalize
-from evidence_route.receipt import default_fixtures_dir, load_and_verify_receipt_fixture
+from evidence_route.receipt import (
+    ReceiptOcrConfig,
+    default_fixtures_dir,
+    load_and_verify_receipt_fixture,
+)
 from evidence_route.reconciliation import rule as _recon_rule
 
 CURATED_DEMO_PRESETS = _sc.CURATED_DEMO_PRESETS
@@ -60,9 +65,11 @@ class _LazyRuntimeDeps:
         self, mode: _sc.ApiMode, mcp_pool: MCPToolPool | None, llm_client: _c.LLMClient | None,
         legal_mode: _lg.LegalRetrievalMode | str | None = None,
         legal_embedder: _lg.QueryEmbedder | None = None,
+        receipt_images_dir: Path | None = None, receipt_ocr_config: ReceiptOcrConfig | None = None,
     ) -> None:  # fmt: skip
         self._mode, self._lock, self._pool, self._llm = mode, threading.Lock(), mcp_pool, llm_client
         self._legal_mode, self._legal_emb = legal_mode, legal_embedder
+        self.receipt_images_dir, self.receipt_ocr_config = receipt_images_dir, receipt_ocr_config
 
     def resolve(self) -> tuple[MCPToolPool, _c.LLMClient]:
         if self._pool is None or self._llm is None:
@@ -106,7 +113,11 @@ class _GovRuntime:
         steps.append(_c.TraceStep(trace_id=rec.trace_id, step=len(steps) + 1, agent=None,
             tool="human_approval", started_ms=t0, latency_ms=0, tokens_in=0, tokens_out=0,
             status=resp.status, evidence_ids=[e.evidence_id for e in ev]))  # fmt: skip
-        upd = base.model_copy(update={"response": resp, "evidence": ev, "trace": steps})
+        released = rec.release_bundle.release_field_regions if rec.status == "approved" else {}
+        regions = _sc.verified_field_regions(rec.run_id, resp, ev, released)
+        upd = base.model_copy(
+            update={"response": resp, "evidence": ev, "trace": steps, "field_regions": regions}
+        )
         return store.upsert_resolved(upd, secrets=collect_runtime_secrets())
 
 
@@ -140,9 +151,13 @@ async def _execute_query(request: _sc.QueryRequest, mode: _sc.ApiMode, deps: _La
             else SingleAgentRunner(mcp_pool=pool, llm_client=client,
                 governance=gov_rt.gov))  # fmt: skip
         res = await runner.run(request.query, attached_receipt_ids=request.attached_receipt_ids)
+        regions = _sc.verified_field_regions(
+            res.run_id, res.response, res.evidence, res.field_regions
+        )
         raw = _sc.StoredTraceRecord(trace_id=res.trace_id, run_id=res.run_id,
             variant=request.variant, mode=mode, response=res.response, trace=res.trace,
-            evidence=res.evidence, states_visited=list(res.states_visited))  # fmt: skip
+            evidence=res.evidence, field_regions=regions,
+            states_visited=list(res.states_visited))  # fmt: skip
         stored = trace_store.put(raw, secrets=collect_runtime_secrets())
         gov_rt.stash(stored)
         return _sc.build_query_response(stored)
@@ -318,12 +333,14 @@ def create_app(*, mode: str | None = None, mcp_pool: MCPToolPool | None = None,
     approval_policy: _ap.ApprovalPolicy | None = None, audit_log_path: Path | str | None = None,
     legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
     legal_embedder: _lg.QueryEmbedder | None = None,
+    receipt_images_dir: Path | None = None, receipt_ocr_config: ReceiptOcrConfig | None = None,
 ) -> FastAPI:  # fmt: skip
     resolved_mode: _sc.ApiMode = _resolve_mode(mode)
     trace_store = TraceStore(max_entries=trace_max_entries)
     deps = _LazyRuntimeDeps(
-        resolved_mode, mcp_pool, llm_client, legal_retrieval_mode, legal_embedder
-    )
+        resolved_mode, mcp_pool, llm_client, legal_retrieval_mode, legal_embedder,
+        receipt_images_dir, receipt_ocr_config,
+    )  # fmt: skip
     max_p = max(16, trace_max_entries * 4)
     gov_rt = _resolve_gov(approval_policy, audit_log_path, max_pending=max_p)
     fastapi_app = FastAPI(title=SERVICE_NAME, version=SERVICE_VERSION,
@@ -371,6 +388,9 @@ def create_app(*, mode: str | None = None, mcp_pool: MCPToolPool | None = None,
         return record
 
     _register_governance_routes(fastapi_app, resolved_mode, trace_store, gov_rt)
+    register_evidence_crop_routes(
+        fastapi_app, trace_store, deps.receipt_images_dir, deps.receipt_ocr_config
+    )
     return fastapi_app
 
 

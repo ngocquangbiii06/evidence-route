@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import json
-import re
+from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from evidence_route import approval as _ap
 from evidence_route import contracts as _c
+from evidence_route.receipt import RECEIPT_ID_RE as _RECEIPT_ID_RE
+from evidence_route.receipt import ReceiptFieldRegion
 from evidence_route.reconciliation import contracts as _rc
 
 SERVICE_NAME = "EvidenceRoute"
@@ -22,8 +32,6 @@ ApiMode = Literal["offline", "live"]
 VariantName = Literal["M", "K", "S"]
 PresetCategory = Literal["legal_only", "bi_only", "flagship_120m_clarify",
     "flagship_120m_answered", "out_of_scope", "injection"]  # fmt: skip
-
-_RECEIPT_ID_RE = re.compile(r"^r[0-9]{4}\Z")
 
 
 def _to_decimal(raw: object) -> Decimal:
@@ -116,6 +124,32 @@ class TraceSummary(_StrictModel):
     states_visited: list[str]
 
 
+class EvidenceRegionResponse(ReceiptFieldRegion):
+    """Frozen API view sharing the receipt contract's geometry and evidence binding."""
+
+
+def verified_field_regions(
+    run_id: str,
+    response: _c.FinalResponse,
+    evidence: Sequence[_c.EvidenceItem],
+    regions: Mapping[str, object],
+) -> dict[str, EvidenceRegionResponse]:
+    if response.status != "answered" or not regions:
+        return {}
+    verified = {e.evidence_id for e in evidence if e.run_id == run_id and e.value is not None}
+    result: dict[str, EvidenceRegionResponse] = {}
+    for eid, raw in regions.items():
+        if eid not in verified:
+            continue
+        try:
+            region = EvidenceRegionResponse.model_validate(raw)
+        except ValidationError:
+            continue
+        if region.evidence_id == eid:
+            result[eid] = region
+    return result
+
+
 class QueryResponse(_StrictModel):
     trace_id: str
     run_id: str
@@ -124,6 +158,7 @@ class QueryResponse(_StrictModel):
     response: _c.FinalResponse
     evidence: list[_c.EvidenceItem]
     trace_summary: TraceSummary
+    field_regions: dict[str, EvidenceRegionResponse] = Field(default_factory=dict)
 
 
 class StoredTraceRecord(_StrictModel):
@@ -134,7 +169,11 @@ class StoredTraceRecord(_StrictModel):
     response: _c.FinalResponse
     trace: list[_c.TraceStep]
     evidence: list[_c.EvidenceItem]
+    field_regions: dict[str, EvidenceRegionResponse] = Field(default_factory=dict)
     states_visited: list[str]
+
+    def verified_regions(self) -> dict[str, EvidenceRegionResponse]:
+        return verified_field_regions(self.run_id, self.response, self.evidence, self.field_regions)
 
 
 class ApprovalSummaryResponse(_StrictModel):
@@ -264,6 +303,7 @@ def build_trace_summary(record: StoredTraceRecord) -> TraceSummary:
 def build_query_response(stored: StoredTraceRecord) -> QueryResponse:
     return QueryResponse(trace_id=stored.trace_id, run_id=stored.run_id, variant=stored.variant,
         mode=stored.mode, response=stored.response, evidence=stored.evidence,
+        field_regions=stored.verified_regions(),
         trace_summary=build_trace_summary(stored))  # fmt: skip
 
 
@@ -289,7 +329,8 @@ __all__ = [
     "CURATED_DEMO_PRESETS", "SERVICE_NAME", "SERVICE_VERSION", "ApiMode",
     "ApprovalDecisionRequest", "ApprovalDecisionResponse", "ApprovalDetailResponse",
     "ApprovalListResponse", "ApprovalSummaryResponse", "AuditVerifyResponse", "DemoPreset",
-    "DemoPresetsResponse", "HealthResponse", "PresetCategory", "QueryRequest", "QueryResponse",
+    "DemoPresetsResponse", "EvidenceRegionResponse", "HealthResponse", "PresetCategory",
+    "QueryRequest", "QueryResponse", "verified_field_regions",
     "ReconcileLedgerRowInput", "ReconcileRequest", "ReconcileResponse", "StoredTraceRecord",
     "TraceSummary", "VariantName", "build_approval_detail", "build_approval_summary",
     "build_query_response", "build_trace_summary",

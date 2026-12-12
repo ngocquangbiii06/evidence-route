@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -14,10 +13,10 @@ from pydantic import BaseModel
 from evidence_route.api.schemas import StoredTraceRecord
 from evidence_route.llm import scrub_secrets
 
-_OCR_NOTE_RE = re.compile(r"(?i)ghi\s+chú\s+ocr\b[^\n]*")
 _FORBIDDEN_TRACE_KEYS: frozenset[str] = frozenset((
     "ocr_text authorization api_key apikey x_api_key headers secret_key "
-    "access_token refresh_token raw_image image_bytes image_base64 cookie set_cookie"
+    "access_token refresh_token raw_image image_bytes image_base64 cookie set_cookie "
+    "raw_ocr ocr_lines"
 ).split())  # fmt: skip
 
 
@@ -26,7 +25,28 @@ def _normalize_key(key: Any) -> str:
 
 
 def _scrub_string(value: str, *, secrets: Sequence[str] = ()) -> str:
-    return _OCR_NOTE_RE.sub("[REDACTED]", scrub_secrets(value, secrets=secrets))
+    """Redact OCR notes through the end of the line, preserving surrounding whitespace."""
+    text = scrub_secrets(value, secrets=secrets)
+    if "ocr" not in text.lower():
+        return text
+    parts: list[str] = []
+    cursor = keep = 0
+    words = text.split()
+    for i, word in enumerate(words[:-2]):
+        cursor = text.index(word, cursor) + len(word)
+        if cursor <= keep or word[-3:].upper().replace("İ", "I") != "GHI":
+            continue
+        marker = words[i + 2]
+        if words[i + 1].lower() != "chú" or marker[:3].lower() != "ocr":
+            continue
+        if marker[3:4].isalnum() or marker[3:4] == "_":
+            continue
+        parts.extend((text[keep : cursor - 3], "[REDACTED]"))
+        end = text.index(marker, cursor + 1) + 3
+        keep = text.find("\n", end)
+        if keep < 0:
+            return "".join(parts)
+    return "".join([*parts, text[keep:]])
 
 
 def collect_runtime_secrets() -> tuple[str, ...]:
@@ -52,7 +72,9 @@ def sanitize_trace_data(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
 def sanitize_trace_record(
     record: StoredTraceRecord, *, secrets: Sequence[str] = ()
 ) -> StoredTraceRecord:
-    cleaned = sanitize_trace_data(record.model_dump(mode="python"), secrets=secrets)
+    raw = record.model_dump(mode="python", exclude={"field_regions"})
+    raw["field_regions"] = record.verified_regions()
+    cleaned = sanitize_trace_data(raw, secrets=secrets)
     return StoredTraceRecord.model_validate(cleaned)
 
 
