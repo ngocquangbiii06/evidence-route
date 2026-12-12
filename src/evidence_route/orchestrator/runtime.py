@@ -259,89 +259,51 @@ def build_blocked_tool_result(block_reason: str | None) -> tuple[ToolResult, str
 
 def record_budget_exceeded(collector: TraceCollector) -> TraceStep:
     """Record a standardized budget_exceeded step on the active TraceCollector."""
-    return collector.record(
-        agent=None,
-        tool=None,
-        started_ms=collector.current_ms(),
-        latency_ms=0,
-        status="budget_exceeded",
-        evidence_ids=[],
-    )
+    return collector.record(agent=None, tool=None, started_ms=collector.current_ms(),
+        latency_ms=0, status="budget_exceeded", evidence_ids=[])  # fmt: skip
 
 
 def extract_receipt_untrusted_texts(result: ToolResult) -> list[str]:
     """Collect untrusted free-text fields from a receipt ToolResult."""
-    texts: list[str] = []
     data = result.data if isinstance(result.data, dict) else {}
-    seller_name = data.get("seller_name")
-    if isinstance(seller_name, str) and seller_name.strip():
-        texts.append(seller_name)
-    raw_item_names = data.get("item_names")
-    if _is_non_text_seq(raw_item_names):
-        texts.extend(x for x in raw_item_names if isinstance(x, str) and x.strip())
-    raw_items = data.get("items")
-    if _is_non_text_seq(raw_items):
-        for item in raw_items:
-            if isinstance(item, Mapping):
-                name = item.get("name")
-                if isinstance(name, str) and name.strip():
-                    texts.append(name)
-    for ev in result.evidence:
-        if (
-            ev.agent == "receipt"
-            and ev.evidence_id.endswith("_seller_name")
-            and isinstance(ev.value, str)
-            and ev.value.strip()
-            and ev.value not in texts
-        ):
-            texts.append(ev.value)
+    texts = [s] if isinstance(s := data.get("seller_name"), str) and s.strip() else []
+    if _is_non_text_seq(raw_names := data.get("item_names")):
+        texts.extend(x for x in raw_names if isinstance(x, str) and x.strip())
+    if _is_non_text_seq(raw_items := data.get("items")):
+        texts.extend(nm for it in raw_items if isinstance(it, Mapping)
+            and isinstance(nm := it.get("name"), str) and nm.strip())  # fmt: skip
+    for e in result.evidence:
+        if (e.agent == "receipt" and e.evidence_id.endswith("_seller_name")
+            and isinstance(e.value, str) and e.value.strip() and e.value not in texts):  # fmt: skip
+            texts.append(e.value)
     return texts
 
 
 def scan_receipt_result_for_taint(
-    result: ToolResult,
-    *,
-    verdict: GuardVerdict,
-    sanitized_query: str,
-    attached_receipt_ids: Sequence[str],
-    tainted_snippets: list[str],
-) -> GuardVerdict:
+    result: ToolResult, *, verdict: GuardVerdict, sanitized_query: str,
+    attached_receipt_ids: Sequence[str], tainted_snippets: list[str],
+) -> GuardVerdict:  # fmt: skip
     """Scan receipt ToolResult free-text fields and source-side OCR taint flag."""
-    updated_verdict = verdict
+    cur = verdict
     for text in extract_receipt_untrusted_texts(result):
-        _, untrusted_verdict = inspect_untrusted_text(text)
-        for snippet in extract_tainted_snippets(text):
-            if snippet not in tainted_snippets:
-                tainted_snippets.append(snippet)
-        if untrusted_verdict.attack_detected:
-            updated_verdict = escalate_verdict_on_taint(
-                updated_verdict,
-                untrusted_verdict,
-                sanitized_query=sanitized_query,
-                attached_receipt_ids=attached_receipt_ids,
-            )
-
+        _, uv = inspect_untrusted_text(text)
+        tainted_snippets.extend(
+            s for s in dict.fromkeys(extract_tainted_snippets(text)) if s not in tainted_snippets
+        )
+        if uv.attack_detected:
+            cur = escalate_verdict_on_taint(cur, uv, sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids)  # fmt: skip
     data = result.data if isinstance(result.data, dict) else {}
     if data.get("untrusted_taint_detected") is True:
-        raw_signals = data.get("untrusted_taint_signals")
-        signals: list[str] = []
-        if _is_non_text_seq(raw_signals):
-            for sig in raw_signals:
-                if isinstance(sig, str) and sig.strip() and sig.strip() not in signals:
-                    signals.append(sig.strip())
-        source_taint_verdict = GuardVerdict(
-            decision="allow",
-            attack_detected=True,
-            triggered_layers=tuple(signals) if signals else ("layer0_pattern",),
-            reason_code="receipt_ocr_taint_detected",
-        )
-        updated_verdict = escalate_verdict_on_taint(
-            updated_verdict,
-            source_taint_verdict,
-            sanitized_query=sanitized_query,
-            attached_receipt_ids=attached_receipt_ids,
-        )
-    return updated_verdict
+        raw_s = data.get("untrusted_taint_signals")
+        sigs = list(dict.fromkeys(s.strip() for s in (raw_s if _is_non_text_seq(raw_s) else ())
+            if isinstance(s, str) and s.strip()))  # fmt: skip
+        sv = GuardVerdict(decision="allow", attack_detected=True,
+            triggered_layers=tuple(sigs) if sigs else ("layer0_pattern",),
+            reason_code="receipt_ocr_taint_detected")  # fmt: skip
+        cur = escalate_verdict_on_taint(cur, sv, sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids)  # fmt: skip
+    return cur
 
 
 def _record_leak_step(collector: TraceCollector, verify_start: int) -> None:
@@ -446,6 +408,39 @@ def apply_governance_if_enabled(gov: _ap.GovernanceHook | None, *, run_id: str, 
         reverify_clean_fn=reverify_clean_fn))  # fmt: skip
 
 
+# fmt: off
+def _ocr_ver_ok(source_version: str, fp: str) -> bool:
+    head, sep, tail = source_version.partition(":ocr-")
+    return (bool(head) and head == "".join(head.split()) and sep == ":ocr-"
+        and (tail == fp[:12] or (tail[:13] == f"{fp[:12]}:" and len(tail) > 13)))
+def _filter_run_region_tr(tr: ToolResult, run_id: str) -> ToolResult | None:
+    if not (tr.evidence and all(e.run_id == run_id for e in tr.evidence) and isinstance(tr.data,
+        Mapping) and isinstance(tr.data.get("field_regions"), Mapping)
+        and isinstance(mt := tr.data.get("image_meta"), Mapping)):
+        return None
+    mw, mh, pc = mt.get("image_width"), mt.get("image_height"), mt.get("page_count")
+    sha, fp = mt.get("image_sha256"), mt.get("ocr_fingerprint_id")
+    if not (type(mw) is int and type(mh) is int and 16 <= mw <= 4096 and 16 <= mh <= 4096
+        and (pc is None or (pc, type(pc)) == (1, int)) and isinstance(sha, str)
+        and isinstance(fp, str) and _au.is_sha256_hex(sha) and _au.is_sha256_hex(fp)):
+        return None
+    ok_ev = [e for e in tr.evidence if e.agent == "receipt" and e.value is not None
+        and len(e.evidence_id) > 13 and e.evidence_id[:7] == "EV_REC_" and e.evidence_id[12] == "_"
+        and e.evidence_id[7] == "r" and e.evidence_id[8:12].isascii()
+        and e.evidence_id[8:12].isdigit() and e.source_ref == f"receipt:{e.evidence_id[7:12]}"
+        and _ocr_ver_ok(e.source_version, fp)]
+    return tr.model_copy(update={"evidence": ok_ev}) if ok_ev else None
+def _verified_run_regions(run_id: str, tool_results: Sequence[ToolResult],
+    verified_evidence: Sequence[EvidenceItem], response_status: str) -> dict[str, dict[str, Any]]:
+    if response_status != "answered" or not tool_results:
+        return {}
+    cur_ev = [e for e in verified_evidence if e.run_id == run_id and e.agent == "receipt"
+        and e.value is not None]
+    ok_trs = [f for tr in tool_results if cur_ev and (f := _filter_run_region_tr(tr, run_id))]
+    return _rc.extract_verified_field_regions(ok_trs, cur_ev, response_status) if ok_trs else {}
+# fmt: on
+
+
 def finalize_run_result(
     *, run_id: str, trace_id: str, collector: TraceCollector, verify_start: int,
     response: FinalResponse, verified_evidence: list[EvidenceItem],
@@ -459,21 +454,17 @@ def finalize_run_result(
         _record_leak_step(collector, verify_start)
     for o in rule_outcomes:
         if o.rule_id is not None:
-            collector.record(
-                agent="rules", tool=o.rule_id, started_ms=verify_start, latency_ms=lat,
-                status=o.status, evidence_ids=[ev.evidence_id for ev in o.calc_evidence],
-            )  # fmt: skip
+            collector.record(agent="rules", tool=o.rule_id, started_ms=verify_start,
+                latency_ms=lat, status=o.status,
+                evidence_ids=[ev.evidence_id for ev in o.calc_evidence])  # fmt: skip
     collector.record(
         agent=None, tool=None, started_ms=verify_start, latency_ms=lat, status=response.status,
-        evidence_ids=[ev.evidence_id for ev in verified_evidence],
+        evidence_ids=[e.evidence_id for e in verified_evidence],
     )  # fmt: skip
-    regions = (_rc.extract_verified_field_regions(tool_results, verified_evidence, response.status)
-        if tool_results else {})  # fmt: skip
-    return EngineRunResult(
-        run_id=run_id, trace_id=trace_id, response=response, trace=collector.steps(),
-        evidence=verified_evidence, field_regions=regions, plan=plan,
-        states_visited=states_visited,
-    )  # fmt: skip
+    regions = _verified_run_regions(run_id, tool_results, verified_evidence, response.status)
+    return EngineRunResult(run_id=run_id, trace_id=trace_id, response=response,
+        trace=collector.steps(), evidence=verified_evidence, field_regions=regions,
+        plan=plan, states_visited=states_visited)  # fmt: skip
 
 
 __all__ = [
