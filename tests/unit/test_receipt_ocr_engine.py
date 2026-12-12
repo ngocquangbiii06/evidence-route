@@ -289,7 +289,7 @@ def test_asymmetric_l_shape_and_two_column_horizontal_split_with_diacritic_guard
     parts = e._split_merged_quad(np.asarray(im, np.uint8), od[0], od[1], 740, 80)
     assert len(parts) == 2
     bbs = sorted(c.polygon_to_clamped_bbox(p, 740, 80) for _, p in parts)
-    assert bbs[0][0] <= 36 and bbs[0][2] >= 460 and bbs[1][0] >= 575 and bbs[1][2] >= 705
+    assert bbs[0][0] <= 36 and bbs[0][2] >= 460 and bbs[1][0] >= vx - 12 and bbs[1][2] >= 705
     im2 = Image.new("RGB", (740, 56), (255, 255, 255))
     dr2 = ImageDraw.Draw(im2)
     dr2.text((30, 14), "Tổng cộng:", fill=(10, 10, 10), font=f_lbl)
@@ -300,7 +300,7 @@ def test_asymmetric_l_shape_and_two_column_horizontal_split_with_diacritic_guard
     hparts = e._split_merged_quad(np.asarray(im2, np.uint8), od2[0], od2[1], 740, 56)
     assert len(hparts) == 2
     hbbs = sorted(c.polygon_to_clamped_bbox(p, 740, 56) for _, p in hparts)
-    assert hbbs[0][2] < 180 and hbbs[1][0] > 560
+    assert hbbs[0][2] < 180 and hbbs[1][0] >= vx - 12
     im3 = Image.new("RGB", (1100, 90), (255, 255, 255))
     ImageDraw.Draw(im3).text((20, 18), "CÔNG TY CỔ PHẦN ĐIỆN TỬ VIỄN THÔNG ĐẠI VIỆT",
                              fill=(10, 10, 10), font=f_hdr)
@@ -391,7 +391,8 @@ def test_deskew_l_shape_and_zero_gap_dark_core_split_with_diacritic_guard() -> N
     parts = e._split_merged_quad(np.asarray(im, np.uint8), od[0], od[1], 760, 120)
     assert len(parts) == 2
     bbs = sorted(c.polygon_to_clamped_bbox(p, 760, 120) for _, p in parts)
-    assert bbs[0][0] <= 230 and bbs[1][0] >= 555 and bbs[1][2] >= 712
+    assert bbs[0][0] <= 230 and bbs[1][2] >= 712
+    assert bbs[1][0] >= vx - 12 and bbs[1][0] > bbs[0][0] + 150
     for txt in ("TỔNG CỘNG THANH TOÁN", "Tổng cộng:", "Ổ Ộ Ệ Ấ Ử Ạ Ộ",
                 "CÔNG TY CỔ PHẦN ĐIỆN TỬ VIỄN THÔNG ĐẠI VIỆT"):
         im_d = Image.new("RGB", (1100, 110), (255, 255, 255))

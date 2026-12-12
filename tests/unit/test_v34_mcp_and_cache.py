@@ -190,8 +190,7 @@ def test_a03_isolated_concurrent_staging_and_exception_cleanup(
         res, ev, a1 = dict[str, contracts.ToolResult](), anyio.Event, ("r0101",)
         a_st, b_st, a_cl = ev(), ev(), ev()
         async def _ca() -> None:
-            while not b_in.is_set():
-                await anyio.sleep(0.002)
+            assert await anyio.to_thread.run_sync(b_in.wait, 2.0)
             p.write_bytes(v1)
             res["a"] = await _get(pool, "r0101", "ra")
             a_done.set()
@@ -261,6 +260,20 @@ def test_a04_external_stdio_local_ocr_bypasses_v2_replay_cache(
             assert ((r := await _get(p, "r0001", "a04", att=("r0001",))).status, r.warnings) == exp
         assert len(list(st.tools_dir.glob("*.json"))) == 1
     anyio.run(_run)
+
+
+def test_receipt_server_case_sensitive_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = receipt.ENV_RECEIPT_BACKEND_MODE
+    env = {key.lower(): " local_ocr "}
+    monkeypatch.setattr(os, "environ", env)
+    async def _run() -> None:
+        async with Client(mcp_receipt.build_receipt_server()) as client:
+            r = _parse(await client.call_tool("receipt_get", {"receipt_id": "r0001"}))
+            assert (r.status, r.warnings) == ("error", ["receipt_id_not_attached"])
+    anyio.run(_run)
+    env[key] = "fixture_json"
+    with pytest.raises(ValueError):
+        mcp_receipt.build_receipt_server()
 
 
 def test_a04_abbrev_cli_and_case_insensitive_env_bypass_v2_replay(

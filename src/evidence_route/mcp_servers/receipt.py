@@ -82,6 +82,17 @@ def verify_and_build_receipt_result(
     )
 
 
+def _ocr_env(name: str) -> str | None:
+    values = {v.strip() for k, v in os.environ.items() if k.upper() == name and v.strip()}
+    if len(values) > 1:
+        raise ValueError(f"Conflicting values for {name}")
+    return next(iter(values), None)
+
+
+def _ocr_env_path(name: str) -> Path | None:
+    return Path(raw).expanduser().resolve() if (raw := _ocr_env(name)) else None
+
+
 def build_receipt_server(
     fixtures_dir: Path | None = None,
     *,
@@ -100,6 +111,9 @@ def build_receipt_server(
     fixtures_root = (
         Path(fixtures_dir) if fixtures_dir is not None else _default_fixtures_dir()
     ).resolve()
+    if backend_mode is None:
+        backend_mode = _ocr_env(_oc.ENV_RECEIPT_BACKEND_MODE)
+    images_dir = images_dir or _ocr_env_path(_oc.ENV_RECEIPT_IMAGES_DIR)
     resolved_mode, resolved_images_dir = _op.resolve_receipt_runtime_config(
         receipt_backend_mode=backend_mode, receipt_images_dir=images_dir,
         receipt_ocr_engine=ocr_engine, live_image_enabled=live_image_enabled,
@@ -112,6 +126,7 @@ def build_receipt_server(
     server = MCPServer(name="evidence-route-receipt", instructions=INSTRUCTIONS)
     ocr_backend: _op.LocalOcrReceiptBackend | None = None
     if resolved_mode == "local_ocr":
+        ocr_model_dir = ocr_model_dir or _ocr_env_path(_oc.ENV_OCR_MODEL_DIR)
         ocr_backend = _op.LocalOcrReceiptBackend(
             images_root=resolved_images_dir, allowed_ids=allowed_ids,
             model_dir=ocr_model_dir, ocr_engine=ocr_engine,
