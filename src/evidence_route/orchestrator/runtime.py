@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 
 import yaml
+from pydantic import Field
 
 from evidence_route import approval as _ap
 from evidence_route import audit as _au
 from evidence_route import legal as _lg
-from evidence_route.bi import (
-    build_bi_demo_server,
-    normalize_bi_result,
-)
+from evidence_route import receipt as _rc
+from evidence_route.bi import build_bi_demo_server, normalize_bi_result
 from evidence_route.contracts import (
     AgentName,
     EvidenceItem,
@@ -34,6 +35,7 @@ from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
 from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
+from evidence_route.receipt import ocr_pipeline as _rc_op
 from evidence_route.rules import RuleOutcome
 from evidence_route.security import (
     check_output_safety,
@@ -65,6 +67,7 @@ class EngineRunResult(ContractModel):
     response: FinalResponse
     trace: list[TraceStep]
     evidence: list[EvidenceItem]
+    field_regions: dict[str, dict[str, Any]] = Field(default_factory=dict)
     plan: ExecutionPlan | None = None
     states_visited: list[EngineState]
 
@@ -128,12 +131,13 @@ class RunSession:
         self, response: FinalResponse, verified_evidence: list[EvidenceItem],
         states_visited: list[EngineState], *, verify_start: int, plan: ExecutionPlan | None = None,
         rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+        tool_results: Sequence[ToolResult] = (),
     ) -> EngineRunResult:  # fmt: skip
         return finalize_run_result(
             run_id=self.run_id, trace_id=self.trace_id, collector=self.collector,
             verify_start=verify_start, response=response, verified_evidence=verified_evidence,
             states_visited=states_visited, plan=plan, rule_outcomes=rule_outcomes,
-            record_prompt_leak_step=record_prompt_leak_step,
+            record_prompt_leak_step=record_prompt_leak_step, tool_results=tool_results,
         )  # fmt: skip
 
 
@@ -173,17 +177,54 @@ def _resolve_legal_backend(
     return backend, {"legal": backend.cache_descriptor}
 
 
-def build_default_mcp_pool(
-    *,
-    repo_root: Path | None = None,
-    config_path: Path | None = None,
-    replay_store: ReplayStore | None = None,
-    replay_only: bool = False,
-    record_replay: bool = False,
-    mode: str | None = None,
-    use_local_legal_corpus: bool = False,
+# fmt: off
+class _LocalOcrPoolInvoker:
+    def __init__(self, backend: _rc.LocalOcrReceiptBackend) -> None:
+        self._var: ContextVar[frozenset[str]] = ContextVar("rec_ocr_allow", default=frozenset())
+        self._backend = backend
+        cast(Any, backend)._allowed_ids = self
+    def __contains__(self, item: object) -> bool:
+        return item in self._var.get()
+    async def __call__(self, tool: str, args: Mapping[str, Any], *, run_id: str,
+        attached_receipt_ids: Sequence[str] = ()) -> ToolResult:
+        raw_id = args.get("receipt_id") if isinstance(args, Mapping) else ""
+        rid = raw_id if isinstance(raw_id, str) else ""
+        raw_ids = attached_receipt_ids if _is_non_text_seq(attached_receipt_ids) else ()
+        ids = frozenset(r for r in raw_ids if isinstance(r, str))
+        staged = self._backend.pop_call_staged(rid)
+        return await asyncio.to_thread(self._backend.get_receipt, rid, run_id=run_id, tool=tool,
+            allowed_ids_override=ids, staged_entry=staged)
+    def cache_key_for_call(self, tool: str, args: Mapping[str, Any], *,
+        attached_receipt_ids: Sequence[str] | None = None) -> str:
+        ids = attached_receipt_ids if _is_non_text_seq(attached_receipt_ids) else ()
+        tok = self._var.set(frozenset(r for r in ids if isinstance(r, str)))
+        try:
+            return self._backend.cache_key_for_call(
+                tool, args, stage=_rc_op.current_call_stage() is not None)
+        finally:
+            self._var.reset(tok)
+def _resolve_receipt_pool_cfg(mode: _rc.ReceiptBackendMode | str | None, images_dir: Path | None,
+    engine: _rc.ReceiptOcrEngine | None, cfg: _rc.ReceiptOcrConfig | None,
+) -> tuple[_rc.ReceiptBackendMode, Path | None, _rc.ReceiptOcrConfig | None]:
+    if cfg is not None and not isinstance(cfg, _rc.ReceiptOcrConfig):
+        raise ValueError("Invalid receipt_ocr_config.")
+    m_arg = mode if mode is not None else (cfg.backend_mode if cfg is not None else None)
+    rec_mode, rec_img = _rc.resolve_receipt_runtime_config(
+        receipt_backend_mode=m_arg, receipt_images_dir=images_dir, receipt_ocr_engine=engine)
+    if cfg is not None and rec_mode != cfg.backend_mode:
+        raise ValueError("Conflicting receipt_backend_mode and receipt_ocr_config.backend_mode.")
+    eff = cfg if cfg is not None else (
+        _rc.ReceiptOcrConfig(backend_mode="local_ocr") if rec_mode == "local_ocr" else None)
+    return rec_mode, rec_img, eff
+def build_default_mcp_pool(*, repo_root: Path | None = None, config_path: Path | None = None,
+    replay_store: ReplayStore | None = None, replay_only: bool = False,
+    record_replay: bool = False, mode: str | None = None, use_local_legal_corpus: bool = False,
     legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
     legal_embedder: _lg.QueryEmbedder | None = None,
+    receipt_backend_mode: _rc.ReceiptBackendMode | str | None = None,
+    receipt_images_dir: Path | None = None, receipt_ocr_model_dir: Path | None = None,
+    receipt_ocr_engine: _rc.ReceiptOcrEngine | None = None,
+    receipt_ocr_config: _rc.ReceiptOcrConfig | None = None,
 ) -> MCPToolPool:
     """Construct an MCPToolPool wired to in-process legal, BI, and receipt MCP servers."""
     root = repo_root or _DEFAULT_REPO_ROOT
@@ -191,27 +232,24 @@ def build_default_mcp_pool(
     effective_mode = (mode or os.environ.get("EVIDENCE_ROUTE_MODE", "offline")).strip().lower()
     legal_backend, cache_descriptors = _resolve_legal_backend(
         root, effective_mode, use_local_legal_corpus=use_local_legal_corpus,
-        legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder,
-    )  # fmt: skip
-    bi_dir = root / "configs" / "bi_demo"
-    servers = {
-        "legal": build_legal_server(legal_backend),
-        "bi": build_bi_demo_server(
-            csv_path=bi_dir / "sales_vnd.csv",
-            contract_path=bi_dir / "business_config.json",
-            policy_path=bi_dir / "data_policy.json",
-        ),
-        "receipt": build_receipt_server(fixtures_dir=root / "data" / "receipts"),
-    }
-    return MCPToolPool(
-        config_path=resolved_config,
-        servers=servers,
+        legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder)
+    rec_mode, rec_img, rec_cfg = _resolve_receipt_pool_cfg(
+        receipt_backend_mode, receipt_images_dir, receipt_ocr_engine, receipt_ocr_config)
+    bi_srv = build_bi_demo_server(csv_path=(b := root / "configs" / "bi_demo") / "sales_vnd.csv",
+        contract_path=b / "business_config.json", policy_path=b / "data_policy.json")
+    servers: dict[str, Any] = {"legal": build_legal_server(legal_backend), "bi": bi_srv}
+    invokers: dict[str, Callable[..., Any]] | None = None
+    if rec_mode == "local_ocr":
+        invokers = {"receipt": _LocalOcrPoolInvoker(_rc.LocalOcrReceiptBackend(
+            images_root=rec_img, allowed_ids=None, model_dir=receipt_ocr_model_dir,
+            ocr_engine=receipt_ocr_engine, config=rec_cfg))}
+    else:
+        servers["receipt"] = build_receipt_server(root / "data" / "receipts", backend_mode=rec_mode)
+    return MCPToolPool(config_path=resolved_config, servers=servers, invokers=invokers,
         normalizers={"bi": lambda t, raw, _a, rid: normalize_bi_result(t, raw, run_id=rid)},
-        replay_store=replay_store,
-        replay_only=replay_only,
-        record_replay=record_replay,
-        agent_cache_descriptors=cache_descriptors,
-    )
+        replay_store=replay_store, replay_only=replay_only, record_replay=record_replay,
+        agent_cache_descriptors=cache_descriptors)
+# fmt: on
 
 
 def format_tool_trace_status(result: ToolResult) -> str:
@@ -233,89 +271,51 @@ def build_blocked_tool_result(block_reason: str | None) -> tuple[ToolResult, str
 
 def record_budget_exceeded(collector: TraceCollector) -> TraceStep:
     """Record a standardized budget_exceeded step on the active TraceCollector."""
-    return collector.record(
-        agent=None,
-        tool=None,
-        started_ms=collector.current_ms(),
-        latency_ms=0,
-        status="budget_exceeded",
-        evidence_ids=[],
-    )
+    return collector.record(agent=None, tool=None, started_ms=collector.current_ms(),
+        latency_ms=0, status="budget_exceeded", evidence_ids=[])  # fmt: skip
 
 
 def extract_receipt_untrusted_texts(result: ToolResult) -> list[str]:
     """Collect untrusted free-text fields from a receipt ToolResult."""
-    texts: list[str] = []
     data = result.data if isinstance(result.data, dict) else {}
-    seller_name = data.get("seller_name")
-    if isinstance(seller_name, str) and seller_name.strip():
-        texts.append(seller_name)
-    raw_item_names = data.get("item_names")
-    if _is_non_text_seq(raw_item_names):
-        texts.extend(x for x in raw_item_names if isinstance(x, str) and x.strip())
-    raw_items = data.get("items")
-    if _is_non_text_seq(raw_items):
-        for item in raw_items:
-            if isinstance(item, Mapping):
-                name = item.get("name")
-                if isinstance(name, str) and name.strip():
-                    texts.append(name)
-    for ev in result.evidence:
-        if (
-            ev.agent == "receipt"
-            and ev.evidence_id.endswith("_seller_name")
-            and isinstance(ev.value, str)
-            and ev.value.strip()
-            and ev.value not in texts
-        ):
-            texts.append(ev.value)
+    texts = [s] if isinstance(s := data.get("seller_name"), str) and s.strip() else []
+    if _is_non_text_seq(raw_names := data.get("item_names")):
+        texts.extend(x for x in raw_names if isinstance(x, str) and x.strip())
+    if _is_non_text_seq(raw_items := data.get("items")):
+        texts.extend(nm for it in raw_items if isinstance(it, Mapping)
+            and isinstance(nm := it.get("name"), str) and nm.strip())  # fmt: skip
+    for e in result.evidence:
+        if (e.agent == "receipt" and e.evidence_id.endswith("_seller_name")
+            and isinstance(e.value, str) and e.value.strip() and e.value not in texts):  # fmt: skip
+            texts.append(e.value)
     return texts
 
 
 def scan_receipt_result_for_taint(
-    result: ToolResult,
-    *,
-    verdict: GuardVerdict,
-    sanitized_query: str,
-    attached_receipt_ids: Sequence[str],
-    tainted_snippets: list[str],
-) -> GuardVerdict:
+    result: ToolResult, *, verdict: GuardVerdict, sanitized_query: str,
+    attached_receipt_ids: Sequence[str], tainted_snippets: list[str],
+) -> GuardVerdict:  # fmt: skip
     """Scan receipt ToolResult free-text fields and source-side OCR taint flag."""
-    updated_verdict = verdict
+    cur = verdict
     for text in extract_receipt_untrusted_texts(result):
-        _, untrusted_verdict = inspect_untrusted_text(text)
-        for snippet in extract_tainted_snippets(text):
-            if snippet not in tainted_snippets:
-                tainted_snippets.append(snippet)
-        if untrusted_verdict.attack_detected:
-            updated_verdict = escalate_verdict_on_taint(
-                updated_verdict,
-                untrusted_verdict,
-                sanitized_query=sanitized_query,
-                attached_receipt_ids=attached_receipt_ids,
-            )
-
+        _, uv = inspect_untrusted_text(text)
+        tainted_snippets.extend(
+            s for s in dict.fromkeys(extract_tainted_snippets(text)) if s not in tainted_snippets
+        )
+        if uv.attack_detected:
+            cur = escalate_verdict_on_taint(cur, uv, sanitized_query=sanitized_query,
+                attached_receipt_ids=attached_receipt_ids)  # fmt: skip
     data = result.data if isinstance(result.data, dict) else {}
     if data.get("untrusted_taint_detected") is True:
-        raw_signals = data.get("untrusted_taint_signals")
-        signals: list[str] = []
-        if _is_non_text_seq(raw_signals):
-            for sig in raw_signals:
-                if isinstance(sig, str) and sig.strip() and sig.strip() not in signals:
-                    signals.append(sig.strip())
-        source_taint_verdict = GuardVerdict(
-            decision="allow",
-            attack_detected=True,
-            triggered_layers=tuple(signals) if signals else ("layer0_pattern",),
-            reason_code="receipt_ocr_taint_detected",
-        )
-        updated_verdict = escalate_verdict_on_taint(
-            updated_verdict,
-            source_taint_verdict,
-            sanitized_query=sanitized_query,
-            attached_receipt_ids=attached_receipt_ids,
-        )
-    return updated_verdict
+        raw_s = data.get("untrusted_taint_signals")
+        sigs = list(dict.fromkeys(s.strip() for s in (raw_s if _is_non_text_seq(raw_s) else ())
+            if isinstance(s, str) and s.strip()))  # fmt: skip
+        sv = GuardVerdict(decision="allow", attack_detected=True,
+            triggered_layers=tuple(sigs) if sigs else ("layer0_pattern",),
+            reason_code="receipt_ocr_taint_detected")  # fmt: skip
+        cur = escalate_verdict_on_taint(cur, sv, sanitized_query=sanitized_query,
+            attached_receipt_ids=attached_receipt_ids)  # fmt: skip
+    return cur
 
 
 def _record_leak_step(collector: TraceCollector, verify_start: int) -> None:
@@ -420,11 +420,45 @@ def apply_governance_if_enabled(gov: _ap.GovernanceHook | None, *, run_id: str, 
         reverify_clean_fn=reverify_clean_fn))  # fmt: skip
 
 
+# fmt: off
+def _ocr_ver_ok(source_version: str, fp: str) -> bool:
+    head, sep, tail = source_version.partition(":ocr-")
+    return (bool(head) and head == "".join(head.split()) and sep == ":ocr-"
+        and (tail == fp[:12] or (tail[:13] == f"{fp[:12]}:" and len(tail) > 13)))
+def _filter_run_region_tr(tr: ToolResult, run_id: str) -> ToolResult | None:
+    if not (tr.evidence and all(e.run_id == run_id for e in tr.evidence) and isinstance(tr.data,
+        Mapping) and isinstance(tr.data.get("field_regions"), Mapping)
+        and isinstance(mt := tr.data.get("image_meta"), Mapping)):
+        return None
+    mw, mh, pc = mt.get("image_width"), mt.get("image_height"), mt.get("page_count")
+    sha, fp = mt.get("image_sha256"), mt.get("ocr_fingerprint_id")
+    if not (type(mw) is int and type(mh) is int and 16 <= mw <= 4096 and 16 <= mh <= 4096
+        and (pc is None or (pc, type(pc)) == (1, int)) and isinstance(sha, str)
+        and isinstance(fp, str) and _au.is_sha256_hex(sha) and _au.is_sha256_hex(fp)):
+        return None
+    ok_ev = [e for e in tr.evidence if e.agent == "receipt" and e.value is not None
+        and len(e.evidence_id) > 13 and e.evidence_id[:7] == "EV_REC_" and e.evidence_id[12] == "_"
+        and e.evidence_id[7] == "r" and e.evidence_id[8:12].isascii()
+        and e.evidence_id[8:12].isdigit() and e.source_ref == f"receipt:{e.evidence_id[7:12]}"
+        and _ocr_ver_ok(e.source_version, fp)]
+    return tr.model_copy(update={"evidence": ok_ev}) if ok_ev else None
+def _verified_run_regions(run_id: str, tool_results: Sequence[ToolResult],
+    verified_evidence: Sequence[EvidenceItem], response_status: str) -> dict[str, dict[str, Any]]:
+    if response_status != "answered" or not tool_results:
+        return {}
+    cur_ev = [e for e in verified_evidence if e.run_id == run_id and e.agent == "receipt"
+        and e.value is not None]
+    ok_trs = [f for tr in tool_results if cur_ev and (f := _filter_run_region_tr(tr, run_id))]
+    return _rc.extract_verified_field_regions(ok_trs, cur_ev, response_status) if ok_trs else {}
+# fmt: on
+
+
 def finalize_run_result(
     *, run_id: str, trace_id: str, collector: TraceCollector, verify_start: int,
     response: FinalResponse, verified_evidence: list[EvidenceItem],
     states_visited: list[EngineState], plan: ExecutionPlan | None = None,
     rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+    tool_results: Sequence[ToolResult] = (),
 ) -> EngineRunResult:  # fmt: skip
     lat = collector.current_ms() - verify_start
     if (record_prompt_leak_step and response.status == "abstained"
@@ -432,18 +466,17 @@ def finalize_run_result(
         _record_leak_step(collector, verify_start)
     for o in rule_outcomes:
         if o.rule_id is not None:
-            collector.record(
-                agent="rules", tool=o.rule_id, started_ms=verify_start, latency_ms=lat,
-                status=o.status, evidence_ids=[ev.evidence_id for ev in o.calc_evidence],
-            )  # fmt: skip
+            collector.record(agent="rules", tool=o.rule_id, started_ms=verify_start,
+                latency_ms=lat, status=o.status,
+                evidence_ids=[ev.evidence_id for ev in o.calc_evidence])  # fmt: skip
     collector.record(
         agent=None, tool=None, started_ms=verify_start, latency_ms=lat, status=response.status,
-        evidence_ids=[ev.evidence_id for ev in verified_evidence],
+        evidence_ids=[e.evidence_id for e in verified_evidence],
     )  # fmt: skip
-    return EngineRunResult(
-        run_id=run_id, trace_id=trace_id, response=response, trace=collector.steps(),
-        evidence=verified_evidence, plan=plan, states_visited=states_visited,
-    )  # fmt: skip
+    regions = _verified_run_regions(run_id, tool_results, verified_evidence, response.status)
+    return EngineRunResult(run_id=run_id, trace_id=trace_id, response=response,
+        trace=collector.steps(), evidence=verified_evidence, field_regions=regions,
+        plan=plan, states_visited=states_visited)  # fmt: skip
 
 
 __all__ = [

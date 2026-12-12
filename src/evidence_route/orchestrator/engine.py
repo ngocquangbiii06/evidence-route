@@ -360,7 +360,8 @@ class OrchestratorEngine:
                 reverify_clean_fn=rfn)  # fmt: skip
         states.append("respond")
         return session.finalize(response, verified_evidence, states, verify_start=verify_start,
-            plan=plan, rule_outcomes=rule_outcomes, record_prompt_leak_step=True)  # fmt: skip
+            plan=plan, rule_outcomes=rule_outcomes, record_prompt_leak_step=True,
+            tool_results=[r for _, _, _, r in tool_invocations])  # fmt: skip
 
     async def run(
         self, query: str, *, attached_receipt_ids: Sequence[str] = (),

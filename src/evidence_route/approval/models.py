@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 from pydantic import Field, model_validator
 
@@ -18,17 +18,15 @@ RiskReasonCode = Literal["untrusted_metadata_directive", "source_taint_detected"
 RiskLevel = Literal["low", "medium", "high", "critical"]
 ApprovalStatus = Literal["pending", "approved", "rejected"]
 ApprovalDecisionKind = Literal["approved", "rejected"]
-HARD_ABSTAIN_REASONS: frozenset[str] = frozenset({"prompt_leak_blocked", "guard_direct_override",
-    "out_of_scope", "unattached_receipt_requested", "max_steps_exceeded",
-    "cannot_certify_review_receipt"})  # fmt: skip
+HardAbstainReason = Literal["prompt_leak_blocked", "guard_direct_override", "max_steps_exceeded",
+    "out_of_scope", "unattached_receipt_requested", "cannot_certify_review_receipt"]  # fmt: skip
+HARD_ABSTAIN_REASONS: frozenset[str] = frozenset(get_args(HardAbstainReason))
 ReverifyCleanFn = Callable[[Sequence[_c.ToolResult]],
     tuple[_c.FinalResponse, list[_c.EvidenceItem]]]  # fmt: skip
 
 
 def is_hard_abstain_reason(rc: str) -> bool:
-    return (rc == "prompt_leak_blocked" or rc == "guard_direct_override" or rc == "out_of_scope"
-        or rc == "unattached_receipt_requested" or rc == "max_steps_exceeded"
-        or rc == "cannot_certify_review_receipt")  # fmt: skip
+    return rc in HARD_ABSTAIN_REASONS
 
 
 class ApprovalPolicy(_c.ContractModel):
@@ -52,14 +50,16 @@ class SanitizedReleaseBundle(_c.ContractModel):
     approvable: bool
     release_response: _c.FinalResponse | None = None
     release_evidence: tuple[_c.EvidenceItem, ...] = ()
+    release_field_regions: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_bundle(self) -> SanitizedReleaseBundle:
         r = self.release_response
         if self.approvable and (r is None or r.status != "answered" or not r.claims):
             raise ValueError("approvable=True requires an answered release_response.")
-        if not self.approvable and (r is not None or self.release_evidence):
-            raise ValueError("approvable=False forbids release_response and release_evidence.")
+        if not self.approvable and (r is not None or self.release_evidence
+            or self.release_field_regions):  # fmt: skip
+            raise ValueError("approvable=False forbids release_response/evidence/regions.")
         return self
 
 

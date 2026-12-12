@@ -40,6 +40,14 @@ def _folded_sixgrams(text: str) -> set[tuple[str, ...]]:
     return {tuple(words[index : index + 6]) for index in range(len(words) - 5)}
 
 
+@pytest.mark.parametrize("raw", [b"", b" \t\r\n\n"])
+def test_empty_retrieval_benchmark_is_invalid(tmp_path: Path, raw: bytes) -> None:
+    path = tmp_path / "empty.jsonl"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="must contain at least one case"):
+        load_legal_retrieval_cases(path)
+
+
 def test_v35_retrieval_fixture_schema_and_clause_existence() -> None:
     raw = FIXTURE.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf")

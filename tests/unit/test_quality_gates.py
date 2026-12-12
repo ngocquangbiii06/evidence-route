@@ -256,6 +256,45 @@ def test_new_oversized_file_fails_while_old_debt_stays_allowed(repo: Path) -> No
 # 4. staged with -M -----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("command", ["ls-files", "diff", "rev-list", "diff-tree"])
+def test_git_failures_close_gates(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[0] == command:
+            return subprocess.CompletedProcess(args, 1, "", "git failed")
+        assert args[0] == "rev-list"
+        return subprocess.CompletedProcess(args, 0, "abc\n", "")
+
+    monkeypatch.setattr(qg, "run_git", run_git)
+    monkeypatch.setattr(qg, "repo_root", lambda: tmp_path)
+    monkeypatch.delenv("ALLOW_LARGE_COMMIT", raising=False)
+    with pytest.raises(qg.GateError, match="git failed"):
+        if command == "ls-files":
+            qg.source_files(tmp_path, qg.DEFAULTS)
+        elif command == "diff":
+            qg.cmd_staged()
+        else:
+            qg.cmd_commits("HEAD")
+    if command == "diff":
+        with pytest.raises(qg.GateError, match="git failed"):
+            qg.staged_paths(tmp_path)
+
+
+def test_git_paths_preserve_unicode_and_spaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    paths = ["café.py", "hồ sơ.py"]
+    for path in paths:
+        put(tmp_path, path, "")
+
+    def run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        assert "-z" in args
+        return subprocess.CompletedProcess(args, 0, "\0".join([*paths, ""]), "")
+
+    monkeypatch.setattr(qg, "run_git", run_git)
+    assert qg.source_files(tmp_path, qg.DEFAULTS) == paths
+    assert qg.staged_paths(tmp_path) == set(paths)
+
+
 def test_staged_pure_rename_costs_zero_lines(repo: Path) -> None:
     put(repo, "có dấu.py", numbered(400))
     commit(repo, "add")

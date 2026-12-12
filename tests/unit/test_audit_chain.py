@@ -133,6 +133,8 @@ def test_truncation_requires_an_anchor(tmp_path: Path) -> None:
     path.write_bytes(path.read_bytes().splitlines(keepends=True)[0])
     assert verify_audit_chain(path).valid
     assert verify_audit_chain(path, min_entries=2).error_code == "below_min_entries"
+    with pytest.raises(AuditIntegrityError, match="below_min_entries"):
+        logger.read_entries()
     assert (
         verify_audit_chain(path, expected_head_hash=tail.entry_hash).error_code
         == "head_hash_mismatch"
@@ -260,24 +262,27 @@ def test_concurrent_appends_are_contiguous(tmp_path: Path) -> None:
     assert verify_audit_chain(path, min_entries=32).valid
 
 
-def test_sync_error_blocks_further_appends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("operation", ["mkdir", "open", "fsync"])
+def test_write_error_blocks_further_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
     path = tmp_path / "audit.jsonl"
     logger = AppendOnlyAuditLogger(path)
     _append(logger)
 
-    def fail_sync(_fd: int) -> None:
-        raise OSError("sync failed")
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("write failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "fsync", fail_sync)
-        with pytest.raises(OSError, match="sync failed"):
+        patch.setattr(os if operation == "fsync" else Path, operation, fail)
+        with pytest.raises(OSError, match="write failed"):
             _append(logger)
 
     before = path.read_bytes()
     with pytest.raises(AuditIntegrityError, match="failed audit write"):
         _append(logger)
     assert path.read_bytes() == before
-    assert _append(AppendOnlyAuditLogger(path)).seq == 3
+    assert _append(AppendOnlyAuditLogger(path)).seq == (3 if operation == "fsync" else 2)
 
 
 def test_cli_valid_and_tampered(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -362,6 +367,8 @@ def test_verify_live_detects_truncation_wipe_and_forged_head(tmp_path: Path) -> 
     path.write_bytes(b"")
     wiped = logger.verify_live()
     assert not wiped.valid and wiped.error_code == "below_min_entries"
+    with pytest.raises(AuditIntegrityError):
+        logger.read_entries()
 
     path.unlink()
     deleted = logger.verify_live()
@@ -372,6 +379,8 @@ def test_verify_live_detects_truncation_wipe_and_forged_head(tmp_path: Path) -> 
     _append(forged, "forged_2")
     mismatch = logger.verify_live()
     assert not mismatch.valid and mismatch.error_code == "head_hash_mismatch"
+    with pytest.raises(AuditIntegrityError):
+        logger.read_entries()
 
 
 def test_single_agent_budget_skipped_and_tool_scrubbing(

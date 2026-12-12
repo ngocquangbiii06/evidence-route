@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import warnings
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
@@ -94,6 +95,15 @@ def _estimate_cost_usd(model: str, usage: Any) -> Decimal | None:
     return cost.normalize()
 
 
+def _tool_result(msg: LLMMessage, open_tool_ids: set[str]) -> dict[str, Any]:
+    if not msg.tool_call_id or msg.tool_call_id not in open_tool_ids:
+        raise LLMClientError(
+            "Tool message needs a tool_call_id matching a preceding assistant "
+            f"tool call (got {msg.tool_call_id!r})."
+        )
+    return {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content}
+
+
 class AnthropicLLMClient(_ReplayCachedLLMClient):
     """Claude client via the official ``anthropic`` SDK, with replay cache and pacing.
 
@@ -141,7 +151,7 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
         self._clock: ClockFn = clock if clock is not None else time.monotonic
         # Raw assistant content (incl. thinking blocks) keyed by its tool_use ids, so a
         # multi-turn tool loop sends earlier turns back unchanged.
-        self._assistant_blocks: dict[tuple[str, ...], list[Any]] = {}
+        self._assistant_blocks: OrderedDict[tuple[str, ...], list[Any]] = OrderedDict()
         self.params: dict[str, Any] = anthropic_cache_params(effort=effort, max_tokens=max_tokens)
 
     def __repr__(self) -> str:
@@ -153,8 +163,25 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
     def _on_replay_hit(self, response: LLMResponse, cached: dict[str, Any]) -> None:
         raw_blocks = cached.get("anthropic_content")
         if response.tool_calls and isinstance(raw_blocks, list):
-            ids = tuple(tc.id for tc in response.tool_calls)
-            self._assistant_blocks[ids] = raw_blocks
+            self._remember_blocks(response.tool_calls, raw_blocks)
+
+    def _remember_blocks(self, calls: Sequence[LLMToolCall], blocks: list[Any]) -> None:
+        key = tuple(tc.id for tc in calls)
+        self._assistant_blocks[key] = blocks
+        self._assistant_blocks.move_to_end(key)
+        if len(self._assistant_blocks) > 256:
+            self._assistant_blocks.popitem(last=False)
+
+    def _tool_turn_blocks(self, key: tuple[str, ...], msg: LLMMessage) -> list[Any]:
+        if key in self._assistant_blocks:
+            self._assistant_blocks.move_to_end(key)
+            return self._assistant_blocks[key]
+        raw: list[Any] = [{"type": "text", "text": msg.content}] if msg.content else []
+        raw.extend(
+            {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
+            for tc in msg.tool_calls
+        )
+        return raw
 
     def _sdk_client(self) -> Any:
         if self._client is None:
@@ -178,14 +205,7 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
 
         for msg in messages:
             if msg.role == "tool":
-                if not msg.tool_call_id or msg.tool_call_id not in open_tool_ids:
-                    raise LLMClientError(
-                        "Tool message needs a tool_call_id matching a preceding assistant "
-                        f"tool call (got {msg.tool_call_id!r})."
-                    )
-                pending_results.append(
-                    {"type": "tool_result", "tool_use_id": msg.tool_call_id, "content": msg.content}
-                )
+                pending_results.append(_tool_result(msg, open_tool_ids))
                 continue
             flush_results()
             if msg.role == "system":
@@ -196,13 +216,7 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
             elif msg.tool_calls:
                 key = tuple(tc.id for tc in msg.tool_calls)
                 open_tool_ids = set(key)
-                raw = self._assistant_blocks.get(key)
-                if raw is None:
-                    raw = [{"type": "text", "text": msg.content}] if msg.content else []
-                    raw += [
-                        {"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.arguments}
-                        for tc in msg.tool_calls
-                    ]
+                raw = self._tool_turn_blocks(key, msg)
                 converted.append({"role": "assistant", "content": raw})
             elif msg.content:
                 converted.append({"role": "assistant", "content": msg.content})
@@ -282,7 +296,7 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
                         LLMToolCall(id=block.id, name=block.name, arguments=arguments)
                     )
         if tool_calls:
-            self._assistant_blocks[tuple(tc.id for tc in tool_calls)] = list(message.content)
+            self._remember_blocks(tool_calls, list(message.content))
 
         content = "".join(texts) if texts else None
         parsed: dict[str, Any] | None = None

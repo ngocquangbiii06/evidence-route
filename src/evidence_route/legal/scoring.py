@@ -119,12 +119,6 @@ def _tokenize_with_accents(text: str) -> tuple[list[str], dict[str, set[str]]]:
     return _ASCII_TOKEN_RE.findall(fold_ascii(lowered)), {}
 
 
-def _tokenize_content(text: str) -> list[str]:
-    """Tokenize Vietnamese/ASCII text into normalized content tokens."""
-    tokens, _ = _tokenize_with_accents(text)
-    return tokens
-
-
 def _bigrams(tokens: Sequence[str]) -> set[tuple[str, str]]:
     if len(tokens) < 2:
         return set()

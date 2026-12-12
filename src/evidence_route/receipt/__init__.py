@@ -1,11 +1,64 @@
 """Leaf domain package for deterministic receipt OCR cross-checks and verification."""
 
-from __future__ import annotations
-
 from evidence_route.receipt.fields import (
     ReceiptFieldCheckResult,
     check_receipt_ocr_fields,
+    parse_receipt_amount_token,
+    parse_receipt_date_token,
+    parse_receipt_payment_token,
+    parse_receipt_tax_code_token,
     sanitize_receipt_display_field,
+)
+from evidence_route.receipt.ocr_contracts import (
+    CANONICAL_OCR_FIELD_NAMES,
+    DEFAULT_OCR_MODEL_SUBDIR,
+    DEFAULT_PINNED_OCR_MODEL,
+    DEFAULT_PINNED_PPOCR_V5_MODEL,
+    ENV_OCR_MODEL_DIR,
+    ENV_RECEIPT_BACKEND_MODE,
+    ENV_RECEIPT_IMAGES_DIR,
+    VALID_RECEIPT_BACKEND_MODES,
+    OcrEngineFingerprint,
+    OcrFieldName,
+    OcrLineObservation,
+    OcrPageTranscript,
+    OcrWordBox,
+    PinnedOcrModelSpec,
+    PrecomputedOcrFixtureMeta,
+    QuadPolygon,
+    ReceiptBackendMode,
+    ReceiptFieldRegion,
+    ReceiptImageInputError,
+    ReceiptImageMeta,
+    ReceiptOcrConfig,
+    ReceiptOcrEngine,
+    ReceiptOcrError,
+    ReceiptOcrIntegrityError,
+    ReceiptOcrUnavailableError,
+    boxes_overlap,
+    compute_bbox_iou,
+    is_hex_digest,
+    is_safe_relpath,
+    is_valid_non_self_intersecting_quad,
+    polygon_signed_area2,
+    polygon_to_clamped_bbox,
+    polygons_intersect,
+)
+from evidence_route.receipt.ocr_engine import (
+    OnnxPpOcrEngine,
+    PrecomputedOcrEngine,
+    resolve_default_ocr_model_dir,
+)
+from evidence_route.receipt.ocr_grounding import (
+    GroundedReceiptExtraction,
+    extract_and_ground_receipt,
+)
+from evidence_route.receipt.ocr_pipeline import (
+    LocalOcrReceiptBackend,
+    extract_verified_field_regions,
+    render_masked_evidence_crop,
+    resolve_default_receipt_images_dir,
+    resolve_receipt_runtime_config,
 )
 from evidence_route.receipt.verify import (
     IMAGE_CONTENT_TYPES,
@@ -21,19 +74,23 @@ from evidence_route.receipt.verify import (
     verify_and_build_receipt_result,
 )
 
-__all__ = [
-    "IMAGE_CONTENT_TYPES",
-    "LIVE_HTTP_TIMEOUT_S",
-    "MAX_ITEM_NAMES",
-    "MAX_TEXT_FIELD_LEN",
-    "RECEIPT_ID_RE",
-    "RECEIPT_SOURCE_VERSION",
-    "ReceiptFieldCheckResult",
-    "check_receipt_ocr_fields",
-    "collect_receipt_taint_signals",
-    "default_fixtures_dir",
-    "extract_and_verify_live_receipt_image",
-    "load_and_verify_receipt_fixture",
-    "sanitize_receipt_display_field",
-    "verify_and_build_receipt_result",
-]
+# fmt: off
+__all__ = ["CANONICAL_OCR_FIELD_NAMES", "DEFAULT_OCR_MODEL_SUBDIR", "DEFAULT_PINNED_OCR_MODEL",
+    "DEFAULT_PINNED_PPOCR_V5_MODEL", "ENV_OCR_MODEL_DIR", "ENV_RECEIPT_BACKEND_MODE",
+    "ENV_RECEIPT_IMAGES_DIR", "IMAGE_CONTENT_TYPES", "LIVE_HTTP_TIMEOUT_S", "MAX_ITEM_NAMES",
+    "MAX_TEXT_FIELD_LEN", "RECEIPT_ID_RE", "RECEIPT_SOURCE_VERSION", "VALID_RECEIPT_BACKEND_MODES",
+    "GroundedReceiptExtraction", "LocalOcrReceiptBackend", "OcrEngineFingerprint", "OcrFieldName",
+    "OcrLineObservation", "OcrPageTranscript", "OcrWordBox", "OnnxPpOcrEngine",
+    "PinnedOcrModelSpec", "PrecomputedOcrEngine", "PrecomputedOcrFixtureMeta", "QuadPolygon",
+    "ReceiptBackendMode", "ReceiptFieldCheckResult", "ReceiptFieldRegion", "ReceiptImageInputError",
+    "ReceiptImageMeta", "ReceiptOcrConfig", "ReceiptOcrEngine", "ReceiptOcrError",
+    "ReceiptOcrIntegrityError", "ReceiptOcrUnavailableError", "boxes_overlap",
+    "check_receipt_ocr_fields", "collect_receipt_taint_signals", "compute_bbox_iou",
+    "default_fixtures_dir", "extract_and_ground_receipt", "extract_and_verify_live_receipt_image",
+    "extract_verified_field_regions", "is_hex_digest", "is_safe_relpath",
+    "is_valid_non_self_intersecting_quad", "load_and_verify_receipt_fixture",
+    "parse_receipt_amount_token", "parse_receipt_date_token", "parse_receipt_payment_token",
+    "parse_receipt_tax_code_token", "polygon_signed_area2", "polygon_to_clamped_bbox",
+    "polygons_intersect", "render_masked_evidence_crop", "resolve_default_ocr_model_dir",
+    "resolve_default_receipt_images_dir", "resolve_receipt_runtime_config",
+    "sanitize_receipt_display_field", "verify_and_build_receipt_result"]

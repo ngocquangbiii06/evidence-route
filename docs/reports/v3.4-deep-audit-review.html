@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EvidenceRoute v3.4 — Báo Cáo Deep Audit Toàn Repo, Playbook & Benchmark Đa Mô Hình</title>
+<style>
+:root{--bg:#f8fafc;--card:#ffffff;--ink:#0f172a;--muted:#475569;--line:#e2e8f0;--acc:#0f766e;--acc-bg:#f0fdfa;--p1:#b91c1c;--p1-bg:#fef2f2;--p2:#b45309;--p2-bg:#fffbeb;--ok:#15803d;--ok-bg:#f0fdf4;--code:#0b1220;--add:#14532d;--del:#7f1d1d}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+.wrap{max-width:1260px;margin:0 auto;padding:28px 20px}
+header{background:linear-gradient(135deg,#0f172a 0%,#134e4a 100%);color:#f8fafc;border-radius:16px;padding:28px 30px;box-shadow:0 10px 28px rgba(15,23,42,.14)}
+header h1{margin:0 0 8px;font-size:1.62rem;letter-spacing:-.02em}
+header p{margin:0;color:#cbd5e1;font-size:.95rem}
+.meta-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.chip{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);padding:4px 11px;border-radius:999px;font-size:.8rem;font-family:ui-monospace,Consolas,monospace}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:14px;margin:20px 0 26px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 17px}
+.kpi .v{font-size:1.45rem;font-weight:700;color:var(--ink);font-family:ui-monospace,Consolas,monospace}
+.kpi .l{font-size:.82rem;color:var(--muted);margin-top:3px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-bottom:22px}
+h2{margin:0 0 12px;font-size:1.2rem;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding-bottom:10px}
+h3{margin:16px 0 8px;font-size:1rem}
+.sub{color:var(--muted);font-size:.9rem;margin:0 0 14px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.inv-list{margin:0;padding-left:18px;font-size:.9rem}
+.inv-list li{margin-bottom:7px}
+table{width:100%;border-collapse:collapse;font-size:.86rem}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#f1f5f9;font-weight:600;color:#1e293b}
+tr:hover td{background:#f8fafc}
+.num{text-align:right;font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:.81rem}
+.badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:.74rem;font-weight:700;white-space:nowrap}
+.b-p1{background:var(--p1-bg);color:var(--p1);border:1px solid #fecaca}
+.b-p2{background:var(--p2-bg);color:var(--p2);border:1px solid #fde68a}
+.b-ok{background:var(--ok-bg);color:var(--ok);border:1px solid #bbf7d0}
+.b-cat{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe}
+.b-sav{background:var(--acc-bg);color:var(--acc);border:1px solid #99f6e4;font-family:ui-monospace,Consolas,monospace}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;background:#f8fafc;padding:12px;border-radius:10px;border:1px solid var(--line)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--ink);padding:6px 12px;border-radius:8px;font-size:.82rem;font-weight:600;cursor:pointer;transition:.15s}
+.btn:hover{border-color:#94a3b8;background:#f1f5f9}
+.btn.active{background:#0f172a;color:#fff;border-color:#0f172a}
+.btn.acc{background:var(--acc);color:#fff;border-color:var(--acc)}
+.btn.acc:hover{background:#115e59}
+input[type="search"]{padding:6px 11px;border:1px solid var(--line);border-radius:8px;font-size:.84rem;min-width:230px;flex:1}
+.cards{display:flex;flex-direction:column;gap:12px}
+.fcard{border:1px solid var(--line);border-radius:11px;padding:14px 16px;background:#fff;transition:.15s}
+.fcard.checked{border-color:var(--acc);background:#f0fdfa44;box-shadow:0 0 0 1px var(--acc)}
+.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+.fleft{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.f left label{cursor:pointer}
+.ftitle{font-weight:700;font-size:.95rem}
+.ffile{color:#0369a1;font-family:ui-monospace,Consolas,monospace;font-size:.8rem;word-break:break-all}
+.fbody{margin-top:8px;font-size:.88rem;color:#334155}
+details{margin-top:9px}
+summary{cursor:pointer;font-size:.82rem;font-weight:600;color:var(--acc);user-select:none}
+pre.diff{margin:8px 0 0;background:var(--code);color:#e2e8f0;padding:12px 14px;border-radius:9px;overflow-x:auto;font-size:.79rem;line-height:1.45;font-family:ui-monospace,Consolas,monospace}
+.d-add{color:#86efac}.d-del{color:#fca5a5}.d-hdr{color:#93c5fd}
+.bar-wrap{background:#e2e8f0;border-radius:6px;height:10px;width:120px;overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}
+.bar-fill{height:100%;border-radius:6px}
+.sticky-bar{position:sticky;bottom:12px;background:#0f172a;color:#f8fafc;padding:12px 20px;border-radius:12px;margin:0 auto 20px;max-width:1220px;box-shadow:0 8px 24px rgba(15,23,42,.24);z-index:50}
+.sticky-in{max-width:1260px;margin:0 auto;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.sel-preview{font-family:ui-monospace,Consolas,monospace;font-size:.82rem;color:#99f6e4;max-width:680px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>EvidenceRoute v3.4 — Báo Cáo Deep Audit 6 Trục, Playbook/Skills &amp; Benchmark Đa Mô Hình</h1>
+    <p>Rà soát độc lập bằng <strong>GPT-6.3 Astra (<code>xhigh</code> + <code>serviceTier: "priority"</code>)</strong> kết hợp kiểm chứng chéo <strong>Gemini 4 Neon (<code>xhigh</code>)</strong> trên toàn bộ mã nguồn, cổng cơ học, hiệu năng token/runtime và hệ thống Playbook/Skills.</p>
+    <div class="meta-row">
+      <span class="chip">Branch: feat/v3.4</span>
+      <span class="chip">Freeze v3.4: 0739b30</span>
+      <span class="chip">Group A Fix: df590df (183L diff)</span>
+      <span class="chip">Unwaived G2: 240/240 (0 misses)</span>
+      <span class="chip">Live API Spend: $0.0000</span>
+    </div>
+  </header>
+
+  <div class="kpis">
+    <div class="kpi"><div class="v">0 P0</div><div class="l">Lỗi nghiêm trọng tồn đọng sau W2-Rev &amp; Deep Audit</div></div>
+    <div class="kpi"><div class="v">12 / 12</div><div class="l">Mục Nhóm A đã tự sửa ở <code>df590df</code> &amp; Neon PASS</div></div>
+    <div class="kpi"><div class="v" id="kpi-b-total">35</div><div class="l">Đề xuất Nhóm B có diff <code>Before → After</code> chờ duyệt</div></div>
+    <div class="kpi"><div class="v">~7.085 tok</div><div class="l">Tiềm năng nén Playbook + AGENTS.md + 2 Skills lớn</div></div>
+    <div class="kpi"><div class="v">5,2× – 10,5×</div><div class="l">Tăng tốc thực đo của Astra 6.3 <code>priority</code> so với Neon</div></div>
+    <div class="kpi"><div class="v">240 / 240</div><div class="l">Digest <code>Check-G2</code> khớp tuyệt đối <code>bd82356</code></div></div>
+  </div>
+
+  <!-- PHẦN 1 -->
+  <section id="sec-health">
+    <h2>1. Tổng Quan Sức Khỏe Dự Án, Bất Biến Đã Chứng Minh &amp; Footprint Context</h2>
+    <p class="sub">Toàn bộ cổng tĩnh (<code>ruff</code>, <code>pyright 0 errors</code>, <code>leak-index</code>, <code>quality_gates</code> unanchored &amp; <code>--base-ref main</code>, <code>50</code> commits <code>&lt;= 500L</code>), snapshot ONNX model-free (<code>legal_vectors</code>, <code>receipt_ocr_v34</code>), <code>pytest -q</code> toàn repo, <code>G1</code>, <code>G4</code> và single-pass unwaived <code>240/240 Check-G2</code> đều xanh <code>100%</code> sau commit <code>df590df</code>.</p>
+    <div class="grid2">
+      <div>
+        <h3>8 Bất biến cốt lõi đã kiểm chứng bằng runtime probe (Shard 1)</h3>
+        <ul class="inv-list">
+          <li><strong>Xác minh bằng chứng theo <code>run_id</code> (<code>verifier.py:110–142</code>):</strong> Từ chối <code>EV_*</code> khác lượt chạy và bắt buộc <code>derived</code> gắn với kết quả tính tất định khác <code>None</code>.</li>
+          <li><strong>Vòng đời <code>needs_clarification</code> (<code>verify_pipeline.py:147–168</code>):</strong> Thiếu tiền đề ví điện tử trả đúng <code>needs_clarification</code> trên cả <code>M</code>, <code>K</code>, <code>S</code>, cấm sinh claim khi <code>pending</code>/<code>abstained</code>.</li>
+          <li><strong>Biên hạn mức ví &amp; phê duyệt (<code>ewallet.py:275–281</code>, <code>queue.py:54–71</code>):</strong> Đúng <code>100M</code>/<code>300M</code> đạt <code>within_limit</code>; <code>99.999.999</code> trả ngay, <code>&gt;= 100M</code> vào <code>pending_approval</code> rỗng claim/region.</li>
+          <li><strong>Đối soát 3 chiều chính xác <code>Decimal(4)</code> (<code>reconciliation/rule.py:15–90</code>):</strong> Đúng biên <code>T-1</code> loại, <code>T+3</code> nhận, <code>T+4</code> loại, sai số <code>0.0001</code> chính xác tuyệt đối.</li>
+          <li><strong>Concurrency <code>ApprovalQueue</code> &amp; FIFO <code>TraceStore</code>:</strong> 4 luồng duyệt đồng thời chỉ nhận đúng 1 quyết định; chèn 257 trace giữ đúng 256 bản ghi mới nhất và vẫn khôi phục crop sau duyệt.</li>
+          <li><strong>Số học &amp; ghép dòng 2 cột hóa đơn Việt (<code>verify.py</code>, <code>ocr_grounding.py</code>):</strong> Giữ <code>status="review"</code> cho sai lệch số học/trùng nhãn tổng, đạt <code>98,21%</code> Field EM &amp; BBox@0.50.</li>
+          <li><strong>Toàn vẹn <code>/crop</code> &amp; ONNX Air-Gap (<code>ocr_pipeline.py</code>, <code>ocr_engine.py</code>):</strong> Tô nền <code>#F3F4F6</code> ngoài đa giác trước khi cắt, chống tráo file SHA-256 (<code>409</code>), duyệt protobuf chống external-tensor trong RAM.</li>
+          <li><strong>UI tĩnh an toàn XSS (<code>api/static/index.html:722–755, 1439</code>):</strong> Render bằng chứng qua DOM text nodes và <code>encodeURIComponent(traceId)</code>, <code>0</code> gán <code>innerHTML</code> động từ dữ liệu không tin cậy.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Đo lường thực tế Context / Token Footprint (Shard 2 — UTF-8 bytes / 4)</h3>
+        <table>
+          <thead><tr><th>Tài liệu / Thành phần Runtime</th><th class="num">Dòng</th><th class="num">Bytes</th><th class="num">~Tokens</th></tr></thead>
+          <tbody>
+            <tr><td><code>~/.agents/GLOBAL_AGENTS.md</code> (Playbook toàn cục)</td><td class="num">75</td><td class="num">17.637</td><td class="num">4.409</td></tr>
+            <tr><td><code>AGENTS.md</code> (Cấp dự án <code>evidence_route</code>)</td><td class="num">40</td><td class="num">6.472</td><td class="num">1.618</td></tr>
+            <tr><td><code>subagent-driven-development/SKILL.md</code></td><td class="num">568</td><td class="num">32.577</td><td class="num">8.144</td></tr>
+            <tr><td><code>writing-skills/SKILL.md</code></td><td class="num">681</td><td class="num">26.623</td><td class="num">6.656</td></tr>
+            <tr><td><code>statistical-analysis/SKILL.md</code></td><td class="num">453</td><td class="num">23.585</td><td class="num">5.896</td></tr>
+            <tr><td><code>executing-plans/SKILL.md</code></td><td class="num">373</td><td class="num">20.405</td><td class="num">5.101</td></tr>
+            <tr><td><code>brainstorming/SKILL.md</code> / <code>ui-ux-pro-max</code></td><td class="num">285 / 217</td><td class="num">17.548 / 16.646</td><td class="num">4.387 / 4.162</td></tr>
+            <tr><td><code>t3-team-kickoff/SKILL.md</code></td><td class="num">90</td><td class="num">9.153</td><td class="num">2.288</td></tr>
+            <tr><td>Runtime <code>M</code> (Router + Decomposer, Anthropic tĩnh)</td><td class="num">27</td><td class="num">6.117</td><td class="num">1.529 / ca</td></tr>
+            <tr><td>Runtime <code>S</code> (Prompt + 6 tools, trung bình 2,09 lượt G2)</td><td class="num">7</td><td class="num">3.703 / lượt</td><td class="num">1.933 / ca</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHẦN 2 -->
+  <section id="sec-group-a">
+    <h2>2. Nhóm A — 12 Mục An Toàn Tuyệt Đối Đã Tự Động Sửa &amp; Khóa Cổng (<code>Commit df590df</code>)</h2>
+    <p class="sub">Tác giả bản vá: <code>codex_2 / gpt-6.3-astra (high + priority)</code> (6,5 phút, <code>183</code> dòng diff trên 14 file, giảm <code>approval/</code> từ <code>530 → 528L</code>) · Review chéo độc lập: <code>antigravity_2 / gemini-4-neon (xhigh)</code> → <strong>PASS (0 P0 / 0 P1 / 0 P2)</strong> · Kiểm chứng sau sửa: <code>G1</code> + <code>G4</code> + <code>Unwaived G2 240/240 (0 misses)</code> xanh 100%.</p>
+    <table>
+      <thead><tr><th>ID</th><th>Nhóm</th><th>Mức</th><th>File:Dòng</th><th>Nội dung đã khắc phục &amp; Test khóa</th></tr></thead>
+      <tbody id="tbl-group-a"></tbody>
+    </table>
+  </section>
+
+  <!-- PHẦN 3 -->
+  <section id="sec-group-b">
+    <h2>3. Nhóm B — 35 Đề Xuất Cần Người Dùng Duyệt (Kèm <code>Before → After</code> Diff &amp; Checkbox Chọn Triển Khai)</h2>
+    <p class="sub">Các mục dưới đây tác động tới contract/hash replay (<code>G1/G2/G4</code>), quyết định miền nghiệp vụ, giao diện <code>api/static/**</code>, hoặc tệp cấu hình toàn cục <code>~/.agents/GLOBAL_AGENTS.md</code> &amp; <code>~/.claude/skills/*</code> nên được giữ nguyên chờ bạn tích chọn.</p>
+    <div class="toolbar">
+      <button class="btn active" data-cat="ALL">Tất cả (35)</button>
+      <button class="btn" data-cat="Bug & Chuyên môn">Bug &amp; Chuyên môn</button>
+      <button class="btn" data-cat="Bảo mật">Bảo mật</button>
+      <button class="btn" data-cat="Lãng phí Token & Hiệu năng">Lãng phí Token &amp; Hiệu năng</button>
+      <button class="btn" data-cat="Dọn dẹp thừa">Dọn dẹp thừa</button>
+      <button class="btn" data-cat="Skills & AGENTS.md">Skills &amp; AGENTS.md</button>
+      <select id="prio-filter" class="btn" aria-label="Lọc mức ưu tiên">
+        <option value="ALL">Mọi mức (P1 + P2)</option>
+        <option value="P1">Chỉ P1 (Ưu tiên cao)</option>
+        <option value="P2">Chỉ P2 (Tối ưu / Dọn dẹp)</option>
+      </select>
+      <input type="search" id="q-search" placeholder="Tìm theo ID, file, từ khóa (vd: verifier, GLOBAL_AGENTS, token)...">
+    </div>
+    <div class="toolbar" style="background:#f0fdfa;border-color:#99f6e4">
+      <button class="btn" id="btn-sel-p1">Chọn tất cả P1 (13)</button>
+      <button class="btn" id="btn-sel-tok">Chọn gói Tiết kiệm Token &amp; Skills</button>
+      <button class="btn" id="btn-sel-vis">Chọn các mục đang lọc</button>
+      <button class="btn" id="btn-clear">Bỏ chọn tất cả</button>
+      <span style="font-size:.82rem;color:var(--acc);margin-left:auto" id="vis-count">Đang hiển thị 35 / 35 mục</span>
+    </div>
+    <div class="cards" id="cards-group-b"></div>
+  </section>
+
+  <!-- PHẦN 4 -->
+  <section id="sec-bench">
+    <h2>4. Benchmark Thực Chiến <code>GPT-6.3 Astra</code> (<code>priority</code> 1,5×) vs <code>Gemini 4 Neon</code> (<code>xhigh</code>) Trên <code>v3.4</code></h2>
+    <p class="sub">Số liệu đo trực tiếp từ nhật ký các phiên thực thi song song và review chéo trên nhánh <code>feat/v3.4</code>.</p>
+    <table>
+      <thead><tr><th>Gói công việc thực tế</th><th>Model &amp; Cấu hình</th><th>Thời gian thực</th><th class="num">Diff</th><th>Cổng lượt đầu</th><th>Kết quả Review chéo bởi họ đối diện</th></tr></thead>
+      <tbody>
+        <tr><td><code>W1-Fix4a</code> (CLI/path/metrics + rebuild snapshot 4 file)</td><td><span class="badge b-sav">gpt-6.3-astra (medium, priority)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:7%;background:#0f766e"></span></span><strong>4,3 phút</strong></td><td class="num">245L</td><td><span class="badge b-ok">100% (17 tests)</span></td><td><strong>0 P0 / 0 P1 / 0 P2</strong> (Neon R2-B PASS)</td></tr>
+        <tr><td><code>W2-3a</code> + <code>W2-FixB</code> (<code>scripts/v34_ocr_eval.py</code> + 22 tests)</td><td><span class="badge b-sav">gpt-6.3-astra (medium, priority)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:6%;background:#0f766e"></span></span><strong>3,9 + 3,5 phút</strong></td><td class="num">383L / 245L</td><td><span class="badge b-ok">100% (22 tests)</span></td><td><strong>0 P0 / 0 P1 / 3 P2</strong> → R2-B <strong>0/0/0 PASS</strong></td></tr>
+        <tr><td><code>W2-2a</code> (<code>src/api/{schemas,trace_store,evidence_crop,app}.py</code>)</td><td><span class="badge b-sav">gpt-6.3-astra (high, priority)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:10%;background:#0f766e"></span></span><strong>5,9 phút</strong></td><td class="num">175L</td><td><span class="badge b-ok">100% (33 tests)</span></td><td><strong>0 P0 / 1 P1 / 0 P2</strong> (<code>B-1</code> nối ngoài scope <code>api/</code>)</td></tr>
+        <tr><td><code>W-DeepAudit Group A</code> (12 bản vá trên 14 file repo)</td><td><span class="badge b-sav">gpt-6.3-astra (high, priority)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:11%;background:#0f766e"></span></span><strong>6,5 phút</strong></td><td class="num">183L</td><td><span class="badge b-ok">100% (298 tests)</span></td><td><strong>0 P0 / 0 P1 / 0 P2</strong> (Neon RevA PASS + G2 240/240)</td></tr>
+        <tr><td><code>W1/W2-Rev</code> &amp; <code>W-DeepAudit S1+S2</code> (5 lượt audit sâu)</td><td><span class="badge b-sav">gpt-6.3-astra (xhigh, priority)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:14%;background:#0f766e"></span></span><strong>4,2 – 13,0 phút</strong></td><td class="num">Read-Only</td><td><span class="badge b-ok">Runtime probes</span></td><td>Bắt chính xác race <code>ContextVar</code>, bao đóng <code>(rid, sha)</code>, 35 mục Deep Audit</td></tr>
+        <tr><td><code>W1-Fix3b</code> (<code>receipt/ocr_pipeline.py</code> + 75 tests)</td><td><span class="badge b-cat">gemini-4-neon (xhigh)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:48%;background:#2563eb"></span></span><strong>29,6 phút</strong></td><td class="num">349L</td><td><span class="badge b-ok">100% (75 tests)</span></td><td>0 P0 / 2 P1 ca biên (<code>A08, A10</code>) ở R2-A</td></tr>
+        <tr><td><code>W2-1a</code> (<code>approval/</code> + <code>orchestrator/</code> 7 file, 0 import receipt)</td><td><span class="badge b-cat">gemini-4-neon (xhigh)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:41%;background:#2563eb"></span></span><strong>25,3 phút</strong></td><td class="num">352L</td><td><span class="badge b-ok">100% (34 tests)</span></td><td>0 P0 / 2 P1 / 1 P2 (<code>A01, A02, A09</code>)</td></tr>
+        <tr><td><code>W2-1b</code> (<code>mcp_servers/receipt.py</code> + <code>runtime</code> + <code>mcp_pool</code>)</td><td><span class="badge b-cat">gemini-4-neon (xhigh)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:100%;background:#2563eb"></span></span><strong>61,6 phút</strong></td><td class="num">356L</td><td><span class="badge b-ok">100% (119 tests)</span></td><td>0 P0 / 2 P1 / 3 P2 (<code>A03, A04, A06..A08</code>)</td></tr>
+        <tr><td><code>W2-2b</code> (E2E ONNX thật + 260-trace FIFO eviction) &amp; <code>Rev-B</code></td><td><span class="badge b-cat">gemini-4-neon (xhigh)</span></td><td><span class="bar-wrap"><span class="bar-fill" style="width:40%;background:#2563eb"></span></span><strong>25,1 phút</strong></td><td class="num">388L</td><td><span class="badge b-ok">100% (38 tests)</span></td><td>Phát hiện &amp; đóng luôn <code>B-1</code>; đóng vai Reviewer chéo cực sạch</td></tr>
+      </tbody>
+    </table>
+    <p style="margin:12px 0 0;font-size:.88rem;color:#334155"><strong>Đề xuất phân vai chuẩn từ <code>v3.5+</code>:</strong> (1) <code>codex_2 / gpt-6.3-astra (priority)</code> đảm nhận <strong>Review độc lập / Deep Audit / Plan Gate (<code>xhigh</code>)</strong>, <strong>Backend / Governance / API / Rules nhạy cảm (<code>high</code>)</strong> và <strong>CLI / Eval harness rõ spec (<code>medium</code>)</strong> — luôn kèm quy ước dùng placeholder trung lập <code>"&lt;filtered_directive&gt;"</code> khi mô tả kiểm thử redaction; (2) <code>antigravity_2 / gemini-4-neon (xhigh)</code> chạy song song cho <strong>Thị giác máy tính / OCR / UI, tích hợp E2E liên miền</strong> và <strong>Review chéo bắt buộc 100% code do Astra viết</strong>.</p>
+  </section>
+</div>
+
+<div class="sticky-bar">
+  <div class="sticky-in">
+    <div>
+      <strong>Đã chọn <span id="sel-count">0</span> / 35 đề xuất Nhóm B:</strong>
+      <span class="sel-preview" id="sel-list">(Chưa chọn mục nào — tích vào các thẻ ở Phần 3)</span>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn acc" id="btn-copy">Sao chép lệnh duyệt gửi T3 Code</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const GROUP_A = [
+  ["A-01","Bảo mật","P1","src/evidence_route/audit/chain.py:202–209","Đặt chốt fail-closed _write_failed = True trước mkdir() và open('ab') theo ADR 0001; khóa bằng test lỗi mkdir/open/fsync."],
+  ["A-02","Bảo mật","P1","src/evidence_route/audit/chain.py:212–222","AuditLog.read_entries() đối chiếu (self._seq, self._head_hash) giống verify_live(), chặn trường hợp file log bị xóa rỗng trả []."],
+  ["A-03","Bug & Chuyên môn","P2","src/evidence_route/api/trace_store.py:95–113","TraceStore.put / get / upsert_resolved trả model_copy(deep=True), ngăn caller sửa list/dict làm hỏng bản ghi cache trong RAM."],
+  ["A-04","Dọn dẹp thừa","P2","src/evidence_route/approval/models.py:21–29","Hợp nhất HardAbstainReason Literal & HARD_ABSTAIN_REASONS, giảm approval/ từ 530 xuống 528/530 dòng (0 regex mới)."],
+  ["A-05","Dọn dẹp thừa","P2","src/evidence_route/legal/query_patterns.py:8–18","Xóa biến chết _XML_TAG_NAMES và import thừa ROUTER_XML_INJECTION_TAGS (-5 dòng)."],
+  ["A-06","Bug & Chuyên môn","P1","tools/quality_gates.py:116–133, 386, 407","Kiểm tra mã thoát git != 0 trong git_output/cmd_staged/cmd_commits (raise GateError thay vì âm thầm trả exit 0 khi git lỗi)."],
+  ["A-07","Bug & Chuyên môn","P1","tools/quality_gates.py:124–133, 321","Thêm cờ -z (tách NUL \\0) cho git ls-files và git diff --cached --name-only để không bỏ sót đường dẫn Unicode/khoảng trắng."],
+  ["A-08","Bug & Chuyên môn","P1","tests/unit/test_orchestrator_package_dag.py:125–152","Mở rộng AST ImportFrom bắt đủ import cấp package (from evidence_route.orchestrator import <mod>), tăng độ phủ từ 20 lên 24 cạnh DAG."],
+  ["A-09","Bug & Chuyên môn","P1","scripts/v35_retrieval_metrics.py:79–81","Từ chối file JSONL rỗng hoặc chỉ chứa khoảng trắng bằng ValueError tường minh (đồng bộ với v34_ocr_metrics.py)."],
+  ["A-10","Lãng phí Token & Hiệu năng","P2","scripts/v35_hybrid_eval.py:181–186","Tái sử dụng trực tiếp hybrid backend đã dựng sẵn h_bk thay vì khởi tạo thừa rồi ghi đè (tiết kiệm ~270 ms/lượt benchmark)."],
+  ["A-11","Bug & Chuyên môn","P2",".github/workflows/ci.yml:53–56","Đổi REV_RANGE nhánh push khởi tạo từ HEAD~1..HEAD sang HEAD để không vỡ trên root commit và kiểm đủ chuỗi commit đầu."],
+  ["A-12","Dọn dẹp thừa","P2","tests/unit/test_orchestrator_package_dag.py:165","Cập nhật docstring trần dòng orchestrator khớp đúng ngưỡng thực thi 3.640 dòng."]
+];
+
+const GROUP_B = [
+  {id:"B01",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/orchestrator/verify_pipeline.py:21–28",sav:"Chặn xung đột EV_*",desc:"collect_evidence_pool dùng seen.setdefault(ev.evidence_id, ev) làm ẩn bản ghi thứ 2 có cùng evidence_id nhưng khác giá trị trước khi vào verifier (2 kết quả BI cùng EV_BI_demo=20 và 30 vẫn trả answered thay vì abstain).",diff:"- seen: dict[str, _c.EvidenceItem] = {}\n- for ev in items: seen.setdefault(ev.evidence_id, ev)\n- return list(seen.values())\n+ pool: list[_c.EvidenceItem] = []\n+ for items in (...): pool.extend(items)\n+ return pool  # Để verifier._build_valid_evidence_index bắt xung đột giá trị"},
+  {id:"B02",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/orchestrator/verifier.py:134–164",sav:"Khóa 1-1 rule ↔ EV_CALC_*",desc:"Verifier hiện chỉ kiểm có bất kỳ EV_CALC_* (value != None) + 1 specialist agent, chưa khóa ev.tool khớp đúng claim.rule_id và chưa cấm claim kiểu 'fact' chỉ trích dẫn EV_CALC_*.",diff:"- has_calc = any(ev.evidence_id.startswith('EV_CALC_') and ev.agent == 'rules' and ev.value is not None for ev in cited_items)\n+ required = {'ewallet_monthly_limit':{'receipt','legal'},'dpl_cross_border_penalty_cap':{'bi','legal'},'receipt_to_segment_revenue_ratio':{'receipt','bi'},'bank_receipt_reconciliation':{'receipt','bi'}}.get(claim.rule_id)\n+ calc = [e for e in cited_items if e.agent == 'rules']\n+ return bool(required and required <= {e.agent for e in cited_items} and calc and all(e.tool == expected_tool and e.value is not None for e in calc))"},
+  {id:"B03",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/rules/ewallet.py:146–195",sav:"Đủ điều khoản V76 Điều 26",desc:"Bước kiểm sơ bộ nhận bất kỳ khoản nào của Điều 26 V76; nếu chỉ có khoản 3 cho giao dịch thường (cần khoản 1) hoặc chỉ có khoản 1 cho dịch vụ thiết yếu (cần khoản 2), rule vẫn trả kết luận mà thiếu trích dẫn điều khoản áp dụng.",diff:"  leg = _sel_v76(ctx.legal_result, ctx.run_id, clauses)\n+ if not all(_sel_v76(ctx.legal_result, ctx.run_id, (cl,)) for cl in clauses):\n+     return _abstain(_R_EW, 'missing_statutory_clause_mismatch')"},
+  {id:"B04",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/rules/ewallet.py:153–168 · receipt_helpers.py:86–128",sav:"Khóa EV_REC_*_total",desc:"Nếu ToolResult có data['total'] và EV_REC_r0003_payment_method nhưng thiếu EvidenceItem EV_REC_r0003_total (unit='VND'), phép cộng hạn mức ví vẫn chạy trên số chưa có EV_REC_*_total.",diff:"  rf = _rh._extract_receipt_fields(rec)\n+ if not _rh.has_verified_total_evidence(rec, run_id=run_id, receipt_id=rf.receipt_id, total=rf.total):\n+     return _abstain(_R_EW, 'missing_operand_evidence')"},
+  {id:"B05",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/bi/normalize.py:95–138 · rules/claims.py:253–269",sav:"Chặn 0 VND giả từ None",desc:"Khi obs_status='observed' nhưng amount_minor=None (hoặc coverage_confirmed='false' dạng chuỗi truthy), normalize trả tool_status='ok' và claims.py ép None thành Decimal(0) phát sinh khẳng định doanh thu 0 VND sai.",diff:"- coverage_confirmed = bool(data.get('coverage_confirmed', False))\n- elif obs_status in ('observed', 'known_zero') and coverage_confirmed:\n+ coverage_confirmed = data.get('coverage_confirmed') is True\n+ elif obs_status in ('observed', 'known_zero') and coverage_confirmed and value is not None and (obs_status != 'known_zero' or value == 0):"},
+  {id:"B06",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/rules/dpl_penalty.py:288–297 · common.py:349",sav:"Khóa đơn vị VND & scale=0",desc:"Phép tính trần phạt 5% doanh thu DPL chưa kiểm tra scope['unit']=='VND' và scope['scale']==0 (nếu BI trả USD hoặc scale=2 sẽ nhân sai bậc độ lớn sang VND).",diff:"  scope = _cm._extract_bi_scope(bi_result, strip_fragment=False)\n+ if not scope or scope.get('unit') != 'VND' or type(scope.get('scale')) is not int or scope['scale'] != 0:\n+     return _cm._abstain_outcome(_R_DPL, 'bi_operand_mismatch')"},
+  {id:"B07",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/planning/premise_patterns.py:82–94",sav:"Giữ dấu âm tiền đề VND",desc:"Regex trích xuất chi tiêu tháng trước bỏ qua dấu '-'/'−' đứng ngay trước số ('-40 triệu đồng' bị đọc thành +40.000.000 làm đảo kết quả vượt hạn mức 100M khi ghép với hóa đơn 65M).",diff:"  if (parsed := _parse_vnd_amount(m.group('num'), m.group('unit'))) is not None:\n-     return parsed\n+     prefix = f[m.start():m.start('num')].rstrip()\n+     return -parsed if prefix.endswith(('-', '−')) else parsed"},
+  {id:"B08",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/routing/oos.py:91–110 · planning/premises.py:393",sav:"Giữ từ chối thuế GTGT 20M",desc:"Theo docs/spec.md:65–70, câu hỏi khấu trừ thuế GTGT 20M nằm ngoài phạm vi (phải abstain). Khi không đính kèm hóa đơn hệ thống từ chối đúng, nhưng khi đính kèm r0003 thì cả M/K/S trả answered (chỉ nêu fact hóa đơn, lách OOS).",diff:"+ if _ds.TAX_OOS_FOLDED_RE.search(f) and _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE.search(f) and not _ds.is_receipt_field_lookup(cleaned, f) and not bm0:\n+     scope_oob = 'tax_law_out_of_scope'"},
+  {id:"B09",cat:"Bảo mật",p:"P1",file:"src/evidence_route/orchestrator/single_agent.py:139–151, 205",sav:"Chặn lệch receipt trước LLM turn 2",desc:"Engine M/K gọi sanitize_receipt_subject ngay sau MCP call, nhưng Single-Agent (S) đưa kết quả tool sang lượt LLM kế trước rồi mới chặn ở verifier cuối.",diff:"  result = await self.mcp_pool.call_tool(...)\n+ if target_agent == 'receipt':\n+     result, _ = sanitize_receipt_subject(result, expected_rid=args.get('receipt_id'), attached_receipt_ids=state.attached_receipt_ids)"},
+  {id:"B10",cat:"Bug & Chuyên môn",p:"P1",file:"scripts/replay_check.py:261–285 · AGENTS.md:16",sav:"Khóa cứng 240/240 G2 unwaived",desc:"g2_allow_diff.json đang miễn trừ 18/240 ca (7,5%), khiến mọi thay đổi tiếp theo trên 18 ca đó đều qua cổng --allow-output-diff mà không bị phát hiện. Thêm cờ --expected-outputs trỏ tới tests/golden/g2_unwaived_bd82356.json.",diff:"+ parser.add_argument('--expected-outputs', type=Path, default=None)\n+ if args.expected_outputs and (collected.misses() or actual_digests != expected_digests):\n+     problems.append('Pinned 240/240 unwaived G2 outputs differ')"},
+  {id:"B11",cat:"Bug & Chuyên môn",p:"P1",file:"scripts/golden_check.py:87–147",sav:"Chặn lọt ca bị xóa ở G1",desc:"Khi dùng --allow-diff trên G1 (cả danh sách ID lẫn max_changed), một ca bị mất hoàn toàn khỏi tập kết quả vẫn được tính như 1 ca thay đổi hợp lệ thay vì báo lỗi lệch tập mẫu.",diff:"+ body = 'digests' if is_hash_only(name) else 'records'\n+ if any(set(stored[body][v]) != set(expected[body][v]) for v in expected[body]):\n+     return [*problems, f'{name}: case population differs']"},
+  {id:"B12",cat:"Bug & Chuyên môn",p:"P1",file:"eval/grade/values.py:119–132, 343–402",sav:"Xóa 3 lớp false-positive chấm điểm",desc:"Bộ chấm hiện khớp chuỗi con trước khi kiểm số/ranh giới từ: kỳ vọng known_zero chấm ĐÚNG cho '10 VND' / '500 đồng'; kỳ vọng 'cash'/'card' chấm ĐÚNG cho 'cashless'/'discard'; kỳ vọng ratio 0.5 chấm ĐÚNG cho '0.5 days'.",diff:"- if any(syn in norm_text for syn in _TOKEN_SYNONYMS[exp_key]): return True\n+ if exp_key == 'known_zero' and _extract_numbers(text): return _match_known_zero(text, source_items)\n+ if any(re.search(rf'(?<!\\w){re.escape(syn)}(?!\\w)', norm_text) for syn in _TOKEN_SYNONYMS[exp_key]): return True"},
+  {id:"B13",cat:"Bug & Chuyên môn",p:"P1",file:"src/evidence_route/legal/vector_index.py:292–302 · retrieval.py:440",sav:"Chống đụng key cache min_score",desc:"Descriptor cache làm tròn min_score 6 chữ số thập phân (f'{min_s:.6f}'): hai ngưỡng khác nhau (1.1311538461538462 vs ...64) sinh cùng key cache nhưng kết quả truy hồi thực tế khác nhau (1 đoạn vs 0 đoạn).",diff:"- f'{min_s:.6f}'\n+ float(min_s).hex()  # Giữ nguyên 'bm25:default' cho ngưỡng mặc định"},
+  {id:"B14",cat:"Skills & AGENTS.md",p:"P1",file:"AGENTS.md:12–21 · .github/workflows/ci.yml:37–80",sav:"-450 tok + đồng bộ CI/Local",desc:"Lệnh Check trong AGENTS.md thiếu cổng unanchored quality_gates.py check, commits origin/main..HEAD và 2 cổng snapshot ONNX mà CI chạy; Check-fast lại bắt truyền --allow-diff dù repo không có allow_diff.json mặc định.",diff:"- Chuỗi lệnh dài lặp lại & bắt buộc --allow-diff <manifest>\n+ Script tools/check.ps1 (-Mode Fast|Standard|Full) đồng bộ 1-1 với CI + tùy chọn -AllowDiff khi file tồn tại"},
+  {id:"B15",cat:"Skills & AGENTS.md",p:"P1",file:"~/.agents/GLOBAL_AGENTS.md:50–55 · ~/.claude/skills/subagent-driven-development/SKILL.md:373",sav:"Tránh 3 vòng review thừa/task",desc:"Xung đột trực tiếp giữa Playbook (review theo mốc Wave, tối đa 2 vòng, Orchestrator tự sửa lỗi 1–2 dòng, khóa .git/index khi song song) và skill subagent-driven-development (review từng task, tối đa 5 vòng, cấm controller tự sửa).",diff:"- Maximum 5 review rounds per task; rounds 4-5 spawn fresh implementer\n+ When GLOBAL_AGENTS.md is active (T3 Team Lane): review at Wave milestones, max 2 rounds (R2 verifies P0/P1 only), shared-checkout workers do not stage/commit."},
+  {id:"B16",cat:"Skills & AGENTS.md",p:"P2",file:"~/.agents/GLOBAL_AGENTS.md:33–47 · AGENTS.md:6–22",sav:"-~2.497 tokens / phiên",desc:"GLOBAL_AGENTS.md lặp lại tên model/instance ('ultrababi' 21 lần, 'xhigh' 20 lần, 'gpt-6.3-astra' 16 lần = 4.409 tok). Gom ma trận phân vai thành 1 bảng chuẩn duy nhất giúp nén ~38,2% (~1.682 tok) ở Global và ~50,4% (~815 tok) ở AGENTS.md mà giữ đủ 100% quy tắc.",diff:"- Diễn giải lặp lại cấu hình model ở 9 đoạn văn rời nhau\n+ 1 bảng Ma Trận Phân Vai & Fallback chuẩn tắc + quy tắc ngắn gọn <= 48 dòng"},
+  {id:"B17",cat:"Skills & AGENTS.md",p:"P2",file:"~/.claude/skills/{subagent-driven-development,executing-plans}/SKILL.md",sav:"-~4.588 tokens khi nạp skill",desc:"Hai skill thực thi chứa sơ đồ ASCII dài và ví dụ hội thoại minh họa chiếm ~34,5% dung lượng (11.447 B + 7.105 B). Tách phần ví dụ sang references/workflow-examples.md chỉ đọc khi cần.",diff:"- Nhúng toàn bộ sơ đồ & kịch bản hội thoại mẫu trong SKILL.md chính (13.245 tok)\n+ Giữ quy trình bắt buộc trong SKILL.md (~8.657 tok), tách ví dụ sang references/"},
+  {id:"B18",cat:"Skills & AGENTS.md",p:"P2",file:"~/.agents/sync-playbook.ps1:13–31",sav:"Chống lệch 17 bản sao skill Codex",desc:"4 bản Playbook và 72 file skill của T3 Antigravity hiện khớp 100%, nhưng thư mục Legacy Codex có 17 bản sao SKILL.md độc lập chưa được sync-playbook.ps1 cập nhật và kiểm hash SHA-256.",diff:"+ Đồng bộ & kiểm Get-FileHash cho các SKILL.md được quản lý (bỏ qua junction trỏ cùng inode)"},
+  {id:"B19",cat:"Skills & AGENTS.md",p:"P2",file:"~/.agents/GLOBAL_AGENTS.md:51–55 · ~/.claude/skills/t3-team-kickoff/SKILL.md:85",sav:"Chặn lỗi safety-filter OpenAI",desc:"Bổ sung bài học Compound từ v3.4: khi giao review kiểm thử redaction/untrusted-input cho OpenAI gpt-6.3-astra, yêu cầu dùng placeholder cấu trúc ('<filtered_directive>') thay vì trích nguyên văn câu injection giả lập.",diff:"+ Khi giao task QA bảo mật/redaction cho Codex/OpenAI: mô tả bằng placeholder trung lập ('<filtered_directive>') và file:line, không trích nguyên văn chuỗi injection mẫu."},
+  {id:"B20",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"src/evidence_route/llm/anthropic.py:220–234 · llm/base.py:88",sav:"-145 tok/call (~20.699 tok G2)",desc:"Schema DraftExecutionPlan gửi Anthropic đang serialize kèm khoảng trắng và 21 trường 'title' sinh tự động bởi Pydantic (1.662 B → nén còn 1.083 B, giảm ~35% token schema mỗi lượt Decomposer). Cần bump version adapter khi bật.",diff:"- json.dumps(schema_dict, ensure_ascii=False, sort_keys=True)\n+ json.dumps(strip_schema_titles(schema_dict), ensure_ascii=False, sort_keys=True, separators=(',', ':'))"},
+  {id:"B21",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"src/evidence_route/orchestrator/single_agent_tools.py:89–157",sav:"-103 đến -185 tok/query trên S",desc:"System prompt của S liệt kê lại danh sách 6 công cụ đã có sẵn trong mảng tools JSON (-103 tok/ca), và vẫn gửi schema receipt_get khi request không đính kèm hóa đơn nào (-82 tok/ca bổ sung).",diff:"- Liệt kê mô tả 6 tool trong cả system prompt lẫn JSON tool definitions\n+ Giữ quy tắc phạm vi/an toàn trong system prompt; để mô tả tham số ở JSON tool schema"},
+  {id:"B22",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"src/evidence_route/orchestrator/runtime.py:144 · llm/base.py:93",sav:"-1,47 giây / lượt chạy G1",desc:"Mỗi lần khởi tạo runner đọc và yaml.safe_load lại configs/agents.yaml (4,2 ms × 360 lượt = 1,51 s) và gọi lại model_json_schema() (0,99 ms). Dùng @lru_cache theo nội dung/model class + deepcopy.",diff:"+ @lru_cache(maxsize=8)\n+ def _parse_budgets_cached(raw_yaml: str) -> RuntimeBudgets: ...\n+ schema_dict = copy.deepcopy(_cached_model_json_schema(schema))"},
+  {id:"B23",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"scripts/v34_ocr_eval.py:128–134 · src/evidence_route/receipt/ocr_engine.py:441",sav:"-82,5 ms I/O + -5,9 ms/ảnh decode",desc:"Harness benchmark đọc ảnh kiểm SHA-256 rồi để get_receipt đọc lại lần 2 (48 lần đọc cho 24 ảnh), và pipeline giải mã PIL 2 lần (ở bước kiểm kích thước và trong engine). Truyền staged_entry=raw giúp giảm một nửa lượt đọc đĩa.",diff:"- result = backend.get_receipt(case.receipt_id, run_id='benchmark')\n+ result = backend.get_receipt(case.receipt_id, run_id='benchmark', staged_entry=raw)"},
+  {id:"B24",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"configs/agents.yaml:8–14 · src/evidence_route/orchestrator/single_agent.py:180",sav:"Chặn tới 4 lượt gọi LLM vượt trần",desc:"configs/agents.yaml khai báo max_llm_calls=5, max_tokens_in=12000, max_tokens_out=2000 nhưng runtime mới nạp max_steps=8 và tool_timeout_ms (probe cho thấy S có thể gọi tới 9 lượt LLM / 18.000 input tokens).",diff:"+ Nạp đủ max_llm_calls, max_tokens_in, max_tokens_out vào RuntimeBudgets và kiểm tra dừng vòng lặp trước mỗi lượt gọi LLM."},
+  {id:"B25",cat:"Bug & Chuyên môn",p:"P2",file:"src/evidence_route/api/schemas.py:75 · planning/decomposer.py:138–166",sav:"Chống trả lời thiếu khi >8 hóa đơn",desc:"API cho phép đính kèm 10 receipt_ids nhưng decomposer cắt ngầm [:8] (rcap=8), khiến truy vấn 9 hóa đơn trên M/K trả answered với 8 hóa đơn mà không báo vượt ngân sách (trong khi S trả abstained/max_steps_exceeded).",diff:"+ omitted_receipts = len(requested) > len(tgts)  # Chuyển thành budget_exceeded / needs_clarification thay vì cắt âm thầm"},
+  {id:"B26",cat:"Bug & Chuyên môn",p:"P2",file:"src/evidence_route/shared/json_utils.py:16–42 · single_agent.py:186",sav:"Không nuốt lỗi IndexError/KeyError",desc:"is_replay_miss_error() hiện phân loại cả IndexError, KeyError, FileNotFoundError và ValueError có chữ 'snapshot' là cache miss offline, có thể che giấu lỗi code thực sự khi chạy test/mock.",diff:"- except Exception as exc:\n-     if is_replay_miss_error(exc): return turn == 0\n+ except ReplayCacheMissError:\n+     return turn == 0"},
+  {id:"B27",cat:"Lãng phí Token & Hiệu năng",p:"P2",file:"src/evidence_route/orchestrator/mcp_pool.py:290–304",sav:"Ngắt đúng hạn handler đồng bộ",desc:"Các handler in-process đồng bộ (ngoài LocalOcrPoolInvoker đã chuyển sang to_thread) vẫn chạy trực tiếp trên event loop nên không bị ngắt bởi timeout_ms=5 khi tác vụ tốn 45 ms.",diff:"+ Chạy các callable đồng bộ qua asyncio.to_thread / anyio.to_thread.run_sync(abandon_on_cancel=True)."},
+  {id:"B28",cat:"Bảo mật",p:"P2",file:"src/evidence_route/receipt/verify.py:345–394 · mcp_servers/receipt.py:85",sav:"Đồng bộ fail-closed allowlist & symlink",desc:"LocalOcrReceiptBackend mặc định fail-closed khi allowed_ids=None, trong khi helper fixture_json/live-image cũ vẫn cho qua khi allowed_ids=None và chưa chặn is_symlink()/parent confinement ở nhánh live image tùy chọn.",diff:"+ Kiểm tra candidate.is_symlink() và candidate.resolve().parent == images_root.resolve() đồng nhất cho mọi chế độ đọc ảnh."},
+  {id:"B29",cat:"Bảo mật",p:"P2",file:"src/evidence_route/llm/replay.py:116–158, 269–291",sav:"Đồng bộ scrub_replay_payload",desc:"Đường ghi LLM chính dùng scrub_replay_payload() (xóa cả ocr_text lẫn khóa nhạy cảm *_token), nhưng phương thức ghi tool/direct ReplayStore vẫn gọi sanitize_replay_payload() yếu hơn.",diff:"- sanitized = sanitize_replay_payload(result.model_dump(mode='json'))\n+ sanitized = scrub_replay_payload(result.model_dump(mode='json'))"},
+  {id:"B30",cat:"Bug & Chuyên môn",p:"P2",file:"src/evidence_route/llm/replay.py:184–196",sav:"Ghi JSON replay nguyên tử",desc:"_write_replay_json() mở ghi trực tiếp vào đường dẫn đích; tái sử dụng kỹ thuật ghi file tạm cùng thư mục rồi os.replace() đã có ở legal/vector_index.py:38–47 để tránh file JSON dở dang khi ngắt tiến trình.",diff:"+ Dùng atomic_write_bytes(path, serialized_bytes) qua tempfile cùng thư mục + os.replace()."},
+  {id:"B31",cat:"Bug & Chuyên môn",p:"P2",file:"src/evidence_route/api/app.py:87–123 · approval/queue.py:148",sav:"Giữ đúng variant S/K sau eviction",desc:"Khi cả TraceStore (256) và _pending_traces (1.024) đều đã đẩy bản ghi cũ ra ngoài rồi mới approve, bản ghi khôi phục mặc định gán variant='M' và mất lịch sử bước chạy của S/K; đồng thời ApprovalQueue chưa giới hạn số bản ghi đã quyết định.",diff:"+ Lưu snapshot metadata mỏng (variant, states_visited) trong ApprovalRecord và thêm vòng đời dọn bản ghi resolved cũ."},
+  {id:"B32",cat:"Bảo mật",p:"P2",file:"src/evidence_route/audit/chain.py:153–210",sav:"Khóa ghi đa instance AuditLog",desc:"self._lock bảo vệ tốt đa luồng trong cùng 1 instance AuditLog, nhưng nếu mở 2 instance độc lập cùng trỏ 1 file audit.jsonl thì mỗi instance giữ bộ đếm _seq riêng gây lệch chuỗi.",diff:"+ Bổ sung khóa file cấp tiến trình hoặc kiểm tra/đồng bộ head trước khi append nếu triển khai đa worker."},
+  {id:"B33",cat:"Bug & Chuyên môn",p:"P2",file:"src/evidence_route/rules/common.py:163 · ewallet.py:275 · approval/queue.py:46",sav:"Miễn nhiễm Decimal.prec tùy chỉnh",desc:"Ở Decimal context mặc định (prec=28) mọi phép tính đều chính xác, nhưng nếu tiến trình nhúng hạ getcontext().prec=6 thì value.normalize() / tot + prior có thể làm tròn 100.000.001 thành 100.000.000.",diff:"+ Bọc phép cộng tiền tệ và copy_abs()/format(value, 'f') trong decimal.localcontext(prec=38)."},
+  {id:"B34",cat:"Bug & Chuyên môn",p:"P2",file:"docs/spec.md:29–36 · src/evidence_route/rules/ewallet.py:314–328",sav:"Đồng bộ đặc tả ví 120M thiếu chi tiêu cũ",desc:"Khi hóa đơn đơn lẻ 120M (> 100M) nhưng thiếu chi tiêu tháng trước: runtime trả lời đúng về mặt toán học là exceeds_limit (chỉ hỏi lại khi cần tính số tiền vượt chính xác), trong khi docs/spec.md cũ ghi cả cặp đều hỏi lại.",diff:"+ Cập nhật docs/spec.md ghi nhận rõ phân tách: đủ kết luận vượt trần khi riêng giao dịch > 100M, và hỏi lại khi người dùng yêu cầu con số vượt cụ thể."},
+  {id:"B35",cat:"Dọn dẹp thừa",p:"P2",file:"legal/scoring.py:122 · rules/receipt_helpers.py:131–173 · api/static/index.html:1160 · llm/anthropic.py:144",sav:"-47 LOC thừa + sửa biểu đồ UI & RAM",desc:"Gói dọn dẹp hậu kiểm: (1) xóa _tokenize_content kèm cập nhật import ở test_legal_server.py:608 (-4L); (2) xóa nhánh phân loại ví cũ không còn gọi ở receipt_helpers.py:131–173 (-43L); (3) cập nhật waterfall api/static/index.html:1160 khớp trường cum/excess/premises thật; (4) giải phóng cache assistant-block theo phiên ở anthropic.py.",diff:"- Giữ wrapper _tokenize_content chỉ phục vụ 1 unit test cũ, 43 dòng helper ví v2, selector UI cũ _prior_/_cap_ và dict lưu block vô hạn\n+ Dọn sạch 47 dòng mã chết, nối đúng khóa dữ liệu waterfall UI trên nhánh feat/ui và giới hạn cache theo vòng đời phiên"}
+];
+
+const KEY = "er_v34_deep_audit_selected_b";
+let selected = new Set(JSON.parse(localStorage.getItem(KEY) || "[]"));
+let activeCat = "ALL";
+
+function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function fmtDiff(d){
+  return d.split("\n").map(line=>{
+    const e = esc(line);
+    if(line.startsWith("+")) return `<span class="d-add">${e}</span>`;
+    if(line.startsWith("-")) return `<span class="d-del">${e}</span>`;
+    return `<span class="d-hdr">${e}</span>`;
+  }).join("\n");
+}
+
+document.getElementById("tbl-group-a").innerHTML = GROUP_A.map(r=>`
+  <tr>
+    <td class="mono"><strong>${r[0]}</strong></td>
+    <td><span class="badge b-cat">${esc(r[1])}</span></td>
+    <td><span class="badge ${r[2]==='P1'?'b-p1':'b-p2'}">${r[2]}</span></td>
+    <td class="mono">${esc(r[3])}</td>
+    <td>${esc(r[4])}</td>
+  </tr>`).join("");
+
+function saveSel(){
+  localStorage.setItem(KEY, JSON.stringify([...selected]));
+  const arr = GROUP_B.filter(x=>selected.has(x.id)).map(x=>x.id);
+  document.getElementById("sel-count").textContent = arr.length;
+  document.getElementById("sel-list").textContent = arr.length ? arr.join(", ") : "(Chưa chọn mục nào — tích vào các thẻ ở Phần 3)";
+}
+
+function getFiltered(){
+  const prio = document.getElementById("prio-filter").value;
+  const q = document.getElementById("q-search").value.trim().toLowerCase();
+  return GROUP_B.filter(it=>{
+    if(activeCat !== "ALL" && it.cat !== activeCat) return false;
+    if(prio !== "ALL" && it.p !== prio) return false;
+    if(q && !(it.id+" "+it.cat+" "+it.file+" "+it.sav+" "+it.desc+" "+it.diff).toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function renderB(){
+  const list = getFiltered();
+  document.getElementById("vis-count").textContent = `Đang hiển thị ${list.length} / ${GROUP_B.length} mục`;
+  document.getElementById("cards-group-b").innerHTML = list.map(it=>{
+    const ck = selected.has(it.id);
+    return `<div class="fcard ${ck?'checked':''}" id="card-${it.id}">
+      <div class="fhead">
+        <div class="fleft">
+          <input type="checkbox" data-id="${it.id}" ${ck?'checked':''} aria-label="Chọn ${it.id}">
+          <span class="mono ftitle">${it.id}</span>
+          <span class="badge ${it.p==='P1'?'b-p1':'b-p2'}">${it.p}</span>
+          <span class="badge b-cat">${esc(it.cat)}</span>
+          <span class="badge b-sav">${esc(it.sav)}</span>
+        </div>
+        <span class="ffile">${esc(it.file)}</span>
+      </div>
+      <div class="fbody">${esc(it.desc)}</div>
+      <details><summary>Xem đề xuất Before → After diff</summary><pre class="diff">${fmtDiff(it.diff)}</pre></details>
+    </div>`;
+  }).join("");
+  document.querySelectorAll("#cards-group-b input[type=checkbox]").forEach(cb=>{
+    cb.addEventListener("change", e=>{
+      const id = e.target.dataset.id;
+      if(e.target.checked) selected.add(id); else selected.delete(id);
+      document.getElementById("card-"+id).classList.toggle("checked", e.target.checked);
+      saveSel();
+    });
+  });
+}
+
+document.querySelectorAll(".toolbar .btn[data-cat]").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    document.querySelectorAll(".toolbar .btn[data-cat]").forEach(x=>x.classList.remove("active"));
+    b.classList.add("active");
+    activeCat = b.dataset.cat;
+    renderB();
+  });
+});
+document.getElementById("prio-filter").addEventListener("change", renderB);
+document.getElementById("q-search").addEventListener("input", renderB);
+document.getElementById("btn-sel-p1").addEventListener("click", ()=>{GROUP_B.filter(x=>x.p==="P1").forEach(x=>selected.add(x.id));saveSel();renderB();});
+document.getElementById("btn-sel-tok").addEventListener("click", ()=>{GROUP_B.filter(x=>x.cat==="Lãng phí Token & Hiệu năng"||x.cat==="Skills & AGENTS.md").forEach(x=>selected.add(x.id));saveSel();renderB();});
+document.getElementById("btn-sel-vis").addEventListener("click", ()=>{getFiltered().forEach(x=>selected.add(x.id));saveSel();renderB();});
+document.getElementById("btn-clear").addEventListener("click", ()=>{selected.clear();saveSel();renderB();});
+document.getElementById("btn-copy").addEventListener("click", ()=>{
+  const arr = GROUP_B.filter(x=>selected.has(x.id)).map(x=>x.id);
+  const msg = arr.length ? `Mình duyệt triển khai các mục Nhóm B từ báo cáo Deep Audit v3.4: ${arr.join(", ")}` : "Chưa chọn mục Nhóm B nào.";
+  navigator.clipboard.writeText(msg).then(()=>{
+    const btn = document.getElementById("btn-copy");
+    const old = btn.textContent; btn.textContent = "Đã sao chép lệnh duyệt!";
+    setTimeout(()=>btn.textContent=old, 1800);
+  });
+});
+saveSel(); renderB();
+</script>
+</body>
+</html>

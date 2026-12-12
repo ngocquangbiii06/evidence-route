@@ -1,9 +1,6 @@
 """G2-v3 replay-only equivalence harness for M_v3/S_v3/K_v3 (zero network, zero API keys).
 
-Re-runs ``dev_tune`` x variants on ``tmp/w1_live_g2_v3/rep_1`` (or ``EVIDENCE_ROUTE_G2_REPLAY_DIR``)
-with ``ReplayLLMClient(replay_only=True)`` and case-isolated scoping, intercepting ``ReplayStore``
-before fallbacks swallow misses. Compares ordered lookups and consumed inventory against
-``tests/golden/g2_v3_manifest.json`` (hashes/keys only, no raw text; T19 HTTP mock separate).
+Checks dev_tune lookups, inventory and hashes, recording misses before fallbacks swallow them.
 """
 
 from __future__ import annotations
@@ -101,9 +98,6 @@ class Collected:
         return sum(o.misses for per_variant in self.cases.values() for o in per_variant.values())
 
 
-# --- execution ----------------------------------------------------------------------------------
-
-
 def build_llm(store: Any) -> Any:
     from evidence_route.llm import ReplayLLMClient
     from evidence_route.llm.anthropic import anthropic_cache_params
@@ -190,15 +184,8 @@ def collect_replay(
         from evidence_route.orchestrator.engine import build_default_mcp_pool
 
         pool = RecordingPool(build_default_mcp_pool(mode="offline", record_replay=False))
-    factory = runner_factory if runner_factory is not None else _default_factory
+    factory = runner_factory if runner_factory is not None else build_runner
     return asyncio.run(_collect_async(replay_dir, cases, factory, pool))
-
-
-def _default_factory(variant: str, pool: Any, llm: Any) -> Any:
-    return build_runner(variant, pool, llm)
-
-
-# --- manifest -----------------------------------------------------------------------------------
 
 
 def missing_dir_problems(replay_dir: Path) -> list[str]:
@@ -335,6 +322,8 @@ def load_allow_output_diff(path: Path) -> tuple[dict[str, set[str]], list[str]]:
 
 
 def _miss_problems(collected: Collected) -> list[str]:
+    if not collected.misses():
+        return []
     return [
         f"{variant} {cid}: replay miss x{outcome.misses}"
         for variant in G2_VARIANTS
@@ -396,7 +385,25 @@ def verify_manifest(
     return problems
 
 
-# --- CLI ----------------------------------------------------------------------------------------
+def _output_problems(path: Path, collected: Collected) -> list[str]:
+    try:
+        expected = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return ["expected-outputs: file missing or not valid JSON"]
+    actual = {
+        variant: {cid: row.output_sha256 for cid, row in sorted(rows.items())}
+        for variant, rows in sorted(collected.cases.items())
+    }
+    if not isinstance(expected, dict) or expected.keys() != actual.keys():
+        return ["expected-outputs: variants differ"]
+    problems = []
+    for v, rows in actual.items():
+        want = expected[v]
+        if not isinstance(want, dict) or want.keys() != rows.keys():
+            problems.append(f"expected-outputs {v}: case population differs (actual={len(rows)})")
+        elif drift := sum(want[cid] != digest for cid, digest in rows.items()):
+            problems.append(f"expected-outputs {v}: {drift} drifted digests")
+    return problems
 
 
 def resolve_replay_dir(arg: Path | None, environ: Mapping[str, str]) -> Path:
@@ -450,13 +457,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=None,
         help="--verify only: JSON of (variant, case_id) pairs whose output_sha256 may change.",
     )
+    parser.add_argument(
+        "--expected-outputs",
+        type=Path,
+        default=None,
+        help="Optional JSON file mapping variant -> case_id -> expected unwaived output_sha256",
+    )
     return parser.parse_args(argv)
 
 
 def main(
-    argv: Sequence[str] | None = None,
-    *,
-    collect: Callable[[Path], Collected] = collect_replay,
+    argv: Sequence[str] | None = None, *, collect: Callable[[Path], Collected] = collect_replay
 ) -> int:
     args = _parse_args(argv)
     allowed: dict[str, set[str]] | None = None
@@ -476,6 +487,8 @@ def main(
     if args.write:
         return _write(args.manifest, replay_dir, collected)
     problems = verify_manifest(replay_dir, args.manifest, collected, allowed)
+    if args.expected_outputs is not None:
+        problems.extend(_output_problems(args.expected_outputs, collected))
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1

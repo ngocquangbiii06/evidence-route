@@ -605,11 +605,11 @@ def test_in_memory_backend_indexes_diem_and_parent_context() -> None:
 
 
 def test_unaccented_tokenization_preserves_homographs_and_strips_filler_ngrams() -> None:
-    from evidence_route.legal.scoring import _tokenize_content
+    from evidence_route.legal.scoring import _tokenize_with_accents
 
     # Accented homographs MUST NOT be destroyed.
     accented = "Cơ quan cung ứng ví điện tử bảo vệ tài khoản tối đa và thông báo báo cáo vi phạm"
-    tokens = _tokenize_content(accented)
+    tokens = _tokenize_with_accents(accented)[0]
     for required in ("co", "cung", "tu", "bao", "tai", "da"):
         assert required in tokens, f"Homograph token {required!r} was wrongly stripped: {tokens}"
 
@@ -618,7 +618,7 @@ def test_unaccented_tokenization_preserves_homographs_and_strips_filler_ngrams()
         "Thong tu 40/2024 co hieu luc thi hanh tu ngay nao va bao nhieu ngay lam viec "
         "ke tu ngay nhan duoc cho biet co duoc khong?"
     )
-    q_tokens = _tokenize_content(unaccented_q)
+    q_tokens = _tokenize_with_accents(unaccented_q)[0]
     for filler in ("nao", "nhieu", "ke", "biet"):
         assert filler not in q_tokens
     assert "hieu" in q_tokens
