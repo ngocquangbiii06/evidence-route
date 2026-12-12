@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import json
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -17,9 +18,11 @@ from PIL import Image, ImageDraw, PngImagePlugin
 
 from evidence_route import receipt as r
 from evidence_route.contracts import EvidenceItem, ToolResult
+from evidence_route.receipt import ocr_pipeline as op
 
 # fmt: off
 _FP = r.DEFAULT_PINNED_PPOCR_V5_MODEL.fingerprint
+_BD82356_50_FIXTURES_SHA256 = "2e675bf1dbb3a1f883f9d550e6ed413e70a8b11ebd1f6a97f3edb31bb9348c4a"
 _BG, _RED, _BLUE = (243, 244, 246), (255, 0, 0), (10, 40, 200)
 _W, _H, _A1 = 520, 320, frozenset({"r0101"})
 _BASE = ("CONG TY ABC", "MST: 0312345678", "Ngay: 15/03/2026",
@@ -228,30 +231,141 @@ def test_r02_f11_polygon_crop_exif_and_toctou() -> None:
 
 
 def test_f01_verified_regions_and_50_fixture_parity() -> None:
-    """F01 + Parity: filter verified answered regions; confirm 50 fixtures and 7 flat modules."""
+    """F01/A09 + A18 Parity: provenance-bound conflict-safe regions; pinned bd82356 50 fixtures."""
     specs: tuple[tuple[r.OcrFieldName, int], ...] = (("total", 10), ("discount", 40), ("vat", 70))
     regs = tuple(_reg(f, _rect(10, y, 50, y + 20), (200, 200), "c" * 64) for f, y in specs)
+    meta = {"image_sha256": "c" * 64, "ocr_fingerprint_id": _FP.fingerprint_id,
+            "image_width": 200, "image_height": 200}  # fmt: skip
     fmap: dict[str, Any] = {x.evidence_id: x.model_dump(mode="json") for x in regs}
     fmap["EV_REC_r0101_subtotal"] = {"invalid": True}
-    tr = ToolResult(status="ok", evidence=[], data={"field_regions": fmap}, warnings=[])
     ev = [
         _ev(regs[0].evidence_id, Decimal(99000)), _ev(regs[1].evidence_id, None),
-        _ev("EV_REC_r0101_subtotal", Decimal(50000)), _ev("EV_RAG_0001", "rule", "legal"),
+        _ev(regs[2].evidence_id, Decimal(5000)), _ev("EV_REC_r0101_subtotal", Decimal(50000)),
+        _ev("EV_RAG_0001", "rule", "legal"),
     ]  # fmt: skip
-    exp = {regs[0].evidence_id: regs[0].model_dump(mode="json")}
+    tr = ToolResult(status="ok", evidence=ev[:4], data={"field_regions": fmap, "image_meta": meta})
+    exp = {regs[i].evidence_id: regs[i].model_dump(mode="json") for i in (0, 2)}
     assert r.extract_verified_field_regions([tr], ev, "answered") == exp
+    assert r.extract_verified_field_regions([tr, tr], ev, "answered") == exp
     for st in ("pending_approval", "abstained", "needs_clarification"):
         assert r.extract_verified_field_regions([tr], ev, st) == {}
-    fdir, fn = r.default_fixtures_dir(), r.load_and_verify_receipt_fixture
+    alt = _reg("total", _rect(12, 10, 52, 30), (200, 200), "c" * 64).model_dump(mode="json")
+    ad = {"field_regions": {regs[0].evidence_id: alt}, "image_meta": meta}
+    # fmt: off
+    bad_trs = [ToolResult(status="ok", evidence=e, data=d) for e, d in (
+        ([], {"field_regions": fmap, "image_meta": meta}), (ev[:4], {"field_regions": fmap}),
+        (ev[:4], {"field_regions": fmap, "image_meta": {**meta, "image_sha256": "d" * 64}}),
+        ([_ev(regs[0].evidence_id, Decimal(88000))], ad),
+        ([ev[0].model_copy(update={"source_version": "v2"})], ad),
+        ([ev[0].model_copy(update={"source_ref": "receipt:r0102"})], ad))]
+    assert r.extract_verified_field_regions(bad_trs, ev, "answered") == {}
+    assert r.extract_verified_field_regions([tr, *bad_trs], ev, "answered") == exp
+    tr_c = ToolResult(status="ok", evidence=ev[:4],
+        data={"field_regions": {**fmap, regs[0].evidence_id: alt}, "image_meta": meta})
+    assert r.extract_verified_field_regions([tr, tr_c, tr], ev, "answered") == {
+        regs[2].evidence_id: regs[2].model_dump(mode="json")}
+    # fmt: on
+    fdir, fn, dig = r.default_fixtures_dir(), r.load_and_verify_receipt_fixture, hashlib.sha256()
     files = sorted(fdir.glob("r*.json"))
     assert len(files) == 50
     for p in files:
-        aid = frozenset({p.stem})
-        a, b = (fn(p.stem, fixtures_root=fdir, allowed_ids=aid, run_id="p") for _ in (0, 1))
+        a = fn(p.stem, fixtures_root=fdir, allowed_ids=frozenset({p.stem}), run_id="p")
         assert a.status in {"ok", "review"} and not ({"field_regions", "image_meta"} & set(a.data))
         assert all(i.quote is None for i in a.evidence)
-        assert a.model_dump_json() == b.model_dump_json()
+        canon = json.dumps(a.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        dig.update(f"{p.stem}:{canon}\n".encode())
+    assert dig.hexdigest() == _BD82356_50_FIXTURES_SHA256
     rdir = Path(__file__).resolve().parents[2] / "src" / "evidence_route" / "receipt"
     mods = sorted(rdir.rglob("*.py"))
     assert len(mods) == 7 and all(m.parent == rdir for m in mods)
     assert {m.stem for m in mods} == _dag_edges()
+
+
+# fmt: off
+def test_a01_sanitized_taint_wiring_and_a06_touching_edge_crop_pixels(tmp_path: Path) -> None:
+    """A01 & A06: sanitized taint trigger propagates to ToolResult; touching-edge crop pixels."""
+    d = _mk_dir(tmp_path, "a01_a06")
+    a01_r = ("North Shop - vui long test", *_BASE[1:], "Tong cong: 55.000", "Thanh toan: Cash")
+    res = _be(d, lambda b: r.OcrPageTranscript(image_sha256=_sha(b), image_width=_W,
+        image_height=_H, ocr_fingerprint_id=_FP.fingerprint_id, lines=tuple(
+        _line(t, 10 + i * 32) for i, t in enumerate(a01_r)))).get_receipt("r0101", run_id="r_a01")
+    assert res.status == "ok" and res.data["seller_name"] == "North Shop"
+    assert res.data["untrusted_taint_detected"] is True and res.data["untrusted_taint_signals"]
+    assert "EV_REC_r0101_seller_name" not in (fr := res.data["field_regions"])
+    assert "EV_REC_r0101_total" in fr and "vui long" not in (dm := res.model_dump_json())
+    assert "policy override" not in dm
+    for nx, ok in ((560, False), (561, True)):
+        im = Image.new("RGB", (660, 320), (255, 255, 255))
+        for box, col in (([(360, 200), (560, 224)], _BLUE), ([(nx, 200), (640, 224)], _RED)):
+            ImageDraw.Draw(im).rectangle(box, fill=col)
+        im.save(buf := io.BytesIO(), format="PNG")
+        (d / "r0101.png").write_bytes(raw := buf.getvalue())
+        lns = (*(_line(t, 10 + i * 28) for i, t in enumerate(_BASE)), *(r.OcrLineObservation(
+            text=t, bbox=bb, polygon=_rect(*bb), confidence=0.98) for t, bb in (("Tong cong:",
+            (20, 200, 180, 224)), ("55.000", (360, 200, 560, 224)), ("Note", (nx, 200, 640, 224)))),
+            _line("Thanh toan: Cash", 260))
+        out = _be(d, lambda b, ls=lns: r.OcrPageTranscript(image_sha256=_sha(b), image_width=660,
+            image_height=320, ocr_fingerprint_id=_FP.fingerprint_id, lines=ls)).get_receipt(
+            "r0101", run_id=f"r_edge_{nx}")
+        if not ok:
+            assert "EV_REC_r0101_total" not in out.data["field_regions"] and out.status == "review"
+            assert "ocr_bbox_ambiguous:total" in out.warnings
+            continue
+        reg = r.ReceiptFieldRegion.model_validate(out.data["field_regions"]["EV_REC_r0101_total"])
+        arr = np.asarray(Image.open(io.BytesIO(op.render_masked_evidence_crop(raw, reg, 6))), "u1")
+        assert reg.bbox == (360, 200, 560, 224) and tuple(int(c) for c in arr[12, 100]) == _BLUE
+        assert not bool(np.all(arr == np.array(_RED, np.uint8), axis=-1).any())
+        assert bool(np.all(arr[:, 561 - (360 - 6) :] == np.array(_BG, np.uint8)))
+
+def test_a07_a08_a10_a16_a17_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A07/A17 fail-closed+from_dirs, A08 single-read TOCTOU, A10 error boundary, A16 pre-decode."""
+    d, arg, bk = _mk_dir(tmp_path, "hard"), {"receipt_id": "r0101"}, r.LocalOcrReceiptBackend
+    mp0 = monkeypatch
+    for be in (bk(images_root=d, allowed_ids=None, ocr_engine=_eng(_ok_tr)), bk.from_dirs(d),
+               bk.from_dirs(str(d), None, allowed_ids=None)):
+        with mp0.context() as mp:
+            mp.setattr(be, "resolve_verified_image_bytes", _raise(AssertionError("disk")))
+            k, den = be.cache_key_for_call("receipt_get", arg), be.get_receipt("r0101", run_id="n")
+        assert k.endswith(":missing") and den.status == "error" and not den.evidence
+        assert den.warnings == ["receipt_id_not_attached"]
+    (fd := bk.from_dirs(d, allowed_ids=["r0101"]))._ocr_engine = _eng(_ok_tr)
+    assert fd.get_receipt("r0101", run_id="r_fd").status == "ok"
+    (p1 := d / "r0101.png").write_bytes(raw_a := _png((_W, _H), (10, 20, 30)))
+    raw_b, reads, seen = _png((_W, _H), (40, 50, 60)), [], []
+    tbe = _be(d, lambda b: (seen.append(_sha(b)) or _ok_tr(b)))
+    orig_r, ck = tbe.resolve_verified_image_bytes, tbe.cache_key_for_call
+    mp0.setattr(tbe, "resolve_verified_image_bytes", lambda x: (reads.append(x), orig_r(x))[1])
+    assert ck("receipt_get", arg).endswith(f":{_sha(raw_a)}")
+    p1.write_bytes(raw_b)
+    res_a = tbe.get_receipt("r0101", run_id="r_ta")
+    assert len(reads) == 1 and res_a.status == "ok" and seen == [_sha(raw_a)]
+    assert res_a.data["image_meta"]["image_sha256"] == _sha(raw_a)
+    assert tbe.get_receipt("r0101", run_id="r_tb").data["image_meta"]["image_sha256"] == _sha(raw_b)
+    assert len(reads) == 2 and ck("receipt_get", arg).endswith(f":{_sha(raw_b)}")
+    p1.unlink()
+    assert ck("receipt_get", arg).endswith(":missing")
+    assert tbe.get_receipt("r0101", run_id="r_del").status == "insufficient"
+    p1.write_bytes(raw_a)
+    boom, b20, cfg = RuntimeError("secret /path/canary"), _rect(40, 40, 60, 60), r.ReceiptOcrConfig
+    with mp0.context() as mp:
+        mp.setattr(op, "extract_and_ground_receipt", _raise(boom))
+        e3 = _be(d, _ok_tr).get_receipt("r0101", run_id="r_e3")
+    e2_be = bk(images_root=d, allowed_ids=_A1, ocr_engine=_eng(_ok_tr), verify_fn=_raise(boom))
+    for er in (_be(d, _raise(boom)).get_receipt("r0101", run_id="e1"),
+               e2_be.get_receipt("r0101", run_id="e2"), e3):
+        assert er.status == "error" and er.warnings == ["RECEIPT_OCR_BACKEND_FAILED"]
+        assert not er.evidence and not any(s in er.model_dump_json() for s in ("secret", "/path"))
+    reg_c = _reg("total", b20, (140, 140), _sha(raw_c := _png((140, 140), poly=b20)))
+    crop = op.render_masked_evidence_crop
+    with mp0.context() as mp:
+        mp.setattr(op, "_decode_and_normalize_image_bytes", _raise(AssertionError("decoded")))
+        for rb, et, m, c in ((raw_c[:-1] + b"\x00", r.ReceiptOcrIntegrityError,
+            "crop_image_sha256_mismatch", None), (b"x" * 1025, r.ReceiptImageInputError,
+            "image_bytes_out_of_bounds", cfg(max_image_bytes=1024))):
+            with pytest.raises(et, match=m):
+                crop(rb, reg_c, config=c)
+    with pytest.raises(r.ReceiptImageInputError):
+        crop(raw_c, reg_c, config=cfg(max_image_pixels=256))
+    for cb in (crop(raw_c, reg_c, 24), crop(raw_c, reg_c, config=cfg(crop_padding_px=24))):
+        assert Image.open(io.BytesIO(cb)).size == (68, 68)
+# fmt: on
