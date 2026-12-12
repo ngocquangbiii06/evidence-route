@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import logging
 import os
 import unicodedata
@@ -22,7 +21,7 @@ from pydantic import ValidationError
 import evidence_route.receipt.ocr_contracts as c
 
 # fmt: off
-_REPO_ROOT, _SHARD_MARKERS = Path(__file__).resolve().parents[3], (b"external_data", b".onnx_data")
+_REPO_ROOT, _LONNX, _LCS = Path(__file__).resolve().parents[3], 128 << 20, 1 << 20
 _PNG_MAGIC, _JPEG_MAGIC, _UTF8_BOM = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\xef\xbb\xbf"
 _IE, _UE, _BE = c.ReceiptOcrIntegrityError, c.ReceiptOcrUnavailableError, c.ReceiptImageInputError
 _JSON_ERR = (UnicodeDecodeError, ValidationError, ValueError)
@@ -69,25 +68,22 @@ def resolve_default_ocr_model_dir() -> Path:
             if len(gd.parents) >= 3 and (md := gd.parents[2] / "models" / sub).is_dir():
                 return md
     return local
-def _verify_pinned_ocr_artifacts(mdir: Path, spec: _Spec) -> tuple[Path, Path, _Chars]:
+def _verify_pinned_ocr_artifacts(mdir: Path, spec: _Spec) -> tuple[bytes, bytes, bytes]:
     base, fp, out = mdir.resolve(), spec.fingerprint, {}
     for tag in ("det", "rec", "charset"):
-        cur, rel, sha = mdir, getattr(fp, f"{tag}_relpath"), getattr(fp, f"{tag}_sha256")
-        _req(c.is_safe_relpath(rel), _IE, f"ocr_unsafe_relpath:{tag}")
-        for part in rel.split("/"):
-            _req(not (cur := cur / part).is_symlink(), _IE, f"ocr_unsafe_relpath:{tag}")
-        _req((res := cur.resolve()).is_relative_to(base), _IE, f"ocr_unsafe_relpath:{tag}")
-        data = _try(res.read_bytes, OSError, _UE, f"ocr_unreadable_artifact:{tag}")
-        _req(_sha(data) == sha, _IE, f"ocr_sha256_mismatch:{tag}")
-        _req(tag == "charset" or not any(m in data for m in _SHARD_MARKERS),
-             _IE, f"ocr_external_shard_disallowed:{tag}")
-        out[tag] = (res, data)
-    obj = _try(lambda: json.loads(out["charset"][1]), _JSON_ERR, _IE, "ocr_charset_invalid")
-    chars = obj.get("chars") if isinstance(obj, dict) else None
-    if not (isinstance(chars, list) and len(chars) >= 64 and chars[0] == "<blank>"
-            and all(isinstance(x, str) for x in chars)):
-        raise _IE("ocr_charset_invalid")
-    return out["det"][0], out["rec"][0], tuple(chars)
+        cur, rel, m = mdir, getattr(fp, f"{tag}_relpath"), _LCS if tag == "charset" else _LONNX
+        _req(c.is_safe_relpath(rel) and all(not (cur := cur / p).is_symlink() for p in
+             rel.split("/")) and (res := cur.resolve()).is_relative_to(base), _IE, f"ocr_p:{tag}")
+        try:
+            with res.open("rb") as fh:
+                s, d = os.fstat(fh.fileno()), b""
+                _req((s.st_mode & 0xF000) == 0x8000 and 0 < s.st_size <= m
+                     and 0 < len(d := fh.read(m + 1)) <= m, _IE, f"ocr_sz:{tag}")
+        except OSError as exc:
+            raise _UE(f"ocr_unreadable_artifact:{tag}") from exc
+        _req(_sha(d) == getattr(fp, f"{tag}_sha256"), _IE, f"ocr_sha256_mismatch:{tag}")
+        out[tag] = d if tag == "charset" else c.verify_onnx_proto(d, tag)
+    return out["det"], out["rec"], out["charset"]
 def _decode_and_normalize_image_bytes(image_bytes: bytes, cfg: _Cfg) -> tuple[_U8, int, int, str]:
     b, mx, mb = image_bytes, cfg.max_image_pixels, cfg.max_image_bytes
     _req(isinstance(b, bytes) and 0 < len(b) <= mb, _BE, "image_bytes_out_of_bounds")
@@ -105,9 +101,10 @@ def _order_and_clamp_quad(raw_box: Any, w: int, h: int) -> tuple[_F32, _Quad] | 
     lt, rt = sorted(bx[:2], key=lambda pt: pt[1]), sorted(bx[2:], key=lambda pt: pt[1])
     quad = np.array([lt[0], rt[0], rt[1], lt[1]], dtype=np.float32)
     pts = [(_ci(float(p[0]), w), _ci(float(p[1]), h)) for p in quad]
-    lb = _BBOX(poly := (pts[0], pts[1], pts[2], pts[3]), w, h)
-    ok = c.is_valid_non_self_intersecting_quad(poly) and lb[2] - lb[0] >= 4 and lb[3] - lb[1] >= 4
-    return (quad, poly) if ok else None
+    if c.polygon_signed_area2(poly := (pts[0], pts[1], pts[2], pts[3])) < 0:
+        quad, poly = quad[[0, 3, 2, 1]], (poly[0], poly[3], poly[2], poly[1])
+    return ((quad, poly) if c.is_valid_non_self_intersecting_quad(poly)
+            and (lb := _BBOX(poly, w, h))[2] - lb[0] >= 4 and lb[3] - lb[1] >= 4 else None)
 def _bilerp_quad(q: _F32, u0: float, u1: float, v0: float, v1: float) -> _F32:
     return np.array([(q[0] + (q[1] - q[0]) * u) * (1. - v) + (q[3] + (q[2] - q[3]) * u) * v
                      for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))], dtype=np.float32)
@@ -247,9 +244,9 @@ def _collect_split_bands(hr: int, df: _F32, t0: float, mp: int, dk: bool = True)
 def _bands_to_quads(bs: list[_Band], ht: bool, fr: Any, w: int, h: int) -> list[_QPair]:
     hi, (fw, fh, _), pt, out = np.linalg.inv(fr[2]), fr, cv2.perspectiveTransform, []
     for y0, y1, x0, x1 in bs:
-        ov = [o for o in bs if min(x1, o[3]) + 6 + 3 * ht > max(x0, o[2])]
-        tl = max((.5 * (o[1] + 1 + y0) + .5 for o in ov if o[1] < y0), default=0.)
-        bl = min((.5 * (y1 + 1 + o[0]) - .5 for o in ov if o[0] > y1), default=float(fh))
+        ov = [o for o in bs if min(x1, o[3]) + 7 + 3 * ht >= max(x0, o[2])]
+        tl = max((.5 * (o[1] + 1 + y0) + .75 for o in ov if o[1] < y0), default=0.)
+        bl = min((.5 * (y1 + 1 + o[0]) - .75 for o in ov if o[0] > y1), default=float(fh))
         a0, a1 = max(0., x0 - 2. - 2 * ht), min(fw - 1., x1 + 3. + ht)
         b0, b1 = max(tl, y0 - 1.5 - ht), min(bl, y1 + 2.5 + int(ht and y1 - y0 <= 12))
         pts = np.array([[[a0, b0], [a1, b0], [a1, b1], [a0, b1]]], np.float32)
@@ -317,10 +314,11 @@ def _ink_profile(rgb: _U8, quad: _F32) -> _Ink:
 def _quad_subbox(q: _F32, u0: float, u1: float, v0: float, v1: float,
                  w: int, h: int, fb: _Quad) -> _Quad:
     pts = [(_ci(float(p[0]), w), _ci(float(p[1]), h)) for p in _bilerp_quad(q, u0, u1, v0, v1)]
-    wb = _BBOX(poly := (pts[0], pts[1], pts[2], pts[3]), w, h)
-    if c.is_valid_non_self_intersecting_quad(poly) and wb[0] < wb[2] and wb[1] < wb[3]:
+    if c.polygon_signed_area2(poly := (pts[0], pts[1], pts[2], pts[3])) < 0:
+        poly = (poly[0], poly[3], poly[2], poly[1])
+    x0, y0, x1, y1 = _BBOX(poly, w, h)
+    if c.is_valid_non_self_intersecting_quad(poly) and x0 < x1 and y0 < y1:
         return poly
-    x0, y0, x1, y1 = wb
     x0, x1 = ((x0, x0 + 1) if x0 + 1 <= w else (max(0, x0 - 1), x0)) if x0 == x1 else (x0, x1)
     y0, y1 = ((y0, y0 + 1) if y0 + 1 <= h else (max(0, y0 - 1), y0)) if y0 == y1 else (y0, y1)
     rep: _Quad = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
@@ -364,30 +362,29 @@ def _decode_ctc_line(logits: _F32, cs: _Chars, quad: _F32, poly: _Quad,
         words.append(c.OcrWordBox(text=wt, bbox=_BBOX(wp, w, h), polygon=wp, confidence=wc))
     lc = min(1.0, max(0.0, round(sum(x[2] for x in em) / len(em), 6)))
     return _Line(text=txt, bbox=_BBOX(poly, w, h), polygon=poly, confidence=lc, words=tuple(words))
-def _init_runtimes(det_p: Path, rec_p: Path, fp: _Fp, threads: int,
+def _ort_sess(model_b: bytes, t: int, arena: bool = True) -> Any:
+    import onnxruntime as ort
+    ort.set_default_logger_severity(3)
+    so = ort.SessionOptions()
+    so.execution_mode, so.enable_cpu_mem_arena = ort.ExecutionMode.ORT_SEQUENTIAL, arena
+    so.intra_op_num_threads, so.inter_op_num_threads, so.log_severity_level = t, 1, 3
+    return ort.InferenceSession(model_b, sess_options=so, providers=["CPUExecutionProvider"])
+def _init_runtimes(det_b: bytes, rec_b: bytes, fp: _Fp, threads: int,
                    det_f: Any, rec_f: Any) -> tuple[Any, Any, str]:
-    ep, t = "EngineConfig.onnxruntime", max(1, int(threads))
-    params: dict[str, Any] = {
-        "Global.use_det": True, "Global.use_cls": False, "Global.use_rec": False,
-        "Global.log_level": "CRITICAL", "Det.model_path": str(det_p), "Det.score_mode": "slow",
-        "Det.limit_side_len": fp.det_limit_side_len, "Det.limit_type": fp.det_limit_type,
-        f"{ep}.use_cuda": False, f"{ep}.intra_op_num_threads": t, f"{ep}.inter_op_num_threads": 1}
+    t, params = max(1, int(threads)), {"Global.use_det": True, "Global.use_cls": False,
+        "Global.use_rec": False, "Global.log_level": "CRITICAL", "Det.score_mode": "slow",
+        "Det.limit_side_len": fp.det_limit_side_len, "Det.limit_type": fp.det_limit_type}
     if det_f is None:
         from rapidocr import EngineType, RapidOCR
-        for name in ("RapidOCR", "rapidocr"):
-            (lg := logging.getLogger(name)).setLevel(logging.CRITICAL)
+        for n in ("RapidOCR", "rapidocr"):
+            (lg := logging.getLogger(n)).setLevel(logging.CRITICAL)
             lg.propagate, lg.handlers[:] = False, [logging.NullHandler()]
         det = RapidOCR(params={**params, "Det.engine_type": EngineType.ONNXRUNTIME})
+        det.cfg.Det._set_flag("allow_objects", True)
+        det.cfg.Det.session = _ort_sess(det_b, t, arena=False)
     else:
-        det = det_f(params={**params, "Det.engine_type": "onnxruntime"})
-    if rec_f is None:
-        import onnxruntime as ort
-        ort.set_default_logger_severity(3)
-        (so := ort.SessionOptions()).execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        so.intra_op_num_threads, so.inter_op_num_threads, so.log_severity_level = t, 1, 3
-        rec = ort.InferenceSession(str(rec_p), sess_options=so, providers=["CPUExecutionProvider"])
-    else:
-        rec = rec_f(str(rec_p), providers=["CPUExecutionProvider"])
+        det = det_f(params={**params, "Det.engine_type": "onnxruntime"}, model_bytes=det_b)
+    rec = _ort_sess(rec_b, t) if rec_f is None else rec_f(rec_b, providers=["CPUExecutionProvider"])
     rec_in = str(rec.get_inputs()[0].name)
     det(np.full((32, 64, 3), 255, np.uint8))
     rec.run(None, {rec_in: np.ones((1, 3, fp.rec_input_height, 32), np.float32)})
@@ -409,9 +406,10 @@ class OnnxPpOcrEngine:
         spec: _Spec = c.DEFAULT_PINNED_PPOCR_V5_MODEL, config: _Cfg | None = None,
         _det_factory: Any = None, _rec_session_factory: Any = None) -> OnnxPpOcrEngine:
         resolved = resolve_default_ocr_model_dir() if model_dir is None else Path(model_dir)
-        det_p, rec_p, chars = _verify_pinned_ocr_artifacts(resolved, spec)
-        rt = _try(lambda: _init_runtimes(det_p, rec_p, spec.fingerprint, intra_op_threads,
-                  _det_factory, _rec_session_factory), Exception, _UE, "ocr_engine_init_failed")
+        det_b, rec_b, cs_b = _verify_pinned_ocr_artifacts(resolved, spec)
+        chars, rt = c.parse_ocr_charset(cs_b), _try(lambda: _init_runtimes(det_b, rec_b,
+            spec.fingerprint, intra_op_threads, _det_factory, _rec_session_factory),
+            Exception, _UE, "ocr_engine_init_failed")
         return cls(spec, config or c.ReceiptOcrConfig(), rt, chars)
     @property
     def fingerprint(self) -> _Fp:
@@ -493,6 +491,5 @@ class PrecomputedOcrEngine:
     def __repr__(self) -> str:
         fp_s, n = self._fp.fingerprint_id[:12], len(self._by_sha256)
         return f"PrecomputedOcrEngine(fp={fp_s!r}, images={n}, redacted=True)"
-# fmt: on
-
 __all__ = ["OnnxPpOcrEngine", "PrecomputedOcrEngine", "resolve_default_ocr_model_dir"]
+# fmt: on

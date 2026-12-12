@@ -25,7 +25,7 @@ def test_v34_line_budgets_and_airgap_ast_invariants() -> None:
     mcp_r = cnt[root / "mcp_servers" / "receipt.py"]
     assert mcp_r <= 240 and rec_n + mcp_r <= 2_620 and sum(cnt.values()) <= 26_220
     assert all(n <= 500 for p, n in cnt.items() if p.is_relative_to(rdir))
-    assert (rdir / "ocr_contracts.py").is_file() and cnt[rdir / "ocr_contracts.py"] <= 245
+    assert (rdir / "ocr_contracts.py").is_file() and cnt[rdir / "ocr_contracts.py"] <= 290
     net = frozenset("httpx urllib requests socket huggingface_hub".split())
     leaf = frozenset("contracts shared receipt".split())
     for path in [*sorted(rdir.glob("ocr_*.py")), *sorted((root / "approval").glob("*.py"))]:
@@ -94,6 +94,12 @@ def test_v34_field_region_geometry_and_g2_baseline() -> None:
     clamped = r.polygon_to_clamped_bbox(((-5, 10), (500, 10), (500, 40), (-5, 40)), 400, 300)
     assert clamped == (0, 10, 400, 40) and r.boxes_overlap((0, 0, 10, 10), (9, 9, 20, 20))
     assert not r.boxes_overlap((0, 0, 10, 10), (10, 0, 20, 10))
+    assert r.polygons_intersect(((0, 10), (560, 10), (560, 30), (0, 30)),
+        ((560, 10), (700, 10), (700, 30), (560, 30)))  # fmt: skip
+    assert r.polygons_intersect(((0, 0), (10, 0), (10, 10), (0, 10)),
+        ((10, 10), (20, 10), (20, 20), (10, 20)))  # fmt: skip
+    assert not r.polygons_intersect(((0, 0), (10, 0), (10, 10), (0, 10)),
+        ((11, 0), (20, 0), (20, 10), (11, 10)))  # fmt: skip
     assert r.compute_bbox_iou((0, 0, 10, 10), (0, 0, 10, 10)) == 1.0
     assert r.compute_bbox_iou((0, 0, 10, 10), (5, 0, 15, 10)) == pytest.approx(1 / 3)
     assert r.compute_bbox_iou((0, 0, 10, 10), (10, 0, 20, 10)) == 0.0
@@ -105,7 +111,10 @@ def test_v34_field_region_geometry_and_g2_baseline() -> None:
     )  # fmt: skip
     reg = r.ReceiptFieldRegion(**base)
     assert r.ReceiptFieldRegion.model_validate_json(reg.model_dump_json()) == reg
+    rev = ((10, 20), (10, 50), (110, 50), (110, 20))
+    assert r.polygon_signed_area2(rev) < 0
     for bad in (
+        {"polygon": rev},
         {"polygon": ((10, 20), (110, 20), (110, 20), (10, 50))},
         {"polygon": ((10, 20), (110, 50), (110, 20), (10, 50))},
         {"polygon": ((10, 20), (120, 50), (110, 20), (15, 50)), "bbox": (10, 20, 120, 50)},
@@ -114,6 +123,8 @@ def test_v34_field_region_geometry_and_g2_baseline() -> None:
     ):  # fmt: skip
         with pytest.raises(ValidationError):
             r.ReceiptFieldRegion(**{**base, **bad})
+    with pytest.raises(ValidationError):
+        r.OcrWordBox(text="x", bbox=(10, 20, 110, 50), polygon=rev, confidence=0.9)
     g2_path = Path(__file__).resolve().parents[2] / "tests" / "golden" / "g2_unwaived_bd82356.json"
     g2 = json.loads(g2_path.read_text("utf-8"))
     assert set(g2) == {"K_v3", "M_v3", "S_v3"} and sum(len(v) for v in g2.values()) == 240

@@ -32,9 +32,12 @@ def _mk_img(w: int, h: int, *, fmt: str = "PNG", orient: int | None = None) -> b
         ex[274] = orient
     im.save(buf, format=fmt, **({} if ex is None else {"exif": ex}))
     return buf.getvalue()
-def _mk_dir(root: Path, det: bytes = b"det") -> tuple[Path, c.PinnedOcrModelSpec]:
+_DET_PB, _REC_PB = b"\x08\x07\x3a\x00", b"\x08\x08\x3a\x00"
+def _pb_ld(fn: int, body: bytes) -> bytes:
+    return bytes([(fn << 3) | 2, len(body)]) + body
+def _mk_dir(root: Path, det: bytes = _DET_PB) -> tuple[Path, c.PinnedOcrModelSpec]:
     root.mkdir(parents=True, exist_ok=True)
-    rec, cs = b"rec", json.dumps({"chars": _CHARS}, ensure_ascii=False).encode("utf-8")
+    rec, cs = _REC_PB, json.dumps({"chars": _CHARS}, ensure_ascii=False).encode("utf-8")
     for name, data in (("det.onnx", det), ("rec.onnx", rec), ("vocab.json", cs)):
         (root / name).write_bytes(data)
     fp = c.OcrEngineFingerprint(
@@ -81,9 +84,16 @@ def test_artifact_verification_blocks_before_factories(tmp_path: Path) -> None:
     bad_sp = c.PinnedOcrModelSpec.model_construct(**{**spec.model_dump(), "fingerprint": bad_fp})
     with pytest.raises(c.ReceiptOcrIntegrityError):
         load(mdir, spec=bad_sp, **kw)
-    shard_dir, shard_sp = _mk_dir(tmp_path / "shard", b"hdr external_data tail")
-    with pytest.raises(c.ReceiptOcrIntegrityError):
-        load(shard_dir, spec=shard_sp, **kw)
+    kv = _pb_ld(1, b"location") + _pb_ld(2, b"weights.bin")
+    pb_init = b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x68\x01" + _pb_ld(14, kv)))
+    assert b"external_data" not in pb_init and b".onnx" not in pb_init
+    bad_pbs = (pb_init, b"\x08\x07" + _pb_ld(7, _pb_ld(1, _pb_ld(5, _pb_ld(5, b"\x68\x01")))),
+               b"\x08\x07" + _pb_ld(7, _pb_ld(15, _pb_ld(1, _pb_ld(14, kv)))), b"\x08\x07\x3a\x05")
+    for idx, pb in enumerate(bad_pbs):
+        sd, sp = _mk_dir(tmp_path / f"shard_{idx}", pb)
+        with pytest.raises(c.ReceiptOcrIntegrityError):
+            load(sd, spec=sp, **kw)
+    assert c.verify_onnx_proto(b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x68\x00")), "det")
     assert calls == []
 
 def test_stub_ctc_word_boxes_exif_transpose_and_input_guards(tmp_path: Path) -> None:
@@ -170,7 +180,14 @@ def test_real_local_onnx_smoke_airgapped_and_silent_stderr(
     ImageDraw.Draw(im).text((24, 24), "Tổng cộng: 120.000.000 VND", fill=(0, 0, 0),
                             font=ImageFont.truetype(font_p, 28))
     im.save(buf, format="PNG")
+    mdir, orig_open, opens = e.resolve_default_ocr_model_dir().resolve(), Path.open, []
+    def _cnt_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.resolve().is_relative_to(mdir):
+            opens.append(self.name)
+        return orig_open(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", _cnt_open)
     tr = e.OnnxPpOcrEngine.from_local_dir().recognize_image(buf.getvalue())
+    assert sorted(opens) == ["PP-OCRv5_mobile_det_infer.onnx", "asternet.onnx", "vocab.json"]
     joined = " ".join(ln.text for ln in tr.lines)
     assert "Tổng cộng" in joined and "120.000.000" in joined
     assert tr.lines and all(ln.words for ln in tr.lines) and capsys.readouterr().err == ""
@@ -448,4 +465,33 @@ def test_real_onnx_optical_degraded_header_rejects_spurious_dark_core_splits() -
         ext = extract_and_ground_receipt("r0001", tr)
         assert ext.receipt_payload["seller"]["name"] == expected and not ext.warnings
     assert fbs >= 1
+def test_in_memory_single_read_and_winding_gap(tmp_path: Path, monkeypatch: Any) -> None:
+    mdir, spec = _mk_dir(tmp_path / "once")
+    orig_open, opens, seen = Path.open, [], {}
+    def _cnt_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        mode = str(args[0] if args else kwargs.get("mode", "r"))
+        if "r" in mode and self.resolve().is_relative_to(mdir.resolve()):
+            opens.append(self.name)
+        return orig_open(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", _cnt_open)
+    def _det_f(*, params: dict[str, Any], model_bytes: bytes) -> Any:
+        seen["det"], seen["has_path"] = model_bytes, "Det.model_path" in params
+        for name in ("det.onnx", "rec.onnx", "vocab.json"):
+            (mdir / name).write_bytes(b"TAMPERED")
+        return lambda _: SimpleNamespace(boxes=None)
+    def _rec_f(model_bytes: bytes, **_: Any) -> Any:
+        seen["rec"] = model_bytes
+        return SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="images")],
+                               run=lambda *_: [np.zeros((8, 1, len(_CHARS)), np.float32)])
+    e.OnnxPpOcrEngine.from_local_dir(mdir, spec=spec, _det_factory=_det_f,
+                                     _rec_session_factory=_rec_f)
+    assert opens == ["det.onnx", "rec.onnx", "vocab.json"]
+    assert seen == {"det": _DET_PB, "has_path": False, "rec": _REC_PB}
+    qs = e._bands_to_quads([(10, 21, 10, 180), (22, 33, 10, 180)], False,
+                           (200, 60, np.eye(3, dtype=np.float32)), 200, 60)
+    assert len(qs) == 2 and not c.polygons_intersect(qs[0][1], qs[1][1])
+    assert all(c.polygon_signed_area2(p) > 0 for _, p in qs)
+    q_ref = np.array([[100., 10.], [10., 10.], [10., 40.], [100., 40.]], np.float32)
+    sb = e._quad_subbox(q_ref, 0.0, 1.0, 0.0, 1.0, 200, 100, ((0, 0), (10, 0), (10, 10), (0, 10)))
+    assert c.polygon_signed_area2(sb) > 0
 # fmt: on

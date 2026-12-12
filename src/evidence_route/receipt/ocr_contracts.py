@@ -87,7 +87,7 @@ def polygons_intersect(poly_a: QuadPolygon, poly_b: QuadPolygon) -> bool:
     for nx, ny in axes:
         pa = [q[0] * nx + q[1] * ny for q in poly_a]
         pb = [q[0] * nx + q[1] * ny for q in poly_b]
-        if max(pa) <= min(pb) or max(pb) <= min(pa):
+        if max(pa) < min(pb) or max(pb) < min(pa):
             return False
     return bool(axes)
 def compute_bbox_iou(a: _BBox, b: _BBox) -> float:
@@ -103,7 +103,7 @@ def _val_quad_bbox(poly: QuadPolygon, bbox: _BBox, bounds: tuple[int, int] | Non
     if bounds and (max(xs) > bounds[0] or max(ys) > bounds[1]):
         raise ValueError("polygon coordinates exceed image dimensions.")
     exp = polygon_to_clamped_bbox(poly, *bounds) if bounds else (min(xs), min(ys), max(xs), max(ys))
-    if bbox != exp or bbox[0] >= bbox[2] or bbox[1] >= bbox[3]:
+    if bbox != exp or bbox[0] >= bbox[2] or bbox[1] >= bbox[3] or polygon_signed_area2(poly) <= 0:
         raise ValueError("bbox must match polygon bounds and have positive area.")
 
 class OcrEngineFingerprint(ContractModel):
@@ -242,4 +242,45 @@ class ReceiptOcrEngine(Protocol):
     def fingerprint(self) -> OcrEngineFingerprint: ...
     def recognize_image(self, image_bytes: bytes, *,
         receipt_id: str | None = None) -> OcrPageTranscript: ...
+
+_PB_SUB: dict[str, dict[int, str]] = {
+    "m": {7: "g", 25: "f"}, "f": {7: "n", 11: "a"}, "g": {1: "n", 5: "t", 15: "s"},
+    "n": {5: "a"}, "s": {1: "t", 2: "t"}, "a": {5: "t", 6: "g", 10: "t", 11: "g", 22: "s", 23: "s"},
+}
+def _pb_req(ok: bool, code: str) -> None:
+    if not ok:
+        raise ReceiptOcrIntegrityError(code)
+def _pb_vi(buf: bytes, pos: int, end: int, code: str) -> tuple[int, int]:
+    val = sh = 0
+    while pos < end and sh < 64:
+        b, pos, val = buf[pos], pos + 1, val | ((buf[pos] & 0x7F) << sh)
+        if b < 0x80 and (sh < 63 or b <= 1):
+            return val, pos
+        sh += 7
+    raise ReceiptOcrIntegrityError(code)
+def verify_onnx_proto(buf: bytes, tag: str) -> bytes:
+    bad, ext, st = f"ocr_proto:{tag}", f"ocr_external_shard:{tag}", [("m", 0, len(buf))]
+    _pb_req(bool(buf), bad)
+    while st:
+        kind, pos, end = st.pop()
+        while pos < end:
+            hd, pos = _pb_vi(buf, pos, end, bad)
+            _pb_req((fn := hd >> 3) > 0 and (wt := hd & 7) in (0, 1, 2, 5), bad)
+            v, pos = _pb_vi(buf, pos, end, bad) if wt in (0, 2) else (4 + 4 * (wt == 1), pos)
+            a, pos = (v, pos) if wt == 0 else (pos, pos + v)
+            _pb_req((not (nk := _PB_SUB.get(kind, {}).get(fn)) or wt == 2) and pos <= end, bad)
+            _pb_req(kind != "t" or (fn != 14 and (fn != 13 or (wt == 0 and a == 0))), ext)
+            if nk:
+                st.append((nk, a, pos))
+    return buf
+def parse_ocr_charset(raw: bytes) -> tuple[str, ...]:
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ReceiptOcrIntegrityError("ocr_charset_invalid") from exc
+    chars = obj.get("chars") if isinstance(obj, dict) else None
+    if not (isinstance(chars, list) and len(chars) >= 64 and chars[0] == "<blank>"
+            and all(isinstance(x, str) for x in chars)):
+        raise ReceiptOcrIntegrityError("ocr_charset_invalid")
+    return tuple(chars)
 # fmt: on
