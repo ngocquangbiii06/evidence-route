@@ -196,6 +196,23 @@
     .dot { width: 10px; height: 10px; border-radius: 2px; align-self: center; display: inline-block; flex: none; }
     .d-rec { background: var(--rec); } .d-rag { background: var(--rag); } .d-calc { background: var(--calc); } .d-bi { background: var(--bi); }
     .ev-foot-note { margin: 10px 10px 2px; font-size: 13px; line-height: 1.5; color: var(--mute); }
+    .evrow-wrap { display: flex; align-items: center; gap: 6px; } .evrow-wrap .evrow { flex: 1; min-width: 0; }
+    .crop-pill, .crop-action-btn { border: 1px solid var(--rec); background: var(--rec-bg); color: var(--rec-t); font: 600 13px/1.2 var(--font-sans); border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .crop-pill { min-height: 36px; padding: 6px 10px; flex: none; } .crop-action-btn { min-height: 44px; padding: 8px 14px; margin-top: 12px; }
+    .crop-pill:hover, .crop-action-btn:hover { background: #F7D894; border-color: var(--rec-t); }
+    .mk[data-has-crop="true"] { border-bottom: 2px dotted var(--rec-t); }
+    .crop-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(11, 31, 58, 0.56); display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .crop-dialog { width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 6px 6px 14px 14px; box-shadow: 0 18px 44px rgba(11, 31, 58, 0.24); }
+    .crop-top-bar { height: 5px; background: var(--rec); } .crop-close { flex: none; }
+    .crop-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: #F8F9FB; }
+    .crop-title { margin: 0; font-size: 17px; line-height: 1.35; color: var(--ink); }
+    .crop-body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .crop-stage { min-height: 120px; padding: 16px; border-radius: 10px; border: 1px dashed #CBD5E1; background: #F3F4F6; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; }
+    .crop-img { max-width: 100%; max-height: 280px; width: auto; height: auto; border-radius: 4px; border: 1px solid #D9DEE6; background: #F3F4F6; }
+    .crop-status { margin: 0; font-size: 14px; line-height: 1.5; color: var(--mute); } .crop-status.is-err { color: var(--over); font-weight: 600; }
+    .crop-mask-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--mute); }
+    .crop-meta { margin: 0; padding-top: 12px; border-top: 1px solid #EEF1F5; display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 8px 12px; font-size: 14px; }
+    .crop-meta dt { color: var(--mute); } .crop-meta dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
     .inspector-empty { color: var(--mute); font-size: 14px; margin: 8px 10px; line-height: 1.55; }
 
     /* Evaluation Trace JSON Card */
@@ -219,7 +236,8 @@
       .result-headline { font-size: 26px; line-height: 1.28; }
       .wf-fig { border-right: 0; border-bottom: 1px solid #EEF1F5; padding: 16px 12px 12px 52px; }
       .ledger-table th, .ledger-table td { padding: 9px 12px; }
-      .ev-dl { grid-template-columns: 1fr; gap: 4px; }
+      .ev-dl, .crop-meta { grid-template-columns: 1fr; gap: 4px; }
+      .crop-dialog { max-height: 94vh; }
       .flow-section { padding: 14px; margin-top: 16px; }
       .clarify-panel { padding: 16px; }
     }
@@ -372,6 +390,18 @@
     </section>
   </div>
 
+  <div id="crop-modal" class="crop-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="crop-modal-title">
+    <div class="crop-dialog">
+      <div class="crop-top-bar"></div>
+      <div class="crop-head"><h2 id="crop-modal-title" class="crop-title">Vùng ảnh bằng chứng OCR</h2><button type="button" id="crop-close-btn" class="btn-secondary crop-close">Đóng</button></div>
+      <div class="crop-body">
+        <div class="crop-stage"><p id="crop-status" class="crop-status" role="status"></p><img id="crop-img" class="crop-img hidden" alt="Vùng ảnh bằng chứng OCR đã che đa giác"></div>
+        <p class="crop-mask-note">Các pixel ngoài đa giác 4 đỉnh đã xác minh được che bằng nền #F3F4F6 để không lộ nội dung ngoài trường bằng chứng.</p>
+        <dl id="crop-meta" class="crop-meta"></dl>
+      </div>
+    </div>
+  </div>
+
   <script>
     (function () {
       "use strict";
@@ -387,9 +417,8 @@
         lastQueryResponse: null,
         lastTraceRecord: null,
         clarificationContext: null,
-        evidenceMap: new Map(),
-        footnoteMap: new Map(),
-        selectedEvidenceId: null,
+        evidenceMap: new Map(), fieldRegions: new Map(), footnoteMap: new Map(),
+        selectedEvidenceId: null, cropObjectUrl: null, cropReqSeq: 0, cropAbort: null, cropReturnFocus: null,
         lawOpen: false,
         evalMode: false,
         receiptsOpen: false,
@@ -444,8 +473,10 @@
         evalJsonPanel: document.getElementById("eval-json-panel"),
         toggleJsonBtn: document.getElementById("toggle-json-btn"),
         copyJsonBtn: document.getElementById("copy-json-btn"),
-        rawJsonBody: document.getElementById("raw-json-body"),
-        rawJsonPre: document.getElementById("raw-json-pre")
+        rawJsonBody: document.getElementById("raw-json-body"), rawJsonPre: document.getElementById("raw-json-pre"),
+        cropModal: document.getElementById("crop-modal"), cropModalTitle: document.getElementById("crop-modal-title"),
+        cropCloseBtn: document.getElementById("crop-close-btn"), cropStatus: document.getElementById("crop-status"),
+        cropImg: document.getElementById("crop-img"), cropMeta: document.getElementById("crop-meta")
       };
 
       function evidenceKind(eid) {
@@ -708,6 +739,100 @@
         }
       }
 
+      function activeTraceId() {
+        return (state.lastTraceRecord && state.lastTraceRecord.trace_id) || (state.lastQueryResponse && state.lastQueryResponse.trace_id) || "";
+      }
+      function syncFieldRegions(source) {
+        const raw = (source && source.field_regions && typeof source.field_regions === "object")
+          ? source.field_regions
+          : (source && source.response && source.response.field_regions && typeof source.response.field_regions === "object" ? source.response.field_regions : null);
+        if (!raw) return false;
+        let changed = false;
+        Object.keys(raw).forEach(function (eid) {
+          const reg = raw[eid];
+          if (eid.startsWith("EV_REC_") && reg && typeof reg === "object" && reg.evidence_id === eid) {
+            if (!state.fieldRegions.has(eid)) changed = true;
+            state.fieldRegions.set(eid, reg);
+          }
+        });
+        return changed;
+      }
+      function getFieldRegion(eid) {
+        return (typeof eid === "string" && eid.startsWith("EV_REC_") && activeTraceId()) ? (state.fieldRegions.get(eid) || null) : null;
+      }
+      function revokeCropUrl() {
+        if (state.cropObjectUrl) { URL.revokeObjectURL(state.cropObjectUrl); state.cropObjectUrl = null; }
+      }
+      function closeCropModal() {
+        state.cropReqSeq += 1;
+        if (state.cropAbort) { state.cropAbort.abort(); state.cropAbort = null; }
+        revokeCropUrl();
+        el.cropImg.onload = null; el.cropImg.onerror = null; el.cropImg.removeAttribute("src"); el.cropImg.classList.add("hidden");
+        el.cropStatus.textContent = ""; el.cropStatus.classList.remove("is-err"); el.cropModal.classList.add("hidden");
+        if (state.cropReturnFocus && typeof state.cropReturnFocus.focus === "function" && document.contains(state.cropReturnFocus)) state.cropReturnFocus.focus();
+        state.cropReturnFocus = null;
+      }
+      function renderCropMeta(region) {
+        const bboxTxt = Array.isArray(region.bbox) ? "[" + region.bbox.join(", ") + "]" : "—";
+        const confTxt = typeof region.confidence === "number" && isFinite(region.confidence) ? (region.confidence * 100).toFixed(1) + "%" : "—";
+        const sha = typeof region.image_sha256 === "string" ? region.image_sha256 : "", frag = document.createDocumentFragment();
+        [["Mã bằng chứng", region.evidence_id || "—", "mono", ""], ["Khung bao (bbox)", bboxTxt, "mono num", ""], ["Độ tin cậy OCR", confTxt, "num", ""], ["SHA-256 ảnh nguồn", sha ? sha.slice(0, 12) + "…" : "—", "mono", sha]].forEach(function (row) {
+          const dt = document.createElement("dt"); dt.textContent = row[0];
+          const dd = document.createElement("dd"); dd.textContent = row[1];
+          if (row[2]) dd.className = row[2];
+          if (row[3]) dd.title = row[3];
+          frag.appendChild(dt); frag.appendChild(dd);
+        });
+        el.cropMeta.replaceChildren(frag);
+      }
+      function setCropError(msg) {
+        el.cropImg.classList.add("hidden"); el.cropStatus.classList.remove("hidden"); el.cropStatus.classList.add("is-err"); el.cropStatus.textContent = msg;
+      }
+      async function openCropModal(eid, triggerEl) {
+        const region = getFieldRegion(eid), tid = activeTraceId();
+        if (!region || !tid) return;
+        const seq = ++state.cropReqSeq;
+        if (state.cropAbort) state.cropAbort.abort();
+        state.cropAbort = typeof AbortController === "function" ? new AbortController() : null;
+        state.cropReturnFocus = triggerEl || document.activeElement;
+        revokeCropUrl();
+        const ev = state.evidenceMap.get(eid);
+        el.cropModalTitle.textContent = "Vùng ảnh OCR — " + (ev ? evidenceTitles(ev).full : eid);
+        renderCropMeta(region);
+        el.cropImg.onload = null; el.cropImg.onerror = null; el.cropImg.removeAttribute("src"); el.cropImg.classList.add("hidden");
+        el.cropStatus.classList.remove("is-err", "hidden"); el.cropStatus.textContent = "Đang tải vùng ảnh đã che đa giác…";
+        el.cropModal.classList.remove("hidden"); el.cropCloseBtn.focus();
+        const url = "/v1/traces/" + encodeURIComponent(tid) + "/evidence/" + encodeURIComponent(eid) + "/crop";
+        try {
+          const opts = { cache: "no-store", headers: { Accept: "image/png" } };
+          if (state.cropAbort) opts.signal = state.cropAbort.signal;
+          const res = await fetch(url, opts);
+          if (seq !== state.cropReqSeq) return;
+          if (!res.ok) { setCropError(res.status === 409 ? "Vùng ảnh đang chờ phê duyệt hoặc tệp ảnh nguồn đã thay đổi (HTTP 409)." : (res.status === 404 ? "Không có vùng ảnh cho bằng chứng này (HTTP 404)." : "Không tải được vùng ảnh bằng chứng (HTTP " + res.status + ").")); return; }
+          const ctype = (res.headers.get("content-type") || "").toLowerCase(), blob = await res.blob();
+          if (seq !== state.cropReqSeq) return;
+          if (!blob.size || (ctype && ctype.indexOf("image/png") === -1)) { setCropError("Phản hồi ảnh bằng chứng không hợp lệ."); return; }
+          const objUrl = URL.createObjectURL(blob); state.cropObjectUrl = objUrl;
+          let triedDataUrl = false;
+          el.cropImg.alt = "Vùng ảnh OCR cho " + eid;
+          el.cropImg.onload = function () { if (seq === state.cropReqSeq) { el.cropStatus.classList.add("hidden"); el.cropImg.classList.remove("hidden"); } };
+          el.cropImg.onerror = function () {
+            if (seq !== state.cropReqSeq) return;
+            if (!triedDataUrl && typeof FileReader === "function") {
+              triedDataUrl = true; revokeCropUrl();
+              const rdr = new FileReader();
+              rdr.onload = function () { if (seq === state.cropReqSeq && typeof rdr.result === "string") el.cropImg.src = rdr.result; };
+              rdr.readAsDataURL(blob); return;
+            }
+            setCropError("Không thể hiển thị ảnh vùng bằng chứng.");
+          };
+          el.cropImg.src = objUrl;
+        } catch (err) {
+          if (seq !== state.cropReqSeq || (err && err.name === "AbortError")) return;
+          setCropError("Không kết nối được tới máy chủ để tải vùng ảnh.");
+        }
+      }
+
       function renderEvidenceInspector(item, requestedId) {
         if (!item) {
           el.evDetailCard.classList.add("hidden");
@@ -738,6 +863,15 @@
           qEl.className = kind === "rag" ? "ev-law-quote serif" : (kind === "calc" || kind === "bi" ? "ev-calc-quote mono" : "ev-plain-quote");
           qEl.textContent = item.quote;
           frag.appendChild(qEl);
+        }
+        const region = getFieldRegion(item.evidence_id);
+        if (region) {
+          const cropBtn = document.createElement("button"); cropBtn.type = "button"; cropBtn.className = "crop-action-btn";
+          cropBtn.setAttribute("data-crop-evidence-id", item.evidence_id);
+          const conf = typeof region.confidence === "number" && isFinite(region.confidence) ? " (" + (region.confidence * 100).toFixed(1) + "%)" : "";
+          cropBtn.textContent = "Xem vùng ảnh OCR" + conf;
+          cropBtn.addEventListener("click", function () { openCropModal(item.evidence_id, cropBtn); });
+          frag.appendChild(cropBtn);
         }
         const dl = document.createElement("dl"); dl.className = "ev-dl";
         [
@@ -784,7 +918,17 @@
             val.textContent = kind === "rag" ? "" : formatEvidenceValue(ev);
             btn.appendChild(dot); btn.appendChild(lbl); btn.appendChild(val);
             btn.addEventListener("click", function () { selectEvidence(ev.evidence_id); });
-            grp.appendChild(btn);
+            if (getFieldRegion(ev.evidence_id)) {
+              const wrap = document.createElement("div"); wrap.className = "evrow-wrap";
+              const cropBtn = document.createElement("button"); cropBtn.type = "button";
+              cropBtn.className = "crop-pill"; cropBtn.setAttribute("data-crop-evidence-id", ev.evidence_id);
+              cropBtn.setAttribute("aria-label", "Xem vùng ảnh OCR cho " + ev.evidence_id);
+              cropBtn.textContent = "Xem vùng ảnh";
+              cropBtn.addEventListener("click", function () { selectEvidence(ev.evidence_id); openCropModal(ev.evidence_id, cropBtn); });
+              wrap.appendChild(btn); wrap.appendChild(cropBtn); grp.appendChild(wrap);
+            } else {
+              grp.appendChild(btn);
+            }
           });
           frag.appendChild(grp);
         });
@@ -827,6 +971,10 @@
         btn.type = "button";
         btn.className = (isChip ? "fn-chip mk-" : "mk mk-") + evidenceKind(eid);
         btn.setAttribute("data-evidence-id", eid);
+        if (getFieldRegion(eid)) {
+          btn.setAttribute("data-has-crop", "true");
+          btn.title = "Có vùng ảnh OCR — bấm để xem chi tiết và ảnh cắt";
+        }
         if (isChip) { btn.setAttribute("aria-label", "Mở bằng chứng chú thích " + fn); btn.textContent = String(fn); }
         else { btn.appendChild(document.createTextNode(labelText)); const sup = document.createElement("sup"); sup.textContent = String(fn); btn.appendChild(sup); }
         btn.addEventListener("click", function () { selectEvidence(eid, true); });
@@ -1089,6 +1237,41 @@
         return v !== null && v !== undefined && /^\d+(?:\.\d+)?$/.test(String(v));
       }
 
+      function pickStructuredCalcNum(obj, keys) {
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+        for (let i = 0; i < keys.length; i++) { if (isNonNegNumericValue(obj[keys[i]])) return String(obj[keys[i]]); }
+        return null;
+      }
+      function extractEwalletWaterfallData(evs, calcEvs, premises) {
+        const rulesEvs = evs.filter(function (ev) { return ev.agent === "rules" || ev.evidence_id.startsWith("EV_CALC_"); });
+        const structEv = rulesEvs.find(function (ev) { return ev.value && typeof ev.value === "object" && !Array.isArray(ev.value); });
+        const sObj = structEv ? structEv.value : null;
+        const premEv = rulesEvs.find(function (ev) { return ev.evidence_id.indexOf("_premises_") !== -1; });
+        const verdictEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_verdict_") !== -1; });
+        const sCum = pickStructuredCalcNum(sObj, ["cumulative_vnd", "cum"]), sEx = pickStructuredCalcNum(sObj, ["excess_vnd", "excess"]);
+        const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && isNonNegNumericValue(ev.value); }) || (sCum !== null ? { evidence_id: structEv.evidence_id, value: sCum, unit: "VND" } : null);
+        const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && isNonNegNumericValue(ev.value); }) || (sEx !== null ? { evidence_id: structEv.evidence_id, value: sEx, unit: "VND" } : null);
+        const priorPart = premises.find(function (p) { return p.key === "monthly_prior_spend_vnd" && isNonNegNumericValue(p.raw); });
+        const sPrior = pickStructuredCalcNum(sObj, ["monthly_prior_spend_vnd", "prior_vnd"]);
+        const priorEv = evs.find(function (ev) { return ev.unit === "VND" && ev.evidence_id.indexOf("_prior_") !== -1 && isNonNegNumericValue(ev.value); })
+          || (priorPart && premEv ? { evidence_id: premEv.evidence_id, value: priorPart.raw, unit: "VND", label: PREMISE_LABELS.monthly_prior_spend_vnd } : null)
+          || (sPrior !== null ? { evidence_id: structEv.evidence_id, value: sPrior, unit: "VND", label: PREMISE_LABELS.monthly_prior_spend_vnd } : null);
+        let recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && isNonNegNumericValue(ev.value); });
+        const sTx = recTotals.length === 0 ? pickStructuredCalcNum(sObj, ["transaction_vnd"]) : null;
+        if (sTx !== null) recTotals = [{ evidence_id: structEv.evidence_id, value: sTx, unit: "VND" }];
+        let limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1 || ev.evidence_id.startsWith("EV_LAW_")) && isNonNegNumericValue(ev.value); }) || null;
+        const sLim = !limitEv ? pickStructuredCalcNum(sObj, ["limit_vnd", "cap_vnd"]) : null;
+        if (sLim !== null) limitEv = { evidence_id: structEv.evidence_id, value: sLim, unit: "VND" };
+        if (!limitEv) {
+          const capSrc = verdictEv || cumEv || excessEv;
+          const capM = (verdictEv && verdictEv.quote && /\bcap=(\d+(?:\.\d+)?)\s*VND\b/.exec(verdictEv.quote))
+            || (capSrc && capSrc.quote && /^monthly_receipts_sum_vnd\b[^>]*>\s*(\d+(?:\.\d+)?)\s*VND$/.exec(capSrc.quote))
+            || (excessEv && excessEv.quote && /^limit_excess_vnd\s*=\s*\d+(?:\.\d+)?\s*-\s*(\d+(?:\.\d+)?)\s*=\s*\d+(?:\.\d+)?\s*VND$/.exec(excessEv.quote));
+          if (capM && isNonNegNumericValue(capM[1])) limitEv = { evidence_id: (verdictEv || capSrc).evidence_id, value: capM[1], unit: "VND" };
+        }
+        return { priorEv: priorEv, recTotals: recTotals, cumEv: cumEv, excessEv: excessEv, limitEv: limitEv };
+      }
+
       function buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) {
         if (!limitEv || !isNonNegNumericValue(limitEv.value) || !cumEv || !isNonNegNumericValue(cumEv.value)) return null;
         const priorNum = priorEv && isNonNegNumericValue(priorEv.value) ? Number(priorEv.value) : null;
@@ -1096,7 +1279,7 @@
         if (priorNum !== null) bars.push({ label: "Đã chi trước", from: 0, to: priorNum, val: formatCompactTr(priorNum), cls: "wf-bar-prior", color: "#344054" });
         const singleRec = recTotals.length === 1 ? recTotals[0] : null;
         if (singleRec) {
-          const rv = Number(singleRec.value), rid = singleRec.evidence_id.split("_")[2] || "";
+          const rv = Number(singleRec.value), rid = singleRec.evidence_id.startsWith("EV_REC_") ? (singleRec.evidence_id.split("_")[2] || "") : "";
           const canStack = priorNum !== null && Number(cumEv.value) >= priorNum;
           bars.push({ label: rid ? "Hoá đơn " + rid : "Hoá đơn", from: canStack ? priorNum : 0, to: canStack ? Number(cumEv.value) : rv, val: formatCompactTr(rv), cls: "wf-bar-rec", color: "#7A4B00" });
         }
@@ -1158,11 +1341,8 @@
 
           const split = document.createElement("div"); split.className = "calc-split";
           const isEwallet = claim.rule_id === "ewallet_monthly_limit";
-          const priorEv = evs.find(function (ev) { return ev.unit === "VND" && ev.evidence_id.indexOf("_prior_") !== -1 && isNonNegNumericValue(ev.value); });
-          const recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && isNonNegNumericValue(ev.value); });
-          const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && isNonNegNumericValue(ev.value); });
-          const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && isNonNegNumericValue(ev.value); });
-          const limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1) && isNonNegNumericValue(ev.value); });
+          const ewData = isEwallet ? extractEwalletWaterfallData(evs, calcEvs, premises) : { priorEv: null, recTotals: [], cumEv: null, excessEv: null, limitEv: null };
+          const priorEv = ewData.priorEv, recTotals = ewData.recTotals, cumEv = ewData.cumEv, excessEv = ewData.excessEv, limitEv = ewData.limitEv;
           const wf = isEwallet && cumEv && limitEv ? buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) : null;
           if (wf) split.appendChild(wf);
 
@@ -1171,7 +1351,7 @@
           const cap = document.createElement("caption"); cap.textContent = wf ? "Bảng số của biểu đồ" : "Chi tiết tính toán tất định";
           const tbody = document.createElement("tbody");
           const rows = [];
-          if (isEwallet && priorEv) rows.push({ label: evidenceTitles(priorEv).short, eid: priorEv.evidence_id, val: formatEvidenceValue(priorEv), quote: "" });
+          if (isEwallet && priorEv) rows.push({ label: priorEv.label || evidenceTitles(priorEv).short, eid: priorEv.evidence_id, val: formatEvidenceValue(priorEv), quote: "" });
           if (isEwallet) recTotals.forEach(function (ev) { rows.push({ label: evidenceTitles(ev).full, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: "" }); });
           const numericCalcs = calcEvs.filter(function (ev) { return ev.unit !== null && ev.value !== null; });
           const otherCalcs = calcEvs.filter(function (ev) { return !(ev.unit !== null && ev.value !== null); });
@@ -1266,6 +1446,7 @@
       function clearTraceView(statusText) {
         stopFlowReplay();
         resetCopyButton();
+        closeCropModal();
         state.lastTraceRecord = null;
         state.replayMaxWave = -1;
         el.replayBtn.disabled = true;
@@ -1567,10 +1748,12 @@
           clearTraceView(queryData.trace_id ? "Đang tải lượt chạy…" : "Không tải được lượt chạy");
           state.lastQueryResponse = queryData;
           state.evidenceMap = new Map();
+          state.fieldRegions = new Map();
           state.footnoteMap = new Map();
           (queryData.evidence || []).forEach(function (item) {
             state.evidenceMap.set(item.evidence_id, item);
           });
+          syncFieldRegions(queryData);
 
           renderResultCard(queryData, requestSnapshot);
           renderEvidencePool(queryData.evidence || []);
@@ -1595,6 +1778,12 @@
                 return;
               }
               state.lastTraceRecord = traceRecord;
+              if (syncFieldRegions(traceRecord)) {
+                const prevSelected = state.selectedEvidenceId;
+                el.explanationWrap.querySelectorAll("[data-evidence-id]").forEach(function (n) { if (getFieldRegion(n.getAttribute("data-evidence-id"))) n.setAttribute("data-has-crop", "true"); });
+                renderEvidencePool(queryData.evidence || []);
+                if (prevSelected && state.evidenceMap.has(prevSelected)) selectEvidence(prevSelected);
+              }
               renderEvidenceFlow(traceRecord, queryData);
               if (state.autoReplayPending) { state.autoReplayPending = false; startFlowReplay(); }
               if (state.jsonOpen) {
@@ -1696,6 +1885,10 @@
       el.toggleJsonBtn.addEventListener("click", function () {
         setJsonVisible(!state.jsonOpen);
       });
+
+      el.cropCloseBtn.addEventListener("click", closeCropModal);
+      el.cropModal.addEventListener("click", function (e) { if (e.target === el.cropModal) closeCropModal(); });
+      document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !el.cropModal.classList.contains("hidden")) closeCropModal(); });
 
       el.copyJsonBtn.addEventListener("click", async function () {
         const text = el.rawJsonPre.textContent || "";
