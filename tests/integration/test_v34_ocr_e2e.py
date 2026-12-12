@@ -380,3 +380,18 @@ def test_v34_real_onnx_fastapi_query_to_masked_crop_e2e(
     joined = "\n".join(parts)
     for needle in (_CANARY, str(img_dir), str(_rc.resolve_default_ocr_model_dir())):
         assert needle not in joined
+
+
+def test_a05_create_app_forwards_receipt_ocr_config_max_image_pixels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A05: create_app forwards full ReceiptOcrConfig (max_image_pixels=256) to lazy pool."""
+    for k in _ENV_CLEAR:
+        monkeypatch.delenv(k, raising=False)
+    img_dir, _ = _seed_img(tmp_path, "r0108")
+    tiny_cfg = _rc.ReceiptOcrConfig(backend_mode="local_ocr", max_image_pixels=256)
+    app = create_app(mode="offline", receipt_images_dir=img_dir, receipt_ocr_config=tiny_cfg)
+    with TestClient(app) as client:
+        q = _post_q(client, _Q_REC.format(rid="r0108"), ["r0108"])
+        assert q["response"]["status"] != "answered" and q["field_regions"] == {}
+        assert _crop(client, q["trace_id"], "EV_REC_r0108_total").status_code == 409
