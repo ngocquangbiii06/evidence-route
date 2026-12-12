@@ -51,7 +51,8 @@
 
 ---
 
-## 4. Mục Chờ Người Dùng Duyệt
+## 4. Kết Quả `W-DeepAudit` & Mục Chờ Người Dùng Duyệt
 
-- Nhánh `feat/v3.4` đã xanh trọn bộ cổng `Check` + unwaived `240/240 Check-G2` (`$0.00` API) và sẵn sàng chờ người dùng nghiệm thu / merge (không tự push/merge lên `main`).
-- Bước tiếp theo ngay trong phiên này theo yêu cầu bổ sung của người dùng: chạy **`W-DeepAudit`** toàn repo + Playbook/Skills bằng `gpt-6.3-astra` (`xhigh` + `priority`), tách sửa Nhóm A (nếu có) và xuất báo cáo HTML tương tác tại `docs/reports/v3.4-deep-audit-review.html`.
+- **Nhóm A (`12` mục an toàn tuyệt đối, `0` đổi hash replay):** Đã tự động sửa gọn trong commit tách biệt **`df590df`** (`183` dòng diff trên `14` file; giảm `approval/` từ `530` xuống `528/530` dòng), được `gemini-4-neon` (`xhigh`) review chéo Read-Only đạt **`PASS` (`0 P0 / 0 P1 / 0 P2`)**, và vượt trọn bộ `Check` + `pytest -q` + `G1` + `G4` + **`Unwaived G2 240/240 (0 misses) match bd82356`**.
+- **Nhóm B (`35` đề xuất có `Before -> After` diff & số đo tiết kiệm token/ms/LOC):** Đã đóng gói thành báo cáo HTML tương tác độc lập tại **`docs/reports/v3.4-deep-audit-review.html`** (có bộ lọc nhóm/ưu tiên, ô tìm kiếm, checkbox lưu `localStorage` và nút 1-click sao chép lệnh duyệt gửi T3 Code).
+- Nhánh `feat/v3.4` đã xanh trọn bộ cổng kiểm định (`$0.00` API live) và dừng sạch chờ người dùng duyệt báo cáo HTML / quyết định merge (không tự push/merge lên `main`).
