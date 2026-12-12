@@ -3,7 +3,8 @@ param(
     [string]$BaseRef = "main",
     [string]$AllowDiff = "",
     [string[]]$TestPaths = @(),
-    [string]$ExpectedG2Outputs = "tests/golden/g2_unwaived_bd82356.json"
+    [string]$ExpectedG2Outputs = "tests/golden/g2_unwaived_bd82356.json",
+    [string]$ReplayDir = ""
 )
 
 Set-StrictMode -Version Latest
@@ -55,7 +56,16 @@ try {
     }
 
     if ($Mode -eq "Full") {
-        Invoke-ProjectCheck python scripts/replay_check.py --verify --allow-output-diff tests/golden/g2_allow_diff.json --expected-outputs $ExpectedG2Outputs
+        if (-not $ReplayDir -and -not (Test-Path -LiteralPath "tmp/w1_live_g2_v3/rep_1" -PathType Container)) {
+            $commonGit = git rev-parse --path-format=absolute --git-common-dir 2>$null
+            if ($LASTEXITCODE -eq 0 -and $commonGit) {
+                $cand = Join-Path (Split-Path -Parent $commonGit.Trim()) "tmp/w1_live_g2_v3/rep_1"
+                if (Test-Path -LiteralPath $cand -PathType Container) { $ReplayDir = $cand }
+            }
+        }
+        $g2Args = @("python", "scripts/replay_check.py", "--verify", "--allow-output-diff", "tests/golden/g2_allow_diff.json", "--expected-outputs", $ExpectedG2Outputs)
+        if ($ReplayDir) { $g2Args += @("--replay-dir", $ReplayDir) }
+        Invoke-ProjectCheck @g2Args
     }
 } finally {
     Pop-Location
