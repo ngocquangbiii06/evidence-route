@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
@@ -16,6 +17,7 @@ from pydantic import Field
 from evidence_route import approval as _ap
 from evidence_route import audit as _au
 from evidence_route import legal as _lg
+from evidence_route import receipt as _rc
 from evidence_route.bi import (
     build_bi_demo_server,
     normalize_bi_result,
@@ -35,7 +37,6 @@ from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
 from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
-from evidence_route.receipt import extract_verified_field_regions
 from evidence_route.rules import RuleOutcome
 from evidence_route.security import (
     check_output_safety,
@@ -177,17 +178,39 @@ def _resolve_legal_backend(
     return backend, {"legal": backend.cache_descriptor}
 
 
+# fmt: off
+class _LocalOcrPoolInvoker:
+    def __init__(self, backend: _rc.LocalOcrReceiptBackend) -> None:
+        self._var: ContextVar[frozenset[str]] = ContextVar("rec_ocr_allow", default=frozenset())
+        self._staged_owner = self._backend = backend
+        cast(Any, backend)._allowed_ids = self
+    def __contains__(self, item: object) -> bool:
+        return item in self._var.get()
+    def __call__(self, tool: str, args: Mapping[str, Any], *, run_id: str,
+        attached_receipt_ids: Sequence[str] = ()) -> ToolResult:
+        rid = args.get("receipt_id") if isinstance(args, Mapping) else ""
+        return self._backend.get_receipt(rid if isinstance(rid, str) else "", run_id=run_id,
+            tool=tool, allowed_ids_override=attached_receipt_ids)
+    def cache_key_for_call(self, tool: str, args: Mapping[str, Any], *,
+        attached_receipt_ids: Sequence[str] | None = None) -> str:
+        rid = args.get("receipt_id") if isinstance(args, Mapping) else None
+        ids = attached_receipt_ids if attached_receipt_ids is not None else (rid,)
+        tok = self._var.set(frozenset(r for r in ids if isinstance(r, str)))
+        try:
+            return self._backend.cache_key_for_call(tool, args)
+        finally:
+            self._var.reset(tok)
+
+
 def build_default_mcp_pool(
-    *,
-    repo_root: Path | None = None,
-    config_path: Path | None = None,
-    replay_store: ReplayStore | None = None,
-    replay_only: bool = False,
-    record_replay: bool = False,
-    mode: str | None = None,
-    use_local_legal_corpus: bool = False,
+    *, repo_root: Path | None = None, config_path: Path | None = None,
+    replay_store: ReplayStore | None = None, replay_only: bool = False,
+    record_replay: bool = False, mode: str | None = None, use_local_legal_corpus: bool = False,
     legal_retrieval_mode: _lg.LegalRetrievalMode | str | None = None,
     legal_embedder: _lg.QueryEmbedder | None = None,
+    receipt_backend_mode: _rc.ReceiptBackendMode | str | None = None,
+    receipt_images_dir: Path | None = None, receipt_ocr_model_dir: Path | None = None,
+    receipt_ocr_engine: _rc.ReceiptOcrEngine | None = None,
 ) -> MCPToolPool:
     """Construct an MCPToolPool wired to in-process legal, BI, and receipt MCP servers."""
     root = repo_root or _DEFAULT_REPO_ROOT
@@ -197,25 +220,24 @@ def build_default_mcp_pool(
         root, effective_mode, use_local_legal_corpus=use_local_legal_corpus,
         legal_retrieval_mode=legal_retrieval_mode, legal_embedder=legal_embedder,
     )  # fmt: skip
-    bi_dir = root / "configs" / "bi_demo"
-    servers = {
-        "legal": build_legal_server(legal_backend),
-        "bi": build_bi_demo_server(
-            csv_path=bi_dir / "sales_vnd.csv",
-            contract_path=bi_dir / "business_config.json",
-            policy_path=bi_dir / "data_policy.json",
-        ),
-        "receipt": build_receipt_server(fixtures_dir=root / "data" / "receipts"),
-    }
-    return MCPToolPool(
-        config_path=resolved_config,
-        servers=servers,
+    rec_mode, rec_img = _rc.resolve_receipt_runtime_config(
+        receipt_backend_mode=receipt_backend_mode, receipt_images_dir=receipt_images_dir,
+        receipt_ocr_engine=receipt_ocr_engine)
+    bi_srv = build_bi_demo_server(csv_path=(b := root / "configs" / "bi_demo") / "sales_vnd.csv",
+        contract_path=b / "business_config.json", policy_path=b / "data_policy.json")
+    servers: dict[str, Any] = {"legal": build_legal_server(legal_backend), "bi": bi_srv}
+    invokers: dict[str, Callable[..., Any]] | None = None
+    if rec_mode == "local_ocr":
+        invokers = {"receipt": _LocalOcrPoolInvoker(_rc.LocalOcrReceiptBackend(
+            images_root=rec_img, allowed_ids=None, model_dir=receipt_ocr_model_dir,
+            ocr_engine=receipt_ocr_engine))}
+    else:
+        servers["receipt"] = build_receipt_server(root / "data" / "receipts", backend_mode=rec_mode)
+    return MCPToolPool(config_path=resolved_config, servers=servers, invokers=invokers,
         normalizers={"bi": lambda t, raw, _a, rid: normalize_bi_result(t, raw, run_id=rid)},
-        replay_store=replay_store,
-        replay_only=replay_only,
-        record_replay=record_replay,
-        agent_cache_descriptors=cache_descriptors,
-    )
+        replay_store=replay_store, replay_only=replay_only, record_replay=record_replay,
+        agent_cache_descriptors=cache_descriptors)
+# fmt: on
 
 
 def format_tool_trace_status(result: ToolResult) -> str:
@@ -445,7 +467,7 @@ def finalize_run_result(
         agent=None, tool=None, started_ms=verify_start, latency_ms=lat, status=response.status,
         evidence_ids=[ev.evidence_id for ev in verified_evidence],
     )  # fmt: skip
-    regions = (extract_verified_field_regions(tool_results, verified_evidence, response.status)
+    regions = (_rc.extract_verified_field_regions(tool_results, verified_evidence, response.status)
         if tool_results else {})  # fmt: skip
     return EngineRunResult(
         run_id=run_id, trace_id=trace_id, response=response, trace=collector.steps(),
