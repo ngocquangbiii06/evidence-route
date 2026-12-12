@@ -24,13 +24,16 @@ _Grp = tuple[float, float, float, bool, list[_Ln]]
 _Row = tuple[int, tuple[_Ln, ...], str, tuple[_Tok, ...], bool, bool]
 _Lbl = tuple[_oc.OcrFieldName, int, str, bool]
 _Nm = tuple[str, int | None, int | float | None, bool, int]
+_Ctx = tuple[list[str], list[str], list[_BBox]]
 # fmt: off
 _CURR = frozenset({"vnd", "dong", "d", "k"})
 _UNITS = frozenset({"cai", "hop", "ly", "chai", "goi", "bo", "chiec", "kg", "thang", "lan", "phan"})
 _HDR_1 = frozenset({"stt", "tt", "sl", "dvt", "qty", "item", "price", "amount"})
 _META_1 = frozenset({"dt", "sdt", "tel", "phone", "hotline", "fax", "email", "web", "receipt"})
+_META_1 = _META_1 | frozenset({"invoice", "bill"})
 _GUARD_1, _ADDR_TAIL, _XCH = (frozenset({"so", "ma", "ban", "quay", "gio", "dc"}),
     frozenset({"quan", "phuong", "tang", "lau", "phong", "ap", "khu", "so"}), "xX*" + chr(0xD7))
+_ADDR_KW = _ADDR_TAIL | frozenset({"duong", "tinh", "huyen", "tp", "hcm"})
 _HDR_2 = (("ten", "hang"), ("ten", "mon"), ("san", "pham"), ("dich", "vu"), ("hang", "hoa"),
     ("noi", "dung"), ("mat", "hang"), ("so", "luong"), ("don", "gia"), ("thanh", "tien"))
 _FM: dict[str, _oc.OcrFieldName] = {"t": "total", "s": "subtotal", "d": "discount", "v": "vat",
@@ -54,11 +57,6 @@ _META = _FOOTER + (("nguoi", "mua", "hang"), ("nguoi", "ban", "hang"), ("phieu",
     ("phieu", "thanh", "toan"), ("so", "hoa", "don"), ("hoa", "don"), ("bien", "lai"),
     ("phieu", "thu"), ("dia", "chi"), ("dien", "thoai"), ("so", "hd"), ("ky", "hieu"),
     ("mau", "so"), ("ma", "hd"), ("khach", "hang"), ("thu", "ngan"), ("nhan", "vien"), ("luu", "y"))
-_PAY_PH = (("vi", "dien", "tu", "momo"), ("vi", "dien", "tu", "zalopay"), ("vi", "dien", "tu"),
-    ("the", "ngan", "hang"), ("the", "tin", "dung"), ("the", "ghi", "no"), ("the", "atm"),
-    ("credit", "card"), ("debit", "card"), ("chuyen", "khoan"), ("bank", "transfer"),
-    ("tien", "mat"), ("e", "wallet"), ("ewallet",), ("banktransfer",),
-    ("momo",), ("zalopay",), ("cash",), ("card",), ("the",))
 _VAL_FN: dict[str, Callable[[str], Any]] = {"tax_code": _rf.parse_receipt_tax_code_token,
     "date": _rf.parse_receipt_date_token, "payment_method": _rf.parse_receipt_payment_token,
     "seller_name": _rf.sanitize_receipt_display_field}
@@ -69,6 +67,7 @@ class GroundedReceiptExtraction(ContractModel):
     raw_ocr_lines: tuple[str, ...]
     taint_detected: bool = False
     taint_signals: tuple[str, ...] = ()
+    sanitized_taint_signals: tuple[str, ...] = ()
     field_regions: dict[str, _oc.ReceiptFieldRegion] = Field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     def __repr__(self) -> str:
@@ -98,12 +97,19 @@ def _detect_ocr_taint(text: str, sigs: list[str]) -> bool:
             hit = True
             [_add_u(sigs, ly) for ly in (v.triggered_layers or ("layer0_pattern",))]
     return hit
-def _inspect(text: str, sigs: list[str]) -> tuple[bool, bool]:
-    hit = _detect_ocr_taint(text, sigs)
-    base = normalize_whitespace("".join(
-        " " if ord(c) < 32 or ord(c) == 127 else c for c in unicodedata.normalize("NFC", text)))
-    san = _rf.sanitize_receipt_display_field(text, max_len=len(base) + 16) if base else ""
-    return hit, bool(base) and (san is None or len(san) < len(base))
+def _inspect(text: str, sigs: list[str], warns: list[str]) -> tuple[bool, bool]:
+    hit, (dc, lc) = _detect_ocr_taint(text, sigs), _rf.classify_display_sanitization(text)
+    [_add_u(d, c) for f, d, c in ((dc, sigs, "layer0_pattern"),
+                                  (lc, warns, "ocr_field_truncated")) if f]
+    return hit, dc or lc
+def _inspect_line(ln: _oc.OcrLineObservation, ctx: _Ctx) -> tuple[bool, bool]:
+    jw = " ".join(normalize_whitespace(w.text) for w in ln.words).strip()
+    xs: list[tuple[str, tuple[_BBox, ...]]] = [(ln.text, (ln.bbox,)), *((w.text, (w.bbox,))
+        for w in ln.words)] + ([(jw, tuple(w.bbox for w in ln.words))]
+        if jw and jw != normalize_whitespace(ln.text) else [])
+    ps = [p for txt, bbs in xs if any(p := _inspect(txt, ctx[0], ctx[1]))
+          and (ctx[2].extend((*bbs, ln.bbox)) or True)]
+    return any(p[0] for p in ps), any(p[1] for p in ps)
 def _pair_taint(a: str, b: str, ta: bool, tb: bool, sigs: list[str]) -> bool:
     if not ta and not tb:
         return _detect_ocr_taint(f"{a} {b}", sigs)
@@ -142,13 +148,12 @@ def _group_lines(lines: Sequence[_Ln], y_tol: float) -> list[list[_Ln]]:
             grps[i] = _mk_grp([*grps[i][4], *grps.pop(j)[4]])
     return [g[4] for g in sorted(grps, key=lambda g: g[0])]
 def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
-                sigs: list[str], forb: list[_BBox]) -> tuple[list[_Row], float]:
-    slope = _page_slope(tr.lines)
-    ann = [(i, ln, 0.5 * (lo + hi), *_inspect(ln.text, sigs), lo, hi)
+                ctx: _Ctx) -> tuple[list[_Row], float]:
+    sigs, warns, forb, slope = *ctx, _page_slope(tr.lines)
+    ann = [(i, ln, 0.5 * (lo + hi), *_inspect_line(ln, ctx), lo, hi)
            for i, ln in enumerate(tr.lines)
            for ys in (sorted(pt[1] - slope * pt[0] for pt in ln.polygon),)
            for lo, hi in ((0.5 * (ys[0] + ys[1]), 0.5 * (ys[2] + ys[3])),)]
-    forb.extend(a[1].bbox for a in ann if a[3] or a[4])
     yt = max(cfg.row_merge_y_ratio, 0.62) * (float(statistics.median(
         0.5 * (math.hypot(p[3][0] - p[0][0], p[3][1] - p[0][1])
                + math.hypot(p[2][0] - p[1][0], p[2][1] - p[1][1]))
@@ -157,7 +162,7 @@ def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
     for ri, ms in enumerate(_group_lines(ann, yt)):
         om = tuple(sorted(ms, key=lambda m: (m[1].bbox[0], m[1].bbox[1])))
         txt = " ".join(normalize_whitespace(m[1].text) for m in om).strip()
-        bs, (t0, n0) = [m[1].bbox for m in om], _inspect(txt, sigs)
+        bs, (t0, n0) = [m[1].bbox for m in om], _inspect(txt, sigs, warns)
         rt, rn = t0 or any(m[3] for m in om), n0 or any(m[4] for m in om)
         if rt or rn:
             forb.extend(((min(b[0] for b in bs), min(b[1] for b in bs),
@@ -174,7 +179,7 @@ def _build_rows(tr: _oc.OcrPageTranscript, cfg: _oc.ReceiptOcrConfig,
                     rows[k], bs = (*rows[k][:4], True, rows[k][5]), [m[1].bbox for m in rows[k][1]]
                     forb.extend(((min(b[0] for b in bs), min(b[1] for b in bs),
                                   max(b[2] for b in bs), max(b[3] for b in bs)), *bs))
-    _inspect("\n".join(r[2] for r in rows), sigs)
+    _detect_ocr_taint("\n".join(r[2] for r in rows), sigs)
     return rows, slope
 def _skip_pct(f: str, pos: int) -> int:
     s = f[pos:].lstrip()
@@ -260,14 +265,9 @@ def _parse_qty(tok: str) -> int | float | None:
         return None
     d = Decimal(s)
     return (int(d) if d == d.to_integral_value() else float(d)) if 0 < d <= 100_000 else None
-def _has_curr(tok: str) -> bool:
-    return chr(0x20AB) in fold_ascii(tok) or (bool(w := _words(tok)) and w[-1] in _CURR)
-def _prod_ok(q: int | float | None, u: int | None, amt: int) -> bool:
-    return (q is not None and u is not None and u >= 0 <= amt
-            and int(Decimal(str(q)) * u + Decimal(".5")) == amt)
 def _item_split(text: str) -> tuple[list[str], list[_Nm]]:
     ps: list[str] = []
-    for tok in text.replace("|", " ").replace("=", " ").split():
+    for tok in _rf.split_item_tokens(text):
         ft = fold_ascii(tok)
         if ps and (ft in _CURR or ft == chr(0x20AB)) and ps[-1][-1:].isdigit():
             ps[-1] += f" {tok}"
@@ -275,102 +275,74 @@ def _item_split(text: str) -> tuple[list[str], list[_Nm]]:
             ps.append(tok)
     f0 = ps[0].rstrip(".)") if len(ps) >= 2 else ""
     ps = ps[1:] if f0.isdigit() and 1 <= int(f0) <= 999 and any(c.isalpha() for c in ps[1]) else ps
-    nums, cut = [], len(ps)
-    while cut > 0 and len(nums) < 3:
+    nums, cut, saw_x = [], len(ps), False
+    while cut > 0:
         tok = ps[(cut := cut - 1)]
-        if (len(tok) == 1 and tok in _XCH) or (
-            len(nums) == 2 and fold_ascii(tok) in _UNITS and cut > 0 and _parse_qty(ps[cut - 1])):
+        if len(tok) == 1 and tok in _XCH:
+            saw_x = True
             continue
-        m, q = _to_int(_rf.parse_receipt_amount_token(tok)), _parse_qty(tok)
+        if nums and fold_ascii(tok) in _UNITS and cut > 0 and _parse_qty(ps[cut - 1]):
+            continue
+        m, q = _rf.parse_exact_receipt_money(tok), _parse_qty(tok)
         if m is None and q is None:
             return ps, nums[::-1]
-        nums.append((tok, m, q, tok[0] in _XCH or tok[-1] in _XCH, cut))
+        nums.append((tok, m, q, saw_x, cut))
+        saw_x = False
     return ps, nums[::-1]
-def _resolve_item_nums(nums: Sequence[_Nm], dq: int | None
-                       ) -> tuple[int | float | None, int | None, int, int] | None:
-    if not nums or (amt := nums[-1][1]) is None:
-        return None
-    ok = amt >= 100 or _has_curr(nums[-1][0])
-    if len(nums) == 3:
-        if _prod_ok(nums[0][2], nums[1][1], amt) and (ok or amt == 0):
-            return nums[0][2], nums[1][1], amt, nums[0][4]
-        nums = nums[1:]
-    if not ok or amt <= 0:
-        return None
-    if len(nums) == 2 and not nums[0][3] and nums[0][1] == amt:
-        return dq, amt, amt, nums[0][4]
-    if len(nums) == 2 and (q0 := nums[0][2]) is not None and (
-        nums[0][3] or (isinstance(q0, int) and q0 <= 100 and amt % q0 == 0)):
-        return q0, None, amt, nums[0][4]
-    return dq, amt, amt, nums[-1][4]
-def _parse_item(row: _Row, *, dq: int | None) -> dict[str, Any] | None:
+def _parse_item(row: _Row, *, dq: int | None, ctx: _Ctx | None = None) -> dict[str, Any] | None:
     if row[4] or _is_meta_or_hdr(row):
         return None
+    hc = _rf.has_currency_token
     rt = unicodedata.normalize("NFC", row[1][1][1].text).strip() if len(row[1]) == 2 else ""
-    ra = _to_int(_rf.parse_receipt_amount_token(rt)) if (rt and _pure_money(rt)) else None
-    if ra is not None and (ra >= 100 or _has_curr(rt)):
+    ra = _rf.parse_exact_receipt_money(rt) if rt else None
+    if ra is not None and (ra >= 100 or hc(rt) or ra == 0):
         ps, nl = _item_split(unicodedata.normalize("NFC", row[1][0][1].text))
-        qv, uv, amt, cut = dq, ra, ra, len(ps)
-        if len(nl) == 2 and _prod_ok(nl[0][2], nl[1][1], ra):
-            qv, uv, cut = nl[0][2], nl[1][1], nl[0][4]
-        elif len(nl) == 1 and not nl[0][3] and nl[0][1] == ra:
-            qv, uv, cut = dq, ra, nl[0][4]
-        elif len(nl) == 1 and nl[0][3] and nl[0][2] is not None:
-            qv, uv, cut = nl[0][2], None, nl[0][4]
+        res = (None if ra == 0 and not hc(rt) and len(nl) < 2 else
+               _rf.resolve_item_nums([*nl, (rt, ra, _parse_qty(rt), False, len(ps))], dq, 2))
     else:
         ps, nums = _item_split(unicodedata.normalize("NFC", row[2]))
-        if (res := _resolve_item_nums(nums, dq)) is None:
-            return None
-        qv, uv, amt, cut = res
-    cut -= int(cut > 1 and fold_ascii(ps[cut - 1]) in _UNITS)
-    nm = _rf.sanitize_receipt_display_field(" ".join(ps[:cut]).strip(" -:|"))
-    if not nm or not any(c.isalpha() for c in nm) or ((nw := _words(nm)) and nw[-1] in _ADDR_TAIL):
+        res = _rf.resolve_item_nums(nums, dq, len(row[1]))
+    if not isinstance(res, tuple):
+        if res == "ambiguous" and ctx is not None:
+            _add_u(ctx[1], "ocr_item_columns_ambiguous")
+        return {"name": "_"} if res == "ambiguous" and ctx is None else None
+    qv, uv, amt, cut = res
+    raw_nm = " ".join(ps[: cut - int(cut > 1 and fold_ascii(ps[cut - 1]) in _UNITS)]).strip(" -:|")
+    if ctx is not None and _inspect(raw_nm, ctx[0], ctx[1])[1]:
+        ctx[2].extend(m[1].bbox for m in row[1])
+    if (not (nm := _rf.sanitize_receipt_display_field(raw_nm)) or not any(c.isalpha() for c in nm)
+        or (qv is None and not hc(row[2]) and (nw := _words(nm)) and nw[-1] in _ADDR_TAIL)):
         return None
     return {"name": nm, "quantity": qv, "unit_price": uv, "amount": amt}
-def _find_seller(rows: Sequence[_Row], labeled: set[int], end: int) -> _Row | None:
+def _find_seller(rows: Sequence[_Row], lb: set[int], end: int, iw: int) -> tuple[_Row | None, bool]:
+    mx, cands, m_seen = int(0.45 * iw), [], False
     for r in rows[:end]:
-        w = _words(r[2])
-        if (r[0] in labeled or _is_meta_or_hdr(r) or not any(c.isalpha() for c in r[2])
-            or (w and w[0].isdigit() and ("," in r[2] or len(w) >= 4)) or _parse_item(r, dq=1)):
+        if r[0] in lb or _is_meta_or_hdr(r):
             continue
-        return None if r[4] else r
-    return None
+        if _parse_item(r, dq=1):
+            break
+        w, s = _words(r[2]), r[2]
+        if (not any(c.isalpha() for c in s) or "@" in s or ("," in s and bool(_ADDR_KW & set(w)))
+            or (w and (w[0] == "www" or (w[0] in _ADDR_KW and any(c.isdigit() for c in s))
+                       or (w[0].isdigit() and ("," in s or len(w) >= 4))))):
+            continue
+        if r[1][0][1].bbox[0] >= mx:
+            m_seen = True
+        elif r[4] and not cands:
+            return None, False
+        elif not r[4]:
+            cands.append(r)
+    return (cands[0], False) if len(cands) == 1 else (None, len(cands) >= 2 or m_seen)
 def _pure_sep(text: str, *, pct: bool) -> bool:
     f = fold_ascii(text).strip()
     rest = f[(_skip_pct(f, 0) if pct else 0) :].strip() if f else ""
     return not rest or all(not c.isalnum() for c in rest)
-def _pure_money(text: str) -> bool:
-    s, i = fold_ascii(text).strip().lstrip("+-").lstrip(), 0
-    while i < len(s) and (s[i].isdigit() or s[i] in "., \u00a0"):
-        i += 1
-    rem = s[i:].strip()
-    return any(c.isdigit() for c in s[:i]) and (not rem or rem in _CURR or rem == chr(0x20AB))
-def _pure_date(text: str, *, allow_t: bool) -> bool:
-    ps = normalize_whitespace(fold_ascii(text)).split()
-    if not ps or _rf.parse_receipt_date_token(" ".join(ps)) is None:
-        return False
-    if (len(ps) == 1 and all(c.isdigit() or c in "/-." for c in ps[0])) or (
-        len(ps) == 5 and ps[1] == "thang" and ps[3] == "nam"
-        and all(ps[k].isdigit() for k in (0, 2, 4))):
-        return True
-    tl = " ".join(ps[1:])
-    return (allow_t and len(ps) in (2, 3) and all(c.isdigit() or c in "/-." for c in ps[0])
-            and _extract_time(tl) is not None
-            and all(c.isdigit() or c in ":. " or c in "hamp" for c in tl))
-def _is_pure_val(fn: _oc.OcrFieldName, s: str, sl: bool) -> bool:
-    if _is_money(fn):
-        return _pure_money(s)
-    if fn == "tax_code":
-        return sum(c.isdigit() for c in s) >= 4 and all(c.isdigit() or c in "- " for c in s.strip())
-    return _pure_date(s, allow_t=sl) if fn == "date" else any(_words(s) == p for p in _PAY_PH)
 def _pick_val(fn: _oc.OcrFieldName, toks: Sequence[_Tok], target: Any) -> list[_Tok] | None:
     if not toks or fn == "seller_name":
         return list(toks) if toks else None
     src = toks[:5] if fn == "date" else toks
     for k in range(len(src), 0, -1):
-        s = " ".join(t[0] for t in src[:k])
-        val = _to_int(_rf.parse_receipt_amount_token(s)) if _is_money(fn) else _VAL_FN[fn](s)
-        if val == target and _is_pure_val(fn, s, k == 1 and src[0][5] is None):
+        if _rf.is_exact_receipt_field_span(fn, " ".join(t[0] for t in src[:k]), target):
             return list(src[:k])
     return None
 def _split_val(row: _Row, lb: _Lbl | None, target: Any) -> list[_Tok] | None:
@@ -430,7 +402,7 @@ def _ground_region(rid: str, fn: _oc.OcrFieldName, obs: tuple[_Row, _Lbl | None,
     return _oc.ReceiptFieldRegion(receipt_id=rid, field_name=fn, evidence_id=f"EV_REC_{rid}_{fn}",
         page=1, bbox=bb, polygon=q, image_width=tr.image_width, image_height=tr.image_height,
         confidence=conf, image_sha256=tr.image_sha256, ocr_fingerprint_id=tr.ocr_fingerprint_id)
-def _collect_obs(rows: Sequence[_Row]) -> tuple[
+def _collect_obs(rows: Sequence[_Row], img_w: int, ctx: _Ctx) -> tuple[
     dict[_oc.OcrFieldName, list[tuple[_Row, _Lbl | None, Any]]], set[int], int, str | None]:
     obs: dict[_oc.OcrFieldName, list[tuple[_Row, _Lbl | None, Any]]] = {}
     labeled, end, itime, s_taint = set(), len(rows), None, False
@@ -441,6 +413,9 @@ def _collect_obs(rows: Sequence[_Row]) -> tuple[
             if lb[0] == "seller_name" and r[4]:
                 s_taint = True
                 continue
+            if lb[0] == "seller_name" and _inspect(lb[2], ctx[0], ctx[1])[1]:
+                ctx[2].extend(m[1].bbox for m in r[1])
+                r = (*r[:5], True)
             itime = _extract_time(lb[2]) if lb[0] == "date" and itime is None else itime
             val = (_to_int(_rf.parse_receipt_amount_token(lb[2], allow_leading_pct=lb[3]))
                    if _is_money(lb[0]) else _VAL_FN[lb[0]](lb[2]))
@@ -450,8 +425,11 @@ def _collect_obs(rows: Sequence[_Row]) -> tuple[
             end = min(end, r[0]) if any(w[: len(p)] == p for p in _FOOTER) else end
             if itime is None and (w[:1] == ("gio",) or w[:2] == ("thoi", "gian")):
                 itime = _extract_time(r[2])
-    if (not s_taint and not obs.get("seller_name") and (sr := _find_seller(rows, labeled, end))
-        and (sn := _rf.sanitize_receipt_display_field(sr[2])) is not None):
+    sr, s_amb = ((None, False) if s_taint or obs.get("seller_name")
+                 else _find_seller(rows, labeled, end, img_w))
+    if s_amb:
+        _add_u(ctx[1], "ocr_bbox_ambiguous:seller_name")
+    if sr is not None and (sn := _rf.sanitize_receipt_display_field(sr[2])) is not None:
         labeled.add(sr[0])
         obs["seller_name"] = [(sr, None, sn)]
     return obs, labeled, end, itime
@@ -460,9 +438,10 @@ def extract_and_ground_receipt(
 ) -> GroundedReceiptExtraction:
     """Merge horizontal OCR rows, extract vireceipt v1.0 JSON, and ground pure-value bboxes."""
     cfg, sigs, forb, warns = config or _oc.ReceiptOcrConfig(), [], [], []
-    rows, slope = _build_rows(transcript, cfg, sigs, forb)
+    cx: _Ctx = (sigs, warns, forb)
+    rows, slope = _build_rows(transcript, cfg, cx)
     merged = tuple(r[2] for r in rows)
-    obs, labeled, end, itime = _collect_obs(rows)
+    obs, lbl, end, itime = _collect_obs(rows, transcript.image_width, cx)
     v: dict[_oc.OcrFieldName, Any] = dict.fromkeys(_oc.CANONICAL_OCR_FIELD_NAMES)
     regions: dict[str, _oc.ReceiptFieldRegion] = {}
     for fn in _oc.CANONICAL_OCR_FIELD_NAMES:
@@ -478,7 +457,7 @@ def extract_and_ground_receipt(
             if (reg := _ground_region(receipt_id, fn, es[0], transcript, cfg, forb, warns, slope)):
                 regions[fn] = reg
     dq = 1 if _has_unit_one(merged) else None
-    items = [it for r in rows[:end] if r[0] not in labeled and (it := _parse_item(r, dq=dq))]
+    items = [it for r in rows[:end] if r[0] not in lbl and (it := _parse_item(r, dq=dq, ctx=cx))]
     payload: dict[str, Any] = {"schema_version": "1.0", "currency": "VND", "items": items,
         "issued_at": {"date": v["date"], "time": itime}, "subtotal": v["subtotal"],
         "discount": v["discount"], "vat": v["vat"], "total": v["total"],
@@ -486,6 +465,7 @@ def extract_and_ground_receipt(
             "name": v["seller_name"], "address": None, "phone": None, "tax_code": v["tax_code"]}}
     return GroundedReceiptExtraction(receipt_id=receipt_id, receipt_payload=payload,
         merged_ocr_lines=merged, raw_ocr_lines=tuple(ln.text for ln in transcript.lines),
-        taint_detected=bool(sigs), taint_signals=tuple(sigs), field_regions=regions,
-        warnings=tuple(warns))
+        taint_detected=bool(sigs), taint_signals=tuple(sigs),
+        sanitized_taint_signals=(_rf.SANITIZER_TAINT_TRIGGER,) if sigs else (),
+        field_regions=regions, warnings=tuple(warns))
 # fmt: on
