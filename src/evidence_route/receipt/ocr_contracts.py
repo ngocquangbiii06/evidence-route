@@ -244,9 +244,9 @@ class ReceiptOcrEngine(Protocol):
         receipt_id: str | None = None) -> OcrPageTranscript: ...
 
 _PB_SUB: dict[str, dict[int, str]] = {
-    "m": {7: "g", 25: "f"}, "f": {7: "n", 11: "a"}, "g": {1: "n", 5: "t", 15: "s"},
-    "n": {5: "a"}, "s": {1: "t", 2: "t"}, "a": {5: "t", 6: "g", 10: "t", 11: "g", 22: "s", 23: "s"},
-}
+    "m": {7: "g", 20: "r", 25: "f"}, "r": {1: "g", 2: "g"}, "f": {7: "n", 11: "a"},
+    "g": {1: "n", 5: "t", 15: "s"}, "n": {5: "a"}, "s": {1: "t", 2: "t"},
+    "a": {5: "t", 6: "g", 10: "t", 11: "g", 22: "s", 23: "s"}}
 def _pb_req(ok: bool, code: str) -> None:
     if not ok:
         raise ReceiptOcrIntegrityError(code)
@@ -269,7 +269,7 @@ def verify_onnx_proto(buf: bytes, tag: str) -> bytes:
             v, pos = _pb_vi(buf, pos, end, bad) if wt in (0, 2) else (4 + 4 * (wt == 1), pos)
             a, pos = (v, pos) if wt == 0 else (pos, pos + v)
             _pb_req((not (nk := _PB_SUB.get(kind, {}).get(fn)) or wt == 2) and pos <= end, bad)
-            _pb_req(kind != "t" or (fn != 14 and (fn != 13 or (wt == 0 and a == 0))), ext)
+            _pb_req(kind != "t" or (fn != 13 and (fn != 14 or (wt == 0 and a == 0))), ext)
             if nk:
                 st.append((nk, a, pos))
     return buf

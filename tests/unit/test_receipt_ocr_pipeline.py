@@ -337,15 +337,31 @@ def test_a07_a08_a10_a16_a17_boundaries(tmp_path: Path, monkeypatch: pytest.Monk
     mp0.setattr(tbe, "resolve_verified_image_bytes", lambda x: (reads.append(x), orig_r(x))[1])
     assert ck("receipt_get", arg).endswith(f":{_sha(raw_a)}")
     p1.write_bytes(raw_b)
-    res_a = tbe.get_receipt("r0101", run_id="r_ta")
-    assert len(reads) == 1 and res_a.status == "ok" and seen == [_sha(raw_a)]
-    assert res_a.data["image_meta"]["image_sha256"] == _sha(raw_a)
-    assert tbe.get_receipt("r0101", run_id="r_tb").data["image_meta"]["image_sha256"] == _sha(raw_b)
-    assert len(reads) == 2 and ck("receipt_get", arg).endswith(f":{_sha(raw_b)}")
+    assert ck("receipt_get", arg).endswith(f":{_sha(raw_b)}")
     p1.unlink()
-    assert ck("receipt_get", arg).endswith(":missing")
-    assert tbe.get_receipt("r0101", run_id="r_del").status == "insufficient"
+    res_a, res_b = tbe.get_receipt("r0101", run_id="r_a"), tbe.get_receipt("r0101", run_id="r_b")
+    assert len(reads) == 2 and res_a.status == "ok" and res_b.status == "ok"
+    assert seen == [_sha(raw_a), _sha(raw_b)]
+    assert [x.data["image_meta"]["image_sha256"] for x in (res_a, res_b)] == seen
+    assert ck("receipt_get", arg).endswith(":missing") and len(reads) == 3
     p1.write_bytes(raw_a)
+    assert (rm := tbe.get_receipt("r0101", run_id="m")).status == "insufficient" and len(reads) == 3
+    assert rm.warnings == ["receipt_image_not_found"] and not rm.evidence
+    assert tbe.get_receipt("r0101", run_id="d").data["image_meta"]["image_sha256"] == _sha(raw_a)
+    def _bad_allow() -> Any:
+        yield "r0101"
+        raise RuntimeError("TEST_MARKER")
+    eg = _be(d, _ok_tr).get_receipt("r0101", run_id="g", allowed_ids_override=_bad_allow())
+    assert len(reads) == 4 and "TEST_MARKER" not in eg.model_dump_json()
+    assert (eg.status, eg.warnings, eg.evidence) == ("error", ["RECEIPT_OCR_BACKEND_FAILED"], [])
+    p1.write_bytes(b"x" * 2048)
+    obe = bk(images_root=d, allowed_ids=_A1, ocr_engine=_eng(_ok_tr),
+             config=r.ReceiptOcrConfig(max_image_bytes=1024))
+    assert obe.cache_key_for_call("receipt_get", arg).endswith(":invalid")
+    p1.write_bytes(raw_a)
+    assert (ro := obe.get_receipt("r0101", run_id="o")).warnings == ["RECEIPT_IMAGE_INVALID"]
+    assert ro.status == "error" and ck("receipt_get", type("_M", (dict,), {
+        "get": _raise(RuntimeError("TEST_MARKER"))})()).endswith(":missing")
     boom, b20, cfg = RuntimeError("secret /path/canary"), _rect(40, 40, 60, 60), r.ReceiptOcrConfig
     with mp0.context() as mp:
         mp.setattr(op, "extract_and_ground_receipt", _raise(boom))

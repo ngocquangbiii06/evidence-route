@@ -7,6 +7,7 @@ import io
 import json
 import os
 import threading
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -20,7 +21,7 @@ from evidence_route.receipt.ocr_engine import OnnxPpOcrEngine, _decode_and_norma
 from evidence_route.receipt.ocr_grounding import extract_and_ground_receipt
 from evidence_route.receipt.verify import RECEIPT_SOURCE_VERSION, verify_and_build_receipt_result
 
-_IMAGE_EXTS, _MASK_BG_RGB, _PREPARED_LIMIT = (".png", ".jpg", ".jpeg"), (243, 244, 246), 8
+_IMAGE_EXTS, _MASK_BG_RGB, _STAGED_LIMIT = (".png", ".jpg", ".jpeg"), (243, 244, 246), 32
 _MAX_PAD_PX = next((int(v) for m in _oc.ReceiptOcrConfig.model_fields["crop_padding_px"].metadata
     if isinstance(v := getattr(m, "le", None), int)), 32)  # fmt: skip
 
@@ -123,11 +124,12 @@ def render_masked_evidence_crop(image_bytes: bytes, region: _oc.ReceiptFieldRegi
     buf = io.BytesIO()
     cropped.save(buf, format="PNG")
     return buf.getvalue()
-def _map_backend_error(rid: str, exc: Exception) -> ToolResult:
+def _err_spec(exc: Exception) -> tuple[str, Literal["error", "insufficient"], str]:
     if isinstance(exc, FileNotFoundError):
-        return _status_res(rid, "insufficient", "receipt_image_not_found")
-    return _status_res(rid, "error", "RECEIPT_IMAGE_INVALID" if isinstance(
-        exc, _oc.ReceiptImageInputError) else "RECEIPT_OCR_BACKEND_ERROR" if isinstance(
+        return "missing", "insufficient", "receipt_image_not_found"
+    if isinstance(exc, _oc.ReceiptImageInputError):
+        return "invalid", "error", "RECEIPT_IMAGE_INVALID"
+    return ("missing", "error", "RECEIPT_OCR_BACKEND_ERROR" if isinstance(
         exc, (_oc.ReceiptOcrError, OSError)) else "RECEIPT_OCR_BACKEND_FAILED")
 # fmt: on
 
@@ -150,7 +152,8 @@ class LocalOcrReceiptBackend:
         self._model_dir = Path(model_dir) if model_dir is not None else None
         self._ocr_engine, self._verify_fn = ocr_engine, verify_fn
         self._config = config or _oc.ReceiptOcrConfig(backend_mode="local_ocr")
-        self._lock, self._prepared = threading.Lock(), dict[str, tuple[str, str, bytes]]()
+        self._lock = threading.Lock()
+        self._staged: deque[tuple[str, bytes | ToolResult]] = deque(maxlen=_STAGED_LIMIT)
 
     # fmt: off
     @classmethod
@@ -179,30 +182,38 @@ class LocalOcrReceiptBackend:
             if res.parent != root_res:
                 raise _oc.ReceiptOcrIntegrityError("receipt_image_path_escape")
             if res.is_file():
-                return res.read_bytes()
+                with res.open("rb") as fh:
+                    raw = fh.read(self._config.max_image_bytes + 1)
+                if not raw or len(raw) > self._config.max_image_bytes:
+                    raise _oc.ReceiptImageInputError("image_bytes_out_of_bounds")
+                return raw
         raise FileNotFoundError("receipt_image_not_found")
 
     # fmt: off
-    def _store_prepared(self, rid: str, entry: tuple[str, str, bytes] | None) -> None:
+    def _pop_staged(self, rid: str) -> bytes | ToolResult | None:
         with self._lock:
-            self._prepared.pop(rid, None)
-            if entry is not None:
-                if len(self._prepared) >= _PREPARED_LIMIT:
-                    self._prepared.pop(next(iter(self._prepared)))
-                self._prepared[rid] = entry
+            for i, (k, val) in enumerate(self._staged):
+                if k == rid:
+                    del self._staged[i]
+                    return val
+        return None
     def cache_key_for_call(self, tool: str, args: Mapping[str, Any]) -> str:
         del tool
-        eng = self._ocr_engine
+        eng, sha = self._ocr_engine, "missing"
         fp = eng.fingerprint if eng is not None else _oc.DEFAULT_PINNED_PPOCR_V5_MODEL.fingerprint
-        rid, sha = args.get("receipt_id") if isinstance(args, Mapping) else None, "missing"
-        if isinstance(rid, str):
-            self._store_prepared(rid, None)
-            if _is_valid_receipt_id(rid) and rid in self._allowed_ids:
+        try:
+            rid = args.get("receipt_id") if isinstance(args, Mapping) else None
+            if isinstance(rid, str) and _is_valid_receipt_id(rid) and rid in self._allowed_ids:
                 try:
-                    raw = self.resolve_verified_image_bytes(rid)
-                    self._store_prepared(rid, (rid, sha := hashlib.sha256(raw).hexdigest(), raw))
-                except (OSError, _oc.ReceiptOcrError):
-                    pass
+                    entry: bytes | ToolResult = self.resolve_verified_image_bytes(rid)
+                    sha = hashlib.sha256(entry).hexdigest()
+                except Exception as exc:
+                    sha, st, code = _err_spec(exc)
+                    entry = _status_res(rid, st, code)
+                with self._lock:
+                    self._staged.append((rid, entry))
+        except Exception:
+            sha = "missing"
         return f"local_ocr:{fp.fingerprint_id[:16]}:{_config_sha12(self._config)}:{sha}"
     # fmt: on
 
@@ -219,19 +230,22 @@ class LocalOcrReceiptBackend:
     # fmt: off
     def get_receipt(self, receipt_id: str, *, run_id: str, tool: str = "receipt_get",
         allowed_ids_override: Iterable[str] | None = None) -> ToolResult:
-        if not _is_valid_receipt_id(receipt_id):
-            return _status_res(receipt_id, "error", "invalid_receipt_id")
-        eff = self._allowed_ids if allowed_ids_override is None else frozenset(allowed_ids_override)
-        if receipt_id not in eff:
-            return _status_res(receipt_id, "error", "receipt_id_not_attached")
+        rid = receipt_id if isinstance(receipt_id, str) else ""
         try:
-            with self._lock:
-                prep = self._prepared.pop(receipt_id, None)
-            sha, raw = ((prep[1], prep[2]) if prep is not None and prep[0] == receipt_id else (
-                hashlib.sha256(b := self.resolve_verified_image_bytes(receipt_id)).hexdigest(), b))
+            if not _is_valid_receipt_id(receipt_id):
+                return _status_res(rid, "error", "invalid_receipt_id")
+            eff = (self._allowed_ids if allowed_ids_override is None
+                   else frozenset(allowed_ids_override))
+            if receipt_id not in eff:
+                return _status_res(receipt_id, "error", "receipt_id_not_attached")
+            if isinstance(staged := self._pop_staged(receipt_id), ToolResult):
+                return staged
+            raw = staged if staged is not None else self.resolve_verified_image_bytes(receipt_id)
+            sha = hashlib.sha256(raw).hexdigest()
             return self._run_ocr_and_verify(receipt_id, raw, sha, run_id=run_id, tool=tool)
         except Exception as exc:
-            return _map_backend_error(receipt_id, exc)
+            _, st, code = _err_spec(exc)
+            return _status_res(rid, st, code)
     def _run_ocr_and_verify(self, rid: str, raw: bytes, expected_sha: str, *,
         run_id: str, tool: str) -> ToolResult:
         if (tr := self._get_engine().recognize_image(raw)).image_sha256 != expected_sha:

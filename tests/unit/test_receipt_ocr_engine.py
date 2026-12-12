@@ -33,8 +33,10 @@ def _mk_img(w: int, h: int, *, fmt: str = "PNG", orient: int | None = None) -> b
     im.save(buf, format=fmt, **({} if ex is None else {"exif": ex}))
     return buf.getvalue()
 _DET_PB, _REC_PB = b"\x08\x07\x3a\x00", b"\x08\x08\x3a\x00"
+def _pb_vi(v: int) -> bytes:
+    return bytes([v]) if v < 0x80 else bytes([(v & 0x7F) | 0x80]) + _pb_vi(v >> 7)
 def _pb_ld(fn: int, body: bytes) -> bytes:
-    return bytes([(fn << 3) | 2, len(body)]) + body
+    return _pb_vi((fn << 3) | 2) + _pb_vi(len(body)) + body
 def _mk_dir(root: Path, det: bytes = _DET_PB) -> tuple[Path, c.PinnedOcrModelSpec]:
     root.mkdir(parents=True, exist_ok=True)
     rec, cs = _REC_PB, json.dumps({"chars": _CHARS}, ensure_ascii=False).encode("utf-8")
@@ -58,7 +60,6 @@ def _ctc_logits(text: str, total_t: int = 24) -> np.ndarray:
             if k == 0 and t + 1 < total_t:
                 arr[t + 1, 0, :], arr[t + 1, 0, idx] = -8.0, 8.0
     return arr
-
 def test_artifact_verification_blocks_before_factories(tmp_path: Path) -> None:
     calls: list[str] = []
     def _det_f(**_: Any) -> None:
@@ -84,18 +85,22 @@ def test_artifact_verification_blocks_before_factories(tmp_path: Path) -> None:
     bad_sp = c.PinnedOcrModelSpec.model_construct(**{**spec.model_dump(), "fingerprint": bad_fp})
     with pytest.raises(c.ReceiptOcrIntegrityError):
         load(mdir, spec=bad_sp, **kw)
-    kv = _pb_ld(1, b"location") + _pb_ld(2, b"weights.bin")
-    pb_init = b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x68\x01" + _pb_ld(14, kv)))
+    kv, ex = _pb_ld(1, b"location") + _pb_ld(2, b"weights.bin"), "ocr_external_shard"
+    pb_init = b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x70\x01" + _pb_ld(13, kv)))
     assert b"external_data" not in pb_init and b".onnx" not in pb_init
-    bad_pbs = (pb_init, b"\x08\x07" + _pb_ld(7, _pb_ld(1, _pb_ld(5, _pb_ld(5, b"\x68\x01")))),
-               b"\x08\x07" + _pb_ld(7, _pb_ld(15, _pb_ld(1, _pb_ld(14, kv)))), b"\x08\x07\x3a\x05")
-    for idx, pb in enumerate(bad_pbs):
+    bad_pbs = ((pb_init, ex), (b"\x08\x07" + _pb_ld(7, _pb_ld(5, _pb_ld(13, kv))), ex),
+        (b"\x08\x07" + _pb_ld(7, _pb_ld(1, _pb_ld(5, _pb_ld(5, b"\x70\x01")))), ex),
+        (b"\x08\x07" + _pb_ld(7, _pb_ld(15, _pb_ld(1, _pb_ld(13, kv)))), ex),
+        (b"\x08\x07" + _pb_ld(20, _pb_ld(1, _pb_ld(5, b"\x70\x01"))), ex),
+        (b"\x08\x07" + _pb_ld(20, _pb_ld(2, _pb_ld(5, _pb_ld(13, kv)))), ex),
+        (b"\x08\x07\x3a\x05", "ocr_proto"))
+    for idx, (pb, tag) in enumerate(bad_pbs):
         sd, sp = _mk_dir(tmp_path / f"shard_{idx}", pb)
-        with pytest.raises(c.ReceiptOcrIntegrityError):
+        with pytest.raises(c.ReceiptOcrIntegrityError, match=tag):
             load(sd, spec=sp, **kw)
-    assert c.verify_onnx_proto(b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x68\x00")), "det")
+    assert c.verify_onnx_proto(b"\x08\x07" + _pb_ld(7, _pb_ld(5, b"\x70\x00")), "det")
+    assert c.verify_onnx_proto(b"\x08\x07" + _pb_ld(20, _pb_ld(1, _pb_ld(5, b"\x70\x00"))), "det")
     assert calls == []
-
 def test_stub_ctc_word_boxes_exif_transpose_and_input_guards(tmp_path: Path) -> None:
     mdir, spec = _mk_dir(tmp_path / "stub")
     det_shapes: list[tuple[int, ...]] = []
@@ -131,7 +136,6 @@ def test_stub_ctc_word_boxes_exif_transpose_and_input_guards(tmp_path: Path) -> 
         mdir, spec=spec, config=c.ReceiptOcrConfig(max_image_pixels=512), **kw)
     with pytest.raises(c.ReceiptImageInputError):
         small.recognize_image(_mk_img(32, 32))
-
 def test_precomputed_engine_integrity_lookup_and_redaction(tmp_path: Path) -> None:
     png_b, other_b = _mk_img(100, 40), _mk_img(104, 40)
     fp, canary = c.DEFAULT_PINNED_PPOCR_V5_MODEL.fingerprint, "CANARY-RECEIPT-RAW-9921"
@@ -165,7 +169,6 @@ def test_precomputed_engine_integrity_lookup_and_redaction(tmp_path: Path) -> No
         jsonl_p.write_bytes(bad_jsonl)
         with pytest.raises(c.ReceiptOcrIntegrityError):
             load(jsonl_p, meta_p)
-
 @pytest.mark.skipif(not e.resolve_default_ocr_model_dir().is_dir(),
                     reason="Local PP-OCRv5+AsterNet ONNX model directory not present.")
 def test_real_local_onnx_smoke_airgapped_and_silent_stderr(
@@ -191,7 +194,6 @@ def test_real_local_onnx_smoke_airgapped_and_silent_stderr(
     joined = " ".join(ln.text for ln in tr.lines)
     assert "Tổng cộng" in joined and "120.000.000" in joined
     assert tr.lines and all(ln.words for ln in tr.lines) and capsys.readouterr().err == ""
-
 def test_ink_tight_quad_refinement_shrinks_unclipped_dbnet_box(tmp_path: Path) -> None:
     mdir, spec = _mk_dir(tmp_path / "ink")
     im, buf = Image.new("RGB", (260, 100), (255, 255, 255)), io.BytesIO()
@@ -215,7 +217,6 @@ def test_ink_tight_quad_refinement_shrinks_unclipped_dbnet_box(tmp_path: Path) -
     assert all(c.compute_bbox_iou(g, x) >= 0.75 for g, x in ((ln.bbox, (24, 32, 207, 52)),
         (ln.words[0].bbox, (24, 32, 95, 52)), (ln.words[1].bbox, (136, 32, 207, 52))))
     assert not c.polygons_intersect(ln.words[0].polygon, ln.words[1].polygon)
-
 def test_vertical_ink_valley_splits_merged_lines_and_keeps_vietnamese_diacritics(
     tmp_path: Path,
 ) -> None:
@@ -256,7 +257,6 @@ def test_vertical_ink_valley_splits_merged_lines_and_keeps_vietnamese_diacritics
     assert not c.polygons_intersect(tr.lines[0].polygon, tr.lines[1].polygon)
     tr_vi = eng.recognize_image(buf_vi.getvalue())
     assert [ln.text for ln in tr_vi.lines] == ["CÔNG NGHỆ VIỆT NAM"] and len(calls) == 3
-
 _SKIP_LOCAL = pytest.mark.skipif(
     not e.resolve_default_ocr_model_dir().is_dir(),
     reason="Local PP-OCRv5+AsterNet ONNX model directory not present.",

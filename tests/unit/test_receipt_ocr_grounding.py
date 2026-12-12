@@ -428,11 +428,17 @@ def test_a04_a05_right_margin_header_and_pure_value_span_consumption() -> None:
     assert (e_ok.receipt_payload["seller"]["name"], e_ok.field_regions["seller_name"].bbox) == (
         "CÔNG TY TNHH MINH ANH", (20, 44, 320, 68)) and _vext("r0130", e_ok).status == "ok"
     for rid, hdr in (("r0131", (_ln("Internal Copy", (420, 10, 580, 34)),)),
-        ("r0132", (_ln("Alpha Corp", (20, 20, 200, 44)), _ln("Beta Shop", (120, 26, 300, 50))))):
+        ("r0132", (_ln("Alpha Corp", (20, 20, 200, 44)), _ln("Beta Shop", (120, 26, 300, 50)))),
+        ("r0144", (_ln("Alpha Corp", (20, 20, 130, 44)), _ln("Beta Store", (200, 20, 320, 44))))):
         ea = _extract(rid, *hdr, *_SHDR[1:], *_pair("Tổng cộng:", "50.000", 140))
         _assert_withheld(ea, rid, "seller_name")
         assert ea.receipt_payload["seller"]["name"] is None
-        assert "ocr_bbox_ambiguous:seller_name" in ea.warnings
+        assert "ocr_bbox_ambiguous:seller_name" in ea.warnings and _vext(rid, ea).status == "review"
+    e_sr = _extract("r0143", _ln("Alpha Corp", (20, 20, 130, 44)),
+                    _ln("Internal Copy", (420, 20, 550, 44)), *_TL)
+    assert e_sr.receipt_payload["seller"]["name"] == "Alpha Corp" and not e_sr.warnings
+    assert e_sr.field_regions["seller_name"].bbox == (20, 20, 130, 44)
+    assert _vext("r0143", e_sr).status == "ok"
     for fn, lbl, raw, ds, ts, box in (
         ("total", "Tổng cộng:", "50.000 99", (("50.000", 360, 460), ("99", 480, 560)),
          (("50.000", 360, 460), ("99", 460, 560)), (360, 140, 460, 164)),

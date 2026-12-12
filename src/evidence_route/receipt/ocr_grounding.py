@@ -310,6 +310,24 @@ def _parse_item(row: _Row, *, dq: int | None, ctx: _Ctx | None = None) -> dict[s
         or (qv is None and not hc(row[2]) and (nw := _words(nm)) and nw[-1] in _ADDR_TAIL)):
         return None
     return {"name": nm, "quantity": qv, "unit_price": uv, "amount": amt}
+def _seller_text_ok(s: str) -> bool:
+    w = _words(s)
+    return (any(c.isalpha() for c in s) and "@" not in s and not ("," in s and _ADDR_KW & set(w))
+            and not (w and (w[0] == "www" or (w[0] in _ADDR_KW and any(c.isdigit() for c in s))
+                            or (w[0].isdigit() and ("," in s or len(w) >= 4)))))
+def _sub_row(r: _Row, cl: list[_Ln]) -> _Row:
+    t = " ".join(normalize_whitespace(m[1].text) for m in cl).strip()
+    return (r[0], tuple(cl), t, tuple(x for x in r[3] if x[4] in {m[0] for m in cl}), r[4], r[5])
+def _row_seller_clusters(r: _Row, mx: int, iw: int) -> tuple[list[_Row], bool, float, float]:
+    ry, rh = sum(m[2] for m in r[1]) / len(r[1]), sum(m[6] - m[5] for m in r[1]) / len(r[1])
+    gap, cls, body, seen = max(int(2.0 * rh), int(0.08 * iw)), [[r[1][0]]], [], False
+    for m in r[1][1:]:
+        cls.append([m]) if m[1].bbox[0] - cls[-1][-1][1].bbox[2] >= gap else cls[-1].append(m)
+    for cl in cls:
+        sub = r if len(cls) == 1 else _sub_row(r, cl)
+        if not _is_meta_or_hdr(sub) and _seller_text_ok(sub[2]):
+            seen = True if sub[1][0][1].bbox[0] >= mx else (body.append(sub) or seen)
+    return body, seen, ry, rh
 def _find_seller(rows: Sequence[_Row], lb: set[int], end: int, iw: int) -> tuple[_Row | None, bool]:
     mx, cands, m_seen = int(0.45 * iw), [], False
     for r in rows[:end]:
@@ -317,19 +335,13 @@ def _find_seller(rows: Sequence[_Row], lb: set[int], end: int, iw: int) -> tuple
             continue
         if _parse_item(r, dq=1):
             break
-        w, s = _words(r[2]), r[2]
-        if (not any(c.isalpha() for c in s) or "@" in s or ("," in s and bool(_ADDR_KW & set(w)))
-            or (w and (w[0] == "www" or (w[0] in _ADDR_KW and any(c.isdigit() for c in s))
-                       or (w[0].isdigit() and ("," in s or len(w) >= 4))))):
-            continue
-        if r[1][0][1].bbox[0] >= mx:
-            m_seen = True
-        elif r[4] and not cands:
+        body, seen, ry, rh = _row_seller_clusters(r, mx, iw)
+        m_seen = m_seen or seen
+        if body and r[4] and not cands:
             return None, False
-        elif not r[4]:
-            n = len(r[1])
-            cands.append((r, sum(m[2] for m in r[1]) / n, sum(m[6] - m[5] for m in r[1]) / n))
-    amb = any(abs(y - cands[0][1]) <= 0.6 * max(1.0, min(cands[0][2], h)) for _, y, h in cands[1:])
+        cands.extend((sub, ry, rh) for sub in body if not r[4])
+    amb = any(s[0] == cands[0][0][0] or abs(y - cands[0][1]) <= 0.6 * max(1.0, min(cands[0][2], h))
+              for s, y, h in cands[1:])
     return (cands[0][0], False) if cands and not amb else (None, amb or m_seen)
 def _pure_sep(text: str, *, pct: bool) -> bool:
     r = (f := fold_ascii(text).strip())[(_skip_pct(f, 0) if pct else 0) :].strip()

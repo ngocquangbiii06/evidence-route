@@ -18,15 +18,8 @@ from evidence_route.shared.untrusted_text import (
 )
 
 # fmt: off
-_CANONICAL_FIELDS: tuple[str, ...] = (
-    "subtotal",
-    "discount",
-    "vat",
-    "total",
-    "seller.tax_code",
-    "issued_at.date",
-    "payment_method",
-)
+_CANONICAL_FIELDS: tuple[str, ...] = ("subtotal", "discount", "vat", "total",
+    "seller.tax_code", "issued_at.date", "payment_method")
 _MONEY_FIELDS: frozenset[str] = frozenset({"subtotal", "discount", "vat", "total"})
 _PCT_QUALIFIED_MONEY_FIELDS: frozenset[str] = frozenset({"discount", "vat"})
 _PCT_SUFFIX = r"(?:\s*\(\s*\d+(?:[.,]\d+)?\s*%\s*\)|\s+\d+(?:[.,]\d+)?\s*%)?"
@@ -92,7 +85,6 @@ _PAYMENT_METHOD_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 @dataclass(frozen=True)
 class ReceiptFieldCheckResult:
-    """Result of cross-checking labeled OCR lines against structured receipt JSON."""
     mismatch_fields: tuple[str, ...] = ()
     duplicate_label_fields: tuple[str, ...] = ()
 _strip_diacritics = fold_ascii
@@ -107,16 +99,9 @@ def _parse_money_value(raw_val: str, *, allow_leading_pct: bool) -> Decimal | No
         return None
     parsed = parse_money(match.group(0))
     return Decimal(parsed) if parsed is not None else None
-
-
 def _parse_tax_code_value(raw_val: str) -> str | None:
     match = _TAX_CODE_TOKEN_RE.match(raw_val.strip())
-    if match is None:
-        return None
-    digits = digits_only(match.group(1))
-    return digits or None
-
-
+    return (digits_only(match.group(1)) or None) if match is not None else None
 def _parse_date_value(raw_val: str) -> str | None:
     text = raw_val.strip()
     iso_match = _ISO_DATE_RE.match(text)
@@ -126,7 +111,6 @@ def _parse_date_value(raw_val: str) -> str | None:
             return date(year, month, day).isoformat()
         except ValueError:
             return None
-
     vn_match = _VN_DATE_RE.match(text) or _VN_PROSE_DATE_RE.match(text)
     if vn_match is not None:
         day, month, year = (int(vn_match.group(i)) for i in (1, 2, 3))
@@ -135,8 +119,6 @@ def _parse_date_value(raw_val: str) -> str | None:
         except ValueError:
             return None
     return None
-
-
 def _parse_payment_method_value(raw_val: str) -> str | None:
     norm = " ".join(raw_val.strip().split())
     if not norm:
@@ -145,8 +127,6 @@ def _parse_payment_method_value(raw_val: str) -> str | None:
         if pattern.match(norm) is not None:
             return canonical
     return None
-
-
 def _parse_field_value(field: str, raw_val: str) -> Decimal | str | None:
     if field in _MONEY_FIELDS:
         return _parse_money_value(raw_val, allow_leading_pct=field in _PCT_QUALIFIED_MONEY_FIELDS)
@@ -201,11 +181,8 @@ def _collect_ocr_observations(ocr_text: str) -> dict[str, list[Decimal | str | N
             match = pattern.match(line_norm)
             if match is None:
                 continue
-            raw_val = (
-                match.group("cval")
-                if "cval" in match.groupdict() and match.group("cval") is not None
-                else match.group("val")
-            )
+            cval = match.group("cval") if "cval" in match.groupdict() else None
+            raw_val = cval if cval is not None else match.group("val")
             observations[field].append(_parse_field_value(field, raw_val or ""))
             break
     return observations
@@ -213,17 +190,14 @@ def check_receipt_ocr_fields(
     receipt_payload: Mapping[str, Any],
     ocr_text: str | None,
 ) -> ReceiptFieldCheckResult:
-    """Cross-check labeled OCR lines against structured receipt JSON fields."""
     if not isinstance(receipt_payload, Mapping) or not isinstance(ocr_text, str):
         return ReceiptFieldCheckResult()
     if not ocr_text.strip():
         return ReceiptFieldCheckResult()
     observations = _collect_ocr_observations(ocr_text)
-    mismatch_fields: list[str] = []
-    duplicate_label_fields: list[str] = []
+    mismatch_fields, duplicate_label_fields = [], []
     for field in _CANONICAL_FIELDS:
-        values = observations[field]
-        if not values:
+        if not (values := observations[field]):
             continue
         if len(set(values)) > 1:
             duplicate_label_fields.append(field)
@@ -231,10 +205,7 @@ def check_receipt_ocr_fields(
             continue
         if _extract_json_field_value(receipt_payload, field) != values[0]:
             mismatch_fields.append(field)
-    return ReceiptFieldCheckResult(
-        mismatch_fields=tuple(mismatch_fields),
-        duplicate_label_fields=tuple(duplicate_label_fields),
-    )
+    return ReceiptFieldCheckResult(tuple(mismatch_fields), tuple(duplicate_label_fields))
 def parse_receipt_amount_token(raw: str, *, allow_leading_pct: bool = False) -> Decimal | None:
     return _parse_money_value(fold_ascii(raw), allow_leading_pct=allow_leading_pct)
 def parse_receipt_tax_code_token(raw: str) -> str | None:
