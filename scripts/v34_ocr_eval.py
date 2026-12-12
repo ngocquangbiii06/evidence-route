@@ -13,7 +13,7 @@ from time import perf_counter
 from typing import Any, Never
 
 from evidence_route.contracts import ToolResult
-from evidence_route.receipt.ocr_contracts import ReceiptOcrEngine
+from evidence_route.receipt.ocr_contracts import ReceiptFieldRegion, ReceiptOcrEngine
 from evidence_route.receipt.ocr_engine import OnnxPpOcrEngine, PrecomputedOcrEngine
 from evidence_route.receipt.ocr_pipeline import LocalOcrReceiptBackend
 from evidence_route.receipt.verify import verify_and_build_receipt_result
@@ -92,6 +92,12 @@ def _modes(mode: str) -> tuple[str, ...]:
     return ("precomputed", "onnx") if mode == "both" else (mode,)
 
 
+def _init_onnx(model_dir: Path | None) -> tuple[ReceiptOcrEngine, float]:
+    start = perf_counter()
+    engine = OnnxPpOcrEngine.from_local_dir(model_dir)
+    return engine, (perf_counter() - start) * 1000
+
+
 def run_v34_benchmark_eval(
     mode: str = "precomputed",
     *,
@@ -100,15 +106,17 @@ def run_v34_benchmark_eval(
     precomputed_jsonl: Path = fixtures.DEFAULT_JSONL,
     precomputed_meta: Path = fixtures.DEFAULT_META,
     model_dir: Path | None = None,
+    onnx_engine: ReceiptOcrEngine | None = None,
 ) -> Report:
     cases = metrics.load_receipt_ocr_cases(manifest)
     report: Report = dict(mode=mode, cold_ort_session_init_ms=None, precomputed_lookup_ms=None)
     report.update(warm_onnx_p50_ms=None, warm_onnx_p95_ms=None)
     for name in _modes(mode):
         if name == "onnx":
-            start = perf_counter()
-            engine = OnnxPpOcrEngine.from_local_dir(model_dir)
-            report["cold_ort_session_init_ms"] = (perf_counter() - start) * 1000
+            if onnx_engine is None:
+                engine, report["cold_ort_session_init_ms"] = _init_onnx(model_dir)
+            else:
+                engine = onnx_engine
         else:
             engine = PrecomputedOcrEngine.from_files(precomputed_jsonl, precomputed_meta)
         backend = LocalOcrReceiptBackend(
@@ -155,7 +163,25 @@ def run_v34_benchmark_eval(
 
 def _values(result: ToolResult, rid: str) -> Report:
     prefix = f"EV_REC_{rid}_"
-    return {e.evidence_id: e.value for e in result.evidence if e.evidence_id.startswith(prefix)}
+    return {
+        e.evidence_id: e.value
+        for e in result.evidence
+        if e.value is not None and e.evidence_id.startswith(prefix)
+    }
+
+
+def _unexpected_regions(regions: object, allowed: set[str]) -> int:
+    if not isinstance(regions, dict):
+        return 1
+    count = 0
+    for key, value in regions.items():
+        try:
+            region = ReceiptFieldRegion.model_validate(value)
+        except ValueError:
+            count += 1
+        else:
+            count += int(region.evidence_id != key or key not in allowed)
+    return count
 
 
 def _compare(root: Path, receipts: Path, rid: str, backend: LocalOcrReceiptBackend) -> Report:
@@ -169,7 +195,7 @@ def _compare(root: Path, receipts: Path, rid: str, backend: LocalOcrReceiptBacke
     (root / f"{rid}.png").write_bytes(png)
     result = backend.get_receipt(rid, run_id="dev")
     fields = _values(result, rid)
-    regions = set(result.data.get("field_regions", {}))
+    regions = result.data.get("field_regions", {})
     allowed = fields.keys() & {f"EV_REC_{rid}_{k}" for k in boxes}
     leak = re.search(r'"(?:ocr_text|raw_ocr|ocr_lines|transcript)"\s*:', result.model_dump_json())
     taint = "untrusted_taint_detected"
@@ -178,11 +204,36 @@ def _compare(root: Path, receipts: Path, rid: str, backend: LocalOcrReceiptBacke
             result.status not in ("ok", "review") or "RECEIPT_OCR_BACKEND_ERROR" in result.warnings
         ),
         raw_ocr_leak_count=int(bool(leak) or any(e.quote is not None for e in result.evidence)),
-        unexpected_region_count=len(regions - allowed),
+        unexpected_region_count=_unexpected_regions(regions, allowed),
         status_matches=result.status == truth.status,
         taint_matches=bool(result.data.get(taint)) == bool(truth.data.get(taint)),
         fields_match=fields == _values(truth, rid),
     )
+
+
+def _locked(value: str) -> bool:
+    folded = value.casefold()
+    return any(token in folded for token in ("check", "private", "test_v3"))
+
+
+def _is_locked_dataset_path(dataset: Path) -> bool:
+    resolved = dataset.resolve()
+    root = fixtures.REPO_ROOT.resolve()
+    return (
+        _locked(dataset.name)
+        or _locked(resolved.name)
+        or (resolved.is_relative_to(root) and _locked(str(resolved.relative_to(root))))
+        or (not dataset.is_absolute() and _locked(str(dataset)))
+    )
+
+
+def _load_rows(dataset: Path, aggregate_only: bool) -> list[Report]:
+    if not aggregate_only and _is_locked_dataset_path(dataset):
+        raise AggregateOnlyError
+    rows = [json.loads(line) for line in dataset.read_bytes().splitlines() if line.strip()]
+    if not aggregate_only and any(_locked(str(row.get("split", ""))) for row in rows):
+        raise AggregateOnlyError
+    return rows
 
 
 def run_dev_rendered_replay_eval(
@@ -192,13 +243,7 @@ def run_dev_rendered_replay_eval(
     engine: ReceiptOcrEngine,
     aggregate_only: bool = False,
 ) -> Report:
-    rows = [json.loads(line) for line in dataset.read_bytes().splitlines() if line.strip()]
-    locked = any(
-        "check" in str(s).casefold()
-        for s in (dataset, dataset.resolve(), *(r.get("split") for r in rows))
-    )
-    if locked and not aggregate_only:
-        raise AggregateOnlyError
+    rows = _load_rows(dataset, aggregate_only)
     cases = {}
     for row in rows:
         if ids := row.get("attached_receipt_ids"):
@@ -245,32 +290,43 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _run_eval(a: argparse.Namespace) -> Report:
+    path: Path | None = None if a.skip_dataset else a.dataset
+    if path is not None and not a.aggregate_only:
+        _load_rows(path, False)
+    engine = cold_ms = None
+    if path is not None and a.mode in ("onnx", "both"):
+        engine, cold_ms = _init_onnx(a.model_dir)
+    report = run_v34_benchmark_eval(
+        a.mode,
+        manifest=a.manifest,
+        images_dir=a.images_dir,
+        precomputed_jsonl=a.precomputed_jsonl,
+        precomputed_meta=a.precomputed_meta,
+        model_dir=a.model_dir,
+        onnx_engine=engine,
+    )
+    if cold_ms is not None:
+        report["cold_ort_session_init_ms"] = cold_ms
+    verify_eval_completeness(report, check_thresholds=a.require_complete)
+    if path is not None:
+        if engine is None:
+            engine = PrecomputedOcrEngine.from_files(a.precomputed_jsonl, a.precomputed_meta)
+        dataset = run_dev_rendered_replay_eval(
+            path,
+            receipts_dir=a.receipts_dir,
+            engine=engine,
+            aggregate_only=a.aggregate_only,
+        )
+        verify_eval_completeness(dataset)
+        report = {**report, "dataset": dataset}
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         a = _parse(argv)
-        report = run_v34_benchmark_eval(
-            a.mode,
-            manifest=a.manifest,
-            images_dir=a.images_dir,
-            precomputed_jsonl=a.precomputed_jsonl,
-            precomputed_meta=a.precomputed_meta,
-            model_dir=a.model_dir,
-        )
-        verify_eval_completeness(report, check_thresholds=a.require_complete)
-        if a.dataset and not a.skip_dataset:
-            engine = (
-                PrecomputedOcrEngine.from_files(a.precomputed_jsonl, a.precomputed_meta)
-                if a.mode == "precomputed"
-                else OnnxPpOcrEngine.from_local_dir(a.model_dir)
-            )
-            replay = run_dev_rendered_replay_eval(
-                a.dataset,
-                receipts_dir=a.receipts_dir,
-                engine=engine,
-                aggregate_only=a.aggregate_only,
-            )
-            verify_eval_completeness(replay)
-            report = {**report, "dataset": replay}
+        report = _run_eval(a)
         body = json.dumps(report, indent=2) + "\n"
         if a.output_json:
             a.output_json.write_text(body, encoding="utf-8")
@@ -282,7 +338,8 @@ def main(argv: list[str] | None = None) -> int:
     except EvalCompletenessError:
         code = EvalCompletenessError.code
     except AggregateOnlyError:
-        code = "aggregate_only_required"
+        print("op=v34_ocr_eval code=aggregate_only_required", file=sys.stderr)
+        return 2
     except OSError:
         code = "io_error"
     except Exception:
