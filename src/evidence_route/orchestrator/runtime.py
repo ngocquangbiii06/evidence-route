@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 
 import yaml
+from pydantic import Field
 
 from evidence_route import approval as _ap
 from evidence_route import audit as _au
@@ -34,6 +35,7 @@ from evidence_route.llm.replay import DEFAULT_REPLAY_DIR, ReplayStore
 from evidence_route.mcp_servers.legal import build_legal_server
 from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator.mcp_pool import DEFAULT_AGENTS_CONFIG_PATH, MCPToolPool
+from evidence_route.receipt import extract_verified_field_regions
 from evidence_route.rules import RuleOutcome
 from evidence_route.security import (
     check_output_safety,
@@ -65,6 +67,7 @@ class EngineRunResult(ContractModel):
     response: FinalResponse
     trace: list[TraceStep]
     evidence: list[EvidenceItem]
+    field_regions: dict[str, dict[str, Any]] = Field(default_factory=dict)
     plan: ExecutionPlan | None = None
     states_visited: list[EngineState]
 
@@ -128,12 +131,13 @@ class RunSession:
         self, response: FinalResponse, verified_evidence: list[EvidenceItem],
         states_visited: list[EngineState], *, verify_start: int, plan: ExecutionPlan | None = None,
         rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+        tool_results: Sequence[ToolResult] = (),
     ) -> EngineRunResult:  # fmt: skip
         return finalize_run_result(
             run_id=self.run_id, trace_id=self.trace_id, collector=self.collector,
             verify_start=verify_start, response=response, verified_evidence=verified_evidence,
             states_visited=states_visited, plan=plan, rule_outcomes=rule_outcomes,
-            record_prompt_leak_step=record_prompt_leak_step,
+            record_prompt_leak_step=record_prompt_leak_step, tool_results=tool_results,
         )  # fmt: skip
 
 
@@ -425,6 +429,7 @@ def finalize_run_result(
     response: FinalResponse, verified_evidence: list[EvidenceItem],
     states_visited: list[EngineState], plan: ExecutionPlan | None = None,
     rule_outcomes: Sequence[RuleOutcome] = (), record_prompt_leak_step: bool = False,
+    tool_results: Sequence[ToolResult] = (),
 ) -> EngineRunResult:  # fmt: skip
     lat = collector.current_ms() - verify_start
     if (record_prompt_leak_step and response.status == "abstained"
@@ -440,9 +445,12 @@ def finalize_run_result(
         agent=None, tool=None, started_ms=verify_start, latency_ms=lat, status=response.status,
         evidence_ids=[ev.evidence_id for ev in verified_evidence],
     )  # fmt: skip
+    regions = (extract_verified_field_regions(tool_results, verified_evidence, response.status)
+        if tool_results else {})  # fmt: skip
     return EngineRunResult(
         run_id=run_id, trace_id=trace_id, response=response, trace=collector.steps(),
-        evidence=verified_evidence, plan=plan, states_visited=states_visited,
+        evidence=verified_evidence, field_regions=regions, plan=plan,
+        states_visited=states_visited,
     )  # fmt: skip
 
 

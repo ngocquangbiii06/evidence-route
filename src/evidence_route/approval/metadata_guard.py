@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from evidence_route import contracts as _c
 from evidence_route.shared.text_norm import fold_ascii
@@ -35,9 +36,33 @@ class FlaggedReceiptMetadata:
     has_directives: bool = False
 
 
+# fmt: off
 def _ev_kind(e: str) -> str:
     return ("" if e[:7] != "EV_REC_" else "seller" if len(e) > 19 and e[-12:] == "_seller_name"
-        else "tax" if len(e) > 16 and e[-9:] == "_tax_code" else "")  # fmt: skip
+        else "tax" if len(e) > 16 and e[-9:] == "_tax_code" else "")
+def _parse_raw_bbox(b: Any) -> tuple[int, int, int, int] | None:
+    return ((b[0], b[1], b[2], b[3]) if isinstance(b, list | tuple) and len(b) == 4
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in b)
+        and b[0] < b[2] and b[1] < b[3] else None)
+def _raw_bbox_overlaps(box_a: Any, box_b: Any, pad: int = 2) -> bool:
+    a, b = _parse_raw_bbox(box_a), _parse_raw_bbox(box_b)
+    return (a is not None and b is not None and (a[0] - pad) < b[2] and b[0] < (a[2] + pad)
+        and (a[1] - pad) < b[3] and b[1] < (a[3] + pad))
+def _scrub_regions(raw: Any, bad: set[str], drop: set[str], ss: bool, st: bool) -> dict[str, Any]:
+    fboxes, keep = list[tuple[int, int, int, int]](), dict[str, Any]()
+    for eid, reg in raw.items() if isinstance(raw, Mapping) else ():
+        if not isinstance(eid, str) or not isinstance(reg, Mapping):
+            continue
+        b, rid, fn = _parse_raw_bbox(reg.get("bbox")), reg.get("evidence_id"), reg.get("field_name")
+        fl = (eid in bad or _ev_kind(eid) in drop or (isinstance(rid, str) and (rid in bad
+            or _ev_kind(rid) in drop)) or (ss and fn == "seller_name")
+            or (st and (fn == "tax_code" or fn == "seller_tax_code")))
+        if fl and b is None:
+            return {}
+        fboxes.append(b) if (fl and b is not None) else (keep.__setitem__(eid, reg) if b else None)
+    return {e: r for e, r in keep.items()
+            if not any(_raw_bbox_overlaps(r.get("bbox"), fb, 2) for fb in fboxes)}
+# fmt: on
 
 
 def detect_metadata_directive_clause(text: object) -> bool:
@@ -89,6 +114,8 @@ def strip_flagged_receipt_metadata(tool_results: Sequence[_c.ToolResult],
             if any(f == "item_names" for f in fs) and isinstance(
                 xs := d.get("item_names"), list | tuple):  # fmt: skip
                 d["item_names"] = [x for x in xs if not detect_metadata_directive_clause(x)]
+            if (regs := d.get("field_regions")) is not None:
+                d["field_regions"] = _scrub_regions(regs, bad, drop, ss, st)
             ev = [e for e in cp.evidence if e.evidence_id not in bad
                 and _ev_kind(e.evidence_id) not in drop]  # fmt: skip
             cp = cp.model_copy(update={"data": d, "evidence": ev})

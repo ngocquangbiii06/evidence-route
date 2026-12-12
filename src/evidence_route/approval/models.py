@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import Field, model_validator
 
@@ -52,14 +52,16 @@ class SanitizedReleaseBundle(_c.ContractModel):
     approvable: bool
     release_response: _c.FinalResponse | None = None
     release_evidence: tuple[_c.EvidenceItem, ...] = ()
+    release_field_regions: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_bundle(self) -> SanitizedReleaseBundle:
         r = self.release_response
         if self.approvable and (r is None or r.status != "answered" or not r.claims):
             raise ValueError("approvable=True requires an answered release_response.")
-        if not self.approvable and (r is not None or self.release_evidence):
-            raise ValueError("approvable=False forbids release_response and release_evidence.")
+        if not self.approvable and (r is not None or self.release_evidence
+            or self.release_field_regions):  # fmt: skip
+            raise ValueError("approvable=False forbids release_response/evidence/regions.")
         return self
 
 

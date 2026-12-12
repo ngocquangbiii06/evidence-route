@@ -229,17 +229,22 @@ class SingleAgentRunner:
                     state.skipped_calls.extend((ag, tn, dict(ta)) for ag, tn, ta in calls[idx:])
                 break
 
-    def _apply_governance(self, s: RunSession, st: _SingleAgentRunState, query: str,
-        premises: ExtractedPremises, response: FinalResponse, ev: list[EvidenceItem],
-    ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
-        if self._governance is None:
-            return response, ev
-        san_invs = [
+    def _sanitized_invocations(
+        self, st: _SingleAgentRunState
+    ) -> list[tuple[str, str, Mapping[str, Any], ToolResult]]:
+        return [
             (ag, tl, ar, sanitize_receipt_subject(
                 r, expected_rid=rid if isinstance((rid := ar.get("receipt_id")), str) else None,
                 attached_receipt_ids=st.attached_receipt_ids,
             )[0] if ag == "receipt" else r) for ag, tl, ar, r in st.tool_invocations
         ]  # fmt: skip
+
+    def _apply_governance(self, s: RunSession, st: _SingleAgentRunState, query: str,
+        premises: ExtractedPremises, response: FinalResponse, ev: list[EvidenceItem],
+    ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
+        if self._governance is None:
+            return response, ev
+        san_invs = self._sanitized_invocations(st)
         san_sub = dict(zip(st.subtask_results.keys(), (r for _, _, _, r in san_invs), strict=True))
 
         def _rev(cres: Sequence[ToolResult]) -> tuple[FinalResponse, list[EvidenceItem]]:
@@ -307,7 +312,8 @@ class SingleAgentRunner:
             session, state, query, premises, response, verified_evidence
         )
         return session.finalize(response, verified_evidence, states, verify_start=verify_start,
-            rule_outcomes=rule_outcomes)  # fmt: skip
+            rule_outcomes=rule_outcomes,
+            tool_results=[r for _, _, _, r in self._sanitized_invocations(state)])  # fmt: skip
 
 
 __all__ = [
