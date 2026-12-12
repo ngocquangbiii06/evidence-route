@@ -38,6 +38,7 @@ WORKDIR /app
 COPY --from=builder --chown=appuser:appuser /app /app
 
 ENV PATH="/app/.venv/bin:$PATH" \
+    HOME="/tmp" \
     EVIDENCE_ROUTE_MODE="offline" \
     EVIDENCE_ROUTE_HOST="0.0.0.0" \
     EVIDENCE_ROUTE_PORT="8080" \
