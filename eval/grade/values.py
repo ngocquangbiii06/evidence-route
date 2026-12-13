@@ -34,6 +34,7 @@ _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_HALF_RE = re.compile(r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)", re.I)
 _NUMBER_RE = re.compile(
     r"(?P<neg_word>(?:giảm(?!\s+giá)|âm)\s+(?:khoảng\s+|đi\s+|mất\s+|tới\s+)?)?"
     r"(?P<day_prefix>(?:ngày|mùng|mồng|day)\s+)?"
@@ -46,6 +47,7 @@ _NUMBER_RE = re.compile(
     r"|\s*(?:ngày\s+làm\s+việc|business\s+days?|working\s+days?)\b"
     r"|\s*(?:ngày|days?)\b|\s*(?:giờ|hours?|hrs?)\b|h\b"
     r"|\s*(?:tháng|months?)\b|\s*(?:năm|years?|tuổi)\b"
+    r"|\s*(?:dòng|bản\s+ghi|rows?|records?)\b"
     r"|\s*(?:hàng\s+tháng|mỗi\s+tháng)\b|\s*(?:vnđ|vnd|đồng|đ)\b"
     r")?",
     re.IGNORECASE,
@@ -152,6 +154,7 @@ _SUFFIX_LOW_GROUPS: tuple[tuple[tuple[str, ...], _SuffixInfo], ...] = (
     (("giờ", "hour", "hours", "hr", "hrs", "h"), (_D_1, False, "hours", False)),
     (("tháng", "month", "months"), (_D_1, False, "months", False)),
     (("năm", "year", "years", "tuổi"), (_D_1, False, "years", False)),
+    (("dòng", "bản ghi", "row", "rows", "record", "records"), (_D_1, False, "rows", False)),
     (("hàng tháng", "mỗi tháng"), (_D_1, False, "day_of_month", False)),
     (("vnd", "vnđ", "đồng", "đ"), (_D_1, False, None, True)),
 )
@@ -207,8 +210,10 @@ def _parse_numeric_token(raw: str, *, is_percent: bool = False) -> Decimal | Non
     return parsed if parsed.is_finite() else None
 
 
-def _extract_numbers(text: str) -> list[_ExtractedNumber]:
+def _extract_numbers(text: str, *, normalize_halves: bool = False) -> list[_ExtractedNumber]:
     masked, extracted = _mask_non_quantity_tokens(text), list[_ExtractedNumber]()
+    if normalize_halves:
+        masked = _HALF_RE.sub("0.5", masked)
     for match in _NUMBER_RE.finditer(masked):
         num_start = match.start("sign") if match.group("sign") is not None else match.start("num")
         if num_start > 0 and (masked[num_start - 1].isalnum() or masked[num_start - 1] == "_"):
@@ -343,7 +348,8 @@ def _normalize_unit(unit: str | None, rubric_version: RubricVersion) -> str | No
 def _match_number(
     expected: Decimal, unit: str | None, text: str, *, rubric_version: RubricVersion = "v2"
 ) -> bool:
-    numbers, unit_norm = _extract_numbers(text), _normalize_unit(unit, rubric_version)
+    unit_norm = _normalize_unit(unit, rubric_version)
+    numbers = _extract_numbers(text, normalize_halves=unit_norm == "ratio")
     if unit_norm == "percent":
         tol = _V3_PCT_TOLERANCE if rubric_version == "v3" else Decimal(0)
         return any(item.is_percent and abs(item.value - expected) <= tol for item in numbers)
@@ -353,12 +359,13 @@ def _match_number(
         )
     if unit_norm in {"hours", "days", "business_days", "months", "years", "day_of_month"}:
         return any(item.unit_kind == unit_norm and item.value == expected for item in numbers)
-    if any(not item.is_percent and item.value == expected for item in numbers):
+    if unit_norm == "ratio":
+        return any(
+            not x.has_currency and x.unit_kind is None and x.value == expected for x in numbers
+        )
+    if unit_norm is None and expected == Decimal("0.5") and _HALF_RE.search(_normalize_text(text)):
         return True
-    if unit_norm in {"ratio", None} and expected == Decimal("0.5"):
-        pat = r"\bmột\s+phần\s+hai\b|\bmot\s+phan\s+hai\b|(?<!\d)1\s*/\s*2(?!\d)"
-        return bool(re.search(pat, _normalize_text(text)))
-    return False
+    return any(not item.is_percent and item.value == expected for item in numbers)
 
 
 def _match_date(expected: str, text: str) -> bool:
@@ -375,27 +382,37 @@ def _match_date(expected: str, text: str) -> bool:
     return any(re.search(pat, norm) for pat in candidates)
 
 
+def _matches_synonym(key: str, norm_text: str) -> bool:
+    for syn in _TOKEN_SYNONYMS[key]:
+        left = r"\b" if syn[0].isalnum() else ""
+        right = r"\b" if syn[-1].isalnum() else ""
+        if re.search(left + re.escape(syn) + right, norm_text):
+            return True
+    return False
+
+
 def _match_known_zero(text: str, source_items: Sequence[EvidenceItem]) -> bool:
-    nums = [x for x in _extract_numbers(text) if not x.is_percent and x.unit_kind is None]
-    if any(x.value == Decimal(0) for x in nums):
-        return True
-    return not nums and any(
+    if numbers := _extract_numbers(text):
+        amounts = [x.value for x in numbers if x.unit_kind is None]
+        return bool(amounts) and all(value == 0 for value in amounts)
+    return _matches_synonym("known_zero", _normalize_text(text)) or any(
         isinstance(ev.value, str) and ev.value.strip().lower() == "known_zero"
         for ev in source_items
     )
 
 
 def _match_string_token(expected: str, text: str, source_items: Sequence[EvidenceItem]) -> bool:
-    norm_text, exp_key = _normalize_text(text), expected.strip().lower()
+    exp_key = expected.strip().lower()
+    if exp_key == "known_zero":
+        return _match_known_zero(text, source_items)
+    norm_text = _normalize_text(text)
     if exp_key == "exceeds_limit":
         cleaned = _NEGATED_EXCEEDS_RE.sub(" ", norm_text)
         return any(pat.search(cleaned) for pat in _EXCEEDS_PATTERNS)
     if exp_key == "within_limit":
         return any(pat.search(norm_text) for pat in _WITHIN_PATTERNS)
     if exp_key in _TOKEN_SYNONYMS:
-        if any(syn in norm_text for syn in _TOKEN_SYNONYMS[exp_key]):
-            return True
-        return exp_key == "known_zero" and _match_known_zero(text, source_items)
+        return _matches_synonym(exp_key, norm_text)
     norm_expected = _normalize_text(expected)
     return norm_expected in norm_text or (
         len(norm_expected) >= 6 and _strip_diacritics(norm_expected) in _strip_diacritics(norm_text)
