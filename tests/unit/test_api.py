@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import tomllib
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+import evidence_route
 from evidence_route.api import app as api_app_module
 from evidence_route.api.app import (
     DEFAULT_HOST,
@@ -77,6 +80,15 @@ def test_index_html_offline_and_csp(offline_client: TestClient) -> None:
     assert "innerHTML" not in html
 
 
+def test_release_version_matches_package_and_openapi(offline_client: TestClient) -> None:
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    assert evidence_route.__version__ == "3.6.0"
+    assert metadata["project"]["version"] == evidence_route.__version__
+    schema = offline_client.get("/openapi.json").json()
+    assert schema["info"]["version"] == evidence_route.__version__
+
+
 def test_health_endpoint(offline_client: TestClient) -> None:
     res = offline_client.get("/health")
     assert res.status_code == 200
@@ -84,7 +96,7 @@ def test_health_endpoint(offline_client: TestClient) -> None:
     assert res.json() == {
         "status": "ok",
         "service": "EvidenceRoute",
-        "version": "0.1.0",
+        "version": evidence_route.__version__,
         "mode": "offline",
     }
 

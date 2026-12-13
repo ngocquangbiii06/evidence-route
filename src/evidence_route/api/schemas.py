@@ -19,6 +19,7 @@ from pydantic import (
     field_validator,
 )
 
+from evidence_route import __version__
 from evidence_route import approval as _ap
 from evidence_route import contracts as _c
 from evidence_route.receipt import RECEIPT_ID_RE as _RECEIPT_ID_RE
@@ -27,7 +28,7 @@ from evidence_route.reconciliation import contracts as _rc
 from evidence_route.shared.json_utils import exact_decimal_context
 
 SERVICE_NAME = "EvidenceRoute"
-SERVICE_VERSION = "0.1.0"
+SERVICE_VERSION = __version__
 
 ApiMode = Literal["offline", "live"]
 VariantName = Literal["M", "K", "S"]
