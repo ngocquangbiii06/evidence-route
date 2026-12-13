@@ -129,7 +129,7 @@ def run_v34_benchmark_eval(
             raw = backend.resolve_verified_image_bytes(case.receipt_id)
             _require(sha256(raw).hexdigest() == case.image_sha256)
             start = perf_counter()
-            result = backend.get_receipt(case.receipt_id, run_id="benchmark")
+            result = backend.get_receipt(case.receipt_id, run_id="benchmark", staged_entry=raw)
             times.append((perf_counter() - start) * 1000)
             scores.append(metrics.score_receipt_ocr_case(case, result))
         p50, p95 = median(times), sorted(times)[ceil(0.95 * len(times)) - 1]

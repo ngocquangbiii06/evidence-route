@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from evidence_route.contracts import ToolResult
+from evidence_route.shared.json_utils import atomic_write_bytes
 from evidence_route.shared.json_utils import json_default as _json_default
 
 DEFAULT_REPLAY_DIR = Path(__file__).resolve().parents[3] / "data" / "replay"
@@ -58,18 +59,21 @@ _EXTRA_SENSITIVE_FIELDS: frozenset[str] = frozenset(
 )
 _ALL_STRIPPED_FIELDS: frozenset[str] = STRIPPED_REPLAY_FIELDS | _EXTRA_SENSITIVE_FIELDS
 
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]{4,}")
+_BEARER_RE = re.compile(r"\bBearer\s+[a-z0-9._~+/=-]{4,}", re.IGNORECASE)
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}\b")
 _HEADER_SECRET_RE = re.compile(
-    r"""(?i)(["']?\b(?:authorization|x-api-key|x_api_key|api_key|api-key)\b["']?\s*[:=]\s*)"""
-    r"""(?:"[^"]*"|'[^']*'|Bearer\s+[^\s,;}\]]+|[^\s,;}\]]+)"""
+    r"""(["']?\b(?:authorization|x-api-key|x_api_key|api[-_]key)\b["']?\s*[:=]\s*)"""
+    r"""(?:"[^"]*"|'[^']*'|\[[^\]\r\n]*\]|(?:Bearer\s+)?[^\s,;}\]]+)""",
+    re.IGNORECASE,
 )
 _HEADERS_BLOCK_RE = re.compile(
-    r"""(?i)(["']?\bheaders\b["']?\s*[:=]\s*)"""
-    r"""(?:\{[^}]*\}|\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)"""
+    r"""(["']?\bheaders\b["']?\s*[:=]\s*)"""
+    r"""(?:\{[^}]*\}|\[[^\]]*\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)""",
+    re.IGNORECASE,
 )
 _OCR_TEXT_RE = re.compile(
-    r"""(?i)(["']?\bocr_text\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
+    r"""(["']?\bocr_text\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\[[^\]\r\n]*\]|[^\s,}\]]+)""",
+    re.IGNORECASE,
 )
 
 
@@ -121,9 +125,13 @@ def scrub_replay_payload(obj: Any, *, secrets: Sequence[str] = ()) -> Any:
         if isinstance(node, Mapping):
             cleaned: dict[str, Any] = {}
             for key, value in node.items():
-                if _is_sensitive_field(key) or scrub_secrets(str(key), secrets=secrets) != str(key):
+                name = str(key)
+                if (
+                    _is_sensitive_field(name.replace("-", "_"))
+                    or scrub_secrets(name, secrets=secrets) != name
+                ):
                     continue
-                cleaned[str(key)] = _walk(value)
+                cleaned[name] = _walk(value)
             return cleaned
         if isinstance(node, list):
             return [_walk(item) for item in node]
@@ -182,17 +190,8 @@ def _canonicalize_for_key(obj: Any) -> Any:
 
 
 def _write_replay_json(path: Path, payload: Any) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
-        json.dump(
-            payload,
-            handle,
-            sort_keys=True,
-            ensure_ascii=False,
-            indent=2,
-            default=_json_default,
-        )
-        handle.write("\n")
+    body = json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2, default=_json_default)
+    atomic_write_bytes(path, (body + "\n").encode("utf-8"))
     return path
 
 
@@ -269,7 +268,7 @@ class ReplayStore:
     def put_tool(self, key: str, result: ToolResult) -> Path:
         """Sanitize and persist a ToolResult snapshot under tools/<key>.json."""
         path = self._tool_path(key)
-        sanitized = sanitize_replay_payload(result.model_dump(mode="json"))
+        sanitized = scrub_replay_payload(result)
         return _write_replay_json(path, sanitized)
 
     def get_llm(self, key: str) -> dict[str, Any] | None:
@@ -285,7 +284,7 @@ class ReplayStore:
     def put_llm(self, key: str, payload: dict[str, Any]) -> Path:
         """Sanitize and persist an LLM response payload under llm/<key>.json."""
         path = self._llm_path(key)
-        sanitized = sanitize_replay_payload(payload)
+        sanitized = scrub_replay_payload(payload)
         if not isinstance(sanitized, dict):
             raise ValueError("LLM replay payload must serialize to a JSON object.")
         return _write_replay_json(path, sanitized)

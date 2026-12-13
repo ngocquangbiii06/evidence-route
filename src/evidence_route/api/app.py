@@ -7,7 +7,7 @@ import json
 import os
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -85,6 +85,20 @@ class _LazyRuntimeDeps:
 
 
 @dataclass
+class _RequestGovernance:
+    """Keep an approval private to this request until its full trace metadata is available."""
+
+    coordinator: _ap.GovernanceCoordinator
+    publish: Callable[[str, tuple[str, ...]], None] | None = None
+
+    def finalize_governance(
+        self, ctx: _ap.GovernanceContext
+    ) -> tuple[_c.FinalResponse, list[_c.EvidenceItem]]:
+        resp, ev, self.publish = self.coordinator.prepare_governance(ctx)
+        return resp, ev
+
+
+@dataclass
 class _GovRuntime:
     gov: _ap.GovernanceCoordinator | None = None
     queue: _ap.InMemoryApprovalQueue | None = None
@@ -94,22 +108,27 @@ class _GovRuntime:
     pending: OrderedDict[str, _sc.StoredTraceRecord] = field(default_factory=OrderedDict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def stash(self, rec: _sc.StoredTraceRecord) -> None:
+    def for_request(self) -> _RequestGovernance | None:
+        return _RequestGovernance(self.gov) if self.gov else None
+
+    def stash(self, rec: _sc.StoredTraceRecord, hook: _RequestGovernance | None) -> None:
         if rec.response.status == "pending_approval":
             with self.lock:
                 if rec.trace_id not in self.pending:
                     while len(self.pending) >= self.max_pending:
                         self.pending.popitem(last=False)
                 self.pending[rec.trace_id] = rec
+                if hook and hook.publish:
+                    hook.publish(rec.variant, tuple(rec.states_visited))
 
     def resolve(self, store: TraceStore, rec: _ap.ApprovalRequestRecord,
         resp: _c.FinalResponse, ev: list[_c.EvidenceItem], mode: _sc.ApiMode,
     ) -> _sc.StoredTraceRecord:  # fmt: skip
         with self.lock:
             stashed = self.pending.pop(rec.trace_id, None)
-        base = store.get(rec.trace_id) or stashed or _sc.StoredTraceRecord(trace_id=rec.trace_id,
-            run_id=rec.run_id, variant="M", mode=mode, response=resp, trace=[], evidence=[],
-            states_visited=["respond"])  # fmt: skip
+        base = store.get(rec.trace_id) or stashed or _sc.StoredTraceRecord.model_validate(dict(
+            trace_id=rec.trace_id, run_id=rec.run_id, variant=rec.variant, mode=mode, response=resp,
+            trace=[], evidence=[], states_visited=rec.states_visited))  # fmt: skip
         steps = list(base.trace)
         t0 = steps[-1].started_ms + steps[-1].latency_ms if steps else 0
         steps.append(_c.TraceStep(trace_id=rec.trace_id, step=len(steps) + 1, agent=None,
@@ -147,11 +166,12 @@ async def _execute_query(request: _sc.QueryRequest, mode: _sc.ApiMode, deps: _La
     trace_store: TraceStore, gov_rt: _GovRuntime) -> _sc.QueryResponse:  # fmt: skip
     try:
         pool, client = deps.resolve()
+        hook = gov_rt.for_request()
         runner: OrchestratorEngine | SingleAgentRunner = (
             OrchestratorEngine(mcp_pool=pool, variant=request.variant, llm_client=client,
-                governance=gov_rt.gov) if request.variant in ("M", "K")
+                governance=hook) if request.variant in ("M", "K")
             else SingleAgentRunner(mcp_pool=pool, llm_client=client,
-                governance=gov_rt.gov))  # fmt: skip
+                governance=hook))  # fmt: skip
         res = await runner.run(request.query, attached_receipt_ids=request.attached_receipt_ids)
         regions = _sc.verified_field_regions(
             res.run_id, res.response, res.evidence, res.field_regions
@@ -161,7 +181,7 @@ async def _execute_query(request: _sc.QueryRequest, mode: _sc.ApiMode, deps: _La
             evidence=res.evidence, field_regions=regions,
             states_visited=list(res.states_visited))  # fmt: skip
         stored = trace_store.put(raw, secrets=collect_runtime_secrets())
-        gov_rt.stash(stored)
+        gov_rt.stash(stored, hook)
         return _sc.build_query_response(stored)
     except HTTPException:
         raise
@@ -202,11 +222,12 @@ def _recon_to_resp(run_id: str, trace_id: str, rr: _rc.ReconciliationResult,
         trace_id=trace_id), []  # fmt: skip
 
 
-def _apply_recon_gov(gov_rt: _GovRuntime, run_id: str, trace_id: str, req: _sc.ReconcileRequest,
+def _apply_recon_gov(hook: _RequestGovernance | None, run_id: str, trace_id: str,
+    req: _sc.ReconcileRequest,
     rec_res: _c.ToolResult, rr: _rc.ReconciliationResult, levs: Sequence[_c.EvidenceItem],
     resp: _c.FinalResponse, ev: list[_c.EvidenceItem],
 ) -> tuple[_c.FinalResponse, list[_c.EvidenceItem]]:  # fmt: skip
-    if gov_rt.gov is None:
+    if hook is None:
         return resp, ev
     q = f"reconcile:{req.receipt_id}"
     calls = (
@@ -223,7 +244,7 @@ def _apply_recon_gov(gov_rt: _GovRuntime, run_id: str, trace_id: str, req: _sc.R
         audit_tool_calls=calls, reconciliation_status=rr.status, reverify_clean_fn=lambda trs:
         _recon_to_resp(run_id, trace_id, rr, trs[0] if trs else rec_res, levs))  # fmt: skip
     try:
-        return gov_rt.gov.finalize_governance(ctx)
+        return hook.finalize_governance(ctx)
     except (_au.AuditIntegrityError, OSError):
         raise HTTPException(status_code=500, detail="Audit persistence failed.") from None
 
@@ -248,7 +269,8 @@ def _execute_reconcile(req: _sc.ReconcileRequest, mode: _sc.ApiMode, store: Trac
     except ValueError as exc:
         detail = sanitize_trace_data(str(exc), secrets=collect_runtime_secrets())
         raise HTTPException(status_code=422, detail=detail) from None
-    resp, ev = _apply_recon_gov(gov_rt, run_id, trace_id, req, rec_res, rr, levs,
+    hook = gov_rt.for_request()
+    resp, ev = _apply_recon_gov(hook, run_id, trace_id, req, rec_res, rr, levs,
         *_recon_to_resp(run_id, trace_id, rr, rec_res, levs))  # fmt: skip
     steps = [_c.TraceStep(trace_id=trace_id, step=1, agent="rules",
         tool=_rc.RULE_BANK_RECEIPT_RECONCILIATION, started_ms=0, latency_ms=0, tokens_in=0,
@@ -257,7 +279,7 @@ def _execute_reconcile(req: _sc.ReconcileRequest, mode: _sc.ApiMode, store: Trac
     stored = store.put(_sc.StoredTraceRecord(trace_id=trace_id, run_id=run_id, variant="M",
         mode=mode, response=resp, trace=steps, evidence=ev, states_visited=["verify", "respond"]),
         secrets=sec)  # fmt: skip
-    gov_rt.stash(stored)
+    gov_rt.stash(stored, hook)
     ok = stored.response.status == "answered"
     amts = {s.evidence_id: s.amount_vnd for s in snaps}
     c_eids = rr.derived_claim.evidence_ids if rr.derived_claim is not None else ()

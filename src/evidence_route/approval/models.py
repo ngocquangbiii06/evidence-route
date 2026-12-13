@@ -66,6 +66,8 @@ class SanitizedReleaseBundle(_c.ContractModel):
 class ApprovalRequestRecord(_c.ContractModel):
     approval_id: _c.NonEmptyStr
     trace_id: _c.NonEmptyStr
+    variant: str = "M"
+    states_visited: tuple[str, ...] = ("respond",)
     run_id: _c.NonEmptyStr
     created_at_utc: _c.NonEmptyStr
     status: ApprovalStatus = "pending"

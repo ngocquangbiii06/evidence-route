@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -9,6 +10,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from typing import Any
 
 import anyio
@@ -82,6 +84,11 @@ def _require_positive_finite(value: Any, name: str) -> float:
     return float(value)
 
 
+@lru_cache(maxsize=16)
+def _model_schema(model: type[BaseModel]) -> dict[str, Any]:
+    return model.model_json_schema()
+
+
 def _normalize_schema(
     schema: type[BaseModel] | Mapping[str, Any] | None,
 ) -> tuple[str, dict[str, Any]] | None:
@@ -89,7 +96,7 @@ def _normalize_schema(
         return None
     if isinstance(schema, type) and issubclass(schema, BaseModel):
         raw_name = schema.__name__
-        schema_dict = schema.model_json_schema()
+        schema_dict = copy.deepcopy(_model_schema(schema))
     elif isinstance(schema, Mapping):
         raw_name = str(schema.get("title") or "response_schema")
         schema_dict = dict(schema)
