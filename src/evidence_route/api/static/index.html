@@ -4,11 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
-  <title>EvidenceRoute — Hỏi đáp có bằng chứng</title>
+  <title>EvidenceRoute — Kiểm chứng tài chính và pháp lý</title>
   <style>
     :root {
       --ink: #0B1F3A; --text: #101828; --text-2: #1D2939; --mute: #475467;
-      --line: #D9DEE6; --page: #EDF0F4; --paper: #FFFFFF;
+      --line: #D7E0EA; --page: #F1F5FA; --paper: #FFFFFF; --blue: #1749C6; --soft: #F4F7FC;
+      --shadow: 0 2px 5px #162F5407, 0 1px 1px #162F5406;
       --stamp: #1D3FAF; --over: #B42318; --ok: #067647; --warn: #B54708;
       --rec: #C47F00; --rec-bg: #FCE7BC; --rec-t: #7A4B00;
       --rag: #2D6BE0; --rag-bg: #DCE6FC; --rag-t: #1E3F99;
@@ -22,44 +23,125 @@
     html { background: var(--page); color: var(--text); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
     body { margin: 0; min-height: 100vh; background: var(--page); color: var(--text); }
     button, textarea, input { font-family: inherit; color: inherit; }
-    button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid var(--stamp); outline-offset: 2px; }
-    .serif { font-family: var(--font-serif); } .mono { font-family: var(--font-mono); } .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .container { max-width: 1320px; margin: 0 auto; padding-left: 32px; padding-right: 32px; }
-    .site-header { background: var(--ink); color: #F5F7FA; }
-    .header-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 10px; padding-bottom: 10px; }
-    .brand { display: flex; align-items: center; gap: 10px; } .brand-name { font-weight: 700; font-size: 18px; letter-spacing: -0.02em; color: #FFFFFF; }
-    .header-nav { display: flex; gap: 4px; flex-wrap: wrap; }
-    .nav-item { color: #FFFFFF; text-decoration: none; padding: 9px 14px; border-radius: 8px; background: #1C3358; font-size: 14px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; }
-    .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .mode-badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #C5D0E2; } .mode-badge[data-mode="error"] { color: #FDA29B; }
-    .eval-toggle { background: transparent; color: #E4E9F2; border: 1px solid #39507A; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; min-height: 44px; }
-    .eval-toggle[aria-pressed="true"] { background: #1C3358; border-color: #9DB4FF; color: #FFFFFF; font-weight: 600; }
-    .eval-bar { background: #FFF7E0; border-bottom: 1px solid #F0D58C; }
-    .eval-bar-inner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-top: 10px; padding-bottom: 10px; font-size: 14px; }
-    .eval-note { color: #6B4A06; } .variant-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-    .tab-pill { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px; cursor: pointer; border: 1px solid #98A2B3; background: var(--paper); color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; text-align: left; }
-    .tab-pill:hover:not(:disabled) { border-color: var(--ink); } .tab-pill[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #FFFFFF; font-weight: 600; }
-    .tab-pill:disabled, .chip-btn:disabled, .attach-btn:disabled, .btn-secondary:disabled, .chip-remove:disabled { opacity: 0.55; cursor: not-allowed; }
-    .query-band { background: var(--paper); border-bottom: 1px solid var(--line); }
-    .query-band-inner { padding-top: 16px; padding-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
-    .preset-tabs { display: flex; flex-wrap: wrap; gap: 8px; } .composer-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
-    .composer-box { flex: 999 1 560px; min-width: 0; border: 1.5px solid #98A2B3; border-radius: 12px; padding: 12px 16px; background: var(--paper); } .composer-box:focus-within { border-color: var(--stamp); }
-    .composer-label { display: block; font-size: 14px; font-weight: 600; color: #344054; margin-bottom: 6px; }
-    .composer-input { width: 100%; min-height: 56px; resize: vertical; border: 0; padding: 2px 0; background: transparent; font-size: 18px; line-height: 1.6; color: var(--text); } .composer-input:focus { outline: none; }
-    .receipt-strip, .attached-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .receipt-strip { margin-top: 10px; }
-    .attached-chip { display: inline-flex; align-items: center; gap: 2px; font-size: 14px; font-weight: 500; background: #FFF4CC; color: #5C3D00; border-radius: 8px; padding: 0 0 0 12px; min-height: 44px; }
-    .chip-remove { display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: #5C3D00; font-size: 18px; line-height: 1; min-width: 44px; min-height: 44px; padding: 0; cursor: pointer; border-radius: 8px; }
-    .chip-remove:hover:not(:disabled) { background: rgba(92, 61, 0, 0.1); }
-    .attach-btn { font-size: 14px; background: none; border: 1px dashed #667085; border-radius: 8px; padding: 8px 12px; color: var(--text-2); cursor: pointer; min-height: 44px; } .attach-btn:hover:not(:disabled) { border-color: var(--ink); background: #F8F9FB; }
+    .serif { font-family: var(--font-serif); } .mono { font-family: var(--font-mono); }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    body { font-variant-numeric: tabular-nums; }
+    button, summary { cursor: pointer; min-height: 44px; min-width: 44px; transition: background .16s, border-color .16s, box-shadow .16s; }
+    button:disabled { cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #1D3FAF; outline-offset: 2px; }
+    .symbols { position: absolute; width: 0; height: 0; }
+    .icon { display: inline-block; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: middle; }
+    .container, .shell { max-width: 1460px; margin: auto; padding-inline: clamp(18px, 3.4vw, 64px); }
+    .site-header { background: linear-gradient(108deg, #091C36, #112E53); color: white; box-shadow: 0 2px 6px #12284620; }
+    .header-inner, .header-nav, .brand, .mode-badge, .nav-item, .eval-toggle, .trust, .trust span, .studio-title, .receipt-strip, .attached-chips, .attach-btn, .attached-chip { display: flex; align-items: center; }
+    .header-inner { gap: clamp(14px, 2.3vw, 40px); }
+    .brand { gap: 10px; font-size: 22px; font-weight: 700; letter-spacing: -.75px; }
+    .brand svg { width: 36px; height: 38px; }
+    .header-nav { gap: 4px; }
+    .nav-item, .eval-toggle { justify-content: center; gap: 8px; color: #DCE6F7; font: 600 14px var(--font-sans); background: none; border: 0; padding: 0 13px; }
+    .nav-item { min-height: 72px; position: relative; }
+    .nav-item[aria-current], .nav-item:hover { background: #FFFFFF0D; color: white; }
+    .nav-item[aria-current]::after { content: ""; position: absolute; bottom: 0; inset-inline: 10px; background: #70E3D1; height: 3px; }
+    .mode-badge { margin-left: auto; gap: 9px; font-size: 13px; color: #C8D5EB; line-height: 1.45; }
+    .mode-badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #FFBE6A; }
+    .mode-badge[data-mode="offline"]::before { background: #52E8BC; box-shadow: 0 0 0 4px #51DFB71F; }
+    .mode-badge strong { color: #72EACA; display: block; font-weight: 600; }
+    .mode-badge small { font-size: 13px; }
+    .eval-toggle { border-radius: 8px; border: 1px solid #5A7090; }
+    .eval-toggle:is(:hover,[aria-pressed="true"]) { color: white; background: #2A4870; border-color: #A7C7F5; }
+    .site-header :focus-visible { outline-color: #92CEFF; outline-offset: -3px; }
+    .eval-bar { background: #E2ECFA; border-bottom: 1px solid #BDCEEB; }
+    .eval-bar-inner, .variant-pills { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 14px; }
+    .eval-bar-inner { padding-block: 10px; }
+    .tab-pill { padding: 8px 14px; border-radius: 8px; font-size: 14px; border: 1px solid #98A2B3; background: white; }
+    .tab-pill[aria-pressed="true"] { background: var(--ink); color: white; }
+    .query-band-inner { padding-top: 24px; }
+    .studio-title { justify-content: space-between; gap: 8px; margin-bottom: 16px; }
+    .studio-title h1 { color: var(--ink); font-size: 27px; letter-spacing: -.75px; line-height: 1.3; margin: 0; }
+    .trust { font-size: 13px; color: var(--mute); font-weight: 500; }
+    .trust span { padding-inline: 16px; border-right: 1px solid #C6D1E1; gap: 7px; }
+    .trust span:last-child { padding-right: 0; border: 0; }
+    .trust svg { width: 16px; height: 16px; color: #466284; }
+    .preset-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+    .preset { display: flex; align-items: center; gap: 11px; padding: 13px 12px; background: white; border: 1px solid #CFDAE8; border-radius: 10px; color: var(--ink); text-align: left; box-shadow: var(--shadow); font: 600 15px/1.35 var(--font-sans); }
+    .preset .icon { color: var(--accent, var(--blue)); width: 35px; height: 35px; padding: 7px; background: var(--tint, #EAF1FF); border-radius: 9px; }
+    .preset small { display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--mute); font-size: 13px; font-weight: 400; }
+    .preset small::before { content: ""; height: 6px; width: 6px; border-radius: 50%; background: var(--indicator); }
+    .preset:hover { border-color: #7C9DD7; }
+    .preset[aria-pressed="true"] { background: #EAF1FF; border-color: var(--blue); box-shadow: inset 0 0 0 .6px var(--blue); color: #113BA3; }
+    .preset[aria-pressed="true"] .icon { background: var(--blue); color: white; }
+    .composer-box { margin-top: 16px; padding: 15px 20px 12px; border: 1px solid #C9D5E5; border-radius: 12px; background: white; box-shadow: var(--shadow); }
+    .composer-box:focus-within { border-color: #698EDC; box-shadow: 0 0 0 3px #1D3FAF10; }
+    .composer-label { display: flex; gap: 8px; align-items: center; color: #34465F; font-size: 14px; font-weight: 600; }
+    .composer-label svg { color: var(--blue); }
+    .composer-input { display: block; width: 100%; min-height: 48px; max-height: 240px; resize: vertical; margin: 6px 0 10px; font: 17px/1.5 var(--font-sans); color: #182A44; border: 0; padding: 0 2px; }
+    .receipt-strip, .attached-chips { flex-wrap: wrap; gap: 8px; }
+    .receipt-strip { padding-top: 11px; border-top: 1px solid #E4EAF1; }
+    .attached-chips:empty { display: none; }
+    .attached-chip { gap: 7px; padding-left: 12px; font: 600 14px var(--font-mono); background: #FFF7E8; color: var(--rec-t); border: 1px solid #EFD3A0; border-radius: 8px; }
+    .chip-remove { color: inherit; background: none; font-size: 20px; border: 0; border-radius: 7px; }
+    .chip-remove:hover { background: #FCE8BC; }
+    .attach-btn { gap: 7px; padding: 0 12px; font-weight: 600; font-size: 14px; background: white; border: 1px dashed #ACBCD1; border-radius: 8px; color: #344A66; }
+    .attach-btn:hover, .attach-btn[aria-expanded=true] { background: var(--soft); border-color: var(--blue); }
+    .run-actions { display: flex; align-items: center; margin-left: auto; gap: 14px; }
+    kbd { font: 13px var(--font-sans); color: #576B83; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 3px 7px; }
+    .btn-pri { background: linear-gradient(#235EE0, #1645BD); color: white; border: 1px solid #1745B7; box-shadow: inset 0 1px #FFFFFF40, 0 2px 4px #1749C62E; }
+    .btn-pri:hover:not(:disabled) { background: var(--stamp); }
+    .btn-pri:disabled { opacity: .75; cursor: wait; }
+    .run-cta { min-width: 166px; }
+    .run-cta[aria-busy=true] .icon { animation: loading 1s linear infinite; }
+    @keyframes loading { to { transform: rotate(360deg); } }
+    .error-bar { margin-top: 10px; }
+    @media (max-width: 1179px) {
+      .preset-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .nav-item { padding: 0 9px; }
+      .header-inner { gap: 12px; }
+      .nav-item .icon { display: none; }
+    }
+    @media (max-width: 959px) {
+      .header-inner { flex-wrap: wrap; padding-top: 10px; gap: 6px 14px; }
+      .header-nav { order: 4; width: 100%; justify-content: space-between; }
+      .nav-item { min-height: 48px; flex: 1; padding-inline: 2px; }
+      .trust { display: none; }
+    }
+    @media (max-width: 700px) {
+      .brand { font-size: 19px; gap: 6px; }
+      .brand svg { width: 29px; }
+      .header-inner { gap: 5px; }
+      .mode-badge { font-size: 13px; margin-right: 7px; }
+      .mode-badge small, .eval-toggle span, kbd { display: none; }
+      .eval-toggle { padding: 0; }
+      .nav-item { font-size: 13px; flex: auto; }
+      .studio-title { margin-bottom: 12px; }
+      .studio-title h1 { font-size: 23px; }
+      .query-band-inner { padding-top: 16px; }
+      .preset-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      .preset { font-size: 14px; padding: 8px; gap: 7px; }
+      .preset .icon { width: 28px; height: 30px; padding: 5px; }
+      .composer-box { margin-top: 12px; padding: 12px; }
+      .composer-input { font-size: 16px; }
+      .run-actions, .run-cta { width: 100%; }
+    }
     .receipt-tray { margin-top: 10px; padding-top: 10px; border-top: 1px solid #EEF1F5; display: flex; flex-direction: column; gap: 8px; }
     .receipt-tray-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
     .btn { font: 600 15px/1.2 var(--font-sans); border-radius: 10px; padding: 12px 20px; min-height: 46px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-    .btn-pri { background: var(--ink); color: #FFFFFF; border: 1px solid var(--ink); } .btn-pri:hover:not(:disabled) { background: #18335C; } .btn-pri:disabled { opacity: 0.65; cursor: wait; }
     .btn-sec { background: var(--paper); color: var(--ink); border: 1px solid #B8C1CE; } .btn-sec:hover:not(:disabled) { border-color: var(--ink); }
-    .run-cta { flex: 0 0 auto; align-self: stretch; padding: 12px 26px; }
     .error-bar { padding: 12px 16px; border-radius: 10px; border: 1px solid #FECDCA; background: #FEF3F2; color: var(--over); font-size: 15px; line-height: 1.5; }
-    .shell { max-width: 1320px; margin: 0 auto; padding: 24px 32px 40px; }
+    .shell { padding-block: 20px 40px; }
     .result-content { display: flex; flex-direction: column; gap: 20px; }
+    .workbench:has([data-status="idle"]) { display: block; }
+    .workbench:has([data-status="idle"]) .ev-aside, .result-sheet[data-status="idle"] .sheet-top { display: none; }
+    .result-sheet[data-status="idle"] { background: linear-gradient(105deg, #FFF 35%, #EEF5FF); border-radius: 12px; }
+    .result-sheet[data-status="idle"] .sheet-body { padding: 0; }
+    #result-empty { display: flex; gap: 24px; align-items: center; justify-content: space-between; max-width: none; padding: 8px 4%; }
+    #result-empty h2 { margin: 0 0 10px; color: var(--ink); font-size: 25px; letter-spacing: -.6px; }
+    #result-empty p { max-width: 32em; margin: 0; font-size: 16px; }
+    #result-empty svg { width: 45%; max-width: 460px; height: auto; }
+    @media (max-width: 700px) {
+      #result-empty { padding: 18px; flex-direction: column; gap: 8px; }
+      #result-empty svg { width: 100%; }
+      #result-empty h2 { font-size: 21px; }
+    }
 
     /* Calculation Sheet & Waterfall */
     .calc-sheet { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); }
@@ -228,7 +310,6 @@
     @media (max-width: 640px) {
       .container, .shell { padding-left: 14px; padding-right: 14px; }
       .shell { padding-top: 16px; padding-bottom: 28px; }
-      .header-right { margin-left: 0; width: 100%; justify-content: space-between; }
       .run-cta { width: 100%; }
       .sheet-body { padding: 18px 16px 20px; }
       .verdict-top { flex-direction: column; gap: 12px; }
@@ -241,32 +322,50 @@
       .flow-section { padding: 14px; margin-top: 16px; }
       .clarify-panel { padding: 16px; }
     }
-    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
   </style>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m9 12 2 2 4-5M12 2l8 3v6q0 7-8 11-8-4-8-11V5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m5 14H4l4 4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 0 1 2 2v15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2zM8 8h8M8 12h4m1 4 2 2 4-5"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M18 7V3L5 5q-2 .4-2 2v11q0 2 2 2h15V7H4m17 5h-5a2 2 0 1 0 0 4h5z"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM9 10a3 3 0 1 1 4 3l-1 1m0 3v.1"/></symbol>
+    <symbol id="i-scale" viewBox="0 0 24 24"><path d="M12 3v17m-5 1h10M3 7l9-2 9 2M5 7l-4 8a5 5 0 0 0 8 0zm14 0-4 8a5 5 0 0 0 8 0zM1 15h8m6 0h8"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21 11 12 20A6 6 0 0 1 4 12L14 2a4 4 0 0 1 6 6L10 18a2 2 0 0 1-3-3l9-9"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="i-calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 7h8M8 12h.1m4 0h.1m4 0h.1M8 17h.1m4 0h.1m4 0h.1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="i-dag" viewBox="0 0 24 24"><path d="M3 9h6v6H3zm12-6h6v6h-6zm0 12h6v6h-6zM9 12h3V6h3m-3 6v6h3"/></symbol>
+  </svg>
+  <template id="icon-template"><svg class="icon" aria-hidden="true"><use></use></svg></template>
   <header class="site-header">
     <div class="container header-inner">
       <div class="brand">
-        <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" fill="none" stroke="#9DB4FF" stroke-width="2"></circle><circle cx="15" cy="15" r="8.5" fill="none" stroke="#9DB4FF" stroke-width="1"></circle><path d="M10.5 15.2l3 3 6-6.6" stroke="#FFFFFF" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-        <span class="brand-name">EvidenceRoute</span>
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <path fill="#8DB9FF" d="m3 10 17-9 17 9-17 9z"/>
+          <path fill="#488CFF" d="m3 16 17 9 17-9v7l-17 9-17-9z"/>
+          <path fill="#65E2CD" d="m3 27 17 9 17-9v4l-17 9-17-9z"/>
+          <path d="m13 9 5 3 9-5" stroke="#0B1F3A" stroke-width="2.8" fill="none"/>
+        </svg>EvidenceRoute
       </div>
-      <nav class="header-nav" aria-label="Chính">
-        <span class="nav-item" aria-current="page">Hỏi đáp</span>
+      <nav class="header-nav" aria-label="Nghiệp vụ">
+        <a class="nav-item" href="#query-input" style="text-decoration:none" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>Kiểm chứng</a>
       </nav>
-      <div class="header-right">
-        <span id="health-pill" class="mode-badge" data-mode="loading" aria-live="polite">
-          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2.5" y="6" width="9" height="6.5" rx="1.5" fill="none" stroke="#7FE0B4" stroke-width="1.5"></rect><path d="M4.5 6V4.5a2.5 2.5 0 015 0V6" fill="none" stroke="#7FE0B4" stroke-width="1.5"></path></svg>
-          <span id="health-text">Đang kiểm tra trạng thái…</span>
-        </span>
-        <button type="button" id="eval-toggle-btn" class="eval-toggle" aria-pressed="false">Chế độ đánh giá: tắt</button>
-      </div>
+      <div id="health-pill" class="mode-badge" data-mode="loading" role="status"><span id="health-text">Đang kết nối</span></div>
+      <button type="button" id="eval-toggle-btn" class="eval-toggle" aria-label="Chế độ đánh giá" aria-controls="eval-bar" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg><span>Đánh giá</span></button>
     </div>
   </header>
 
   <div id="eval-bar" class="eval-bar hidden">
     <div class="container eval-bar-inner">
-      <span class="eval-note">Biến thể so sánh, chỉ dùng khi chấm điểm:</span>
+      <span class="eval-note">Biến thể cho lượt kiểm chứng tiếp theo</span>
       <div id="variant-selector" class="variant-pills">
         <button type="button" class="tab-pill" data-variant="M" aria-pressed="true"><strong>M</strong> Nhiều agent (mặc định)</button>
         <button type="button" class="tab-pill" data-variant="K" aria-pressed="false"><strong>K</strong> Router từ khoá</button>
@@ -277,14 +376,22 @@
 
   <section class="query-band" aria-label="Đặt câu hỏi">
     <div class="container query-band-inner">
-      <div id="preset-tabs" class="preset-tabs" role="group" aria-label="Kịch bản mẫu"></div>
+      <div class="studio-title">
+        <h1>Kiểm chứng tài chính &amp; pháp lý</h1>
+        <div class="trust"><span><svg class="icon" aria-hidden="true"><use href="#i-calc"></use></svg>0 phép tính từ LLM</span><span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Đối chiếu EV_*</span><span><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>Kiểm toán SHA-256</span></div>
+      </div>
+      <div id="preset-tabs" class="preset-tabs" role="group" aria-label="Chạy kịch bản mẫu"></div>
       <div class="composer-row">
         <div class="composer-box">
-          <label for="query-input" class="composer-label">Câu hỏi</label>
-          <textarea id="query-input" class="composer-input" rows="2" maxlength="2000" placeholder="Chọn một kịch bản ở trên hoặc nhập câu hỏi cần kiểm chứng (Ctrl+Enter để chạy)…"></textarea>
+          <label for="query-input" class="composer-label"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>Câu hỏi kiểm chứng</label>
+          <textarea id="query-input" class="composer-input" rows="2" maxlength="2000" aria-keyshortcuts="Control+Enter Meta+Enter" placeholder="Nhập câu hỏi hoặc chọn một kịch bản mẫu ở trên…"></textarea>
           <div class="receipt-strip">
             <div id="attached-chips" class="attached-chips"></div>
-            <button type="button" id="toggle-receipts-btn" class="attach-btn" aria-expanded="false">Đính kèm hoá đơn</button>
+            <button type="button" id="toggle-receipts-btn" class="attach-btn" aria-controls="receipt-tray" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-clip"></use></svg>Thêm hoá đơn</button>
+            <div class="run-actions">
+              <kbd>Ctrl + Enter</kbd>
+              <button type="button" id="run-btn" class="btn btn-pri run-cta"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span>Kiểm chứng</span></button>
+            </div>
           </div>
           <div id="receipt-tray" class="receipt-tray hidden">
             <div class="receipt-tray-head">
@@ -294,7 +401,6 @@
             <div id="receipt-chips" class="receipt-chips" role="group" aria-label="Chọn hoá đơn r0001 đến r0014"></div>
           </div>
         </div>
-        <button type="button" id="run-btn" class="btn btn-pri run-cta">Kiểm chứng</button>
       </div>
       <div id="error-banner" class="error-bar hidden" role="alert"></div>
     </div>
@@ -307,7 +413,32 @@
         <article id="result-sheet" class="result-sheet" data-status="idle" aria-label="Kết quả" aria-live="polite">
           <div class="sheet-top"></div>
           <div class="sheet-body">
-            <p id="result-empty" class="sheet-empty">Chọn một kịch bản mẫu ở trên hoặc nhập câu hỏi, sau đó bấm Kiểm chứng để xem kết luận kèm bằng chứng đối chiếu.</p>
+            <div id="result-empty" class="sheet-empty">
+              <div>
+                <h2>Sẵn sàng kiểm chứng</h2>
+                <p>Chọn một kịch bản hoặc bấm <strong>Kiểm chứng</strong> để đối chiếu câu hỏi với hoá đơn, điều luật và số liệu kinh doanh.</p>
+              </div>
+              <svg viewBox="0 0 460 198" aria-hidden="true">
+                <defs>
+                  <linearGradient id="glass" x2="1" y2="1"><stop stop-color="#DBEBFF"/><stop offset="1" stop-color="#7CA6F6"/></linearGradient>
+                  <linearGradient id="shield" x2="0" y2="1"><stop stop-color="#356BE5"/><stop offset="1" stop-color="#123FA7"/></linearGradient>
+                  <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#B3C9E6"/></pattern>
+                </defs>
+                <path fill="url(#grid)" d="M0 12h460v175H0z"/>
+                <g stroke-linejoin="round">
+                  <path d="m230 188-118-58 118-58 118 58z" fill="#DCEAFF"/>
+                  <path d="m230 176-118-58 118-58 118 58z" fill="url(#glass)" stroke="#618DE5"/>
+                  <path d="m230 154-118-58 118-58 118 58z" fill="#F9FCFF" stroke="#9ABAF6" stroke-width="2"/>
+                  <path d="m230 131-118-58 118-58 118 58z" fill="url(#glass)" stroke="#497DDE"/>
+                  <path d="m230 113-82-40 82-40 82 40z" fill="#E9F3FF" stroke="white"/>
+                  <path d="M230 26q17 14 37 17v29q0 30-37 47-37-17-37-47V43q20-3 37-17z" fill="url(#shield)" stroke="white" stroke-width="3"/>
+                  <path d="m212 72 12 12 24-27" stroke="#8FF5D2" stroke-width="7" fill="none" stroke-linecap="round"/>
+                  <path d="M131 102H88L58 72m270 34h49l29 29" stroke="#4F85E6" stroke-width="2" stroke-dasharray="5 5" fill="none"/>
+                  <g stroke="#9ABAF6" fill="white"><rect x="25" y="28" width="56" height="56" rx="14"/><rect x="377" y="115" width="56" height="56" rx="14"/></g>
+                  <g stroke="#2657BC" stroke-width="1.6" fill="none"><use href="#i-scale" x="37" y="40" width="32" height="32"/><use href="#i-file" x="389" y="127" width="32" height="32"/></g>
+                </g>
+              </svg>
+            </div>
             <div id="result-content" class="result-content hidden">
               <div class="verdict-top">
                 <div class="verdict-head-main">
@@ -316,7 +447,7 @@
                     <span id="status-note" class="status-note"></span>
                     <span id="raw-reason" class="raw-reason hidden"></span>
                   </div>
-                  <h1 id="result-headline" class="result-headline"></h1>
+                  <h2 id="result-headline" class="result-headline"></h2>
                 </div>
                 <svg id="stamp-svg" class="stamp-svg" width="128" height="128" viewBox="0 0 132 132" role="img" aria-label="Dấu đối chiếu bằng chứng">
                   <defs><path id="stamp-ring" d="M66,66 m-49,0 a49,49 0 1,1 98,0 a49,49 0 1,1 -98,0"></path></defs>
@@ -479,6 +610,18 @@
         cropImg: document.getElementById("crop-img"), cropMeta: document.getElementById("crop-meta")
       };
 
+      function icon(name) {
+        const svg = document.getElementById("icon-template").content.firstElementChild.cloneNode(true);
+        svg.querySelector("use").setAttribute("href", "#i-" + name);
+        return svg;
+      }
+      function element(tag, cls, text) {
+        const node = document.createElement(tag);
+        node.className = cls;
+        if (text != null) node.textContent = text;
+        return node;
+      }
+
       function evidenceKind(eid) {
         if (typeof eid !== "string") return "rag";
         return eid.startsWith("EV_REC_") ? "rec" : eid.startsWith("EV_CALC_") ? "calc" : eid.startsWith("EV_BI_") ? "bi" : "rag";
@@ -529,6 +672,7 @@
               state.selectedReceipts.add(rid);
             }
             clearError();
+            clearPreset();
             syncReceiptChipStates();
           });
           frag.appendChild(btn);
@@ -550,9 +694,7 @@
         list.forEach(function (rid) {
           const chip = document.createElement("span");
           chip.className = "attached-chip";
-          const totalEv = state.evidenceMap.get("EV_REC_" + rid + "_total");
-          const suffix = totalEv && totalEv.value !== null ? ", " + formatValueDisplay(totalEv.value, totalEv.unit) : "";
-          chip.appendChild(document.createTextNode("Hoá đơn " + rid + suffix));
+          chip.append(icon("file"), rid);
           const rm = document.createElement("button");
           rm.type = "button";
           rm.className = "chip-remove";
@@ -562,13 +704,13 @@
           rm.addEventListener("click", function () {
             if (state.running) return;
             state.selectedReceipts.delete(rid);
+            clearPreset();
             syncReceiptChipStates();
           });
           chip.appendChild(rm);
           frag.appendChild(chip);
         });
         el.attachedChips.replaceChildren(frag);
-        el.toggleReceiptsBtn.textContent = list.length > 0 ? "Đính kèm hoá đơn khác" : "Đính kèm hoá đơn";
       }
 
       function syncVariantButtons() {
@@ -580,9 +722,8 @@
 
       function syncEvalHeader() {
         el.evalToggleBtn.setAttribute("aria-pressed", state.evalMode ? "true" : "false");
-        el.evalToggleBtn.textContent = state.evalMode
-          ? "Chế độ đánh giá: bật, " + state.variant
-          : "Chế độ đánh giá: tắt";
+        el.evalToggleBtn.querySelector("span").textContent = state.evalMode ? "Đánh giá · " + state.variant : "Đánh giá";
+        el.evalToggleBtn.setAttribute("aria-expanded", String(state.evalMode));
         el.evalBar.classList.toggle("hidden", !state.evalMode);
         el.evalJsonPanel.classList.toggle("hidden", !state.evalMode);
         if (state.lastQueryResponse && state.lastQueryResponse.response) {
@@ -604,27 +745,60 @@
         });
       }
 
+      function presetStyle(preset) {
+        const domain = String(preset.category).split("_")[0];
+        if (domain === "flagship") {
+          if (preset.expected_status === "needs_clarification") return ["Thiếu tiền đề", "help", "#A4530A", "#FFF2D8"];
+          const amount = preset.title.match(/\d+\s*tr\b/i);
+          return ["Ví điện tử" + (amount ? " " + amount[0] : ""), "wallet"];
+        }
+        const styles = {
+          legal: ["Tra cứu luật", "scale", "#2257B1", "#EAF2FF"],
+          bi: ["Phân tích BI", "chart", "#7042B6", "#F1EAFF"],
+          injection: ["Chống injection", "check", "#007365", "#DDF6F1"],
+          out: ["Ngoài phạm vi", "stop", "#53637A", "#EBF0F6"]
+        };
+        return styles[domain] || [preset.title, "file"];
+      }
+
       function renderPresets(presets) {
-        const sorted = presets.slice().sort(function (a, b) {
-          const af = String(a.category || "").startsWith("flagship") ? 0 : 1;
-          const bf = String(b.category || "").startsWith("flagship") ? 0 : 1;
-          return af - bf;
-        });
-        state.presets = sorted;
-        const frag = document.createDocumentFragment();
-        sorted.forEach(function (preset) {
-          const btn = document.createElement("button");
+        const rank = p => p.category.startsWith("flagship") ? (p.expected_status === "answered" ? 0 : 1) : 2;
+        state.presets = presets.slice().sort((a, b) => rank(a) - rank(b));
+        const buttons = state.presets.map(preset => {
+          const [title, symbol, accent, tint] = presetStyle(preset);
+          const outcome = STATUS_META[preset.expected_status];
+          const btn = element("button", "preset");
           btn.type = "button";
-          btn.className = "tab-pill";
-          btn.setAttribute("data-preset-id", preset.preset_id);
-          btn.setAttribute("aria-pressed", state.activePresetId === preset.preset_id ? "true" : "false");
+          btn.dataset.presetId = preset.preset_id;
+          btn.title = preset.title + "\n" + preset.description;
+          btn.setAttribute("aria-pressed", "false");
+          btn.setAttribute("aria-label", "Chạy " + title + ". Dự kiến " + (outcome?.label || preset.expected_status));
+          if (accent) btn.style.setProperty("--accent", accent);
+          if (tint) btn.style.setProperty("--tint", tint);
+          btn.style.setProperty("--indicator", preset.expected_status === "answered" ? "var(--ok)" : outcome?.color);
+          const label = element("span", "", title);
+          const statuses = { answered: "Kết luận", needs_clarification: "Hỏi lại", abstained: "Từ chối" };
+          label.append(element("small", "", statuses[preset.expected_status] || outcome?.label));
+          btn.append(icon(symbol), label);
           btn.disabled = state.running;
-          btn.title = preset.description || "";
-          btn.textContent = String(preset.title || "").replace(/\s*→\s*/g, " — ");
-          btn.addEventListener("click", function () { applyPreset(preset, true); });
-          frag.appendChild(btn);
+          btn.addEventListener("click", () => applyPreset(preset, true));
+          return btn;
         });
-        el.presetTabs.replaceChildren(frag);
+        el.presetTabs.replaceChildren(...buttons);
+        if (state.presets.length && !el.queryInput.value && !state.selectedReceipts.size && !state.lastQueryResponse) {
+          applyPreset(state.presets[0], false);
+        }
+      }
+
+      function fitQuestion() {
+        el.queryInput.style.height = "auto";
+        el.queryInput.style.height = el.queryInput.scrollHeight + "px";
+      }
+
+
+      function clearPreset() {
+        state.activePresetId = null;
+        highlightActivePreset();
       }
 
       function highlightActivePreset() {
@@ -637,7 +811,8 @@
       function setBusy(busy) {
         state.running = busy;
         el.runBtn.disabled = busy;
-        el.runBtn.textContent = busy ? "Đang kiểm chứng…" : "Kiểm chứng";
+        el.runBtn.setAttribute("aria-busy", String(busy));
+        el.runBtn.querySelector("span").textContent = busy ? "Đang kiểm chứng…" : "Kiểm chứng";
         el.queryInput.disabled = busy;
         el.toggleReceiptsBtn.disabled = busy;
         el.clearReceiptsBtn.disabled = busy;
@@ -657,6 +832,7 @@
         if (state.running) return;
         state.activePresetId = preset.preset_id;
         el.queryInput.value = preset.query;
+        fitQuestion();
         state.selectedReceipts = new Set(preset.attached_receipt_ids || []);
         syncReceiptChipStates();
         highlightActivePreset();
@@ -1151,6 +1327,7 @@
           state.activePresetId = null;
           highlightActivePreset();
           el.queryInput.value = combinedQuery;
+          fitQuestion();
           state.selectedReceipts = new Set(rerunSnapshot.attached_receipt_ids);
           state.variant = rerunSnapshot.variant;
           syncReceiptChipStates();
@@ -1815,10 +1992,11 @@
             throw new Error("HTTP " + res.status);
           }
           const data = await res.json();
-          el.healthPill.setAttribute("data-mode", data.mode || "offline");
-          el.healthText.textContent = data.mode === "live"
-            ? "Chế độ live, có gọi mô hình từ xa"
-            : "Chạy offline, dữ liệu không rời máy";
+          if (data.status !== "ok" || !["offline", "live"].includes(data.mode)) throw new Error();
+          el.healthPill.dataset.mode = data.mode;
+          if (data.mode === "offline") {
+            el.healthText.replaceChildren(element("strong", "", "Chạy offline"), element("small", "", "Dữ liệu không rời máy"));
+          } else el.healthText.textContent = "Live · Mô hình từ xa";
         } catch (_err) {
           el.healthPill.setAttribute("data-mode", "error");
           el.healthText.textContent = "Không kết nối được /health";
@@ -1853,6 +2031,7 @@
       el.clearReceiptsBtn.addEventListener("click", function () {
         if (state.running) return;
         state.selectedReceipts.clear();
+        clearPreset();
         syncReceiptChipStates();
       });
 
@@ -1860,9 +2039,10 @@
         runAuditQuery();
       });
 
+      window.addEventListener("resize", fitQuestion);
       el.queryInput.addEventListener("input", function () {
-        state.activePresetId = null;
-        highlightActivePreset();
+        fitQuestion();
+        clearPreset();
       });
 
       el.queryInput.addEventListener("keydown", function (event) {
