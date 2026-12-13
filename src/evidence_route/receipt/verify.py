@@ -386,7 +386,7 @@ def _resolve_live_image_path(
         if cand.is_symlink() or (res := cand.resolve()).parent != root:
             return None, "error"
         return (res, "error") if res.is_file() else (None, "insufficient")
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return None, "error"
 
 

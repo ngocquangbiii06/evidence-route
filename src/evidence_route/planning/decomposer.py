@@ -113,40 +113,32 @@ def _build_legal_subtasks(cleaned: str, *, budget: int) -> list[_c.SubTask]:
     qs = list(build_legal_subqueries(cleaned, max_queries=3, remaining_step_budget=budget))
     ts = [t.strip(_pm._TOK_STRIP) for t in fold_ascii(cleaned).split() if t.strip(_pm._TOK_STRIP)]
     dpia = "L91 lập lưu trữ gửi hồ sơ đánh giá tác động xử lý dữ liệu cá nhân kể từ ngày đầu tiên"
-    has_d = any(
+    hd = any(
         ts[i : i + 6] == ["danh", "gia", "tac", "dong", "xu", "ly"] for i in range(len(ts) - 5)
     )
-    has_x = any(ts[i : i + 3] == ["xuyen", "bien", "gioi"] for i in range(len(ts) - 2))
-    if has_d and has_x and len(qs) < min(3, budget) and all(q != dpia for q in qs):
+    hx = any(ts[i : i + 3] == ["xuyen", "bien", "gioi"] for i in range(len(ts) - 2))
+    if hd and hx and len(qs) < min(3, budget) and all(q != dpia for q in qs):
         qs.append(dpia)
-    st = _c.SubTask
+    st, qs = _c.SubTask, qs or [_pm._rewrite_generic_legal_query(cleaned)]
     return [
-        st(
-            subtask_id=f"legal_{i}",
-            agent="legal",
-            tool="legal_lookup",
-            args={"query": q, "top_k": 5},
-        )
-        for i, q in enumerate(qs or [_pm._rewrite_generic_legal_query(cleaned)], 1)
-    ]
+        st(subtask_id=f"legal_{i}", agent="legal", tool="legal_lookup",
+           args={"query": q, "top_k": 5}) for i, q in enumerate(qs, 1)
+    ]  # fmt: skip
 
 
 def _build_deterministic_plan(
     cleaned: str, agents: Sequence[_c.SpecialistAgentName],
     attached_receipt_ids: Sequence[str], premises: _pm.ExtractedPremises,
-) -> tuple[_c.ExecutionPlan, bool, int]:  # fmt: skip
+) -> tuple[_c.ExecutionPlan, bool, list[str]]:  # fmt: skip
     aset, att, st = set(agents), _pm._valid_attached_receipt_ids(attached_receipt_ids), _c.SubTask
     exp = {rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)}
     rcap = max(1, 8 - ("bi" in aset) - ("legal" in aset))
     requested = [r for r in att if r.lower() in exp] if exp else att
-    tgts = requested[:rcap]
-    omitted = "receipt" in aset and len(requested) > len(tgts)
-    recs = (
-        [
-            st(subtask_id=f"rec_{i}", agent="receipt", tool="receipt_get", args={"receipt_id": r})
-            for i, r in enumerate(tgts, 1)
-        ] if "receipt" in aset else []
-    )  # fmt: skip
+    tgts, omitted = requested[:rcap], "receipt" in aset and len(requested) > rcap
+    recs = [
+        st(subtask_id=f"rec_{i}", agent="receipt", tool="receipt_get", args={"receipt_id": r})
+        for i, r in enumerate(tgts, 1)
+    ] if "receipt" in aset else []  # fmt: skip
     bis = _build_bi_subtasks(
         cleaned, premises, has_receipt="receipt" in aset, has_legal="legal" in aset,
         receipt_subtask_ids=[t.subtask_id for t in recs],
@@ -155,34 +147,63 @@ def _build_deterministic_plan(
     rem = max(0, 8 - len(recs) - len(bis))
     legs = _build_legal_subtasks(cleaned, budget=rem) if "legal" in aset else []
     rids = _select_rule_ids(cleaned, agents, premises)
-    dpl_only = bool(
-        _pm._PENALTY_CUE_RE.search(fold_ascii(cleaned)) and "ewallet_monthly_limit" not in rids
-    )
-    if len(recs) == 1 and legs and premises.payment_method_override is None and not dpl_only:
+    dpl = _pm._PENALTY_CUE_RE.search(fold_ascii(cleaned)) and "ewallet_monthly_limit" not in rids
+    if len(recs) == 1 and legs and premises.payment_method_override is None and not dpl:
         rid0 = recs[0].subtask_id
-        tb = _c.ArgBinding(
-            target_arg="rule_topic", source_subtask_id=rid0,
-            source_field="payment_method", transform="to_legal_rule_topic",
-        )  # fmt: skip
+        tb = _c.ArgBinding(target_arg="rule_topic", source_subtask_id=rid0,
+            source_field="payment_method", transform="to_legal_rule_topic")  # fmt: skip
         legs[0] = legs[0].model_copy(update={"depends_on": [rid0], "bindings": (tb,)})
     subtasks = [*recs, *legs, *bis][:8]
     steps = _build_rule_steps(rids, subtasks, premises, cleaned)
     rid = steps[0].rule_id if steps else (rids[0] if rids else None)
-    intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
+    intent = premises.scenario_hint or "_".join(agents) or "empty_plan"
     plan = _c.ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rid, rule_steps=steps)
-    return plan, omitted, len(requested)
+    return plan, omitted, requested
 
 
-def _has_omitted_receipts(
-    plan: _c.ExecutionPlan, agents: Sequence[_c.SpecialistAgentName], omitted: bool, req_n: int
-) -> bool:
-    if omitted or "receipt" not in agents or len(plan.subtasks) < 8:
-        return omitted
-    rids = {
-        r for t in plan.subtasks
-        if t.agent == "receipt" and isinstance(r := t.args.get("receipt_id"), str)
-    }  # fmt: skip
-    return len(rids) < req_n
+def _append_recs(tasks: list[Any], cls: Any, req: Sequence[str], have: set[str], cap: int) -> None:
+    used = {t.subtask_id for t in tasks}
+    for rid in [r for r in req if r not in have][: max(0, cap)]:
+        sid, a = _ls._alloc_unique_subtask_id(f"rec_{len(have) + 1}", used), {"receipt_id": rid}
+        tasks.append(cls(subtask_id=sid, agent="receipt", tool="receipt_get", args=a))
+        have.add(rid)
+
+
+def _prepare_llm_draft_receipts(
+    draft: _pm.DraftExecutionPlan, agents: Sequence[_c.SpecialistAgentName], req: Sequence[str]
+) -> _pm.DraftExecutionPlan:
+    if "receipt" not in agents or not req:
+        return draft
+    aset, req_set, ds = set(agents), set(req), draft.subtasks
+    nb = max(1, sum(t.agent == "bi" for t in ds)) if "bi" in aset else 0
+    nl = max(1, min(3, sum(t.agent == "legal" for t in ds))) if "legal" in aset else 0
+    max_rec = max(1, 8 - nb - nl)
+    refs = {d for t in ds for d in (*t.depends_on, *(b.source_subtask_id for b in t.bindings))}
+    kept, seen, n_rec = list[_pm.DraftSubTask](), set[str](), 0
+    for t in ds:
+        rid = t.args.get("receipt_id") if t.agent == "receipt" and t.tool == "receipt_get" else None
+        if isinstance(rid, str) and rid in req_set:
+            if n_rec >= max_rec or (rid in seen and t.subtask_id not in refs):
+                continue
+            n_rec += 1
+            seen.add(rid)
+        kept.append(t)
+    _append_recs(kept, _pm.DraftSubTask, req, seen, max_rec - n_rec)
+    return draft.model_copy(update={"subtasks": kept})
+
+
+def _reconcile_plan_receipts(
+    plan: _c.ExecutionPlan, agents: Sequence[_c.SpecialistAgentName], req: Sequence[str]
+) -> tuple[_c.ExecutionPlan, bool]:
+    if "receipt" not in agents or not req:
+        return plan, False
+    ts, aset = list(plan.subtasks), set(agents)
+    have = {r for t in ts if t.agent == "receipt"
+            and isinstance(r := t.args.get("receipt_id"), str)}  # fmt: skip
+    miss_o = sum(a in aset and all(t.agent != a for t in ts) for a in ("bi", "legal"))
+    _append_recs(ts, _c.SubTask, req, have, 8 - len(ts) - miss_o)
+    plan = plan.model_copy(update={"subtasks": ts}) if len(ts) > len(plan.subtasks) else plan
+    return plan, any(rid not in have for rid in req)
 
 
 class Decomposer:
@@ -197,15 +218,13 @@ class Decomposer:
     ) -> _pm.DecompositionResult:  # fmt: skip
         dr, cleaned = _pm.DecompositionResult, _pm._sanitize_untrusted_query(query)
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
-        det, om, req_n = _build_deterministic_plan(cleaned, agents, attached_receipt_ids, premises)
+        det, om, req = _build_deterministic_plan(cleaned, agents, attached_receipt_ids, premises)
         client = llm_client if llm_client is not None else self.llm_client
         if client is None or not agents:
             return dr(plan=det, premises=premises, usage=None, omitted_receipts=om)
         att = ", ".join(_pm._valid_attached_receipt_ids(attached_receipt_ids)) or "none"
-        usr = (
-            f"Sanitized query: {cleaned}\nAuthorized agents: {', '.join(agents)}"
-            f"\nAttached receipt IDs: {att}"
-        )
+        usr = (f"Sanitized query: {cleaned}\nAuthorized agents: {', '.join(agents)}"
+               f"\nAttached receipt IDs: {att}")  # fmt: skip
         m = _c.LLMMessage
         msgs = [m(role="system", content=_DECOMPOSER_SYSTEM_PROMPT), m(role="user", content=usr)]
         try:
@@ -216,30 +235,22 @@ class Decomposer:
             raise
         raw, draft = serialize_llm_raw_output(resp), _ls._parse_plan_draft(resp)
         if draft is None:
-            return dr(
-                plan=det, premises=premises, usage=resp.usage,
-                raw_output_text=raw, omitted_receipts=om,
-            )  # fmt: skip
-        plan = _ls._sanitize_llm_plan(
-            draft, cleaned=cleaned, agents=agents, attached_receipt_ids=attached_receipt_ids,
-            premises=premises, fallback=det,
-        )  # fmt: skip
+            return dr(plan=det, premises=premises, usage=resp.usage,
+                raw_output_text=raw, omitted_receipts=om)  # fmt: skip
+        draft = _prepare_llm_draft_receipts(draft, agents, req)
+        plan = _ls._sanitize_llm_plan(draft, cleaned=cleaned, agents=agents,
+            attached_receipt_ids=attached_receipt_ids, premises=premises, fallback=det)  # fmt: skip
+        plan, om = _reconcile_plan_receipts(plan, agents, req)
         if allowed_r := _select_rule_ids(cleaned, agents, premises):
             pr = plan.rule_id
-            pref: list[_c.KnownRuleId] = (
-                [cast(_c.KnownRuleId, pr), *(r for r in allowed_r if r != pr)]
-                if pr in allowed_r else list(allowed_r)
-            )  # fmt: skip
-            steps = _ls._merge_rule_steps(
-                plan.rule_steps, _build_rule_steps(pref, plan.subtasks, premises, cleaned)
-            )
+            pref: list[_c.KnownRuleId] = [cast(_c.KnownRuleId, pr), *(r for r in allowed_r
+                if r != pr)] if pr in allowed_r else list(allowed_r)  # fmt: skip
+            ex = _build_rule_steps(pref, plan.subtasks, premises, cleaned)
+            steps = _ls._merge_rule_steps(plan.rule_steps, ex)
             if len(steps) > len(plan.rule_steps):
                 plan = plan.model_copy(update={"rule_id": steps[0].rule_id, "rule_steps": steps})
-        om = _has_omitted_receipts(plan, agents, om, req_n)
-        return dr(
-            plan=plan, premises=premises, usage=resp.usage,
-            raw_output_text=raw, omitted_receipts=om,
-        )  # fmt: skip
+        return dr(plan=plan, premises=premises, usage=resp.usage,
+            raw_output_text=raw, omitted_receipts=om)  # fmt: skip
 
 
 __all__ = ["Decomposer"]

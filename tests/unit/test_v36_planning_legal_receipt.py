@@ -22,7 +22,7 @@ from evidence_route.legal import vector_index as vi
 from evidence_route.mcp_servers.receipt import build_receipt_server
 from evidence_route.orchestrator import OrchestratorEngine, SingleAgentRunner
 from evidence_route.orchestrator import build_default_mcp_pool as _pool
-from evidence_route.planning.decomposer import Decomposer
+from evidence_route.planning.decomposer import Decomposer, _reconcile_plan_receipts
 from evidence_route.planning.premises import extract_premises
 from evidence_route.receipt.verify import extract_and_verify_live_receipt_image as _live_img
 from evidence_route.routing.oos import detect_oos_reason
@@ -74,48 +74,92 @@ async def _call_extract(srv: Any, image_path: str) -> _c.ToolResult:
 
 
 def test_b07_premise_signed_amount_parsing() -> None:
-    neg, pos = Decimal("-40000000"), Decimal("40000000")
+    neg, neg_half, pos = Decimal("-40000000"), Decimal("-40500000"), Decimal("40000000")
     neg_qs = (
-        "Tôi đã chi tiêu trước đó là -40 triệu đồng", "Trước đó là -40 triệu đồng",
-        "Prior monthly spend is -40 triệu đồng", "Prior spend=-40 triệu đồng",
-        "Đã chi tiêu trước đó: (-40 triệu đồng)", "Đã chi tiêu trước đó là \u221240 triệu đồng",
-    )  # fmt: skip
-    for q in neg_qs:
-        assert extract_premises(q).monthly_prior_spend_vnd == neg, q
+        ("Tôi đã chi tiêu trước đó là -40 triệu đồng", neg),
+        ("Trước đó là -40 triệu đồng", neg),
+        ("Prior monthly spend is -40 triệu đồng", neg),
+        ("Prior spend=-40 triệu đồng", neg),
+        ("Đã chi tiêu trước đó: (-40 triệu đồng)", neg),
+        ("Đã chi tiêu trước đó là \u221240 triệu đồng", neg),
+        ("Đã chi \u201c-40 triệu\u201d", neg),
+        ("Trước đó là (-40,5 triệu)", neg_half),
+        ("Trước đó là \u201c-40 triệu\u201d", neg),
+        ("Đã chi [-40 triệu]", neg),
+        ("Đã chi '-40 triệu'", neg),
+        ('Đã chi "-40 triệu"', neg),
+        ("Đã chi \u2018-40 triệu\u2019", neg),
+        ("Prior monthly spend is (-40,5 triệu)", neg_half),
+    )
+    for q, exp in neg_qs:
+        assert extract_premises(q).monthly_prior_spend_vnd == exp, q
     pos_qs = (
         "Chi tiêu trước đó - 40 triệu đồng", "Tôi đã chi tiêu - 40 triệu đồng",
-        "Đã chi tiêu khoảng 10-40 triệu đồng",
+        "Đã chi tiêu khoảng 10-40 triệu đồng", "Đã chi 30-40 triệu",
     )  # fmt: skip
     for q in pos_qs:
         assert extract_premises(q).monthly_prior_spend_vnd == pos, q
+    q_lim = (
+        "Hóa đơn r0003 trả bằng ví điện tử cá nhân (không phải ĐVCNTT, hàng thương mại). "
+        "Đã chi \u201c-40 triệu\u201d. Có vượt hạn mức V76 Điều 26 không?"
+    )
+    r_lim = asyncio.run(
+        OrchestratorEngine(_pool(), variant="M").run(q_lim, attached_receipt_ids=["r0003"])
+    )
+    assert r_lim.response.status == "needs_clarification"
 
 
 def test_b08_attached_receipt_tax_oos_routing_and_zero_drift() -> None:
     q_tax = "Hóa đơn r0003 trên 20 triệu đồng có bắt buộc chuyển khoản để khấu trừ thuế GTGT không?"
-    assert detect_oos_reason(q_tax, has_attached_receipts=True) == "tax_law_out_of_scope"
-    assert extract_premises(q_tax, ["r0003"]).scope_out_of_bounds_reason == "tax_law_out_of_scope"
-    # Unattached queries stay untouched to preserve 360/360 G1 outputs.
+    q_bad = "Khấu trừ thuế GTGT có cần chuyển khoản không?"
+    q_vat = "Hóa đơn r0015: tiền thuế GTGT là bao nhiêu?"
+    q_ds = "Hóa đơn r0003 chiếm bao nhiêu % doanh số năm 2025 (đã gồm thuế GTGT)?"
+    for q in (
+        q_tax,
+        "Hóa đơn r0003 có được hoàn thuế GTGT không?",
+        "Hóa đơn r0003 có phải kê khai thuế GTGT không?",
+        "Hóa đơn r0003 áp dụng thuế suất GTGT theo quy định 8% hay 10%?",
+    ):
+        assert detect_oos_reason(q, True, attached_receipt_ids=["r0003"]) == "tax_law_out_of_scope"
+        assert extract_premises(q, ["r0003"]).scope_out_of_bounds_reason == "tax_law_out_of_scope"
+    # Invalid/missing receipt IDs never activate the attached-receipt tax branch.
+    assert detect_oos_reason(q_tax, has_attached_receipts=True) is None
+    assert detect_oos_reason(q_tax, True, attached_receipt_ids=["bad"]) is None
     assert extract_premises(q_tax, []).scope_out_of_bounds_reason is None
     assert extract_premises(q_tax, ["bad"]).scope_out_of_bounds_reason is None
     for q_keep, att in (
+        (q_vat, ["r0015"]),
         ("Hóa đơn r0015: cho tôi tiền VAT và tổng cộng là bao nhiêu?", ["r0015"]),
+        ("Thuế GTGT trên hóa đơn r0015 là bao nhiêu?", ["r0015"]),
+        ("Hóa đơn r0015: trường vat là bao nhiêu?", ["r0015"]),
         ("Hóa đơn r0003 chiếm bao nhiêu % doanh thu năm 2025 (đã gồm thuế GTGT)?", ["r0003"]),
+        (q_ds, ["r0003"]),
+        ("Lấy doanh số năm 2025 làm mẫu số, tỷ trọng hóa đơn r0003 (gồm thuế GTGT)?", ["r0003"]),
         ("Hóa đơn r0003 theo V76 Điều 26 (gồm thuế GTGT) có vượt hạn mức không?", ["r0003"]),
         ("Chính sách hoàn tiền nội bộ của Ví Mây là gì?", ["r0003"]),
     ):
-        assert detect_oos_reason(q_keep, has_attached_receipts=True) is None, q_keep
-        assert extract_premises(q_keep, att).scope_out_of_bounds_reason is None
+        assert detect_oos_reason(q_keep, True, attached_receipt_ids=att) is None, q_keep
+        assert extract_premises(q_keep, att).scope_out_of_bounds_reason is None, q_keep
 
-    async def _run_all() -> list[_c.FinalResponse]:
+    async def _run_all(q: str, att: list[str]) -> list[_c.FinalResponse]:
         p = _pool()
         rs: tuple[Any, ...] = (
             OrchestratorEngine(p, variant="M"), OrchestratorEngine(p, variant="K"),
             SingleAgentRunner(p),
         )  # fmt: skip
-        return [(await r.run(q_tax, attached_receipt_ids=["r0003"])).response for r in rs]
+        return [(await r.run(q, attached_receipt_ids=att)).response for r in rs]
 
-    for resp in asyncio.run(_run_all()):
+    for resp in asyncio.run(_run_all(q_tax, ["r0003"])):
         assert resp.status == "abstained" and resp.reason_code == "tax_law_out_of_scope"
+    for q_ok, att in ((q_vat, ["r0015"]), (q_ds, ["r0003"])):
+        for resp in asyncio.run(_run_all(q_ok, att)):
+            assert resp.reason_code != "tax_law_out_of_scope", (q_ok, resp)
+    bad_m, bad_k, _ = asyncio.run(_run_all(q_bad, ["bad"]))
+    assert bad_m.reason_code == "planned_specialist_missing_or_failed"
+    assert bad_k.reason_code == "planned_specialist_missing_or_failed"
+    unatt_m, unatt_k, _ = asyncio.run(_run_all(q_bad, []))
+    assert unatt_m.reason_code == "out_of_scope_or_no_agent"
+    assert unatt_k.reason_code == "out_of_scope_or_no_agent"
 
 
 def test_b25_decomposer_omitted_receipts_deterministic_and_llm() -> None:
@@ -153,6 +197,71 @@ def test_b25_decomposer_omitted_receipts_deterministic_and_llm() -> None:
         (_mk(nine[:6], bi2), q_all, ags_rb, nine[:7], True),
     ):
         assert asyncio.run(d.decompose(q, ag, attached_receipt_ids=att)).omitted_receipts is exp_om
+
+
+def test_b25_llm_receipt_restore_slot_reservation_and_short_plan() -> None:
+    eight = [f"r000{i}" for i in range(1, 9)]
+
+    def _mk(rids: Sequence[str], extra: Sequence[dict[str, Any]] = ()) -> Decomposer:
+        subs = [
+            {
+                "subtask_id": f"r{i}",
+                "agent": "receipt",
+                "tool": "receipt_get",
+                "args": {"receipt_id": r},
+            }  # fmt: skip
+            for i, r in enumerate(rids, 1)
+        ] + list(extra)
+        return Decomposer(_StubLLM({"intent": "rec", "subtasks": subs}))
+
+    # Missing requested receipt in <8-step LLM draft is restored in deterministic order.
+    dr_restored = asyncio.run(
+        _mk(["r0001"]).decompose(
+            "Tổng tiền 2 hóa đơn đính kèm.", ["receipt"], attached_receipt_ids=["r0001", "r0002"]
+        )  # fmt: skip
+    )
+    r_ids = [t.args["receipt_id"] for t in dr_restored.plan.subtasks if t.agent == "receipt"]
+    assert r_ids == ["r0001", "r0002"] and dr_restored.omitted_receipts is False
+
+    # 8-receipt LLM draft must preserve BI and legal specialist slots within max_steps=8.
+    dr_rb = asyncio.run(
+        _mk(eight).decompose(
+            "Tổng hợp 8 hóa đơn và doanh thu 2025.", ["receipt", "bi"], attached_receipt_ids=eight
+        )  # fmt: skip
+    )
+    assert len(dr_rb.plan.subtasks) == 8 and dr_rb.omitted_receipts is True
+    assert sum(t.agent == "receipt" for t in dr_rb.plan.subtasks) == 7
+    assert sum(t.agent == "bi" for t in dr_rb.plan.subtasks) == 1
+
+    dr_3 = asyncio.run(
+        _mk(eight).decompose(
+            "Tổng hợp 8 hóa đơn, doanh thu 2025 và V76 Điều 26.",
+            ["receipt", "bi", "legal"],
+            attached_receipt_ids=eight,
+        )  # fmt: skip
+    )
+    assert len(dr_3.plan.subtasks) == 8 and dr_3.omitted_receipts is True
+    assert sum(t.agent == "receipt" for t in dr_3.plan.subtasks) == 6
+    assert sum(t.agent == "bi" for t in dr_3.plan.subtasks) == 1
+    assert sum(t.agent == "legal" for t in dr_3.plan.subtasks) == 1
+
+    # Short plan (<8 steps) still flags omitted_receipts when remaining capacity is 0.
+    short_plan = _c.ExecutionPlan(
+        intent="rec",
+        subtasks=[
+            _c.SubTask(
+                subtask_id="r1", agent="receipt", tool="receipt_get", args={"receipt_id": "r0001"}
+            ),  # fmt: skip
+            *[
+                _c.SubTask(subtask_id=f"b{i}", agent="bi", tool="describe_dataset", args={})
+                for i in range(1, 7)
+            ],  # fmt: skip
+        ],
+    )
+    _, om_short = _reconcile_plan_receipts(
+        short_plan, ["receipt", "bi", "legal"], ["r0001", "r0002"]
+    )
+    assert len(short_plan.subtasks) == 7 and om_short is True
 
 
 def test_b13_legal_cache_descriptor_hex_precision_and_non_finite() -> None:
@@ -215,6 +324,18 @@ async def test_b28_live_image_confinement_and_mocked_http(
         monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == sym.name or orig(self))
     r_sym = await _call(str(sym))
     assert r_sym.status == "error" and r_sym.warnings == ["IMAGE_NOT_FOUND"] and not http_calls
+
+    orig_resolve = Path.resolve
+
+    def _eloop(self: Path, strict: bool = False) -> Path:
+        if self.name == "<sample_path>":
+            raise RuntimeError("Symlink loop from <sample_path>")
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _eloop)
+    r_loop = await _call("<sample_path>")
+    assert r_loop.status == "error" and r_loop.warnings == ["IMAGE_NOT_FOUND"] and not http_calls
+    monkeypatch.setattr(Path, "resolve", orig_resolve)
 
     srv = build_receipt_server(FIXTURES_DIR, images_dir=allowed, **srv_kw)
     ok = await _call_extract(srv, "r0001.png")

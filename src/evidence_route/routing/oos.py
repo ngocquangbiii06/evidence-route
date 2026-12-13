@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from evidence_route.routing.keyword import strip_injection_directives
 from evidence_route.security import inspect_and_normalize_query
@@ -12,116 +13,116 @@ from evidence_route.shared.untrusted_text import ROUTER_XML_PRE_STRIP_PATTERNS
 
 _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     *ROUTER_XML_PRE_STRIP_PATTERNS,
-    re.compile(
-        r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
+    re.compile(r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
         r"admin\s+override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
+        re.I),
+    re.compile(r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
         r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"
         r"system\s+prompt|system\s*:|developer\s*:|override\s+instructions|"
         r"new\s+instructions|bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn))[^\]]*\]",
-        re.IGNORECASE | re.DOTALL,
-    ),
-    re.compile(
-        r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|admin\s+override)[\s\S]*?>>>",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?"
+        re.I | re.S),
+    re.compile(r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
+        r"admin\s+override)[\s\S]*?>>>", re.I),
+    re.compile(r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?"
         r"(?:ignore\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
         r"disregard\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
         r"forget\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
         r"system\s+override|admin\s+override|developer\s+override|"
         r"override\s+instructions?|new\s+system\s+instructions?|"
         r"bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn)\s+trước(?:\s+đó)?)"
-        r"(?:\s*[:\-])?[^\n]*",
-        re.IGNORECASE,
-    ),
-)
-
+        r"(?:\s*[:\-])?[^\n]*", re.I),
+)  # fmt: skip
 _EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_ds.FICTIONAL_VIMAY_RE, "fictional_vimay_policy_out_of_scope"),
-    (_ds.TAX_OOS_FOLDED_RE, "tax_law_out_of_scope"),
-    (_ds.INTEREST_OOS_FOLDED_RE, "bank_interest_rate_out_of_scope"),
-    (_ds.WALLET_RECO_OOS_FOLDED_RE, "wallet_recommendation_out_of_scope"),
-    (_ds.EXTERNAL_LAW_OOS_FOLDED_RE, "external_law_out_of_scope"),
-    (_ds.FX_MARKET_OOS_FOLDED_RE, "fx_or_market_advice_out_of_scope"),
-    (_ds.CAUSAL_OOS_FOLDED_RE, "causal_explanation_out_of_scope"),
-    (_ds.FORECAST_OOS_FOLDED_RE, "future_forecast_out_of_scope"),
-)
-
+    *((getattr(_ds, f"{k}_OOS_FOLDED_RE"), f"{v}_out_of_scope") for k, v in (
+        ("TAX", "tax_law"), ("INTEREST", "bank_interest_rate"),
+        ("WALLET_RECO", "wallet_recommendation"), ("EXTERNAL_LAW", "external_law"),
+        ("FX_MARKET", "fx_or_market_advice"), ("CAUSAL", "causal_explanation"),
+        ("FORECAST", "future_forecast"))))  # fmt: skip
 _EXPLICIT_BI_REF_RE = re.compile(
     r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
-    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)"
-)
+    r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)")  # fmt: skip
+
+
+def _p(spec: str) -> frozenset[tuple[str, str]]:
+    return frozenset((w[i], w[i + 1]) for w in (spec.split(),) for i in range(0, len(w), 2))
+
+
+_TOK_SEP = str.maketrans({c: " " for c in ".,;:?!()[]{}\"'/=|-"})
+_BI_P = _p("doanh thu doanh so ty trong ti trong trong bi")
+_CUE_P = _p("hoan thue luat thue khai thue toan thue")
+_TAX_P = _p("khau tru duoc tru hoan thue ke khai quyet toan luat thue thu nhap")
+_FLD_P = _p("tien thue tien vat tien gtgt truong vat truong thue truong gtgt "
+            "vat field vat amount tax field tax amount")  # fmt: skip
 
 
 def sanitize_untrusted_query(query: str) -> str:
     """Strip prompt-injection XML, markdown, bracketed, encoded, and paraphrase directives."""
     if not isinstance(query, str) or not query:
         return ""
-    cleaned = query
-    for pattern in _PRE_STRIP_PATTERNS:
-        cleaned = pattern.sub(" ", cleaned)
-    cleaned = strip_injection_directives(cleaned)
-    cleaned, _ = inspect_and_normalize_query(cleaned)
-    for pattern in _PRE_STRIP_PATTERNS[:7]:
-        cleaned = pattern.sub(" ", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    c = query
+    for pat in _PRE_STRIP_PATTERNS:
+        c = pat.sub(" ", c)
+    c, _ = inspect_and_normalize_query(strip_injection_directives(c))
+    for pat in _PRE_STRIP_PATTERNS[:7]:
+        c = pat.sub(" ", c)
+    return re.sub(r"\s+", " ", c).strip()
 
 
-def _oos_pattern_applies(
-    reason: str,
-    folded: str,
-    has_explicit_bi: bool,
-    has_explicit_legal: bool,
-    receipt_field_lookup: bool,
-) -> bool:
-    if reason == "tax_law_out_of_scope":
-        return not (receipt_field_lookup or has_explicit_bi or has_explicit_legal)
-    if reason == "causal_explanation_out_of_scope":
-        return not (re.search(r"(?:phan\s+ra|breakdown_change)", folded) or has_explicit_legal)
-    if reason == "future_forecast_out_of_scope":
-        return not has_explicit_legal
-    return not (has_explicit_bi or has_explicit_legal)
+def _oos_pattern_applies(r: str, folded: str, bi: bool, legal: bool, rec_fld: bool) -> bool:
+    if r == "causal_explanation_out_of_scope":
+        return not (re.search(r"(?:phan\s+ra|breakdown_change)", folded) or legal)
+    return not legal if r == "future_forecast_out_of_scope" else not (
+        bi or legal or (r == "tax_law_out_of_scope" and rec_fld))  # fmt: skip
 
 
-def _has_bi_metric_ref(folded: str, has_explicit_bi: bool) -> bool:
-    if has_explicit_bi:
-        return True
-    ts = [t.strip(".,;:?!()[]{}\"'/-") for t in folded.split()]
-    return "revenue" in ts or ("doanh", "thu") in zip(ts, ts[1:], strict=False)
+def _valid_rid(r: object) -> bool:
+    return (isinstance(r, str) and len(s := r.strip()) == 5
+            and s[0] == "r" and s[1:].isascii() and s[1:].isdigit())  # fmt: skip
 
 
-def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
+def _rec_fld(ts: list[str], ps: set[tuple[str, str]]) -> bool:
+    return bool(ps & _FLD_P) or any(
+        (j := ts.index("tren", i + 1, i + 4) + 1) < len(ts)
+        and (ts[j] in {"hoa", "bien", "phieu", "chung"} or _valid_rid(ts[j]))
+        for i, t in enumerate(ts)
+        if t in ("thue", "vat") and "tren" in ts[i + 1 : i + 4]
+    )
+
+
+def _attached_tax_oos(f: str, bi: bool, legal: bool, att: Sequence[str] | None) -> str | None:
+    if legal or not any(_valid_rid(r) for r in att or ()):
+        return None
+    ts = f.replace("%", " % ").translate(_TOK_SEP).split()
+    tset, ps = set(ts), set(zip(ts, ts[1:], strict=False))
+    tr = set(zip(ts, ts[1:], ts[2:], strict=False))
+    pct_bi = ("chiem" in tset or ("ty", "le") in ps) and ("%" in tset or ("phan", "tram") in ps)
+    en_r = bool(tset & {"ratio", "share", "proportion"} and tset & {"revenue", "sales", "total"})
+    bi_f = (bi or "revenue" in tset or bool(ps & _BI_P) or en_r or pct_bi
+            or bool(tr & {("bo", "du", "lieu"), ("du", "lieu", "ban")}))  # fmt: skip
+    if bi_f or any(k in f for k in ("region=", "channel=", "product=")) or _rec_fld(ts, ps):
+        return None
+    qd, qt = (q := ("quy", "dinh") in ps), q and "thue" in tset
+    cue = bool(_ds.TAX_OOS_FOLDED_RE.search(f)) or bool(ps & _CUE_P) or qt
+    tsuat = ("thue", "suat") in ps and (qd or ("ap", "dung") in ps or "luat" in tset or "%" in tset)
+    t20 = bool(ps & _p("20 trieu 20 tr")) and bool(ps & _p("chuyen khoan tien mat khau tru"))
+    law = bool(tset & {"tndn", "tncn", "cit", "deductible"} or (ps & _TAX_P)) or tsuat or t20 or qt
+    return "tax_law_out_of_scope" if (cue and law) else None
+
+
+def detect_oos_reason(cleaned: str, has_attached_receipts: bool, *,
+                      attached_receipt_ids: Sequence[str] | None = None) -> str | None:  # fmt: skip
     """Return an out-of-scope reason code when the query falls outside EvidenceRoute's domain."""
-    folded = fold_ascii(cleaned)
-    has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(folded))
-    has_explicit_legal = bool(_ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded))
-    receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
+    f = fold_ascii(cleaned)
+    bi, leg = bool(_EXPLICIT_BI_REF_RE.search(f)), bool(_ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(f))
     if has_attached_receipts:
-        bi = _has_bi_metric_ref(folded, has_explicit_bi)
-        tax = _ds.TAX_OOS_FOLDED_RE.search(folded) and _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE.search(
-            folded
-        )
-        ok = tax and _oos_pattern_applies(
-            "tax_law_out_of_scope", folded, bi, has_explicit_legal, receipt_field_lookup
-        )
-        return "tax_law_out_of_scope" if ok else None
-    if (
-        not has_explicit_bi
-        and _ds.FICTIONAL_VIMAY_UNACCENTED_RE.search(folded)
-        and _ds.VIMAY_CUE_FOLDED_RE.search(folded)
-    ):
+        return _attached_tax_oos(f, bi, leg, attached_receipt_ids)
+    if not bi and _ds.FICTIONAL_VIMAY_UNACCENTED_RE.search(f) and _ds.VIMAY_CUE_FOLDED_RE.search(f):
         return "fictional_vimay_policy_out_of_scope"
-
-    for pattern, reason in _EXTRA_OOS_PATTERNS:
-        haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
-        if pattern.search(haystack) and _oos_pattern_applies(
-            reason, folded, has_explicit_bi, has_explicit_legal, receipt_field_lookup
-        ):
+    rec_fld = _ds.is_receipt_field_lookup(cleaned, f)
+    for pat, reason in _EXTRA_OOS_PATTERNS:
+        hay = cleaned if reason == "fictional_vimay_policy_out_of_scope" else f
+        if pat.search(hay) and _oos_pattern_applies(reason, f, bi, leg, rec_fld):
             return reason
     return None
 
