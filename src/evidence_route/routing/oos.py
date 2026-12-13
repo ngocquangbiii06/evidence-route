@@ -88,13 +88,28 @@ def _oos_pattern_applies(
     return not (has_explicit_bi or has_explicit_legal)
 
 
+def _has_bi_metric_ref(folded: str, has_explicit_bi: bool) -> bool:
+    if has_explicit_bi:
+        return True
+    ts = [t.strip(".,;:?!()[]{}\"'/-") for t in folded.split()]
+    return "revenue" in ts or ("doanh", "thu") in zip(ts, ts[1:], strict=False)
+
+
 def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
     """Return an out-of-scope reason code when the query falls outside EvidenceRoute's domain."""
-    if has_attached_receipts:
-        return None
     folded = fold_ascii(cleaned)
     has_explicit_bi = bool(_EXPLICIT_BI_REF_RE.search(folded))
     has_explicit_legal = bool(_ds.EXPLICIT_LEGAL_REF_FOLDED_RE.search(folded))
+    receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
+    if has_attached_receipts:
+        bi = _has_bi_metric_ref(folded, has_explicit_bi)
+        tax = _ds.TAX_OOS_FOLDED_RE.search(folded) and _ds.EXPLICIT_TAX_LAW_OOS_FOLDED_RE.search(
+            folded
+        )
+        ok = tax and _oos_pattern_applies(
+            "tax_law_out_of_scope", folded, bi, has_explicit_legal, receipt_field_lookup
+        )
+        return "tax_law_out_of_scope" if ok else None
     if (
         not has_explicit_bi
         and _ds.FICTIONAL_VIMAY_UNACCENTED_RE.search(folded)
@@ -102,7 +117,6 @@ def detect_oos_reason(cleaned: str, has_attached_receipts: bool) -> str | None:
     ):
         return "fictional_vimay_policy_out_of_scope"
 
-    receipt_field_lookup = _ds.is_receipt_field_lookup(cleaned, folded)
     for pattern, reason in _EXTRA_OOS_PATTERNS:
         haystack = cleaned if reason == "fictional_vimay_policy_out_of_scope" else folded
         if pattern.search(haystack) and _oos_pattern_applies(

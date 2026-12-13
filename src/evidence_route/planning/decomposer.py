@@ -134,11 +134,13 @@ def _build_legal_subtasks(cleaned: str, *, budget: int) -> list[_c.SubTask]:
 def _build_deterministic_plan(
     cleaned: str, agents: Sequence[_c.SpecialistAgentName],
     attached_receipt_ids: Sequence[str], premises: _pm.ExtractedPremises,
-) -> _c.ExecutionPlan:  # fmt: skip
+) -> tuple[_c.ExecutionPlan, bool, int]:  # fmt: skip
     aset, att, st = set(agents), _pm._valid_attached_receipt_ids(attached_receipt_ids), _c.SubTask
-    exp = [rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)]
+    exp = {rid.lower() for rid in _pm._RECEIPT_ID_INLINE_RE.findall(cleaned)}
     rcap = max(1, 8 - ("bi" in aset) - ("legal" in aset))
-    tgts = ([r for r in att if r.lower() in exp] if exp else att)[:rcap]
+    requested = [r for r in att if r.lower() in exp] if exp else att
+    tgts = requested[:rcap]
+    omitted = "receipt" in aset and len(requested) > len(tgts)
     recs = (
         [
             st(subtask_id=f"rec_{i}", agent="receipt", tool="receipt_get", args={"receipt_id": r})
@@ -167,7 +169,20 @@ def _build_deterministic_plan(
     steps = _build_rule_steps(rids, subtasks, premises, cleaned)
     rid = steps[0].rule_id if steps else (rids[0] if rids else None)
     intent = premises.scenario_hint or ("_".join(agents) if agents else "empty_plan")
-    return _c.ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rid, rule_steps=steps)
+    plan = _c.ExecutionPlan(intent=intent, subtasks=subtasks, rule_id=rid, rule_steps=steps)
+    return plan, omitted, len(requested)
+
+
+def _has_omitted_receipts(
+    plan: _c.ExecutionPlan, agents: Sequence[_c.SpecialistAgentName], omitted: bool, req_n: int
+) -> bool:
+    if omitted or "receipt" not in agents or len(plan.subtasks) < 8:
+        return omitted
+    rids = {
+        r for t in plan.subtasks
+        if t.agent == "receipt" and isinstance(r := t.args.get("receipt_id"), str)
+    }  # fmt: skip
+    return len(rids) < req_n
 
 
 class Decomposer:
@@ -182,10 +197,10 @@ class Decomposer:
     ) -> _pm.DecompositionResult:  # fmt: skip
         dr, cleaned = _pm.DecompositionResult, _pm._sanitize_untrusted_query(query)
         premises = extract_premises(query, attached_receipt_ids=attached_receipt_ids)
-        det = _build_deterministic_plan(cleaned, agents, attached_receipt_ids, premises)
+        det, om, req_n = _build_deterministic_plan(cleaned, agents, attached_receipt_ids, premises)
         client = llm_client if llm_client is not None else self.llm_client
         if client is None or not agents:
-            return dr(plan=det, premises=premises, usage=None)
+            return dr(plan=det, premises=premises, usage=None, omitted_receipts=om)
         att = ", ".join(_pm._valid_attached_receipt_ids(attached_receipt_ids)) or "none"
         usr = (
             f"Sanitized query: {cleaned}\nAuthorized agents: {', '.join(agents)}"
@@ -197,11 +212,14 @@ class Decomposer:
             resp = await client.complete(msgs, tools=None, schema=_pm.DraftExecutionPlan)
         except Exception as exc:
             if is_replay_miss_error(exc):
-                return dr(plan=det, premises=premises, usage=None)
+                return dr(plan=det, premises=premises, usage=None, omitted_receipts=om)
             raise
         raw, draft = serialize_llm_raw_output(resp), _ls._parse_plan_draft(resp)
         if draft is None:
-            return dr(plan=det, premises=premises, usage=resp.usage, raw_output_text=raw)
+            return dr(
+                plan=det, premises=premises, usage=resp.usage,
+                raw_output_text=raw, omitted_receipts=om,
+            )  # fmt: skip
         plan = _ls._sanitize_llm_plan(
             draft, cleaned=cleaned, agents=agents, attached_receipt_ids=attached_receipt_ids,
             premises=premises, fallback=det,
@@ -217,7 +235,11 @@ class Decomposer:
             )
             if len(steps) > len(plan.rule_steps):
                 plan = plan.model_copy(update={"rule_id": steps[0].rule_id, "rule_steps": steps})
-        return dr(plan=plan, premises=premises, usage=resp.usage, raw_output_text=raw)
+        om = _has_omitted_receipts(plan, agents, om, req_n)
+        return dr(
+            plan=plan, premises=premises, usage=resp.usage,
+            raw_output_text=raw, omitted_receipts=om,
+        )  # fmt: skip
 
 
 __all__ = ["Decomposer"]

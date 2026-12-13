@@ -7,6 +7,7 @@ import functools
 import hashlib
 import io
 import json
+import math
 import os
 import tempfile
 import zipfile
@@ -294,11 +295,14 @@ def _compute_cache_descriptor(
     p_sha: str, vi: LegalVectorIndex | None, paths: tuple[Path | None, Path | None],
     emb: vc.QueryEmbedder | None, cfg: vc.HybridRetrievalConfig,
 ) -> str:  # fmt: skip
-    if mode == "bm25" and min_s == def_min and p_sha == _default_corpus_digests()[1]:
+    if isinstance(min_s, bool) or not math.isfinite(min_s):
+        raise ValueError("min_score must be a finite number.")
+    min_f = float(min_s) + 0.0
+    if mode == "bm25" and min_f == def_min and p_sha == _default_corpus_digests()[1]:
         return "bm25:default"
     fp = emb.fingerprint if emb else vc.DEFAULT_PINNED_E5_MODEL.fingerprint
     tok = _init_vector_token(mode, ps, p_sha, vi, paths, fp, emb is not None)
-    raw = "\n".join((mode, f"{min_s:.6f}", p_sha, tok, fp.model_dump_json(), cfg.model_dump_json()))
+    raw = "\n".join((mode, min_f.hex(), p_sha, tok, fp.model_dump_json(), cfg.model_dump_json()))
     return f"{mode}:{hashlib.sha256(raw.encode()).hexdigest()[:16]}"
 
 

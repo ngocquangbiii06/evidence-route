@@ -80,8 +80,8 @@ _COMMERCIAL_GOODS_RE = re.compile(
     r"mercial\s+goods\b"
 )
 _AMOUNT_PATTERN = (
-    r"(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?P<unit>(?:t[yi]|trieu|ng(?:hin|an))(?:\s+d"
-    r"ong)?|tr|k|dong|vnd|d)(?![a-z0-9])"
+    r"[-−]?(?P<num>\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?P<unit>(?:t[yi]|trieu|ng(?:hin|an))"
+    r"(?:\s+dong)?|tr|k|dong|vnd|d)(?![a-z\d])"
 )
 _PRIOR_SPEND_AMOUNT_RE = re.compile(
     r"(?:da\s+(?:chi(?:\s+tieu)?|tieu|dung|thanh\s+toan(?:\s+va\s+chuyen\s+tien)?|chuyen\s+tien(?:"
@@ -114,8 +114,8 @@ _REVENUE_YEAR_MASK_RE = re.compile(
     r"anh\s+so)\s+(?:20\d{2})\b"
 )
 _VY_P = (
-    r"(?:(?:(?:dau|giua|cuoi|nua\s+(?:dau|cuoi)|trong|vao|cua)\s+)?nam\s+(20\d{2})\b|thang\s+0?(?:["
-    r"1-9]|1[0-2])\s*(?:[/-]|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d{2})\b|\bt(?:0?[1-9]|1[0-2]"
+    r"(?:(?:(?:dau|giua|cuoi|nua\s+(?:dau|cuoi)|trong|vao|cua)\s+)?nam\s+(20\d\d)\b|thang\s+0?(?:["
+    r"1-9]|1[0-2])\s*(?:[/-]|,\s*|\s+(?:cua\s+|trong\s+)?nam\s+)\s*(20\d\d)\b|\bt(?:0?[1-9]|1[0-2]"
     r")/(20\d{2})\b|q(?:u[iy])?\s*(?:iv|iii|ii|i|[1-4])\s*(?:[/-]|,\s*|\s+(?:cua\s+|trong\s+)?nam\s"
     r"+|\s+)\s*(20\d{2})\b|ngay\s+\d{1,2}[/-]\d{1,2}[/-](20\d{2})\b|(?<![/\d-])\d{1,2}/\d{1,2}/(20"
     r"\d{2})(?![/\d-])|(?<![/\d-])(20\d{2})-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?![/\d-]"

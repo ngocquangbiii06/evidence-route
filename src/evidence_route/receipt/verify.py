@@ -374,22 +374,34 @@ def load_and_verify_receipt_fixture(
     )
 
 
+def _resolve_live_image_path(
+    image_path: str, images_root: Path | None
+) -> tuple[Path | None, Literal["error", "insufficient"]]:
+    try:
+        root = images_root.resolve() if images_root is not None else None
+        raw = Path(image_path) if isinstance(image_path, str) and image_path.strip() else None
+        if root is None or raw is None or not root.is_dir() or ".." in raw.parts:
+            return None, "error"
+        cand = raw if raw.is_absolute() else (root / raw)
+        if cand.is_symlink() or (res := cand.resolve()).parent != root:
+            return None, "error"
+        return (res, "error") if res.is_file() else (None, "insufficient")
+    except (OSError, ValueError):
+        return None, "error"
+
+
 def _preflight_live_image(
-    receipt_id: str,
-    image_path: str,
-    *,
-    allowed_ids: frozenset[str] | None,
-    live_api_url: str | None,
-) -> tuple[Path, str, str] | ToolResult:
+    receipt_id: str, image_path: str, *, allowed_ids: frozenset[str] | None,
+    live_api_url: str | None, images_root: Path | None = None,
+) -> tuple[Path, str, str] | ToolResult:  # fmt: skip
     if allowed_ids is not None and receipt_id not in allowed_ids:
         return _status_result(receipt_id, "error", "RECEIPT_NOT_ATTACHED_TO_REQUEST")
     if not live_api_url or not live_api_url.strip():
         return _status_result(receipt_id, "error", "LIVE_API_URL_NOT_CONFIGURED")
-    candidate = Path(image_path)
-    if not candidate.is_file():
-        return _status_result(receipt_id, "insufficient", "IMAGE_NOT_FOUND")
-    content_type = IMAGE_CONTENT_TYPES.get(candidate.suffix.lower())
-    if content_type is None:
+    candidate, fail = _resolve_live_image_path(image_path, images_root)
+    if candidate is None:
+        return _status_result(receipt_id, fail, "IMAGE_NOT_FOUND")
+    if (content_type := IMAGE_CONTENT_TYPES.get(candidate.suffix.lower())) is None:
         return _status_result(receipt_id, "error", "UNSUPPORTED_IMAGE_TYPE")
     return candidate, content_type, f"{live_api_url.rstrip('/')}/v1/extract"
 
@@ -401,6 +413,7 @@ async def extract_and_verify_live_receipt_image(
     allowed_ids: frozenset[str] | None,
     live_api_url: str | None,
     run_id: str,
+    images_root: Path | None = None,
     verify_fn: Callable[..., Any] = verify_receipt,
 ) -> ToolResult:
     """Opt-in live extraction via internal ViReceipt HTTP service (no image retention)."""
@@ -409,6 +422,7 @@ async def extract_and_verify_live_receipt_image(
         image_path,
         allowed_ids=allowed_ids,
         live_api_url=live_api_url,
+        images_root=images_root,
     )
     if isinstance(preflight, ToolResult):
         return preflight
