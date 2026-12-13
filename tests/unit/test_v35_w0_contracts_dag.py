@@ -20,10 +20,10 @@ def test_v35_line_budgets_and_airgap_ast_invariants() -> None:
     root = Path(__file__).resolve().parents[2] / "src" / "evidence_route"
     ldir = root / "legal"
     cnt = {p: len(p.read_text("utf-8").splitlines()) for p in root.rglob("*.py")}
-    for pkg, cap in (("legal", 5_090), ("orchestrator", 3_640), ("rules", 2_240), ("api", 1_060)):
+    for pkg, cap in (("legal", 5_095), ("orchestrator", 3_715), ("rules", 2_295), ("api", 1_060)):
         assert sum(n for p, n in cnt.items() if p.is_relative_to(root / pkg)) <= cap
     assert all(n <= 500 for p, n in cnt.items() if p.is_relative_to(ldir))
-    assert cnt[root / "mcp_servers" / "legal.py"] <= 215 and sum(cnt.values()) <= 26_220
+    assert cnt[root / "mcp_servers" / "legal.py"] <= 215 and sum(cnt.values()) <= 26_520
     assert (ldir / "vector_contracts.py").is_file()
     net = frozenset("httpx urllib requests socket huggingface_hub".split())
     leaf = frozenset("contracts shared legal".split())

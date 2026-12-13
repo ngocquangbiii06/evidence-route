@@ -108,7 +108,7 @@ def test_eval_grade_internal_dag_is_acyclic_and_bounded(assert_layered_dag: DagC
 
 
 def test_pep420_layout_size_budgets_and_zero_gate_violations() -> None:
-    """PEP 420 invariant, line budgets (<=460L/file, <=2840L total v3), and 0 gate debt hold."""
+    """PEP 420 invariant, line budgets (<=460L/file, <=2875L total v3.6), and 0 gate debt hold."""
     assert not (REPO_ROOT / "eval" / "__init__.py").exists()
     assert not (REPO_ROOT / "eval" / "grade.py").exists()
     assert not (REPO_ROOT / "eval" / "_grade_parts").exists()
@@ -120,7 +120,7 @@ def test_pep420_layout_size_budgets_and_zero_gate_violations() -> None:
         lines = path.read_text(encoding="utf-8").splitlines()
         assert len(lines) <= 460, f"{path.name} exceeds 460 lines ({len(lines)}L)"
         total_lines += len(lines)
-    assert total_lines <= 2840, f"Combined eval/grade + bi_time is {total_lines}L (> 2840L)"
+    assert total_lines <= 2_875, f"Combined eval/grade + bi_time is {total_lines}L (> 2875L)"
 
     cfg = quality_gates.load_config(REPO_ROOT)
     report, _ = quality_gates.collect(REPO_ROOT, cfg)

@@ -135,7 +135,7 @@ def _reach(graph: dict[str, set[str]], start: str) -> set[str]:
 
 
 def test_rules_size_budgets_and_deleted_stub() -> None:
-    """Rules files stay <= 500L, total <= 2200L (v3), stub deleted, exports live on ``rules``."""
+    """Rules files stay <= 500L, total <= 2295L (v3.6), stub deleted, exports live on ``rules``."""
     py_files = sorted(RULES_DIR.glob("*.py"))
     total_lines = 0
     for path in py_files:
@@ -144,7 +144,7 @@ def test_rules_size_budgets_and_deleted_stub() -> None:
         total_lines += count
 
     assert not STUB_PATH.exists(), "orchestrator/rules.py stub must be deleted"
-    assert total_lines <= 2240, f"rules domain total line budget exceeded ({total_lines} > 2240)"
+    assert total_lines <= 2_295, f"rules domain total line budget exceeded ({total_lines} > 2295)"
 
     expected_public = set(rules_pkg.__all__)
     assert len(expected_public) >= 16

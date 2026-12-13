@@ -27,6 +27,7 @@ from evidence_route.llm.replay import (
 from evidence_route.llm.replay import (
     scrub_secrets as scrub_secrets,
 )
+from evidence_route.shared.json_utils import ReplayCacheMissError as ReplayCacheMissError
 from evidence_route.shared.json_utils import json_default
 
 _json_default = json_default
@@ -62,10 +63,6 @@ class LLMClientError(RuntimeError):
 
 class LLMRateLimitError(LLMClientError):
     """Raised when rate-limit retries are exhausted."""
-
-
-class ReplayCacheMissError(RuntimeError):
-    """Raised when replay-only mode encounters an uncached LLM request."""
 
 
 def _require_non_empty_str(value: Any, name: str) -> str:

@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from evidence_route.contracts import LLMResponse, LLMUsage
+from evidence_route.llm.base import ReplayCacheMissError
 from evidence_route.shared.json_utils import (
     is_replay_miss_error,
     json_default,
@@ -63,11 +64,13 @@ def test_json_default_handles_decimal_path_and_model() -> None:
 
 
 def test_is_replay_miss_error_matches_expected_exceptions() -> None:
-    assert is_replay_miss_error(KeyError("missing"))
-    assert is_replay_miss_error(FileNotFoundError("no file"))
-    assert is_replay_miss_error(RuntimeError("LLM replay cache miss"))
-    assert is_replay_miss_error(RuntimeError("no snapshot available"))
-    assert not is_replay_miss_error(ValueError("unrelated validation error"))
+    assert is_replay_miss_error(ReplayCacheMissError("missing"))
+    assert not is_replay_miss_error(IndexError())
+    assert not is_replay_miss_error(KeyError("missing"))
+    assert not is_replay_miss_error(FileNotFoundError("no file"))
+    assert not is_replay_miss_error(TypeError("replay"))
+    assert not is_replay_miss_error(RuntimeError("LLM replay cache miss"))
+    assert not is_replay_miss_error(ValueError("bad snapshot"))
 
 
 def test_serialize_llm_raw_output_combines_content_and_parsed() -> None:

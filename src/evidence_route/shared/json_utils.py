@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import decimal
 import json
+import os
 import re
-from decimal import Decimal
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,33 +17,48 @@ from pydantic import BaseModel, ValidationError
 from evidence_route.contracts import LLMResponse
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
-_REPLAY_MISS_TOKENS: tuple[str, ...] = (
-    "replay",
-    "cache_miss",
-    "cache miss",
-    "no snapshot",
-    "snapshot",
-)
+
+
+class ReplayCacheMissError(RuntimeError):
+    """Raised when replay-only mode encounters an uncached LLM request."""
+
+
+def is_replay_miss_error(exc: BaseException) -> bool:
+    return isinstance(exc, ReplayCacheMissError)
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace a file only after syncing and closing its temporary sibling."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, path)
+    except BaseException:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def exact_decimal_context(prec: int = 38) -> Iterator[decimal.Context]:
+    """Raise decimal precision locally without reducing the caller's precision."""
+    with decimal.localcontext() as ctx:
+        ctx.prec = max(prec, decimal.getcontext().prec)
+        yield ctx
 
 
 def json_default(obj: Any) -> Any:
     """JSON serializer default for Decimal, Path, and Pydantic BaseModel instances."""
-    if isinstance(obj, Decimal):
+    if isinstance(obj, decimal.Decimal):
         return str(obj)
     if isinstance(obj, Path):
         return obj.as_posix()
     if isinstance(obj, BaseModel):
         return obj.model_dump(mode="json")
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable.")
-
-
-def is_replay_miss_error(exc: Exception) -> bool:
-    """Return True when an exception represents a replay cache miss."""
-    if isinstance(exc, (KeyError, LookupError, FileNotFoundError)):
-        return True
-    name = type(exc).__name__.lower()
-    message = str(exc).lower()
-    return any(token in name or token in message for token in _REPLAY_MISS_TOKENS)
 
 
 def serialize_llm_raw_output(response: LLMResponse) -> str | None:

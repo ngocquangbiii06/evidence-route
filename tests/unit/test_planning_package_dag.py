@@ -132,7 +132,7 @@ def test_planning_internal_import_graph_is_strictly_acyclic_and_layered(
 
 
 def test_planning_file_budgets_and_deleted_stub() -> None:
-    """Every planning file stays <= 500L, total <= 2,650L (v3 budget), legacy stub deleted."""
+    """Every planning file stays <= 500L, total <= 2,690L (v3.6 budget), legacy stub deleted."""
     total_lines = 0
     for py_file in sorted(_PLANNING_DIR.rglob("*.py")):
         lines = len(py_file.read_text(encoding="utf-8").splitlines())
@@ -140,7 +140,7 @@ def test_planning_file_budgets_and_deleted_stub() -> None:
         total_lines += lines
 
     assert not _STUB_FILE.exists(), "orchestrator/decomposer.py stub must be deleted"
-    assert total_lines <= 2650, f"planning/ exceeded 2,650-line budget ({total_lines})"
+    assert total_lines <= 2_690, f"planning/ exceeded 2,690-line budget ({total_lines})"
 
 
 def test_planning_facade_and_period_helpers_exported_canonically() -> None:

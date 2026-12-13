@@ -152,6 +152,7 @@ class DecompositionResult(ContractModel):
     premises: ExtractedPremises
     usage: LLMUsage | None = None
     raw_output_text: str | None = None
+    omitted_receipts: bool = False
 
 
 def _subtask_receipt_lineage(subtask_ids: Iterable[str], by_id: Mapping[str, _SubTask]) -> set[str]:
