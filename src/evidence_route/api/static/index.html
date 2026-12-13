@@ -48,6 +48,8 @@
     .mode-badge strong { color: #72EACA; display: block; font-weight: 600; }
     .mode-badge small { font-size: 13px; }
     .eval-toggle { border-radius: 8px; border: 1px solid #5A7090; }
+    .eval-toggle { min-width: 44px; }
+    .nav-item { text-decoration: none; }
     .eval-toggle:is(:hover,[aria-pressed="true"]) { color: white; background: #2A4870; border-color: #A7C7F5; }
     .site-header :focus-visible { outline-color: #92CEFF; outline-offset: -3px; }
     .eval-bar { background: #E2ECFA; border-bottom: 1px solid #BDCEEB; }
@@ -201,7 +203,8 @@
     .btn-secondary:hover:not(:disabled) { border-color: var(--ink); }
     .clarify-panel { background: #FFFAEB; border: 1px solid #F3D88C; border-radius: 12px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
     .clarify-q-label { font-size: 14px; font-weight: 700; color: #7A4B00; }
-    .clarify-q-text { margin: 0; font-size: 18px; line-height: 1.75; color: var(--text); max-width: 42em; }
+    .clarify-q-text { margin: 0; font-size: 17px; line-height: 1.65; color: var(--text); max-width: 42em; }
+    .clarify-part { display: block; margin-top: 12px; padding: 10px 14px; background: #FFFFFFC9; border-left: 3px solid #DBA340; }
     .followup-label { display: block; font-size: 15px; font-weight: 700; color: var(--ink); margin-bottom: 6px; }
     .followup-input { width: 100%; min-height: 84px; resize: vertical; padding: 12px 14px; border: 1px solid #B8C1CE; border-radius: 10px; background: var(--paper); font-size: 16px; line-height: 1.55; color: var(--text); }
     .followup-preview { font-size: 14px; line-height: 1.55; color: var(--text-2); background: var(--paper); border-radius: 8px; padding: 10px 12px; border: 1px dashed #D8C27A; overflow-wrap: anywhere; }
@@ -231,6 +234,9 @@
     .verdict-head-main { min-width: 0; }
     .status-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 14px; }
     .query-summary, .ev-aside, .result-sheet { overflow-wrap: anywhere; }
+    .draft-notice { margin: 12px 0 0; color: #765310; font-size: 14px; }
+    .preset:disabled, .tab-pill:disabled { opacity: .7; }
+    .evrow:focus-visible, #ev-filters button:focus-visible { outline-offset: -3px; }
     .status-tag, .ev-kind-row { display: inline-flex; gap: 6px; align-items: center; color: var(--tone); font-size: 14px; font-weight: 650; border-radius: 6px; padding: 4px 10px; background: var(--wash); }
     .status-tag .icon { width: 16px; height: 16px; stroke-width: 2.2; }
     .status-note { color: var(--mute); }
@@ -374,13 +380,38 @@
     .crop-meta dt { color: var(--mute); } .crop-meta dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
     .inspector-empty { color: var(--mute); font-size: 14px; margin: 8px 10px; line-height: 1.55; }
 
-    /* Evaluation Trace JSON Card */
-    .eval-json-card { margin-top: 20px; background: var(--paper); border: 1px solid #F0D58C; border-radius: 14px; overflow: hidden; }
-    .eval-json-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 14px 20px; background: #FFF7E0; border-bottom: 1px solid #F0D58C; }
-    .eval-json-head h2 { margin: 0; font-size: 16px; color: #6B4A06; }
-    .json-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .eval-json-body { padding: 16px 20px; }
-    .raw-json-pre { margin: 0; padding: 14px; border-radius: 10px; background: #F8F9FB; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; overflow: auto; max-height: 440px; color: var(--text); white-space: pre; }
+    /* Inspection and governance drawers */
+    .drawer { position: fixed; inset: 0 0 0 auto; width: min(500px, 100%); height: 100dvh; max-height: none; max-width: none; margin: 0; border: 0; padding: 0; color: var(--ink); background: white; box-shadow: -16px 0 44px #061B3F20; }
+    .drawer::backdrop { background: #081D39A6; backdrop-filter: blur(3px); }
+    body:has(dialog[open], .crop-backdrop:not(.hidden)) { overflow: hidden; }
+    .drawer-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; background: var(--ink); color: white; padding: 14px 20px; position: sticky; top: 0; z-index: 1; }
+    .drawer-head h2 { margin: 0 auto 0 0; font-size: 19px; }
+    .drawer-head .btn-secondary { background: #16365C; color: white; border-color: #6F829E; }
+    .drawer-head .btn-secondary:hover { background: #254D79; }
+    .drawer-head :focus-visible { outline-color: #90C7FF; }
+    .drawer-body { padding: 22px; font-size: 15px; overflow-wrap: anywhere; }
+    .drawer-body p { margin: 0 0 16px; color: var(--mute); }
+    .drawer-body h3 { font-size: 18px; margin: 18px 0 10px; }
+    .drawer-body form, .drawer-body label { display: grid; gap: 8px; }
+    .drawer-body label { color: #34475E; font-weight: 600; font-size: 14px; }
+    .drawer-body form { gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+    .drawer-body select, .drawer-body input { min-height: 46px; width: 100%; min-width: 0; border: 1px solid #AFBFD4; background: white; border-radius: 7px; padding: 8px 12px; font: 16px var(--font-sans); color: var(--ink); }
+    .drawer-body details { border: 1px solid var(--line); border-radius: 9px; padding: 12px; margin: 12px 0; }
+    .drawer-body details summary { font-weight: 600; }
+    .drawer-body .ev-dl { font-size: 14px; margin-bottom: 20px; }
+    .drawer-body [data-tone="good"] { color: var(--ok); }
+    .drawer-body [data-tone="warn"] { color: var(--warn); }
+    .drawer-body [data-tone="bad"] { color: var(--over); }
+    .drawer-body [role="status"] { margin-top: 12px; }
+    #eval-json-panel { width: min(720px, 100%); background: #0A1A32; }
+    .raw-json-pre { margin: 0; padding: 20px; font: 14px/1.55 var(--font-mono); color: #C6F0EC; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #toggle-json-btn { margin-left: auto; }
+    @media (max-width: 700px) {
+      .drawer-body { padding: 16px; }
+      .drawer-head { padding: 12px; }
+      .drawer-head h2 { font-size: 17px; }
+      .variant-pills, .tab-pill, #toggle-json-btn { width: 100%; }
+    }
     .hidden { display: none !important; }
     @media (max-width: 1099px) { .workbench { grid-template-columns: minmax(0, 1.55fr) minmax(335px, 1fr); gap: 16px; } }
     @media (max-width: 899px) { .workbench { grid-template-columns: minmax(0, 1fr); } .inspector-column { position: static; } }
@@ -429,10 +460,13 @@
         </svg>EvidenceRoute
       </div>
       <nav class="header-nav" aria-label="Nghiệp vụ">
-        <a class="nav-item" href="#query-input" style="text-decoration:none" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>Kiểm chứng</a>
+        <a class="nav-item" href="#query-input" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>Kiểm chứng</a>
+        <button class="nav-item" type="button" aria-haspopup="dialog" data-view="reconcile"><svg class="icon" aria-hidden="true"><use href="#i-swap"></use></svg>Đối soát</button>
+        <button class="nav-item" type="button" aria-haspopup="dialog" data-view="approvals"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>Phê duyệt</button>
+        <button class="nav-item" type="button" aria-haspopup="dialog" data-view="audit"><svg class="icon" aria-hidden="true"><use href="#i-log"></use></svg>Kiểm toán</button>
       </nav>
       <div id="health-pill" class="mode-badge" data-mode="loading" role="status"><span id="health-text">Đang kết nối</span></div>
-      <button type="button" id="eval-toggle-btn" class="eval-toggle" aria-label="Chế độ đánh giá" aria-controls="eval-bar" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg><span>Đánh giá</span></button>
+      <button type="button" id="eval-toggle-btn" class="eval-toggle" aria-label="Chế độ đánh giá" aria-controls="eval-bar" aria-pressed="false" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg><span>Đánh giá</span></button>
     </div>
   </header>
 
@@ -444,6 +478,7 @@
         <button type="button" class="tab-pill" data-variant="K" aria-pressed="false"><strong>K</strong> Router từ khoá</button>
         <button type="button" class="tab-pill" data-variant="S" aria-pressed="false"><strong>S</strong> Một agent</button>
       </div>
+      <button type="button" id="toggle-json-btn" class="btn-secondary" aria-controls="eval-json-panel" aria-haspopup="dialog" aria-expanded="false" disabled>Xem Trace JSON</button>
     </div>
   </div>
 
@@ -480,6 +515,7 @@
         </div>
       </div>
       <div id="error-banner" class="error-bar hidden" role="alert"></div>
+      <p id="draft-notice" class="draft-notice hidden">Kết quả bên dưới thuộc lượt trước. Bấm Kiểm chứng để cập nhật.</p>
     </div>
   </section>
 
@@ -583,19 +619,59 @@
       </div>
     </section>
 
-    <section id="eval-json-panel" class="eval-json-card hidden" aria-label="Dữ liệu Trace JSON đã làm sạch">
-      <div class="eval-json-head">
-        <h2>Trace JSON đã làm sạch (/v1/traces/{trace_id})</h2>
-        <div class="json-controls">
-          <button type="button" id="toggle-json-btn" class="btn-secondary" aria-expanded="false" disabled>Hiện Trace JSON</button>
-          <button type="button" id="copy-json-btn" class="btn-secondary hidden">Sao chép JSON</button>
-        </div>
-      </div>
-      <div id="raw-json-body" class="eval-json-body hidden">
-        <pre id="raw-json-pre" class="raw-json-pre"></pre>
-      </div>
-    </section>
   </div>
+
+  <dialog id="eval-json-panel" class="drawer" aria-labelledby="trace-title">
+    <div class="drawer-head">
+      <h2 id="trace-title">Trace JSON đã làm sạch</h2>
+      <button type="button" id="copy-json-btn" class="btn-secondary">Sao chép JSON</button>
+      <button type="button" class="btn-secondary" data-close>Đóng</button>
+    </div>
+    <pre id="raw-json-pre" class="raw-json-pre" tabindex="0"></pre>
+  </dialog>
+
+  <dialog id="governance" class="drawer" aria-labelledby="gov-title">
+    <div class="drawer-head">
+      <h2 id="gov-title"></h2>
+      <button type="button" class="btn-secondary" data-close>Đóng</button>
+    </div>
+    <div class="drawer-body">
+      <section id="reconcile-view" hidden>
+        <p>Đối chiếu một hoá đơn với một bút toán trên sao kê.</p>
+        <form id="reconcile-form">
+          <label>Hoá đơn<select name="receipt_id" required></select></label>
+          <label>Mã bút toán<input name="entry_id" required autocomplete="off" pattern=".*\S.*"></label>
+          <label>Ngày hạch toán<input name="booking_date" required type="date"></label>
+          <label>Số tiền trên sao kê (VND)<input name="amount_vnd" inputmode="numeric" pattern="[0-9]+" required></label>
+          <label>Kênh thanh toán
+            <select name="channel" required>
+              <option value="">Chọn kênh</option>
+              <option value="BankTransfer">Chuyển khoản</option>
+              <option value="EWallet">Ví điện tử</option>
+              <option value="Card">Thẻ ngân hàng</option>
+            </select>
+          </label>
+          <button type="submit" class="btn btn-pri">Đối soát bút toán</button>
+        </form>
+      </section>
+      <section id="approvals-view" hidden>
+        <p>Xem yêu cầu và lý do chuyển duyệt. Quyết định thuộc về người duyệt được uỷ quyền.</p>
+        <label>Trạng thái
+          <select id="approval-status">
+            <option value="pending">Chờ phê duyệt</option>
+            <option value="approved">Đã duyệt</option>
+            <option value="rejected">Đã từ chối</option>
+          </select>
+        </label>
+      </section>
+      <section id="audit-view" hidden>
+        <p>Kiểm tra tính toàn vẹn của chuỗi nhật ký SHA-256 trên máy chủ.</p>
+        <button type="button" id="verify-log" class="btn btn-sec">Kiểm tra lại</button>
+      </section>
+      <div id="gov-result" role="status"></div>
+    </div>
+  </dialog>
+
 
   <div id="crop-modal" class="crop-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="crop-modal-title">
     <div class="crop-dialog">
@@ -634,7 +710,6 @@
         copyTimer: null,
         replayMaxWave: -1,
         activeRequestSeq: 0,
-        jsonOpen: false,
         running: false
       };
 
@@ -681,7 +756,7 @@
         evalJsonPanel: document.getElementById("eval-json-panel"),
         toggleJsonBtn: document.getElementById("toggle-json-btn"),
         copyJsonBtn: document.getElementById("copy-json-btn"),
-        rawJsonBody: document.getElementById("raw-json-body"), rawJsonPre: document.getElementById("raw-json-pre"),
+        rawJsonPre: document.getElementById("raw-json-pre"),
         cropModal: document.getElementById("crop-modal"), cropModalTitle: document.getElementById("crop-modal-title"),
         cropCloseBtn: document.getElementById("crop-close-btn"), cropStatus: document.getElementById("crop-status"),
         cropImg: document.getElementById("crop-img"), cropMeta: document.getElementById("crop-meta")
@@ -802,7 +877,6 @@
         el.evalToggleBtn.querySelector("span").textContent = state.evalMode ? "Đánh giá · " + state.variant : "Đánh giá";
         el.evalToggleBtn.setAttribute("aria-expanded", String(state.evalMode));
         el.evalBar.classList.toggle("hidden", !state.evalMode);
-        el.evalJsonPanel.classList.toggle("hidden", !state.evalMode);
         if (state.lastQueryResponse && state.lastQueryResponse.response) {
           el.rawReason.classList.toggle("hidden", !state.evalMode);
         }
@@ -872,6 +946,7 @@
         document.getElementById("composer").classList.toggle("hidden", !show);
         summary.classList.toggle("hidden", show);
         summary.querySelector("button").setAttribute("aria-expanded", String(show));
+        document.getElementById("draft-notice").classList.toggle("hidden", !show || !state.lastQueryResponse);
         if (show) fitQuestion();
         else {
           summary.querySelector("p").textContent = state.lastSubmittedQuery;
@@ -909,9 +984,13 @@
       function setBusy(busy) {
         state.running = busy;
         el.runBtn.disabled = busy;
+        el.evalToggleBtn.disabled = busy;
         el.runBtn.setAttribute("aria-busy", String(busy));
         el.runBtn.querySelector("span").textContent = busy ? "Đang kiểm chứng…" : "Kiểm chứng";
         el.queryInput.disabled = busy;
+        el.resultContent.inert = busy;
+        document.querySelector(".ev-aside").inert = busy;
+        document.getElementById("edit-query").disabled = busy;
         el.toggleReceiptsBtn.disabled = busy;
         el.clearReceiptsBtn.disabled = busy;
         el.presetTabs.querySelectorAll("[data-preset-id]").forEach(function (btn) { btn.disabled = busy; });
@@ -1456,7 +1535,10 @@
         const baseQuery = snap.query;
         const panel = document.createElement("section"); panel.className = "clarify-panel"; panel.setAttribute("aria-label", "Bổ sung thông tin");
         const qLbl = document.createElement("div"); qLbl.className = "clarify-q-label"; qLbl.textContent = "Câu hỏi cần làm rõ trước khi kết luận";
-        const qText = document.createElement("p"); qText.className = "clarify-q-text"; qText.textContent = resp.clarification_question;
+        const qText = element("div", "clarify-q-text");
+        const [lead, ...questions] = resp.clarification_question.split(/\s+(?=\(\d+\)\s)/u);
+        qText.append(lead);
+        for (const part of questions) qText.append(element("span", "clarify-part", part));
         const fWrap = document.createElement("div");
         const fLbl = document.createElement("label"); fLbl.className = "followup-label"; fLbl.setAttribute("for", "followup-input"); fLbl.textContent = "Thông tin bổ sung";
         const ta = document.createElement("textarea"); ta.id = "followup-input"; ta.className = "followup-input"; ta.rows = 3; ta.maxLength = 1000;
@@ -1481,10 +1563,11 @@
           const addon = ta.value.trim();
           if (!addon) { err.textContent = "Nhập thông tin bổ sung trước khi chạy lại."; err.classList.remove("hidden"); ta.focus(); return; }
           const combinedQuery = baseQuery + " Thông tin bổ sung: " + addon;
+          showComposer(true);
           const rerunSnapshot = {
             query: combinedQuery,
             attached_receipt_ids: snap.attached_receipt_ids.slice(),
-            variant: snap.variant
+            variant: state.evalMode ? snap.variant : "M"
           };
           state.autoReplayPending = true;
           state.activePresetId = null;
@@ -1513,6 +1596,7 @@
         p.textContent = PENDING_NOTES[resp.reason_code] || "Kết luận đang được tạm giữ ở trạng thái chờ phê duyệt thủ công theo chính sách quản trị rủi ro.";
         panel.appendChild(title);
         if (!claims || claims.length === 0) panel.appendChild(p);
+        panel.append(queueButton());
         el.pendingSlot.replaceChildren(panel); el.pendingSlot.classList.remove("hidden");
       }
 
@@ -2006,23 +2090,149 @@
         }
       }
 
-      function setJsonVisible(visible) {
-        state.jsonOpen = visible;
-        el.toggleJsonBtn.setAttribute("aria-expanded", visible ? "true" : "false");
-        el.toggleJsonBtn.textContent = visible ? "Ẩn Trace JSON" : "Hiện Trace JSON";
-        if (visible) {
-          el.rawJsonBody.classList.remove("hidden");
-          el.copyJsonBtn.classList.remove("hidden");
-          if (state.lastQueryResponse && state.lastQueryResponse.trace_id) {
-            renderRawJson(state.lastQueryResponse.trace_id);
-          } else {
-            el.rawJsonPre.textContent = "";
+      const gov = document.getElementById("governance");
+      const govResult = document.getElementById("gov-result");
+      const reconcileForm = document.getElementById("reconcile-form");
+      const approvalStatus = document.getElementById("approval-status");
+      let govRequest = 0;
+
+      function metadata(rows) {
+        const list = element("dl", "ev-dl");
+        for (const [label, value] of rows) {
+          if (value !== null && value !== undefined && value !== "") {
+            list.append(element("dt", "", label), element("dd", "", value));
           }
-        } else {
-          el.rawJsonBody.classList.add("hidden");
-          el.copyJsonBtn.classList.add("hidden");
+        }
+        return list;
+      }
+
+      function governanceHeading(label, tone) {
+        const title = element("h3", "", label);
+        title.dataset.tone = tone;
+        return title;
+      }
+
+      function showAudit(report) {
+        const title = report.valid ? "Chuỗi kiểm toán hợp lệ" : "Chuỗi kiểm toán không hợp lệ";
+        govResult.replaceChildren(governanceHeading(title, report.valid ? "good" : "bad"), metadata([
+          ["Số bản ghi", report.entry_count], ["Mã băm cuối", report.head_hash],
+          ["Dòng lỗi", report.failed_line], ["Số thứ tự lỗi", report.failed_seq], ["Mã lỗi", report.error_code]
+        ]));
+      }
+
+      function showApprovals(data) {
+        const cards = data.items.map(item => {
+          const card = element("details", "");
+          card.append(element("summary", "", item.sanitized_query || item.approval_id), metadata([
+            ["Mức rủi ro", item.risk_level], ["Lý do", item.risk_reasons.join(", ")],
+            ["Hoá đơn", item.attached_receipt_ids.join(", ")], ["Thời điểm", item.created_at_utc],
+            ["Mã yêu cầu", item.approval_id], ["Lượt chạy", item.trace_id]
+          ]));
+          return card;
+        });
+        const title = cards.length ? cards.length + " yêu cầu" : "Không có yêu cầu ở trạng thái này";
+        govResult.replaceChildren(element("h3", "", title), ...cards);
+      }
+
+      function showReconciliation(result) {
+        const labels = { matched: "Khớp sao kê", amount_mismatch: "Chênh lệch số tiền",
+          missing_ledger_entry: "Không có bút toán phù hợp", ambiguous_ledger_match: "Nhiều bút toán phù hợp" };
+        const answered = result.response.status === "answered";
+        const title = (answered && labels[result.reconciliation_status]) || STATUS_META[result.response.status]?.label || "Cần rà soát";
+        const matched = answered && result.reconciliation_status === "matched";
+        const amount = value => answered && value != null ? formatValueDisplay(value, "VND") : "";
+        govResult.replaceChildren(governanceHeading(title, matched ? "good" : "warn"), metadata([
+          ["Hoá đơn", result.receipt_id], ["Bút toán", result.matched_entry_id],
+          ["Tổng hoá đơn", amount(result.receipt_total_vnd)], ["Sao kê", amount(result.ledger_amount_vnd)],
+          ["Chênh lệch", amount(result.delta_vnd)], ["Lượt chạy", result.trace_id]
+        ]));
+        if (result.response.clarification_question) govResult.append(element("p", "", result.response.clarification_question));
+        if (result.response.status === "pending_approval") govResult.append(queueButton());
+      }
+
+      async function governanceRequest(path, render, payload) {
+        const seq = ++govRequest;
+        govResult.setAttribute("aria-busy", "true");
+        govResult.textContent = "Đang xử lý…";
+        try {
+          const res = await fetch(path, {
+            cache: "no-store", method: payload ? "POST" : "GET",
+            headers: { "Content-Type": "application/json" },
+            body: payload ? JSON.stringify(payload) : undefined
+          });
+          const data = await res.json();
+          if (seq !== govRequest) return;
+          if (res.ok) render(data);
+          else if (res.status === 404 && path === "/v1/audit/verify") {
+            govResult.textContent = "Máy chủ chưa cấu hình nhật ký kiểm toán.";
+          } else {
+            govResult.textContent = "Không thể xử lý (HTTP " + res.status + "). Kiểm tra thông tin và thử lại.";
+          }
+        } catch {
+          if (seq === govRequest) govResult.textContent = "Không nhận được kết quả. Hãy kiểm tra kết nối máy chủ.";
+        } finally {
+          if (seq === govRequest) govResult.setAttribute("aria-busy", "false");
         }
       }
+
+      function loadQueue() {
+        return governanceRequest("/v1/approvals?status=" + encodeURIComponent(approvalStatus.value), showApprovals);
+      }
+      function verifyAudit() {
+        return governanceRequest("/v1/audit/verify", showAudit);
+      }
+      function queueButton() {
+        const button = element("button", "btn-secondary", "Xem hàng chờ phê duyệt");
+        button.setAttribute("aria-haspopup", "dialog");
+        button.addEventListener("click", () => openGovernance("approvals"));
+        return button;
+      }
+
+      function openGovernance(view) {
+        const titles = { audit: "Nhật ký kiểm toán", approvals: "Hàng đợi phê duyệt", reconcile: "Đối soát sao kê" };
+        document.getElementById("gov-title").textContent = titles[view];
+        gov.querySelectorAll("section").forEach(section => { section.hidden = section.id !== view + "-view"; });
+        govResult.replaceChildren();
+        govResult.setAttribute("aria-busy", "false");
+        if (!gov.open) gov.showModal();
+        if (view === "approvals") {
+          approvalStatus.value = "pending";
+          loadQueue();
+        } else if (view === "audit") verifyAudit();
+        else {
+          reconcileForm.reset();
+          reconcileForm.elements.receipt_id.value = [...state.selectedReceipts][0] || "";
+        }
+      }
+
+      const receipts = reconcileForm.elements.receipt_id;
+      receipts.add(new Option("Chọn hoá đơn", ""));
+      RECEIPT_IDS.forEach(id => receipts.add(new Option(id, id)));
+      reconcileForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const submit = reconcileForm.querySelector("button");
+        if (submit.disabled) return;
+        const { receipt_id, ...row } = Object.fromEntries(new FormData(reconcileForm));
+        submit.disabled = true;
+        try {
+          await governanceRequest("/v1/reconcile", showReconciliation, {
+            receipt_id, ledger_entries: [row]
+          });
+        } finally {
+          submit.disabled = false;
+        }
+      });
+      document.querySelectorAll("[data-view]").forEach(button => {
+        button.addEventListener("click", () => openGovernance(button.dataset.view));
+      });
+      document.querySelectorAll("[data-close]").forEach(button => {
+        button.addEventListener("click", () => button.closest("dialog").close());
+      });
+      gov.addEventListener("close", () => { govRequest++; });
+      approvalStatus.addEventListener("change", loadQueue);
+      document.getElementById("verify-log").addEventListener("click", verifyAudit);
+      el.evalJsonPanel.addEventListener("close", () => el.toggleJsonBtn.setAttribute("aria-expanded", "false"));
+
 
       async function runAuditQuery(overrideRequest) {
         if (state.running) return;
@@ -2108,9 +2318,6 @@
             renderEvidenceFlowError(queryData);
             state.autoReplayPending = false;
           } else {
-            if (state.jsonOpen) {
-              el.rawJsonPre.textContent = "Đang tải /v1/traces/" + expectedTraceId + "…";
-            }
             try {
               const traceRecord = await fetchTraceById(expectedTraceId);
               if (
@@ -2129,10 +2336,6 @@
               }
               renderEvidenceFlow(traceRecord, queryData);
               if (state.autoReplayPending) { state.autoReplayPending = false; startFlowReplay(); }
-              if (state.jsonOpen) {
-                el.rawJsonPre.textContent = JSON.stringify(traceRecord, null, 2);
-                el.copyJsonBtn.disabled = false;
-              }
             } catch (_traceErr) {
               if (
                 reqSeq !== state.activeRequestSeq ||
@@ -2143,7 +2346,6 @@
               }
               state.autoReplayPending = false;
               renderEvidenceFlowError(queryData);
-              if (state.jsonOpen) el.rawJsonPre.textContent = "Không tải được Trace JSON cho " + expectedTraceId + ".";
             }
           }
         } catch (err) {
@@ -2162,12 +2364,13 @@
 
       async function loadHealth() {
         try {
-          const res = await fetch("/health", { headers: { Accept: "application/json" } });
+          const res = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(8000), headers: { Accept: "application/json" } });
           if (!res.ok) {
             throw new Error("HTTP " + res.status);
           }
           const data = await res.json();
           if (data.status !== "ok" || !["offline", "live"].includes(data.mode)) throw new Error();
+          if (el.healthPill.dataset.mode === data.mode) return;
           el.healthPill.dataset.mode = data.mode;
           if (data.mode === "offline") {
             el.healthText.replaceChildren(element("strong", "", "Chạy offline"), element("small", "", "Dữ liệu không rời máy"));
@@ -2193,8 +2396,11 @@
 
       el.evalToggleBtn.addEventListener("click", function () {
         state.evalMode = !state.evalMode;
+        if (!state.evalMode) state.variant = "M";
+        syncVariantButtons();
         syncEvalHeader();
       });
+
 
       el.toggleReceiptsBtn.addEventListener("click", function () {
         if (state.running) return;
@@ -2229,8 +2435,11 @@
 
       el.replayBtn.addEventListener("click", () => state.replayTimer ? stopFlowReplay() : startFlowReplay());
 
-      el.toggleJsonBtn.addEventListener("click", function () {
-        setJsonVisible(!state.jsonOpen);
+      el.toggleJsonBtn.addEventListener("click", () => {
+        if (!state.lastQueryResponse?.trace_id) return;
+        el.evalJsonPanel.showModal();
+        el.toggleJsonBtn.setAttribute("aria-expanded", "true");
+        renderRawJson(state.lastQueryResponse.trace_id);
       });
 
       el.cropCloseBtn.addEventListener("click", closeCropModal);
@@ -2271,6 +2480,7 @@
       renderReceiptChips();
       bindVariantSelector();
       loadHealth();
+      setInterval(() => { if (!document.hidden) loadHealth(); }, 30000);
       loadPresets();
     })();
   </script>
