@@ -144,39 +144,54 @@
     }
 
     /* Calculation Sheet & Waterfall */
-    .calc-sheet { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--paper); }
-    .calc-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; align-items: baseline; padding: 14px 18px; border-bottom: 1px solid var(--line); background: #F8F9FB; }
-    .calc-head h2 { margin: 0; font-size: 16px; color: var(--ink); }
-    .calc-note { font-size: 13px; color: var(--calc-t); }
-    .calc-split { display: flex; flex-wrap: wrap; align-items: stretch; }
-    .wf-fig { flex: 1 1 320px; min-width: 0; margin: 0; padding: 18px 18px 14px 62px; border-right: 1px solid #EEF1F5; }
-    .wf-plot { position: relative; height: 220px; border-bottom: 1.5px solid #667085; }
-    .wf-tick-line { position: absolute; left: 0; right: 0; border-top: 1px solid #EEF1F5; }
-    .wf-tick-lbl { position: absolute; left: -58px; width: 50px; text-align: right; font-size: 13px; color: var(--mute); }
-    .wf-cols { position: absolute; inset: 0; display: flex; gap: 16px; padding: 0 8px; }
+    .calc-sheet { border: 1px solid #CDD9E7; border-radius: 11px; overflow: hidden; background: white; }
+    .calc-sheet + .calc-sheet { margin-top: 16px; }
+    .calc-head, .calc-head h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--ink); margin: 0; }
+    .calc-head { justify-content: space-between; padding: 13px 16px; background: #F3F7FC; border-bottom: 1px solid var(--line); }
+    .calc-head h3 { font-size: 17px; }
+    .calc-head .icon { color: var(--blue); }
+    .calc-note { color: #334F75; font: 13px var(--font-mono); }
+    .calc-split { display: flex; flex-wrap: wrap; }
+    .wf-fig { display: flex; flex-direction: column; flex: 1 1 268px; margin: 0; min-width: 0; padding: 17px 14px 12px; border-right: 1px solid var(--line); }
+    .wf-fig figcaption { font-size: 13px; font-weight: 600; color: var(--stamp); }
+    .wf-fig figcaption::before { content: ""; display: inline-block; width: 22px; border-top: 2px dashed; margin: 0 7px 4px 0; }
+    .wf-plot { flex: 1; display: flex; position: relative; min-height: 145px; margin-top: 30px; border-bottom: 1px solid #ADBCCD; background: repeating-linear-gradient(to top, transparent 0 calc(25% - 1px), #E5EBF4 calc(25% - 1px) 25%); }
     .wf-col { flex: 1; position: relative; min-width: 0; }
-    .wf-bar { position: absolute; left: 0; right: 0; border-radius: 3px 3px 0 0; }
-    .wf-bar-prior { background: #98A2B3; } .wf-bar-rec { background: var(--rec); border-radius: 3px; }
-    .wf-bar-cum { background: var(--calc); } .wf-bar-over { background: repeating-linear-gradient(135deg, #B42318 0 6px, #D9473B 6px 12px); }
-    .wf-val { position: absolute; left: -6px; right: -6px; text-align: center; font-size: 13px; font-weight: 700; white-space: nowrap; }
-    .wf-labels { display: flex; gap: 16px; padding: 8px 8px 0; }
-    .wf-lbl { flex: 1; min-width: 0; text-align: center; font-size: 13px; line-height: 1.35; color: var(--text-2); }
+    .wf-bar { position: absolute; left: 19%; right: 19%; min-height: 2px; border-radius: 4px 4px 0 0; background: #8596AC; }
+    .wf-bar-rec { background: linear-gradient(#F2AE38, #D7921E); }
+    .wf-bar-cum { background: linear-gradient(#11A998, #068274); }
+    .wf-bar-over { background: repeating-linear-gradient(135deg, #C93123 0 4px, #F07363 4px 8px); }
+    .wf-val { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 13px; font-weight: 700; margin-bottom: 3px; color: var(--ink); background: white; z-index: 1; }
+    .wf-labels { display: flex; margin-top: 9px; }
+    .wf-lbl { flex: 1; min-width: 0; text-align: center; font-size: 13px; line-height: 1.35; color: var(--mute); }
     .wf-limit-line { position: absolute; left: 0; right: 0; border-top: 2px dashed var(--stamp); }
-    .wf-limit-lbl { position: absolute; left: 4px; font-size: 13px; font-weight: 700; color: var(--stamp); background: var(--paper); padding: 0 4px; }
-    .ledger-wrap { flex: 1 1 300px; min-width: 0; overflow-x: auto; }
-    .ledger-table { width: 100%; border-collapse: collapse; font-size: 15px; color: var(--text); }
-    .ledger-table caption { text-align: left; font-size: 14px; color: var(--mute); padding: 14px 18px 6px; }
-    .ledger-table th, .ledger-table td { padding: 10px 18px; border-bottom: 1px solid #EEF1F5; vertical-align: top; }
-    .ledger-table th { text-align: left; font-weight: 500; } .ledger-table td { text-align: right; }
-    .ledger-formula { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
-    .ledger-total th, .ledger-total td { font-weight: 700; border-top: 3px double var(--ink); border-bottom: 0; padding: 12px 18px; }
-    .ledger-total td { font-size: 18px; }
-    .ledger-total[data-tone="over"] { background: #FEF3F2; } .ledger-total[data-tone="over"] td { color: var(--over); }
-    .ledger-total[data-tone="ok"] { background: #ECFDF3; } .ledger-total[data-tone="ok"] td { color: var(--ok); }
-    .premise-band { padding: 14px 18px; border-top: 1px solid var(--line); background: #F8FAFC; font-size: 14px; color: var(--text-2); }
-    .premise-band-title { font-weight: 700; color: var(--ink); margin-bottom: 6px; }
-    .premise-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+    .ledger-wrap { flex: 1.25 1 330px; min-width: 0; overflow: auto; }
+    .ledger-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .ledger-table caption { text-align: left; font-size: 13px; padding: 14px 12px 4px; color: var(--mute); }
+    .ledger-table th, .ledger-table td { padding: 5px 12px; border-bottom: 1px solid #E3EAF1; }
+    .ledger-table th { text-align: left; font-weight: 500; }
+    .ledger-table td { text-align: right; font-weight: 600; }
+    .ledger-table .fn-chip { float: right; margin-block: -3px; }
+    .ledger-table tr:not(.ledger-total):has(.on) { background: #F1F9FA; }
+    .ledger-total th, .ledger-total td { font-weight: 700; border-bottom: 3px double currentColor; padding-block: 8px; }
+    .ledger-total td { font-size: 17px; }
+    .ledger-total[data-tone="over"] { color: var(--over); background: #FFF1EE; }
+    .ledger-total[data-tone="ok"] { color: var(--ok); background: #EDF9F4; }
+    .formulas { border-top: 1px solid var(--line); padding: 10px 14px; display: grid; gap: 6px; }
+    .ledger-formula { font: 13px/1.5 var(--font-mono); color: #305172; border-radius: 5px; background: #EFF4FA; padding: 3px 8px; width: fit-content; overflow-wrap: anywhere; }
+    .premise-band { border-top: 1px solid var(--line); font-size: 14px; padding: 0 16px; }
+    .premise-band summary { line-height: 44px; font-weight: 600; color: var(--ink); }
+    .premise-list { border-collapse: collapse; width: 100%; margin-bottom: 14px; font-size: 13px; }
+    .premise-list th, .premise-list td { text-align: left; border-top: 1px solid var(--line); padding: 7px 8px; }
+    .premise-list th { font-weight: 500; }
     .premise-src { color: var(--mute); }
+    @media (max-width: 640px) {
+      .ledger-table th, .ledger-table td { padding: 6px 8px; }
+      .ledger-table .fn-chip { float: none; }
+      .wf-fig { border-right: 0; border-bottom: 1px solid var(--line); }
+      .premise-band { padding-inline: 10px; }
+      .premise-list th, .premise-list td { padding: 6px 4px; }
+    }
 
     .receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip-btn { min-width: 44px; min-height: 44px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-family: var(--font-mono); font-size: 13px; color: var(--text-2); cursor: pointer; }
@@ -261,27 +276,44 @@
     /* Evidence Flow (4 Zones + Replay) */
     .flow-section { margin-top: 24px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
     .flow-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
-    .flow-head h2 { margin: 0; font-size: 17px; color: var(--ink); }
+    .flow-head h2 { display: flex; gap: 9px; align-items: center; margin: 0; font-size: 20px; letter-spacing: -.4px; color: var(--ink); }
+    .flow-head h2 .icon { color: var(--blue); width: 22px; height: 22px; }
     .flow-sub { font-size: 14px; color: var(--mute); margin-top: 2px; }
     .flow-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-    .flow-run-info { font-size: 14px; color: var(--mute); }
+    .flow-run-info { font: 13px/1.6 var(--font-mono); color: var(--mute); white-space: normal; overflow-wrap: anywhere; }
     .flow-replay-btn { min-height: 44px; padding: 8px 14px; font-size: 14px; }
-    .flow-scroll { overflow-x: auto; padding-bottom: 2px; }
-    .flow-zones { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
-    .flow-zone { min-width: 0; border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; border: 1px solid #E4E7EC; background: #F8F9FB; }
-    .flow-zone[data-tone="blue"] { background: #F1F4FE; border-color: #C9D5FA; }
-    .flow-zone[data-tone="green"] { background: #F0FAF5; border-color: #BFE6D2; }
-    .flow-zone-head { font-size: 13px; font-weight: 600; color: #5D6B82; }
-    .flow-zone[data-tone="blue"] .flow-zone-head { color: #2944A8; }
-    .flow-zone[data-tone="green"] .flow-zone-head { color: #0B6B45; }
-    .flow-zone-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
-    .flow-wave-row { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; align-items: stretch; }
-    .flow-step { flex: 1 1 150px; min-width: 0; background: var(--paper); border-radius: 10px; padding: 9px 11px; border: 1px solid #E4E7EC; transition: opacity 0.25s, box-shadow 0.25s, border-color 0.25s; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+    .flow-scroll { padding: 3px; }
+    .flow-zones { display: grid; grid-template-columns: .72fr 1.04fr 1.48fr 1.22fr; gap: 18px; }
+    .flow-zone { min-width: 0; border-radius: 9px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: #F2F5F9; --lane: #4F6381; }
+    .flow-zone[data-tone="blue"] { background: #EFF4FF; --lane: #2854B3; }
+    .flow-zone[data-tone="green"] { background: #EDF9F4; --lane: var(--ok); }
+    .flow-zone[data-tone="purple"] { background: #F5F2FF; --lane: #6544AB; }
+    .flow-zone-head { position: relative; display: flex; align-items: center; gap: 7px; color: var(--lane); font-size: 14px; font-weight: 650; min-height: 40px; }
+    .flow-zone:not(:last-child) .flow-zone-head::after { content: ""; position: absolute; right: -22px; width: 8px; height: 8px; border: solid #728AA9; border-width: 2px 2px 0 0; transform: rotate(45deg); }
+    .flow-zone-body, .flow-wave-row { display: flex; gap: 8px; align-items: stretch; }
+    .flow-zone-body { flex-direction: column; }
+    .flow-wave-row { flex-wrap: wrap; }
+    .flow-step { flex: 1 1 132px; min-width: 0; background: white; border-radius: 8px; padding: 10px; border: 1px solid var(--line); transition: opacity .22s, box-shadow .22s; display: flex; flex-direction: column; gap: 3px; text-align: left; overflow-wrap: anywhere; }
+    .flow-zone:not([data-tone="purple"]) .flow-wave-row { flex-direction: column; }
+    .flow-zone:not([data-tone="purple"]) .flow-step { flex-basis: auto; }
+    .latency { display: block; background: #E7ECF4; border-radius: 4px; height: 4px; margin: 5px 0; width: 100%; }
+    .latency::after { content: ""; display: block; width: var(--duration); background: var(--lane); height: 100%; border-radius: inherit; }
+    .flow-zone .flow-empty-note { border: 1px dashed #B0C2D7; border-radius: 8px; padding: 14px; margin: 0; }
+    @media (max-width: 1080px) {
+      .flow-zones { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .flow-zone:nth-child(2) .flow-zone-head::after { display: none; }
+    }
+    @media (max-width: 700px) {
+      .flow-zones { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+      .flow-zone .flow-zone-head::after { display: none; }
+      .flow-controls, .flow-replay-btn { width: 100%; }
+    }
     .flow-step-btn { cursor: pointer; font: inherit; color: inherit; min-height: 44px; }
     .flow-step-btn:hover { border-color: var(--ink); }
     .flow-step.dim { opacity: 0.32; }
     .flow-step.cur { border-color: var(--stamp); box-shadow: 0 0 0 2px var(--stamp); opacity: 1; }
-    .flow-step-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
+    .flow-step-meta { width: 100%; display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--mute); }
+    .flow-step-meta .num { background: #F0F4F9; color: var(--lane); padding: 1px 6px; border-radius: 6px; font-weight: 600; }
     .flow-step-name { font-size: 15px; font-weight: 700; color: var(--ink); }
     .flow-step-tool { font-family: var(--font-mono); font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
     .flow-out { margin-top: 6px; align-self: flex-start; font-size: 13px; font-weight: 600; border-radius: 6px; padding: 2px 8px; color: #344054; background: #EAECF0; }
@@ -358,8 +390,6 @@
       .run-cta { width: 100%; }
       .sheet-body { padding: 18px 16px 20px; }
       .result-headline { font-size: 26px; line-height: 1.28; }
-      .wf-fig { border-right: 0; border-bottom: 1px solid #EEF1F5; padding: 16px 12px 12px 52px; }
-      .ledger-table th, .ledger-table td { padding: 9px 12px; }
       .ev-dl, .crop-meta { grid-template-columns: 1fr; gap: 4px; }
       .crop-dialog { max-height: 94vh; }
       .flow-section { padding: 14px; margin-top: 16px; }
@@ -536,12 +566,12 @@
     <section class="flow-section" aria-label="Luồng xử lý">
       <div class="flow-head">
         <div>
-          <h2>Đường đi của bằng chứng</h2>
-          <div class="flow-sub">Mô hình ngôn ngữ chỉ định tuyến và lập kế hoạch. Mọi con số được tính trong vùng tất định.</div>
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-dag"></use></svg>Đường đi của bằng chứng</h2>
+          <div class="flow-sub">Thời gian từng bước so với bước lâu nhất trong lượt chạy.</div>
         </div>
         <div class="flow-controls">
           <span id="flow-run-info" class="num flow-run-info">Chưa có lượt chạy</span>
-          <button type="button" id="replay-btn" class="btn btn-sec flow-replay-btn" disabled>
+          <button type="button" id="replay-btn" class="btn btn-sec flow-replay-btn" aria-pressed="false" aria-controls="flow-zones" disabled>
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5l8 4.5-8 4.5z" fill="#0B1F3A"></path></svg>
             <span id="replay-label">Phát lại lượt chạy</span>
           </button>
@@ -1501,7 +1531,6 @@
       const PREMISE_LABELS = { payment_method: "Phương thức thanh toán", merchant_contract_exempt: "Là ĐVCNTT được miễn trừ", monthly_prior_spend_vnd: "Đã chi qua ví trước đó trong tháng", essential_service: "Dịch vụ thiết yếu" };
       const PREMISE_VALUES = { e_wallet: "ví điện tử cá nhân", bank_transfer: "chuyển khoản", card: "thẻ", cash: "tiền mặt", other: "khác", true: "có", false: "không" };
       const PREMISE_SOURCES = { user_stated: "người dùng khai", receipt: "từ hoá đơn", receipt_inferred: "suy từ hoá đơn" };
-      const RULE_TITLES = { ewallet_monthly_limit: "Phiếu tính hạn mức ví điện tử", dpl_cross_border_penalty_cap: "Phiếu tính mức phạt tối đa", receipt_to_segment_revenue_ratio: "Phiếu tính tỷ lệ doanh thu" };
 
       function parsePremiseParts(evidenceIds) {
         const item = (evidenceIds || []).map(function (id) { return state.evidenceMap.get(id); }).find(function (ev) { return ev && ev.evidence_id.indexOf("_premises_") !== -1 && ev.quote; });
@@ -1514,26 +1543,23 @@
         return out;
       }
 
-      function formatCompactTr(n) {
-        const v = n / 1e6;
-        return (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(".", ",")) + " tr";
-      }
-
       function buildPremiseBand(parts) {
-        if (parts.length === 0) return null;
-        const band = document.createElement("div"); band.className = "premise-band";
-        const title = document.createElement("div"); title.className = "premise-band-title"; title.textContent = "Tiền đề dùng để kết luận";
-        const ul = document.createElement("ul"); ul.className = "premise-list";
-        parts.forEach(function (p) {
-          const li = document.createElement("li");
-          const val = p.key === "monthly_prior_spend_vnd" && /^-?\d+(?:\.\d+)?$/.test(p.raw) ? formatDotsNumber(p.raw, true) + " ₫" : (PREMISE_VALUES[p.raw] || p.raw);
-          li.appendChild(document.createTextNode((PREMISE_LABELS[p.key] || p.key) + ": " + val + " "));
-          const src = document.createElement("span"); src.className = "premise-src"; src.textContent = "(" + (PREMISE_SOURCES[p.src] || p.src) + ")";
-          li.appendChild(src); ul.appendChild(li);
-        });
-        band.appendChild(title); band.appendChild(ul);
+        if (!parts.length) return null;
+        const band = element("details", "premise-band");
+        band.open = true;
+        const table = element("table", "premise-list");
+        table.setAttribute("aria-label", "Tiền đề và nguồn cung cấp");
+        for (const p of parts) {
+          const row = table.insertRow();
+          const th = element("th", "", PREMISE_LABELS[p.key] || p.key);
+          th.scope = "row";
+          const value = p.key === "monthly_prior_spend_vnd" ? formatValueDisplay(p.raw, "VND") : PREMISE_VALUES[p.raw] || p.raw;
+          row.append(th, element("td", "", value), element("td", "premise-src", PREMISE_SOURCES[p.src] || p.src));
+        }
+        band.append(element("summary", "", "Tiền đề dùng để kết luận"), table);
         return band;
       }
+
 
       function isNonNegNumericValue(v) {
         return v !== null && v !== undefined && /^\d+(?:\.\d+)?$/.test(String(v));
@@ -1575,112 +1601,120 @@
       }
 
       function buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) {
-        if (!limitEv || !isNonNegNumericValue(limitEv.value) || !cumEv || !isNonNegNumericValue(cumEv.value)) return null;
-        const priorNum = priorEv && isNonNegNumericValue(priorEv.value) ? Number(priorEv.value) : null;
         const bars = [];
-        if (priorNum !== null) bars.push({ label: "Đã chi trước", from: 0, to: priorNum, val: formatCompactTr(priorNum), cls: "wf-bar-prior", color: "#344054" });
-        const singleRec = recTotals.length === 1 ? recTotals[0] : null;
-        if (singleRec) {
-          const rv = Number(singleRec.value), rid = singleRec.evidence_id.startsWith("EV_REC_") ? (singleRec.evidence_id.split("_")[2] || "") : "";
-          const canStack = priorNum !== null && Number(cumEv.value) >= priorNum;
-          bars.push({ label: rid ? "Hoá đơn " + rid : "Hoá đơn", from: canStack ? priorNum : 0, to: canStack ? Number(cumEv.value) : rv, val: formatCompactTr(rv), cls: "wf-bar-rec", color: "#7A4B00" });
-        }
-        bars.push({ label: "Tổng chi tháng", from: 0, to: Number(cumEv.value), val: formatCompactTr(Number(cumEv.value)), cls: "wf-bar-cum", color: "#0B5F55" });
-        if (excessEv && isNonNegNumericValue(excessEv.value)) bars.push({ label: "Phần vượt", from: 0, to: Number(excessEv.value), val: formatCompactTr(Number(excessEv.value)), cls: "wf-bar-over", color: "#B42318" });
+        if (priorEv) bars.push(["Đã chi", "prior", priorEv]);
+        if (recTotals.length === 1) bars.push(["Hoá đơn", "rec", recTotals[0], priorEv]);
+        bars.push(["Lũy kế", "cum", cumEv]);
+        if (excessEv) bars.push(["Vượt", "over", excessEv, Number(excessEv.value) ? limitEv : null]);
         if (bars.length < 2) return null;
-        const limitNum = Number(limitEv.value);
-        const maxVal = Math.max.apply(null, bars.map(function (b) { return b.to; }).concat([limitNum, 1]));
-        const H = 220, nice = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000].map(function (x) { return x * 1e6; });
-        const step = nice.find(function (x) { return x >= (maxVal * 1.18) / 3; }) || nice[nice.length - 1];
-        const vmax = step * 3, px = function (v) { return Math.round((v / vmax) * H); };
-        const fig = document.createElement("figure"); fig.className = "wf-fig"; fig.setAttribute("aria-label", "Biểu đồ thác nước các giá trị từ bằng chứng");
-        const plot = document.createElement("div"); plot.className = "wf-plot";
-        [1, 2, 3].forEach(function (i) {
-          const y = px(step * i);
-          const line = document.createElement("div"); line.className = "wf-tick-line"; line.style.bottom = y + "px";
-          const lbl = document.createElement("span"); lbl.className = "wf-tick-lbl num"; lbl.style.bottom = (y - 8) + "px"; lbl.textContent = formatCompactTr(step * i);
-          plot.appendChild(line); plot.appendChild(lbl);
-        });
-        const cols = document.createElement("div"); cols.className = "wf-cols";
-        const labels = document.createElement("div"); labels.className = "wf-labels";
-        bars.forEach(function (b) {
-          const col = document.createElement("div"); col.className = "wf-col";
-          const bar = document.createElement("div"); bar.className = "wf-bar " + b.cls;
-          const bFrom = px(b.from), bTo = px(b.to);
-          bar.style.bottom = bFrom + "px"; bar.style.height = Math.max(bTo - bFrom, 3) + "px";
-          const vEl = document.createElement("div"); vEl.className = "wf-val num"; vEl.style.color = b.color; vEl.style.bottom = (Math.max(bTo, bFrom + 3) + 6) + "px"; vEl.textContent = b.val;
-          col.appendChild(bar); col.appendChild(vEl); cols.appendChild(col);
-          const lEl = document.createElement("div"); lEl.className = "wf-lbl"; lEl.textContent = b.label; labels.appendChild(lEl);
-        });
-        plot.appendChild(cols);
-        if (limitNum !== null) {
-          const ly = px(limitNum);
-          const lLine = document.createElement("div"); lLine.className = "wf-limit-line"; lLine.style.bottom = (ly - 1) + "px";
-          const lLbl = document.createElement("span"); lLbl.className = "wf-limit-lbl num"; lLbl.style.bottom = (ly + 4) + "px"; lLbl.textContent = "Hạn mức " + formatCompactTr(limitNum);
-          plot.appendChild(lLine); plot.appendChild(lLbl);
+
+        const fig = element("figure", "wf-fig");
+        fig.setAttribute("aria-label", "Chi tiêu ví điện tử trong tháng");
+        const plot = element("div", "wf-plot");
+        const labels = element("div", "wf-labels");
+        const max = Math.max(1, Number(limitEv.value), ...bars.map(([, , ev]) => Number(ev.value)));
+        const position = ev => Number(ev.value) / max * 100 + "%";
+        const compact = new Intl.NumberFormat("vi-VN", { notation: "compact", maximumSignificantDigits: 4 });
+        for (const [label, kind, ev, base] of bars) {
+          const col = element("div", "wf-col");
+          const bar = element("div", "wf-bar wf-bar-" + kind);
+          bar.style.bottom = base ? position(base) : "0";
+          bar.style.height = position(ev);
+          bar.title = label + " · " + formatEvidenceValue(ev);
+          bar.append(element("span", "wf-val num", compact.format(ev.value)));
+          col.append(bar);
+          plot.append(col);
+          labels.append(element("div", "wf-lbl", label));
         }
-        fig.appendChild(plot); fig.appendChild(labels);
+        const limit = element("div", "wf-limit-line");
+        limit.style.bottom = position(limitEv);
+        plot.append(limit);
+        fig.append(element("figcaption", "", "Hạn mức " + formatEvidenceValue(limitEv)), plot, labels);
         return fig;
       }
 
-      function renderCalcSheets(derivedClaims) {
-        if (!derivedClaims || derivedClaims.length === 0) { el.calcSheetSlot.replaceChildren(); el.calcSheetSlot.classList.add("hidden"); return; }
-        const frag = document.createDocumentFragment();
-        derivedClaims.forEach(function (claim) {
-          const evs = (claim.evidence_ids || []).map(function (id) { return state.evidenceMap.get(id); }).filter(Boolean);
-          const calcEvs = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_CALC_") && ev.evidence_id.indexOf("_premises_") === -1; });
-          const premises = parsePremiseParts(claim.evidence_ids);
-          if (calcEvs.length === 0 && premises.length === 0) return;
-
-          const sec = document.createElement("section"); sec.className = "calc-sheet"; sec.setAttribute("aria-label", "Phiếu tính");
-          const head = document.createElement("div"); head.className = "calc-head";
-          const h2 = document.createElement("h2"); h2.textContent = RULE_TITLES[claim.rule_id] || "Phiếu tính tất định";
-          const note = document.createElement("span"); note.className = "calc-note";
-          note.appendChild(document.createTextNode("Do quy tắc "));
-          const rCode = document.createElement("span"); rCode.className = "mono"; rCode.textContent = claim.rule_id || "rules";
-          note.appendChild(rCode); note.appendChild(document.createTextNode(" tính, mô hình ngôn ngữ không chạm vào số"));
-          head.appendChild(h2); head.appendChild(note); sec.appendChild(head);
-
-          const split = document.createElement("div"); split.className = "calc-split";
-          const isEwallet = claim.rule_id === "ewallet_monthly_limit";
-          const ewData = isEwallet ? extractEwalletWaterfallData(evs, calcEvs, premises) : { priorEv: null, recTotals: [], cumEv: null, excessEv: null, limitEv: null };
-          const priorEv = ewData.priorEv, recTotals = ewData.recTotals, cumEv = ewData.cumEv, excessEv = ewData.excessEv, limitEv = ewData.limitEv;
-          const wf = isEwallet && cumEv && limitEv ? buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) : null;
-          if (wf) split.appendChild(wf);
-
-          const wrap = document.createElement("div"); wrap.className = "ledger-wrap";
-          const table = document.createElement("table"); table.className = "ledger-table";
-          const cap = document.createElement("caption"); cap.textContent = wf ? "Bảng số của biểu đồ" : "Chi tiết tính toán tất định";
-          const tbody = document.createElement("tbody");
-          const rows = [];
-          if (isEwallet && priorEv) rows.push({ label: priorEv.label || evidenceTitles(priorEv).short, eid: priorEv.evidence_id, val: formatEvidenceValue(priorEv), quote: "" });
-          if (isEwallet) recTotals.forEach(function (ev) { rows.push({ label: evidenceTitles(ev).full, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: "" }); });
-          const numericCalcs = calcEvs.filter(function (ev) { return ev.unit !== null && ev.value !== null; });
-          const otherCalcs = calcEvs.filter(function (ev) { return !(ev.unit !== null && ev.value !== null); });
-          otherCalcs.concat(numericCalcs).forEach(function (ev) { rows.push({ label: evidenceTitles(ev).short, eid: ev.evidence_id, val: formatEvidenceValue(ev), quote: ev.quote || "" }); });
-          const verdictEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_verdict_") !== -1; });
-          const tone = verdictEv && verdictEv.value === "exceeds_limit" ? "over" : (verdictEv && verdictEv.value === "within_limit" ? "ok" : "");
-          rows.forEach(function (r, idx) {
-            const tr = document.createElement("tr");
-            if (idx === rows.length - 1) { tr.className = "ledger-total"; if (tone) tr.setAttribute("data-tone", tone); }
-            const th = document.createElement("th"); th.setAttribute("scope", "row"); th.appendChild(document.createTextNode(r.label));
-            if (r.eid) th.appendChild(makeMarkBtn(r.eid, "", true));
-            if (r.quote) { const q = document.createElement("span"); q.className = "ledger-formula"; q.textContent = r.quote; th.appendChild(q); }
-            const td = document.createElement("td"); td.className = "num"; td.textContent = r.val;
-            tr.appendChild(th); tr.appendChild(td); tbody.appendChild(tr);
-          });
-          table.appendChild(cap); table.appendChild(tbody); wrap.appendChild(table); split.appendChild(wrap);
-          sec.appendChild(split);
-          const pBand = buildPremiseBand(premises);
-          if (pBand) sec.appendChild(pBand);
-          frag.appendChild(sec);
+      function buildLedger(rows, tone, hasChart) {
+        const wrap = element("div", "ledger-wrap");
+        const table = element("table", "ledger-table");
+        table.append(element("caption", "", hasChart ? "Chi tiết chi tiêu trong tháng" : "Giá trị theo quy tắc"));
+        const tbody = table.createTBody();
+        rows.forEach(([label, ev], idx) => {
+          const tr = tbody.insertRow();
+          if (idx === rows.length - 1) {
+            tr.className = "ledger-total";
+            tr.dataset.tone = tone;
+          }
+          const th = element("th", "", label);
+          th.scope = "row";
+          th.append(makeMarkBtn(ev.evidence_id, "", true));
+          tr.append(th, element("td", "num", formatEvidenceValue(ev)));
         });
-        el.calcSheetSlot.replaceChildren(frag); el.calcSheetSlot.classList.toggle("hidden", el.calcSheetSlot.childNodes.length === 0);
+        wrap.append(table);
+        return wrap;
       }
+
+      function ledgerRows(calcEvs, ew) {
+        const rows = [];
+        if (ew.priorEv) rows.push(["Đã chi trước đó", ew.priorEv]);
+        for (const rec of ew.recTotals) {
+          const rid = rec.evidence_id.startsWith("EV_REC_") ? rec.evidence_id.split("_")[2] : "";
+          rows.push(["Hoá đơn " + rid, rec]);
+        }
+        if (ew.cumEv) rows.push(["Tổng lũy kế", ew.cumEv]);
+        if (ew.limitEv) rows.push(["Hạn mức", ew.limitEv]);
+        if (ew.excessEv) rows.push(["Phần vượt", ew.excessEv]);
+        if (!ew.cumEv) {
+          for (const ev of calcEvs) {
+            if (typeof ev.value !== "object") rows.push([evidenceTitles(ev).short, ev]);
+          }
+        }
+        return rows;
+      }
+
+      function renderCalcSheets(derivedClaims) {
+        const frag = document.createDocumentFragment();
+        for (const claim of derivedClaims) {
+          const evs = claim.evidence_ids.map(id => state.evidenceMap.get(id)).filter(Boolean);
+          const calcEvs = evs.filter(ev => ev.evidence_id.startsWith("EV_CALC_") && !ev.evidence_id.includes("_premises_"));
+          const premises = parsePremiseParts(claim.evidence_ids);
+          if (!calcEvs.length && !premises.length) continue;
+
+          const sec = element("section", "calc-sheet");
+          const head = element("div", "calc-head");
+          const title = element("h3", "");
+          title.append(icon("calc"), "Phiếu tính tất định");
+          head.append(title, element("code", "calc-note", claim.rule_id || "rules"));
+          sec.append(head);
+
+          const split = element("div", "calc-split");
+          const ew = claim.rule_id === "ewallet_monthly_limit"
+            ? extractEwalletWaterfallData(evs, calcEvs, premises) : { recTotals: [] };
+          const wf = ew.cumEv && ew.limitEv && buildWaterfallFigure(ew.priorEv, ew.recTotals, ew.cumEv, ew.excessEv, ew.limitEv);
+          if (wf) split.append(wf);
+          const verdict = calcEvs.find(ev => ev.evidence_id.includes("_verdict_"))?.value;
+          const tone = verdict === "exceeds_limit" ? "over" : verdict === "within_limit" ? "ok" : "";
+          const rows = ledgerRows(calcEvs, ew);
+          if (rows.length) split.append(buildLedger(rows, tone, Boolean(wf)));
+          sec.append(split);
+
+          const formulas = element("div", "formulas");
+          for (const ev of calcEvs) {
+            if (ev.quote) formulas.append(element("code", "ledger-formula", ev.quote));
+          }
+          if (formulas.childElementCount) sec.append(formulas);
+          const band = buildPremiseBand(premises);
+          if (band) sec.append(band);
+          frag.append(sec);
+        }
+        el.calcSheetSlot.replaceChildren(frag);
+        el.calcSheetSlot.classList.toggle("hidden", !el.calcSheetSlot.childElementCount);
+      }
+
 
       function stopFlowReplay() {
         if (state.replayTimer) { clearTimeout(state.replayTimer); state.replayTimer = null; }
         el.replayLabel.textContent = "Phát lại lượt chạy";
+        el.replayBtn.setAttribute("aria-pressed", "false");
         el.flowZones.querySelectorAll(".flow-step").forEach(function (card) { card.classList.remove("dim", "cur"); });
       }
 
@@ -1698,7 +1732,8 @@
         const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (reduce) { applyReplayWave(999, false); return; }
         let wave = 0;
-        el.replayLabel.textContent = "Đang phát lại";
+        el.replayLabel.textContent = "Dừng phát lại";
+        el.replayBtn.setAttribute("aria-pressed", "true");
         applyReplayWave(wave, true);
         const tick = function () {
           wave += 1;
@@ -1720,23 +1755,27 @@
         const ms = typeof sum.total_latency_ms === "number" ? sum.total_latency_ms + " ms" : "—";
         const tIn = Number(sum.tokens_in || 0), tOut = Number(sum.tokens_out || 0);
         const tok = (tIn === 0 && tOut === 0) ? "0 token" : tIn + " vào / " + tOut + " ra token";
-        return tid ? tid + ", " + ms + ", " + tok : "Không có thông tin lượt chạy";
+        return tid ? tid + " · " + ms + " · " + tok : "Không có thông tin lượt chạy";
       }
 
-      function buildFlowStepCard(item, waveIdx) {
+      function buildFlowStepCard(item, waveIdx, longest) {
         const hasEv = Array.isArray(item.evidenceIds) && item.evidenceIds.length > 0 && state.evidenceMap.has(item.evidenceIds[0]);
         const card = document.createElement(hasEv ? "button" : "div");
-        if (hasEv) { card.type = "button"; card.className = "flow-step flow-step-btn"; card.addEventListener("click", function () { selectEvidence(item.evidenceIds[0]); }); }
+        if (hasEv) { card.type = "button"; card.className = "flow-step flow-step-btn"; card.addEventListener("click", function () { selectEvidence(item.evidenceIds[0], true); }); }
         else { card.className = "flow-step"; }
         card.setAttribute("data-wave", String(waveIdx));
         const meta = document.createElement("div"); meta.className = "flow-step-meta";
         const stNum = document.createElement("span"); stNum.textContent = item.stepLabel;
-        const stMs = document.createElement("span"); stMs.className = "num"; stMs.textContent = item.msLabel;
+        const stMs = document.createElement("span"); stMs.className = "num"; stMs.textContent = Number.isFinite(item.duration) ? item.duration + " ms" : "—";
         meta.appendChild(stNum); meta.appendChild(stMs);
         const name = document.createElement("div"); name.className = "flow-step-name"; name.textContent = item.name;
         const tool = document.createElement("div"); tool.className = "flow-step-tool"; tool.textContent = item.tool;
         const out = document.createElement("div"); out.className = "flow-out " + item.outClass; out.textContent = item.out;
-        card.appendChild(meta); card.appendChild(name); card.appendChild(tool); card.appendChild(out);
+        const bar = element("span", "latency");
+        const duration = item.duration;
+        bar.hidden = !Number.isFinite(duration);
+        bar.style.setProperty("--duration", duration / longest * 100 + "%");
+        card.append(meta, bar, name, tool, out);
         return card;
       }
 
@@ -1818,31 +1857,31 @@
           const stepNum = Number(st.step || (idx + 1));
           const resolvedAgent = resolveSpecialistAgent(st);
           if (isGuardStep(st)) {
-            guardItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm tra an toàn", tool: st.tool || "guard", out: st.status, outClass: "out-err", evidenceIds: evIds, wave: 0 });
+            guardItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Kiểm tra an toàn", tool: st.tool || "guard", out: st.status, outClass: "out-err", evidenceIds: evIds, wave: 0 });
           } else if (resolvedAgent) {
             agentSteps.push({ step: st, agent: resolvedAgent, started: started, stepNum: stepNum });
           } else if (st.agent === "rules") {
             const stLow = String(st.status || "").toLowerCase();
             const outTxt = stLow === "ok" ? evIds.length + " bằng chứng" : (stLow === "needs_clarification" ? "Chờ tiền đề" : "Không áp dụng");
             const outCls = stLow === "ok" ? "out-calc" : (stLow === "needs_clarification" ? "out-wait" : "out-err");
-            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Quy tắc tất định", tool: st.tool || "rules", out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
+            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Quy tắc tất định", tool: st.tool || "rules", out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
           } else if (st.status === "llm_turn") {
-            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Tác tử đơn (LLM)", tool: "single_agent", out: "Lượt gọi mô hình", outClass: "out-ok", evidenceIds: [], wave: 0 });
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Tác tử đơn (LLM)", tool: "single_agent", out: "Lượt gọi mô hình", outClass: "out-ok", evidenceIds: [], wave: 0 });
           } else if (st.status === "routed" || (!isLast && st.status === "abstained" && states[0] === "route")) {
             const routedLbl = specialistAgents.length > 0 ? specialistAgents.map(function (a) { return AGENT_LABELS[a] || a; }).join(", ") : "Ngoài phạm vi";
-            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [], wave: 0 });
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Định tuyến", tool: variant === "K" ? "keyword_router" : "router", out: routedLbl, outClass: specialistAgents.length > 0 ? "out-ok" : "out-wait", evidenceIds: [], wave: 0 });
           } else if (st.status === "decomposed") {
-            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
+            llmItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Lập kế hoạch", tool: "decomposer", out: totalAgentSteps + " bước công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
           } else if (isLast || st.status === "answered" || st.status === "needs_clarification" || st.status === "pending_approval" || st.status === "abstained") {
             const stMeta = STATUS_META[st.status];
-            const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || "verify, respond";
+            const tailStates = states.filter(function (x) { return x === "verify" || x === "respond"; }).join(", ") || st.status;
             const outCls = st.status === "answered" ? "out-ok" : ((st.status === "needs_clarification" || st.status === "pending_approval") ? "out-ask" : "out-wait");
             const outTxt = (stMeta ? stMeta.label : st.status) + (evIds.length > 0 ? ", " + evIds.length + " bằng chứng" : "");
-            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
+            detItems.push({ started: started, stepNum: stepNum, stepLabel: "Bước " + st.step, duration: st.latency_ms, name: "Kiểm chứng & Chính sách", tool: tailStates, out: outTxt, outClass: outCls, evidenceIds: evIds, wave: 0 });
           }
         });
         if (llmItems.length === 0 && variant === "S") {
-          llmItems.push({ started: -1, stepNum: 0, stepLabel: "Biến thể S", msLabel: "—", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
+          llmItems.push({ started: -1, stepNum: 0, stepLabel: "Biến thể S", name: "Tác tử đơn", tool: "single_agent", out: agentSteps.length + " lượt gọi công cụ", outClass: "out-ok", evidenceIds: [], wave: 0 });
         }
 
         const chronoSort = function (a, b) { return a.started - b.started || a.stepNum - b.stepNum; };
@@ -1876,29 +1915,30 @@
         timelineEvents.forEach(function (ev, idx) { ev.assign(idx); });
         state.replayMaxWave = timelineEvents.length > 0 ? timelineEvents.length - 1 : -1;
 
+        const longest = Math.max(1, ...steps.map(st => st.latency_ms));
         const zoneDefs = [
-          { name: "An toàn", tone: "grey", flex: Math.max(1, guardItems.length), emptyNote: "Không ghi nhận bước chặn riêng", rows: [guardItems.map(function (it) { return { item: it, wave: it.wave }; })] },
-          { name: "Mô hình ngôn ngữ", tone: "blue", flex: Math.max(1, llmItems.length), rows: [llmItems.map(function (it) { return { item: it, wave: it.wave }; })] },
+          { name: "An toàn", icon: "check", tone: "grey", emptyNote: "Không ghi nhận bước chặn riêng", rows: [guardItems.map(it => ({ item: it, wave: it.wave }))] },
+          { name: "Định tuyến & lập kế hoạch", icon: "dag", tone: "blue", rows: [llmItems.map(it => ({ item: it, wave: it.wave }))] },
           {
-            name: hasParallel ? "Agent và công cụ, chạy song song" : "Agent và công cụ", tone: "grey", flex: Math.max(1, agentSteps.length),
+            name: hasParallel ? "Agent & MCP Tools · Song song" : "Agent & MCP Tools", icon: "stack", tone: "purple",
             rows: agentWaves.map(function (w) {
               return w.items.map(function (entry) {
                 const st = entry.step;
                 const evIds = Array.isArray(st.evidence_ids) ? st.evidence_ids : [];
                 const okCls = entry.agent === "receipt" ? "out-rec" : (entry.agent === "legal" ? "out-rag" : "out-bi");
                 const isOk = String(st.status || "").toLowerCase() === "ok";
-                return { item: { stepLabel: "Bước " + st.step, msLabel: st.latency_ms + " ms", name: AGENT_LABELS[entry.agent] || entry.agent, tool: st.tool || "-", out: isOk ? evIds.length + " bằng chứng" : st.status, outClass: isOk ? okCls : "out-err", evidenceIds: evIds }, wave: w.wave };
+                return { item: { stepLabel: "Bước " + st.step, duration: st.latency_ms, name: AGENT_LABELS[entry.agent] || entry.agent, tool: st.tool || "-", out: isOk ? evIds.length + " bằng chứng" : st.status, outClass: isOk ? okCls : "out-err", evidenceIds: evIds }, wave: w.wave };
               });
             })
           },
-          { name: "Tất định, nơi tính mọi con số", tone: "green", flex: Math.max(1, detItems.length), rows: [detItems.map(function (it) { return { item: it, wave: it.wave }; })] }
+          { name: "Quy tắc & kiểm chứng tất định", icon: "calc", tone: "green", rows: [detItems.map(it => ({ item: it, wave: it.wave }))] }
         ];
 
         const frag = document.createDocumentFragment();
         zoneDefs.forEach(function (z) {
           const zEl = document.createElement("div"); zEl.className = "flow-zone"; zEl.setAttribute("data-tone", z.tone);
-          zEl.style.flex = z.flex + " 1 " + (z.flex * 145) + "px";
-          const head = document.createElement("div"); head.className = "flow-zone-head"; head.textContent = z.name;
+          const head = element("div", "flow-zone-head");
+          head.append(icon(z.icon), z.name);
           const body = document.createElement("div"); body.className = "flow-zone-body";
           if (z.rows.length === 0 || (z.rows.length === 1 && z.rows[0].length === 0)) {
             const emp = document.createElement("div"); emp.className = "flow-empty-note"; emp.textContent = z.emptyNote || "Không chạy bước nào trong vùng này";
@@ -1906,7 +1946,7 @@
           } else {
             z.rows.forEach(function (row) {
               const rowEl = document.createElement("div"); rowEl.className = "flow-wave-row";
-              row.forEach(function (entry) { rowEl.appendChild(buildFlowStepCard(entry.item, entry.wave)); });
+              row.forEach(function (entry) { rowEl.appendChild(buildFlowStepCard(entry.item, entry.wave, longest)); });
               body.appendChild(rowEl);
             });
           }
@@ -2187,7 +2227,7 @@
         }
       });
 
-      el.replayBtn.addEventListener("click", function () { startFlowReplay(); });
+      el.replayBtn.addEventListener("click", () => state.replayTimer ? stopFlowReplay() : startFlowReplay());
 
       el.toggleJsonBtn.addEventListener("click", function () {
         setJsonVisible(!state.jsonOpen);
