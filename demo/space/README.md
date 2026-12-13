@@ -32,7 +32,7 @@ uv run --python 3.12 python -m http.server 8000 --bind 127.0.0.1 --directory dem
 
 ## Deploy to Hugging Face Static Spaces
 
-Create a new Hugging Face Space with **SDK = Static**, then upload the contents of `demo/space/` (`README.md`, `index.html`, `styles.css`, `scenarios.js`, `app.js`) to the root of the Space repository. No Docker build, GPU, secrets, or backend server is required.
+Create a new Hugging Face Space with **SDK = Static**, then upload the contents of `demo/space/` (`README.md`, `index.html`, `styles.css`, `scenarios.js`, `panels.js`, `app.js`) to the root of the Space repository. No Docker build, GPU, secrets, or backend server is required.
 
 ## Run the Full Local FastAPI + ONNX Engine (`127.0.0.1:8080`)
 
