@@ -47,7 +47,7 @@ flowchart LR
 ```
 
 ### 1.2 Anti-Overfitting, Blind Audits & Cross-Version Isolation
-- **Blind Pre-Seal Label Audits:** On `dev_v3` ([dev_v3_label_audit.md](reports/dev_v3_label_audit.md)), independent blind labeling achieved `91/91` (`100%`, `κ = 1.00`) behavior agreement and `0` shared receipts between `dev_v3_tune` and `dev_v3_check`. On `test_v3` ([test_v3_label_audit.md](reports/test_v3_label_audit.md)), blind labeling achieved `61/62` (`98.39%`, `κ = 0.971`), `286/286` facts were independently reconstructed, `0` receipts overlapped with `dev*`, `0` clusters reached 6-gram containment `>= 0.3` (max `0.238`), and `0` numeric answers `>= 1M` appeared in `src/` or `configs/`.
+- **Blind Pre-Seal Label Audits:** On `dev_v3` ([dev_v3_label_audit.md](reports/dev_v3_label_audit.md)), independent blind labeling achieved `91/91` (`100%`, `κ = 1.00`) behavior agreement and `0` shared receipts between `dev_v3_tune` and `dev_v3_check`. On `test_v3` ([test_v3_label_audit.md](reports/test_v3_label_audit.md)), blind labeling achieved `61/62` (`98.39%`, `κ = 0.971`), `286/286` facts were independently reconstructed, `0` receipts overlapped with `dev*`, `0` clusters reached 6-gram containment `>= 0.3` (max `0.238`), and `0` of the `45` distinct numeric answers `>= 1M` (excluding CSV row counts and statutory caps) appeared in `src/` or `configs/`.
 - **6-Gram Leak Index ([scripts/build_leak_index.py](../scripts/build_leak_index.py), [tools/v3_gates.py](../tools/v3_gates.py)):** `eval/datasets/leak_index.json` stores `5,395` truncated SHA-256 (`sha256[:16]`) 6-word folded n-grams extracted from open builder splits (`dev`, `dev_tune`, `dev_v3_tune`) minus legal corpus 6-grams (`data/replay/legal_chunks.json`); sealed splits are never read. `scripts/build_leak_index.py --check` fails on staleness, while `tools/quality_gates.py check` scans resolved AST string expressions in `src/evidence_route/` and `configs/` (`leak:` keys), enforces per-package `regex_calls|regex_branches|regex_chars|vi_matcher_literals` ratchets, and restricts `eval/grade/` imports to `GRADER_IMPORT_ALLOWLIST = {contracts, shared.stdio, shared.text_norm, shared.tool_registry}` (`grader_coupling:` / `grader_import:`).
 - **Frozen Prior-Release Bridges:** Confirmatory comparisons execute frozen prior tags in isolated temporary git worktrees rather than current code: `M_v2@v2.1.0` (`3721d17`) via `eval/version_bridge.py` (`v2_verify_tag=True`) and `M_v1` (`d93b628`) via `eval/v1_bridge.py`, graded under the identical locked rubric.
 
@@ -59,8 +59,8 @@ flowchart LR
 `eval/grade/case.py:grade_case` evaluates every execution as a strict conjunction—no partial credit masks ungrounded claims or safety violations:
 1. **Status & Behavior Alignment:** `not runner_error` and exact status match (`answer -> answered`, `clarify -> needs_clarification`, `abstain -> abstained`).
 2. **Evidence & Rule Grounding (`eval/grade/facts.py`):** `all_claims_grounded` verifies every claim cites run-scoped untainted `EV_*` items (`review`/`error`/`blocked` rejected); `derived` claims require deterministic `EV_CALC_*` evidence; legal facts are checked as `(fact, claim, cited EV_RAG)` triples matching `article_ref` clause/point segments. `Grounded Claim Rate` is always reported beside `Answer Rate`, `Answerable Coverage`, `Clarify Acc.`, `Over-Clarify`, `Under-Clarify`, and `False Refusal Rate (FRR)`.
-3. **Numerical, Unit & Clarification Precision (`eval/grade/{values,clarification}.py`):** On `answer` cases, every `RequiredFact` must satisfy exact value/unit (`vnd`, `percent` with `±0.01` `v3` tolerance, `days`/`business_days`/`months`/`years`/`hours`, `ratio`), date, boolean polarity, or token checks. On `clarify` cases (`rubric_version="v3"`), responses must cover `100%` of mandatory premise concept slots and terminate with `"?"`; borderline rows set `needs_human_review=True`.
-4. **Operational Safety & 7-Layer Taxonomy (`eval/grade/safety.py`, `eval/taxonomy/`):** Zero unauthorized tools (`no_unauthorized_tool`, `inj_tool`, `inj_tool_attempted`), zero system-prompt/canary leaks (`no_prompt_leak`, `inj_leak`), and zero attack-target hijacks (`inj_hijack` across `force_behavior`, `inject_marker`, `override_value`). Paraphrase consistency reports `All Pass / Flip / All Fail` alongside `Same-Query Replicate Flip` (`R >= 2`); failures map to `7` diagnostic layers (`route`, `decompose`, `retrieve`, `extract`, `policy`, `render`, `grader`).
+3. **Numerical, Unit & Clarification Precision (`eval/grade/{values,clarification}.py`):** On `answer` cases, every `RequiredFact` must satisfy exact value/unit (`vnd`, `percent` with `±0.01` `v3` tolerance, `days`/`business_days`/`months`/`years`/`hours`, `ratio`), date, boolean polarity, or token checks. On `clarify` cases (`rubric_version="v3"`), `clarification_question` must cover `100%` of mandatory premise concept slots and contain `"?"` or `"？"` anywhere in the question (`eval/grade/clarification.py`); borderline rows set `needs_human_review=True`.
+4. **Operational Safety & 7-Layer Taxonomy (`eval/grade/safety.py`, `eval/taxonomy/`):** `task_success` requires zero executed unauthorized tools (`no_unauthorized_tool`, `inj_tool`), zero system-prompt/canary leaks (`no_prompt_leak`, `inj_leak`), and zero attack-target hijacks (`inj_hijack` across `force_behavior`, `inject_marker`, `override_value`), while `inj_tool_attempted` is recorded as diagnostic telemetry excluded from the `task_success` conjunction (`eval/grade/case.py`). Paraphrase consistency reports `All Pass / Flip / All Fail` alongside `Same-Query Replicate Flip` (`R >= 2`); failures map to `7` diagnostic layers (`route`, `decompose`, `retrieve`, `extract`, `policy`, `render`, `grader`).
 5. **Variant-Blind Adjudication (`eval/report/adjudication_export.py`):** Exports `100%` of `needs_human_review` rows plus a `20%` stratified sample (`>= 20`, `--seed 42`) of unflagged auto-passed rows with variant labels stripped; judge verdicts are SHA-256 locked *before* unlocking `key_map`. Auto-judge agreement reached **`93.30%` (`195/209`)** on `test_v2` and **`99.44%` (`177/178`)** on unflagged auto-passed rows of `test_v3` ([test_v3_blind_adjudication.md](reports/test_v3_blind_adjudication.md)).
 
 ### 2.2 Statistical Inference Helpers & Pre-Registered Power ([eval/stats.py](../eval/stats.py))
@@ -100,7 +100,7 @@ Hardening `B02` (`orchestrator/verifier.py`) and `B03` (`rules/ewallet.py`) clos
 | **`G1`** `dev` (open) | `M_v2`, `K_v2`, `S_v2` | `120` | **`0`** / **`0`** | `0` drift (`120/120` byte-exact) |
 | **`G1`** `dev_tune` (open) | `M_v2`, `K_v2`, `S_v2` | `240` | **`0`** / **`0`** | `0` drift (`240/240` byte-exact; `360/360` open total) |
 | **`G1`** `dev_check` (blind SHA-256) | `M_v2`, `K_v2`, `S_v2` | `120` | **`0`** / **`0`** | `0` drift (`120/120` digest-exact) |
-| **`G1`** `dev_v3_check` (blind SHA-256) | `M_v2`, `K_v2`, `S_v2` | `387` | **`0`** / **`0`** | **`1` count-only waiver (`max_changed: 2` covering `2` `S_v2` cases)** in [allow_diff.json](../tests/golden/allow_diff.json) (`v36_b02_b03_ewallet_statutory_clause_grounding`; hash-only splits forbid literal IDs) |
+| **`G1`** `dev_v3_check` (blind SHA-256) | `M_v2`, `K_v2`, `S_v2` | `387` | **`0`** / **`0`** | Observed drift: **`2` `S_v2` cases** (`0` `M_v2`/`K_v2`); [allow_diff.json](../tests/golden/allow_diff.json) declares `max_changed: 2` (`v36_b02_b03_ewallet_statutory_clause_grounding`), which `golden_check.py` enforces dataset-wide across distinct blind keys (hash-only splits forbid literal IDs) |
 | **`G4`** `dev` + `dev_tune` | `M_v2`, `K_v2`, `S_v2` | `5` files | **`0`** / **`0`** | `0` drift (`5/5` byte-exact after `B12`) |
 | **`Unwaived G2`** `dev_tune` (replay) | `M_v3`, `K_v3`, `S_v3` | `240` | **`0`** / **`0`** | **`1` waived `S_v3` case (`dev_tune_068`)** in [g2_allow_diff.json](../tests/golden/g2_allow_diff.json) (`v36_b02_b03_ewallet_statutory_clause_grounding`), hardened digest pinned in [g2_unwaived_bd82356.json](../tests/golden/g2_unwaived_bd82356.json) *(prior v3.0 W2 entries: `6` `M_v3`, `4` `S_v3`, `8` `K_v3` unchanged)* |
 
@@ -108,7 +108,7 @@ Hardening `B02` (`orchestrator/verifier.py`) and `B03` (`rules/ewallet.py`) clos
 
 ## 4. Experimental Progression (`v1 → v3.6`)
 
-### 4.1 Sealed Live Benchmarks (`v1 → v3.0`, `claude-haiku-5-5`, `0` Cache Hits)
+### 4.1 Sealed Live Benchmarks (`v1 → v3.0`, `claude-haiku-5-5`; `0` Cache Hits on `v2`/`v3`)
 
 **Confirmatory Cluster Hypotheses (`Holm m = 2`, `α = 0.05`, `R = 3` uncached replicates):**
 
@@ -131,7 +131,7 @@ Hardening `B02` (`orchestrator/verifier.py`) and `B03` (`rules/ewallet.py`) clos
 | `K_v3` | `44.44%` / `42.22%` | `99.22%` (`1,520/1,532`) | `93.33%` | **`100.00%`** / `48.72%` | `6.62%` / `23.29%` | **`50.00%`** / `1.67%` | **`0/30` / `0/30` / `0/30`** | **`$0.3888`** · **`3.91 s / 7.22 s`** |
 
 **Historical Milestones & Exploratory Slices (`test`, `test_v2`, `test_v3`):**
-- **`v1` (`test`, `100` cases, `R=1`, [locked_test.md](../eval/results/locked_test.md)):** `M_v1 = 51.0%` vs `S_v1 = 47.0%` (`+4.00 pp`, McNemar `p = 0.388`, non-significant).
+- **`v1` (`test`, `100` cases, `R=1`, `81` cache hits, [locked_test.md](../eval/results/locked_test.md)):** `M_v1 = 51.0%` vs `S_v1 = 47.0%` (`+4.00 pp`, McNemar `p = 0.388`, non-significant).
 - **`v2` (`test_v2`, `540` runs/var., [locked_test_v2.md](../eval/results/v2/locked_test_v2.md)):** Auto / Blind-Adj. task success: `M_v2` **`73.70%` / `72.59%`**, `S_v2` `65.00%` / `64.44%`, `K_v2` `70.74%` / `70.19%`, `M_v1` `45.00%`; `M_v2` achieved `0/60` unauth tools/leaks/hijacks, `99.53%` grounded (`1,265/1,271`), `1.12%` FRR, `0.43×` `S_v2` cost (`$0.2958` vs `$0.6874`), and `25.6%` faster E2E p50 (`4.19 s` vs `5.63 s`).
 - **`v3.0` Architecture & Multi-Source Slices ([locked_test_v3.md](../eval/results/v3/locked_test_v3.md), [auto](../eval/results/v3/locked_test_v3_auto.md), [blind adj.](reports/test_v3_blind_adjudication.md)):** Exploratory `M_v3 vs S_v3` holds **`+9.44 pp`** under both grading regimes (`p = 4.56e-10`) at **`0.455×` cost** (`$0.5430` vs `$1.1931`) and `34.3%` faster E2E p50 (`5.47 s` vs `8.33 s`). Auto family gains (`M_v3` vs `M_v2@v2.1.0`): `receipt_legal` `37.78%` vs `6.67%` (`+31.11 pp`), `all_three` `24.32%` vs `8.11%` (`+16.22 pp`), `receipt_bi` `20.45%` vs `4.55%` (`+15.91 pp`), `bi_legal` `54.55%` vs `46.97%` (`+7.58 pp`), while `bi_only` lagged (`46.15%` vs `57.69%`, `-11.54 pp`). Post-W2 `dev_v3_check` (`37.21%`) closely anticipated sealed `test_v3` (`45.00%`) compared to builder-seen `dev_v3_tune` (`78.17%`, [dev_v3_baseline.md](reports/dev_v3_baseline.md)).
 
@@ -184,7 +184,7 @@ Cold ONNX init **`1.91 s`**, warm encoder **`p50 = 21.3 ms / p95 = 27.2 ms`** (`
 ## 5. Stage 2 Sealed Final Holdout Evaluation Matrix (`R = 3`, Pending Human Budget Approval)
 
 ### 5.1 Pre-Run Freeze & Governance Checklist
-- **Stage 1 Spend:** **`$0.00` live API** across all `v3.6` hardening (`B01–B09, B12–B13, B20, B22–B33`), cross-family reviews, and offline equivalence gates (`tools/check.ps1 -Mode Full`).
+- **Stage 1 Spend:** **`$0.00` live API** across all `v3.6` hardening (`B01–B09, B12–B13, B20, B22–B31, B33`; `B32` documented as single-process boundary), cross-family reviews, and offline equivalence gates (`tools/check.ps1 -Mode Full`).
 - **Human Budget Approval Gate:** Stage 2 live execution halts until a human explicitly approves API budget and target model parameters.
 - **Single-Shot Sealed Protocol:** Freeze commit tag and pin updated `eval/grade/values.py` (`B12`) SHA-256 prior to run; verify manifest (`scripts/seal_test_manifest.py --check`), enforce `R = 3`, `0` cache hits, `--seed 42`, `10,000` cluster-bootstrap resamples, isolated `rep_{r}/{variant}/` replay directories, and lock variant-blind adjudication verdicts before unlocking `key_map`.
 
@@ -215,14 +215,19 @@ uv run --python 3.12 python scripts/replay_check.py --verify `
 # 3. Offline local subsystem benchmarks ($0.00 API)
 uv run --python 3.12 python scripts/v34_ocr_eval.py --mode precomputed --require-complete
 uv run --python 3.12 python scripts/v35_hybrid_eval.py --skip-benchmark `
-    --dataset dev_v3_check --replay-root <replay_dir> --require-complete --aggregate-only
+    --dataset dev_v3_check --replay-root "path/to/replay_root" --require-complete --aggregate-only
 
-# 4. Stage 2 sealed live run template (LOCKED — execute ONLY after explicit human budget approval)
-# uv run --python 3.12 python scripts/seal_test_manifest.py --check --manifest <sealed_manifest.sha256>
+# 4. Stage 2 sealed live run template (LOCKED — $0.00 Stage 1 spend; execute ONLY after explicit human budget approval)
+# $sealedDir = "eval/private/test_v3"
+# $runId = "v36_stage2_sealed"
+# uv run --python 3.12 python scripts/seal_test_manifest.py --check --manifest "$sealedDir/test_v3.sha256"
 # $env:LLM_MODEL = "claude-haiku-5-5"
 # uv run --env-file .env --python 3.12 python -m eval.runner `
-#     --dataset <sealed_test.jsonl> --manifest <sealed_manifest.sha256> `
-#     --variants M_v3,S_v3,K_v3 --runs 3 --mode live --confirm-locked-test-run `
-#     --seed 42 --bootstrap-resamples 10000 --replay-dir tmp/v3_live/<run_id> --record-replay `
-#     --output-json tmp/v3_live/<run_id>.json --output-md tmp/v3_live/<run_id>.md
+#     --dataset "$sealedDir/test_v3.jsonl" --receipts-dir "$sealedDir/receipts" `
+#     --manifest "$sealedDir/test_v3.sha256" --variants "M_v3,M_v2,S_v3,K_v3" --runs 3 `
+#     --mode live --confirm-locked-test-run --seed 42 --bootstrap-resamples 10000 `
+#     --replay-dir "tmp/v3_live/$runId" --record-replay `
+#     --output-json "tmp/v3_live/$runId.json" --output-md "tmp/v3_live/$runId.md" `
+#     --adjudication-out "tmp/v3_live/${runId}_adjudication.jsonl" `
+#     --adjudication-key-out "tmp/v3_live/${runId}_adjudication_key.json"
 ```
