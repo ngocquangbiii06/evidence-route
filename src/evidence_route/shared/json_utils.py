@@ -44,9 +44,9 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
 @contextlib.contextmanager
 def exact_decimal_context(prec: int = 38) -> Iterator[decimal.Context]:
-    """Raise decimal precision locally without reducing the caller's precision."""
-    with decimal.localcontext() as ctx:
-        ctx.prec = max(prec, decimal.getcontext().prec)
+    """Isolate decimal arithmetic while preserving higher caller precision."""
+    eff_prec = max(prec, decimal.getcontext().prec)
+    with decimal.localcontext(decimal.Context(prec=eff_prec)) as ctx:
         yield ctx
 
 

@@ -144,10 +144,19 @@ async def test_receipt_subject_checked_before_trace_and_next_turn(valid: bool) -
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("turns", [2, 4])
 @pytest.mark.parametrize(
-    ("key", "tokens_in", "tokens_out"),
-    [("max_llm_calls_per_run", 1, 1), ("max_tokens_in", 2, 1), ("max_tokens_out", 1, 3)],
+    "key,tokens_in,tokens_out,turns,exceeded",
+    [
+        ("max_llm_calls_per_run", 1, 1, 2, False),
+        ("max_llm_calls_per_run", 1, 1, 4, True),
+        ("max_tokens_in", 2, 1, 2, False),
+        ("max_tokens_in", 2, 1, 4, True),
+        ("max_tokens_out", 1, 2, 2, False),
+        ("max_tokens_out", 1, 2, 4, True),
+        ("max_tokens_in", 3, 1, 2, True),
+        ("max_tokens_out", 1, 3, 2, True),
+        ("max_tokens_out", 1, 3, 4, True),
+    ],
 )
 async def test_single_agent_cumulative_ceiling(
     tmp_path: Path,
@@ -156,6 +165,7 @@ async def test_single_agent_cumulative_ceiling(
     tokens_in: int,
     tokens_out: int,
     turns: int,
+    exceeded: bool,
 ) -> None:
     cfg = tmp_path / "budgets.yaml"
     limit = 2 if key == "max_llm_calls_per_run" else 4
@@ -166,15 +176,36 @@ async def test_single_agent_cumulative_ceiling(
         "Receipt r0001 total", attached_receipt_ids=["r0001"], run_id="run"
     )
     assert len(llm.inputs) == 2
-    assert result.response.status == "abstained" and not result.evidence
-    assert sum(s.status == "budget_exceeded" for s in result.trace) == 1
+    if exceeded:
+        assert result.response.status == "abstained" and not result.evidence
+        assert result.response.reason_code == "max_steps_exceeded"
+    else:
+        assert result.response.status == "answered" and result.evidence
+    assert sum(s.status == "budget_exceeded" for s in result.trace) == int(exceeded)
     assert sum(s.tool == "receipt_get" for s in result.trace) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tokens_in,tokens_out", [(1, 1), (2_400, 1), (1, 400), (2_400, 400)])
+async def test_single_agent_can_finish_on_fifth_turn(tokens_in: int, tokens_out: int) -> None:
+    llm = _ReceiptLLM(5, tokens_in, tokens_out)
+    result = await SingleAgentRunner(_pool(), llm_client=llm).run(
+        "Receipt r0001 total", attached_receipt_ids=["r0001"], run_id="run"
+    )
+    assert result.response.status == "answered" and result.evidence
+    assert sum(s.status == "llm_turn" for s in result.trace) == 5
+    assert not any(s.status == "budget_exceeded" for s in result.trace)
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "turns,cached,expected_calls,exceeded",
-    [(4, {1, 2, 3, 4}, 4, False), (6, {1, 2, 3, 4, 5, 6}, 5, True), (4, {2}, 3, True)],
+    [
+        (4, {1, 2, 3, 4}, 4, False),
+        (5, {1, 2, 3, 4, 5}, 5, False),
+        (6, {1, 2, 3, 4, 5, 6}, 5, True),
+        (4, {2}, 3, True),
+    ],
 )
 async def test_replay_retains_usage_without_spending_live_tokens(
     turns: int, cached: set[int], expected_calls: int, exceeded: bool

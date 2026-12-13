@@ -254,9 +254,9 @@ def _build_bi_aggregate_claims(
     bi_result: ToolResult, inner: dict[str, Any], metric_id: str
 ) -> list[Claim]:
     ev = bi_result.evidence[0]
-    if not isinstance(ev.value, Decimal):
-        return []
     obs_status = str(inner.get("status") or "observed")
+    if not isinstance(ev.value, Decimal) or (obs_status == "known_zero" and ev.value != 0):
+        return []
     scope_desc, _tag = _cm._format_bi_scope_desc(bi_result)
     scope_part = "" if scope_desc == "phân khúc BI" else f" ({scope_desc})"
     val_fmt = _cm._format_vnd(ev.value)
@@ -371,14 +371,16 @@ def _build_bi_breakdown_claims(
     for idx, label_key in enumerate(group_order, start=1):
         slots = group_map[label_key]
         delta_item, contrib_item = slots.get("delta"), slots.get("contrib")
-        g_eids = [e.evidence_id for e in (delta_item, contrib_item) if e is not None]
-        if not g_eids:
-            continue
+        g_eids: list[str] = []
         g_bits: list[str] = []
         if delta_item is not None and isinstance(delta_item.value, Decimal):
+            g_eids.append(delta_item.evidence_id)
             g_bits.append(f"chênh lệch {_cm._format_vnd(delta_item.value)}")
         if contrib_item is not None and isinstance(contrib_item.value, Decimal):
+            g_eids.append(contrib_item.evidence_id)
             g_bits.append(f"đóng góp ròng {_format_bi_percent(contrib_item.value)}")
+        if not g_bits:
+            continue
         claims.append(
             _fact_claim(
                 f"fact_bi_breakdown_group_{idx}",

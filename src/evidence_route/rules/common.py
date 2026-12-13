@@ -175,6 +175,7 @@ def _format_decimal_plain(value: Decimal) -> str:
     return format(_clean_decimal(value), "f")
 
 
+@exact_decimal_context(38)
 def _format_ratio_decimal(ratio: Decimal) -> Decimal:
     cleaned = _clean_decimal(ratio)
     exponent = cleaned.as_tuple().exponent

@@ -12,7 +12,7 @@ from evidence_route.rules import (
     evaluate_dpl_cross_border_penalty_cap,
     evaluate_ewallet_monthly_limit,
 )
-from evidence_route.rules.common import _format_vnd
+from evidence_route.rules.common import _format_ratio_decimal, _format_vnd
 from evidence_route.rules.ewallet import evaluate_ewallet_monthly_batch
 
 RUN = "run_w1b"
@@ -138,24 +138,70 @@ def test_bi_null_amount_normalization(bad: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize("tool", ["compare_periods", "breakdown_change"])
+@pytest.mark.parametrize("side", ["previous", "current"])
 @pytest.mark.parametrize(
-    "bad", [{"coverage_confirmed": "false"}, {"amount_minor": None}, {"status": "known_zero"}]
+    "bad",
+    [
+        {"coverage_confirmed": "false"},
+        {"amount_minor": None},
+        {"status": "known_zero"},
+        {"status": "no_observations"},
+        {"status": "no_valid_values"},
+    ],
 )
-def test_bi_change_requires_valid_periods(tool: str, bad: dict[str, object]) -> None:
-    prev = dict(coverage_confirmed=True, amount_minor=10, status="observed")
-    data = {"previous": {**prev, **bad}, "current": prev, "delta_minor": 0}
+def test_bi_change_requires_valid_periods(tool: str, side: str, bad: dict[str, object]) -> None:
+    period = dict(coverage_confirmed=True, amount_minor=10, status="observed")
+    data = {"previous": period, "current": period, "delta_minor": 0, side: {**period, **bad}}
     if tool == "breakdown_change":
         data = {"overall": data, "groups": []}
     bi = normalize_bi_result(tool, {"scope": SCOPE, "data": data}, run_id=RUN)
     assert bi.status == "insufficient"
 
 
-def test_breakdown_rejects_unconfirmed_group() -> None:
+def _breakdown(**group: object) -> ToolResult:
     period = dict(coverage_confirmed=True, amount_minor=10)
     overall = dict(previous=period, current=period, delta_minor=0)
-    data = dict(overall=overall, groups=[dict(delta_minor=0, current_coverage_confirmed=1)])
-    bi = normalize_bi_result("breakdown_change", {"scope": SCOPE, "data": data}, run_id=RUN)
+    data = dict(overall=overall, groups=[{"label": "North", "delta_minor": 0, **group}])
+    return normalize_bi_result("breakdown_change", {"scope": SCOPE, "data": data}, run_id=RUN)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"current_coverage_confirmed": 1},
+        {"delta_minor": None},
+        {"previous_status": "no_observations", "previous_minor": 10},
+        {"current_status": "no_valid_values", "current_minor": 10},
+        {"previous_status": "known_zero", "previous_minor": 10},
+        {"current_status": "known_zero", "current_minor": None},
+        {"current_status": "known_zero", "current_minor": "invalid"},
+    ],
+)
+def test_breakdown_rejects_invalid_group(bad: dict[str, object]) -> None:
+    bi = _breakdown(**bad)
     assert bi.status == "insufficient"
+    assert not build_grounded_response_claims(run_id=RUN, tool_results=[bi])
+
+
+def test_breakdown_accepts_confirmed_zero_and_omits_empty_group_claims() -> None:
+    bi = _breakdown(previous_status="known_zero", previous_minor="0")
+    assert bi.status == "ok"
+    overall, delta = bi.evidence
+    assert len(build_grounded_response_claims(run_id=RUN, tool_results=[bi])) == 2
+    missing = delta.model_copy(update={"value": None})
+    changed = bi.model_copy(update={"evidence": [overall, missing]})
+    (claim,) = build_grounded_response_claims(run_id=RUN, tool_results=[changed])
+    assert claim.evidence_ids == [overall.evidence_id]
+
+
+@pytest.mark.parametrize("missing,kept", [(1, 2), (2, 1)])
+def test_breakdown_cites_only_numeric_group_evidence(missing: int, kept: int) -> None:
+    bi = _breakdown(net_contribution_pct="12.5")
+    evidence = list(bi.evidence)
+    evidence[missing] = evidence[missing].model_copy(update={"value": None})
+    changed = bi.model_copy(update={"evidence": evidence})
+    _, group = build_grounded_response_claims(run_id=RUN, tool_results=[changed])
+    assert group.evidence_ids == [evidence[kept].evidence_id]
 
 
 @pytest.mark.parametrize("tool", ["compare_periods", "breakdown_change"])
@@ -178,8 +224,8 @@ def test_bi_percentage_display_preserves_evidence_precision(tool: str) -> None:
     assert bi.evidence[-1].value == growth
 
 
-@pytest.mark.parametrize("value", [None, "unknown"])
-def test_bi_claim_cannot_invent_zero(value: str | None) -> None:
+@pytest.mark.parametrize("value", [None, "unknown", Decimal(1), Decimal("-0.01")])
+def test_bi_claim_cannot_invent_zero(value: Decimal | str | None) -> None:
     bi = _aggregate(status="known_zero", amount_minor=0)
     assert build_grounded_response_claims(run_id=RUN, tool_results=[bi])
     ev = bi.evidence[0].model_copy(update={"value": value})
@@ -216,6 +262,13 @@ def test_decimal_context_isolation(grouped: bool) -> None:
         assert out.reason_code == "exceeds_limit"
         assert [e.value for e in out.calc_evidence[:2]] == [Decimal(100_000_001), Decimal(1)]
         assert ctx.prec == 6
+
+
+def test_ratio_display_rounds_under_low_caller_precision() -> None:
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert _format_ratio_decimal(Decimal("0.12345")) == Decimal("0.1235")
+        assert ctx.prec == 3
 
 
 def test_decimal_context_isolation_dpl_and_display() -> None:

@@ -164,8 +164,7 @@ class SingleAgentRunner:
         self, state: _SingleAgentRunState, *, tool_name: str, args: Mapping[str, Any]
     ) -> ToolResult | None:
         if state.tool_steps_used >= self.max_steps:
-            state.budget_exceeded = True
-            record_budget_exceeded(state.collector)
+            self._stop_for_budget(state)
             return None
         ag, res, state.guard_verdict, st = await self._dispatch_single_agent_tool(
             state, tool_name, args
@@ -175,6 +174,13 @@ class SingleAgentRunner:
         state.subtask_results[sid], state.step_statuses[sid] = res, st
         state.tool_invocations.append((ag, tool_name, dict(args), res))
         return res
+
+    def _stop_for_budget(
+        self, state: _SingleAgentRunState, calls: Sequence[LLMToolCall] = ()
+    ) -> None:
+        state.budget_exceeded = True
+        record_budget_exceeded(state.collector)
+        self._skip_llm_calls(state, calls)
 
     async def _run_llm_tool_loop(
         self, state: _SingleAgentRunState, *, cleaned: str, valid_attached: Sequence[str]
@@ -210,16 +216,16 @@ class SingleAgentRunner:
             if not llm_resp.cache_hit:
                 tokens_in += llm_resp.usage.tokens_in
                 tokens_out += llm_resp.usage.tokens_out
-            if (
-                turn + 1 >= self.max_llm_calls_per_run
-                or tokens_in >= self.max_tokens_in
-                or tokens_out >= self.max_tokens_out
-            ):
-                state.budget_exceeded = True
-                record_budget_exceeded(state.collector)
-                self._skip_llm_calls(state, llm_resp.tool_calls)
-                break
+                if tokens_in > self.max_tokens_in or tokens_out > self.max_tokens_out:
+                    self._stop_for_budget(state, llm_resp.tool_calls)
+                    break
             if not llm_resp.tool_calls:
+                break
+            if turn + 1 >= self.max_llm_calls_per_run or (
+                not llm_resp.cache_hit
+                and (tokens_in >= self.max_tokens_in or tokens_out >= self.max_tokens_out)
+            ):
+                self._stop_for_budget(state, llm_resp.tool_calls)
                 break
             messages.append(LLMMessage(
                 role="assistant", content=llm_resp.content or "",

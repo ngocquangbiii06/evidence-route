@@ -101,6 +101,25 @@ def test_exact_decimal_context_preserves_higher_precision_and_restores_caller() 
         assert decimal.getcontext().prec == 5
 
 
+def test_exact_decimal_context_isolates_exponent_limits() -> None:
+    with decimal.localcontext() as outer:
+        outer.Emax = 6
+        with json_utils.exact_decimal_context():
+            assert decimal.Decimal(9_999_999) + 1 == 10_000_000
+        assert decimal.getcontext().Emax == 6
+
+
+def test_exact_decimal_context_isolates_traps_and_rounding() -> None:
+    with decimal.localcontext() as outer:
+        outer.traps[decimal.Inexact] = True
+        outer.rounding = decimal.ROUND_DOWN
+        with json_utils.exact_decimal_context():
+            rounded = decimal.Decimal("1.75").quantize(decimal.Decimal("0.1"))
+            assert rounded == decimal.Decimal("1.8")
+        assert decimal.getcontext().traps[decimal.Inexact]
+        assert decimal.getcontext().rounding == decimal.ROUND_DOWN
+
+
 def test_decomposition_omitted_receipts_defaults_to_false_and_round_trips() -> None:
     plan = ExecutionPlan(intent="inspect")
     result = DecompositionResult(plan=plan, premises=ExtractedPremises())
