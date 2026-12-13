@@ -2,7 +2,7 @@
 
 # EvidenceRoute
 
-**Deterministic, evidence-grounded Vietnamese financial & compliance assistant over MCP — zero LLM arithmetic, zero ungrounded claims, runnable 100% offline (`$0`, no API keys).**
+**Deterministic, evidence-grounded Vietnamese financial & compliance assistant over MCP — zero LLM arithmetic, mandatory `EV_*` evidence attribution (`99.26%` / `1,609/1,621` grounded claims on `M_v3.6`, `100.00%` on `S_v3.6`), runnable 100% offline (`$0`, no API keys).**
 
 Given a **`120M VND` receipt** (`r0001`), EvidenceRoute refuses to guess when payment method or prior monthly spend is missing (`needs_clarification`), retrieves pinned Vietnamese statutory clauses (**Circular 40/2024/TT-NHNN / `V76`** payment limits & **Law `91/2025/QH15` / `L91`** personal data protection), computes the **`20M VND` e-wallet limit excess** deterministically in Python `Decimal` (`EV_CALC_*`), gates high-value or tainted runs behind human approval + SHA-256 hash-chained audit logs, and serves polygon-masked receipt evidence crops (`/crop`).
 
@@ -31,10 +31,14 @@ Or run the hardened container stack defined in [`compose.yaml`](compose.yaml) (u
 ```powershell
 # 1. Build and start the offline stack from compose.yaml
 docker compose up --build -d
+```
 
+```powershell
 # 2. Run 7 offline E2E assertions against http://127.0.0.1:8080
 uv run --python 3.12 python scripts/compose_smoke.py --base-url http://127.0.0.1:8080 --timeout-seconds 60
+```
 
+```powershell
 # 3. Stop and clean up containers and volumes
 docker compose down -v
 ```
@@ -59,8 +63,8 @@ flowchart LR
     S["Single-Agent Baseline (S)"] -. "same tools, guard, rules, policy & verifier" .-> RU
 ```
 
-- **Zero LLM arithmetic (`EV_CALC_*`):** All sums, ratios, statutory limits, and `T+0..T+3` reconciliations execute in Python `Decimal` (`exact_decimal_context(38)`).
-- **Run-scoped `EV_*` verifier & premise gating:** Rejects conflicting or ungrounded citations (`fact` cannot cite `EV_CALC_*`; `derived` requires statutory clauses + specialist provenance); missing mandatory premises return `needs_clarification`, out-of-scope returns `abstained`.
+- **Zero LLM arithmetic (`EV_CALC_*`):** All sums, ratios, statutory limits, and `T+0..T+3` reconciliations execute deterministically in finite Python `Decimal` — covered monetary summation/scaling, formatting, and approval/schema comparisons run inside `exact_decimal_context(38)`, while `receipt_ratio` performs ratio division prior to the formatting context and `reconciliation` uses scaled-integer arithmetic.
+- **Run-scoped `EV_*` verifier & premise gating:** Rejects conflicting or ungrounded citations (`fact` cannot cite `EV_CALC_*`; `derived` requires `EV_CALC_*` + rule-specific specialist provenance, with statutory `EV_RAG_*` clauses required for statutory rules `ewallet` and `dpl_penalty` rather than non-legal derived rules `receipt_ratio` and `reconciliation`); missing mandatory premises return `needs_clarification`, out-of-scope returns `abstained`.
 - **4-layer prompt-injection defense & polygon-masked `/crop`:** Unicode normalization, spotlighting, hard tool locks (`corpus="legal"`, attached `^r[0-9]{4}$`), output leak/hijack scanning (`0/30` on `test_v3`, `0/60` on `test_v2`), and pre-crop `#F3F4F6` polygon masking with taint suppression.
 - **Opt-in local ONNX receipt OCR (`v3.4`):** Air-gapped `PP-OCRv5` + `AsterNet` Vietnamese OCR (`receipt_backend_mode="local_ocr"`) outputting value-only `ReceiptFieldRegion` boxes without exposing raw `ocr_text`.
 - **Opt-in local ONNX hybrid legal retrieval (`v3.5`):** `multilingual-e5-small` (`376 × 384` `<f4`) RRF with directed intra-article companion-clause pinning (`L91 Điều 8 k4+k5`, `V76 Điều 26 k1+k3`) and homograph-safe OOS gating.
@@ -78,7 +82,7 @@ Stage 2 post-hardening follow-up on `test_v3` (`240` cases, `210` clusters, `R =
 | **`S_v3.6`** (`test_v3`, single-agent baseline) | `33.47%` Auto / `31.94%` Opus Blind-Adj. | **`100.00%`** grounded · `0/30` unauth/leak/hijack | `$1.0392` · `6.77 s` p50 |
 | **`K_v3.6`** (`test_v3`, keyword-router ablation) | `44.03%` Auto / `41.94%` Opus Blind-Adj. | `99.20%` grounded · `0/30` unauth/leak/hijack | **`$0.3737`** · `3.64 s` p50 |
 | **`M_v3.6` (`hybrid` ONNX)** (`test_v3`, `$0` replay) | **`45.97%`** Auto / **`43.89%`** Opus Blind-Adj. | `99.28%` grounded · `0/30` unauth/leak/hijack | **`$0.00`** extra (`1,407/1,407` hits) |
-| **`v3.4` ONNX Receipt OCR** (clean-room `24` PNGs) | **`98.21%`** (`110/112`) exact+bbox (`Mean IoU 0.8982`) | `100%` review & taint recall · **`0`** leaks | **local, `$0`** · `3.87 s` p50 CPU |
+| **`v3.4` ONNX Receipt OCR** (`24`-image clean-room suite) | **`98.21%`** (`110/112`) Field Exact Match + BBox Hit@0.50 on `14` clean + degraded (`Mean IoU 0.8982`) | `100%` recall on `6` anomaly review + `4` adversarial taint · **`0`** leaks | **local, `$0`** · `3.87 s` p50 CPU |
 | **`v3.1` Local `4 GB` GPU** (`llama3.2-3b-2k`, `dev_v3_check`) | **`17.83%`** `M_v3` vs **`6.98%`** `S_v3` (`+10.85 pp`) | `100.00%` grounded · `0%` JSON syntax errors | **local, `$0`** (`RTX A1000`, `35–40 W`) |
 
 **Honest limitations & methodology notes:**
@@ -95,6 +99,8 @@ Stage 2 post-hardening follow-up on `test_v3` (`240` cases, `210` clusters, `R =
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md) — `18`-package DAG, safety invariants, `B01–B33` hardening matrix, `quality_baseline.json` breakdown, and offline checks
 - [`docs/EVALUATION.md`](docs/EVALUATION.md) — split hygiene, `B12` grader hardening, `G1`/`G2`/`G4` equivalence gates, and full `v1 → v3.6` results
 - [`docs/LOCAL_MODELS.md`](docs/LOCAL_MODELS.md) — Ollama `llama3.2-3b-2k` setup and benchmarks on a `4 GB` VRAM laptop GPU (`RTX A1000`, `35–40 W`)
+- [`docs/INTERVIEW_FAQ.md`](docs/INTERVIEW_FAQ.md) — walkthrough scripts, architecture talking points, and technical FAQ
+- [`demo/space/README.md`](demo/space/README.md) — static offline replay showcase (`$0`, no backend or API key required)
 - [`docs/adr/0001-v3.3-reconciliation-and-risk-governance.md`](docs/adr/0001-v3.3-reconciliation-and-risk-governance.md) — `T+0..T+3` bank/ledger reconciliation and risk-based HitL approval ADR
 - [`docs/reports/v3.6_stage2_sealed.md`](docs/reports/v3.6_stage2_sealed.md) — Stage 2 SHA-256 chain of custody, follow-up comparison matrix, and Opus blind-adjudication breakdown
 - [`docs/spec.md`](docs/spec.md) — frozen Pydantic v2 contracts and commit-pinned upstream dependencies ([`trust-layer-rag`](https://github.com/ngocquangbiii06/trust-layer-rag), [`evidence-bi-analyst`](https://github.com/ngocquangbiii06/evidence-bi-analyst), [`vireceipt`](https://github.com/ngocquangbiii06/vireceipt))
