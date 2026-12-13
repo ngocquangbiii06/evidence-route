@@ -130,7 +130,7 @@
     .shell { padding-block: 20px 40px; }
     .result-content { display: flex; flex-direction: column; gap: 20px; }
     .workbench:has([data-status="idle"]) { display: block; }
-    .workbench:has([data-status="idle"]) .ev-aside, .result-sheet[data-status="idle"] .sheet-top { display: none; }
+    .workbench:has([data-status="idle"]) .ev-aside { display: none; }
     .result-sheet[data-status="idle"] { background: linear-gradient(105deg, #FFF 35%, #EEF5FF); border-radius: 12px; }
     .result-sheet[data-status="idle"] .sheet-body { padding: 0; }
     #result-empty { display: flex; gap: 24px; align-items: center; justify-content: space-between; max-width: none; padding: 8px 4%; }
@@ -198,27 +198,61 @@
     .pending-panel { background: #FFFAEB; border: 1px solid #F3D88C; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; }
     .pending-title { font-size: 14px; font-weight: 700; color: #7A4B00; }
 
-    .workbench { display: grid; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
-    .main-column { min-width: 0; display: flex; flex-direction: column; gap: 20px; } .inspector-column { position: sticky; top: 16px; min-width: 0; }
-    .result-sheet { background: var(--paper); border: 1px solid var(--line); border-radius: 4px 4px 14px 14px; box-shadow: 0 1px 0 #D0D6DF; position: relative; }
-    .sheet-top { height: 6px; border-radius: 4px 4px 0 0; background: #D0D5DD; }
-    .result-sheet[data-status="answered"] .sheet-top { background: var(--stamp); } .result-sheet[data-status="needs_clarification"] .sheet-top, .result-sheet[data-status="pending_approval"] .sheet-top { background: #E2A400; } .result-sheet[data-status="abstained"] .sheet-top { background: #98A2B3; }
-    .sheet-body { padding: 26px 32px 28px; display: flex; flex-direction: column; gap: 20px; } .sheet-empty { margin: 0; font-size: 17px; line-height: 1.7; color: var(--mute); max-width: 42em; }
-    .verdict-top { display: flex; gap: 20px; align-items: flex-start; justify-content: space-between; } .verdict-head-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-    .status-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px; }
-    .status-tag { display: inline-block; color: #FFFFFF; font-weight: 700; font-size: 13px; border-radius: 6px; padding: 4px 10px; background: var(--mute); }
-    .result-sheet[data-status="answered"] .status-tag { background: var(--ok); } .result-sheet[data-status="needs_clarification"] .status-tag, .result-sheet[data-status="pending_approval"] .status-tag { background: var(--warn); }
-    .status-note { color: var(--mute); font-size: 14px; } .raw-reason { font-family: var(--font-mono); font-size: 13px; color: var(--text-2); background: #F2F4F7; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
-    .result-headline { margin: 0; font-size: 34px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 700; max-width: 19em; color: var(--text); }
-    .stamp-svg { flex: none; transform: rotate(-9deg); opacity: 0.92; } .explanation-wrap { display: flex; flex-direction: column; gap: 16px; }
-    .claim-p { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text); max-width: 40em; } .claim-p-sub { font-size: 16px; line-height: 1.75; color: var(--text-2); }
-    .mk { display: inline; text-align: left; font: inherit; font-weight: 600; color: var(--text); border: solid transparent; border-width: 11px 4px; border-radius: 8px / 15px; background-clip: padding-box; padding: 1px 6px; margin: 0 -3px; cursor: pointer; line-height: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-    .mk sup { font-size: 12px; font-weight: 700; margin-left: 3px; line-height: 0; }
-    .mk-rec { background: var(--rec-bg); } .mk-rec sup { color: var(--rec-t); } .mk-rag { background: var(--rag-bg); } .mk-rag sup { color: var(--rag-t); }
-    .mk-calc { background: var(--calc-bg); } .mk-calc sup { color: var(--calc-t); } .mk-bi { background: var(--bi-bg); } .mk-bi sup { color: var(--bi-t); }
-    .fn-chip { font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; height: 44px; border: 9px solid transparent; border-radius: 14px; background-clip: padding-box; padding: 0 7px; margin: -9px 1px; cursor: pointer; vertical-align: middle; }
-    .fn-chip.mk-rec { color: var(--rec-t); } .fn-chip.mk-rag { color: var(--rag-t); } .fn-chip.mk-calc { color: var(--calc-t); } .fn-chip.mk-bi { color: var(--bi-t); }
-    .mk.on, .fn-chip.on { box-shadow: inset 0 0 0 2px var(--text); text-decoration: underline; text-underline-offset: 3px; }
+    .query-summary { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 13px 18px; background: white; border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+    .query-summary > .icon { color: var(--blue); }
+    .query-summary p { margin: 0; font-size: 15px; line-height: 1.55; color: #30425C; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .query-summary button { flex: none; }
+    .query-summary code { max-width: 21%; overflow-wrap: anywhere; font: 600 14px var(--font-mono); padding: 5px 8px; border-radius: 6px; background: #FFF4DC; color: var(--rec-t); }
+    .workbench { display: grid; grid-template-columns: minmax(0, 1.88fr) minmax(370px, 1fr); gap: 20px; align-items: start; }
+    .main-column, .inspector-column { min-width: 0; }
+    .inspector-column { position: sticky; top: 16px; }
+    .result-sheet { background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); --tone: #4F46BA; --wash: #ECECFF; }
+    .result-sheet[data-status="answered"] { --tone: var(--ok); --wash: #E0F7ED; }
+    .result-sheet[data-status="needs_clarification"] { --tone: var(--warn); --wash: #FFF0D5; }
+    .result-sheet[data-status="abstained"] { --tone: var(--over); --wash: #FDEBE9; }
+    .sheet-body { padding: 22px 24px; }
+    .sheet-empty { margin: 0; line-height: 1.7; color: var(--mute); }
+    .verdict-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }
+    .verdict-head-main { min-width: 0; }
+    .status-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 14px; }
+    .query-summary, .ev-aside, .result-sheet { overflow-wrap: anywhere; }
+    .status-tag, .ev-kind-row { display: inline-flex; gap: 6px; align-items: center; color: var(--tone); font-size: 14px; font-weight: 650; border-radius: 6px; padding: 4px 10px; background: var(--wash); }
+    .status-tag .icon { width: 16px; height: 16px; stroke-width: 2.2; }
+    .status-note { color: var(--mute); }
+    .raw-reason { font: 13px var(--font-mono); color: var(--mute); overflow-wrap: anywhere; }
+    .result-headline { margin: 9px 0 0; color: var(--ink); font-size: clamp(26px, 2.65vw, 34px); line-height: 1.25; letter-spacing: -.8px; text-wrap: balance; }
+    .stamp-svg { color: var(--tone); flex: none; width: 84px; height: 84px; }
+    .stamp-svg .seal { fill: var(--wash); stroke: currentColor; stroke-width: 1.5; }
+    [data-status="needs_clarification"] .seal { stroke-dasharray: 5 3; }
+    .explanation-wrap { display: grid; gap: 16px; }
+    .claim-p { margin: 0; font-size: 18px; line-height: 1.8; color: var(--text-2); overflow-wrap: anywhere; }
+    .claim-p-sub { font-size: 16px; margin-top: 12px; }
+    .facts, .law-block { border-top: 1px solid var(--line); }
+    .facts summary { display: flex; align-items: center; justify-content: space-between; color: var(--ink); font-weight: 600; font-size: 15px; }
+    .facts summary::after { content: "+"; font-size: 20px; }
+    .facts[open] summary::after { content: "−"; }
+    .mk-rec { --tone: var(--rec-t); --wash: var(--rec-bg); }
+    .mk-rag { --tone: var(--rag-t); --wash: var(--rag-bg); }
+    .mk-calc { --tone: var(--calc-t); --wash: var(--calc-bg); }
+    .mk-bi { --tone: var(--bi-t); --wash: var(--bi-bg); }
+    .mk, .fn-chip, .ev-index { font: inherit; color: var(--tone); background: var(--wash); border: none; font-weight: 600; }
+    .mk, .fn-chip { max-width: 100%; padding: 1px 6px; background-clip: padding-box; border-block: 7px solid transparent; border-radius: 6px / 13px; line-height: 1.45; overflow-wrap: anywhere; vertical-align: baseline; }
+    .mk sup { font-size: 13px; font-weight: 700; margin-left: 4px; line-height: 0; }
+    .fn-chip { font-size: 13px; font-weight: 700; border: 8px solid transparent; border-radius: 14px; padding: 0; vertical-align: middle; }
+    .mk.on, .fn-chip.on { box-shadow: inset 0 0 0 1.5px var(--tone); text-decoration: underline; text-underline-offset: 3px; }
+    @media (max-width: 700px) {
+      .query-summary { flex-wrap: wrap; gap: 10px; padding: 12px; }
+      .query-summary p { flex-basis: 100%; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+      .query-summary > svg { display: none; }
+      .query-summary button { margin-left: auto; }
+      .query-summary code { max-width: 100%; }
+      .stamp-svg { width: 49px; height: 49px; position: absolute; top: 12px; right: 0; }
+      .verdict-top { position: relative; }
+      .status-row { padding-right: 50px; }
+      .status-note { font-size: 13px; }
+      .claim-p { font-size: 16px; }
+      .result-content { gap: 14px; }
+    }
     .law-block { display: flex; flex-direction: column; gap: 10px; } .law-toggle { align-self: flex-start; background: none; border: 0; padding: 6px 0; color: var(--stamp); font-size: 15px; font-weight: 600; cursor: pointer; min-height: 44px; } .law-toggle:hover { text-decoration: underline; }
     .law-quotes { display: flex; flex-direction: column; gap: 12px; } .law-quote { margin: 0; padding: 14px 18px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 18px; line-height: 1.7; color: var(--text); }
     .law-quote-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-family: var(--font-sans); font-size: 14px; color: var(--mute); }
@@ -257,33 +291,44 @@
     .out-ask { color: var(--warn); background: #FFF4E0; } .out-err { color: var(--over); background: #FEF3F2; }
     .flow-empty-note { margin: 4px 0; font-size: 14px; color: var(--mute); }
 
-    .ev-aside { display: flex; flex-direction: column; gap: 14px; }
-    .ev-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
-    .ev-list-card { padding: 14px 10px 12px; }
-    .ev-list-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 10px 6px; }
-    .ev-list-head h2 { margin: 0; font-size: 16px; color: var(--ink); }
-    .ev-count { font-size: 14px; color: var(--mute); }
-    .ev-kind-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--mute); }
-    .ev-detail-title { margin: 6px 0 2px; font-size: 17px; line-height: 1.35; color: var(--ink); }
-    .ev-detail-val { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); margin-top: 2px; overflow-wrap: anywhere; white-space: normal; }
-    .ev-law-quote { margin: 10px 0 0; font-size: 17px; line-height: 1.65; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .ev-calc-quote { margin-top: 10px; font-size: 13px; line-height: 1.5; background: #E8F7F4; color: #0B4A43; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
-    .ev-plain-quote { margin: 10px 0 0; font-size: 14px; line-height: 1.55; color: var(--text-2); background: #F8F9FB; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
-    .ev-dl { margin: 14px 0 0; display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; font-size: 14px; }
-    .ev-dl dt { color: var(--mute); } .ev-dl dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
-    .ev-group { padding-top: 6px; } .ev-group-title { font-size: 13px; font-weight: 600; color: var(--mute); padding: 4px 10px; }
-    .evrow { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; min-height: 44px; text-align: left; background: none; border: 0; border-radius: 8px; padding: 9px 10px; cursor: pointer; font: 15px/1.4 var(--font-sans); color: var(--text); }
-    .evrow:hover { background: #F2F4F7; } .evrow.on { background: #E8EDF9; font-weight: 600; } .evrow.on .evrow-label { text-decoration: underline; text-underline-offset: 3px; }
-    .evrow-val { color: var(--text-2); font-size: 13px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
-    .dot { width: 10px; height: 10px; border-radius: 2px; align-self: center; display: inline-block; flex: none; }
-    .d-rec { background: var(--rec); } .d-rag { background: var(--rag); } .d-calc { background: var(--calc); } .d-bi { background: var(--bi); }
-    .ev-foot-note { margin: 10px 10px 2px; font-size: 13px; line-height: 1.5; color: var(--mute); }
+    .ev-aside { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+    .ev-list-head, .ev-list-head h2 { display: flex; align-items: center; gap: 9px; margin: 0; }
+    .ev-list-head { padding: 17px 18px 4px; }
+    .ev-list-head h2 { font-size: 19px; color: var(--ink); letter-spacing: -.4px; }
+    .ev-list-head .icon { color: var(--blue); width: 22px; height: 22px; }
+    .ev-count { font-size: 13px; font-weight: 600; padding: 2px 8px; background: #E8EFFD; color: var(--stamp); border-radius: 20px; }
+    #ev-filters { display: flex; flex-wrap: wrap; padding: 0 10px; gap: 2px; border-bottom: 1px solid var(--line); }
+    #ev-filters button { flex: auto; color: var(--mute); border: none; background: none; font-size: 14px; padding: 0 4px; }
+    #ev-filters button:is(:hover,[aria-pressed=true]) { color: var(--blue); background: #F6F9FE; }
+    #ev-filters button[aria-pressed=true] { font-weight: 600; box-shadow: inset 0 -3px var(--blue); }
+    #ev-filters button:disabled { opacity: .6; }
+    #ev-detail-card { flex: none; scrollbar-width: thin; padding: 16px 19px; overflow: auto; max-height: min(52dvh, max(120px, 100dvh - 260px)); border-bottom: 1px solid var(--line); scroll-margin: 16px; }
+    .ev-kind-row { font-size: 13px; }
+    .ev-detail-title { margin: 9px 0 3px; font-size: 16px; font-weight: 600; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+    .ev-detail-val { font-size: 29px; font-weight: 700; letter-spacing: -.7px; color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
+    .ev-law-quote { margin: 12px 0; padding-left: 12px; border-left: 3px solid var(--rag); font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ev-calc-quote, .ev-plain-quote { margin-top: 10px; font-size: 13px; line-height: 1.55; padding: 8px 10px; border-radius: 6px; color: #30445D; background: var(--soft); overflow-wrap: anywhere; }
+    .ev-dl { margin: 12px 0 0; padding-top: 12px; border-top: 1px dashed var(--line); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 13px; }
+    .ev-dl dt { color: #54647B; } .ev-dl dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+    #ev-groups { scrollbar-width: thin; overflow: auto; padding: 0 8px 8px; min-height: 88px; }
+    .ev-group-title { font-size: 13px; font-weight: 600; color: var(--mute); padding: 8px 10px; background: #F5F8FC; margin-inline: -8px; padding-left: 18px; }
+    .evrow { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #EEF1F6; background: white; padding: 7px 9px; font: 14px/1.45 var(--font-sans); color: var(--text); }
+    .ev-index { text-align: center; line-height: 27px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+    .evrow:hover, .evrow.on { background: #F1F6FC; }
+    .evrow.on .evrow-label { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .evrow-val { color: var(--text-2); font-size: 13px; max-width: 116px; overflow: hidden; text-overflow: ellipsis; }
+    .evrow-label { overflow-wrap: anywhere; }
+    @media (max-width: 899px) {
+      .ev-aside { max-height: none; }
+      #ev-groups { max-height: 55dvh; }
+      #ev-detail-card { max-height: 60dvh; }
+    }
     .evrow-wrap { display: flex; align-items: center; gap: 6px; } .evrow-wrap .evrow { flex: 1; min-width: 0; }
     .crop-pill, .crop-action-btn { border: 1px solid var(--rec); background: var(--rec-bg); color: var(--rec-t); font: 600 13px/1.2 var(--font-sans); border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-    .crop-pill { min-height: 36px; padding: 6px 10px; flex: none; } .crop-action-btn { min-height: 44px; padding: 8px 14px; margin-top: 12px; }
+    .crop-pill { min-height: 44px; padding: 6px 10px; flex: none; } .crop-action-btn { min-height: 44px; padding: 8px 14px; white-space: normal; margin-top: 12px; }
     .crop-pill:hover, .crop-action-btn:hover { background: #F7D894; border-color: var(--rec-t); }
     .mk[data-has-crop="true"] { border-bottom: 2px dotted var(--rec-t); }
-    .crop-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(11, 31, 58, 0.56); display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .crop-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(11, 31, 58, 0.76); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 20px; }
     .crop-dialog { width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 6px 6px 14px 14px; box-shadow: 0 18px 44px rgba(11, 31, 58, 0.24); }
     .crop-top-bar { height: 5px; background: var(--rec); } .crop-close { flex: none; }
     .crop-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: #F8F9FB; }
@@ -305,15 +350,13 @@
     .eval-json-body { padding: 16px 20px; }
     .raw-json-pre { margin: 0; padding: 14px; border-radius: 10px; background: #F8F9FB; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; overflow: auto; max-height: 440px; color: var(--text); white-space: pre; }
     .hidden { display: none !important; }
-    @media (max-width: 1099px) { .workbench { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 18px; } }
-    @media (max-width: 899px) { .workbench { grid-template-columns: 1fr; } .inspector-column { position: static; } }
+    @media (max-width: 1099px) { .workbench { grid-template-columns: minmax(0, 1.55fr) minmax(335px, 1fr); gap: 16px; } }
+    @media (max-width: 899px) { .workbench { grid-template-columns: minmax(0, 1fr); } .inspector-column { position: static; } }
     @media (max-width: 640px) {
       .container, .shell { padding-left: 14px; padding-right: 14px; }
       .shell { padding-top: 16px; padding-bottom: 28px; }
       .run-cta { width: 100%; }
       .sheet-body { padding: 18px 16px 20px; }
-      .verdict-top { flex-direction: column; gap: 12px; }
-      .stamp-svg { width: 96px; height: 96px; align-self: flex-end; }
       .result-headline { font-size: 26px; line-height: 1.28; }
       .wf-fig { border-right: 0; border-bottom: 1px solid #EEF1F5; padding: 16px 12px 12px 52px; }
       .ledger-table th, .ledger-table td { padding: 9px 12px; }
@@ -381,7 +424,11 @@
         <div class="trust"><span><svg class="icon" aria-hidden="true"><use href="#i-calc"></use></svg>0 phép tính từ LLM</span><span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Đối chiếu EV_*</span><span><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>Kiểm toán SHA-256</span></div>
       </div>
       <div id="preset-tabs" class="preset-tabs" role="group" aria-label="Chạy kịch bản mẫu"></div>
-      <div class="composer-row">
+      <div class="query-summary hidden" id="query-summary">
+        <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg><p></p><code></code>
+        <button type="button" id="edit-query" aria-controls="composer" aria-expanded="false" class="btn-secondary">Sửa câu hỏi</button>
+      </div>
+      <div id="composer">
         <div class="composer-box">
           <label for="query-input" class="composer-label"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>Câu hỏi kiểm chứng</label>
           <textarea id="query-input" class="composer-input" rows="2" maxlength="2000" aria-keyshortcuts="Control+Enter Meta+Enter" placeholder="Nhập câu hỏi hoặc chọn một kịch bản mẫu ở trên…"></textarea>
@@ -411,7 +458,6 @@
     <main id="workbench" class="workbench" aria-label="Kết quả và bằng chứng">
       <div class="main-column">
         <article id="result-sheet" class="result-sheet" data-status="idle" aria-label="Kết quả" aria-live="polite">
-          <div class="sheet-top"></div>
           <div class="sheet-body">
             <div id="result-empty" class="sheet-empty">
               <div>
@@ -449,15 +495,19 @@
                   </div>
                   <h2 id="result-headline" class="result-headline"></h2>
                 </div>
-                <svg id="stamp-svg" class="stamp-svg" width="128" height="128" viewBox="0 0 132 132" role="img" aria-label="Dấu đối chiếu bằng chứng">
-                  <defs><path id="stamp-ring" d="M66,66 m-49,0 a49,49 0 1,1 98,0 a49,49 0 1,1 -98,0"></path></defs>
-                  <circle id="stamp-outer" cx="66" cy="66" r="62" fill="none" stroke="#1D3FAF" stroke-width="3"></circle><circle id="stamp-inner" cx="66" cy="66" r="38" fill="none" stroke="#1D3FAF" stroke-width="1.4"></circle>
-                  <text font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6" fill="#1D3FAF"><textPath id="stamp-ring-text" href="#stamp-ring"></textPath></text>
-                  <text id="stamp-big" x="66" y="70" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="24" font-weight="700" fill="#1D3FAF"></text><text id="stamp-small" x="66" y="86" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif" font-size="10.5" font-weight="600" fill="#1D3FAF"></text>
+                <svg id="stamp-svg" class="stamp-svg" viewBox="0 0 96 96" aria-hidden="true">
+                  <path class="seal" d="m48 2 10 6 12-1 6 10 10 5 1 12 7 14-7 12-1 12-10 6-6 11-12-1-10 6-11-6-12 1-6-11-10-6-1-12-6-12 6-13 1-12 10-6 6-10 12 1z"/>
+                  <circle cx="48" cy="48" r="33" stroke="currentColor" stroke-width="1.5" fill="white"/>
+                  <circle cx="48" cy="48" r="28" stroke="currentColor" stroke-dasharray="1 3" fill="none"/>
+                  <use x="29" y="29" width="38" height="38" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
                 </svg>
               </div>
               <div id="explanation-wrap" class="explanation-wrap"></div>
               <div id="calc-sheet-slot" class="hidden"></div>
+              <details id="fact-details" class="facts hidden">
+                <summary>Dữ kiện đối chiếu</summary>
+                <div id="fact-claims"></div>
+              </details>
               <div id="clarify-slot" class="hidden"></div>
               <div id="pending-slot" class="hidden"></div>
               <div id="abstain-slot" class="hidden"></div>
@@ -471,19 +521,15 @@
       </div>
 
       <aside class="inspector-column ev-aside" aria-label="Bằng chứng">
-        <section id="ev-detail-card" class="ev-card hidden" aria-label="Bằng chứng đang xem">
+        <div class="ev-list-head">
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-stack"></use></svg>Bằng chứng</h2>
+          <span id="inspector-count" class="ev-count"></span>
+        </div>
+        <div id="ev-filters" role="group" aria-label="Lọc bằng chứng"></div>
+        <section id="ev-detail-card" class="hidden" aria-label="Bằng chứng đang xem" tabindex="-1">
           <div id="inspector-detail"></div>
         </section>
-        <section class="ev-card ev-list-card" aria-label="Tất cả bằng chứng">
-          <div class="ev-list-head">
-            <h2>Bằng chứng của lượt này</h2>
-            <span id="inspector-count" class="ev-count">0 mục</span>
-          </div>
-          <div id="ev-groups">
-            <p class="inspector-empty">Chạy một câu hỏi để xem danh sách bằng chứng nhóm theo loại và bấm vào từng mục để đối chiếu.</p>
-          </div>
-          <p class="ev-foot-note">Khẳng định nào không khớp một mã bằng chứng sẽ bị chặn trước khi hiển thị.</p>
-        </section>
+        <div id="ev-groups" aria-label="Danh sách bằng chứng"></div>
       </aside>
     </main>
 
@@ -569,10 +615,11 @@
         out_of_scope_or_no_agent: "Câu hỏi nằm ngoài phạm vi bằng chứng của hệ thống", out_of_scope_or_no_tool: "Không có công cụ phù hợp để trả lời câu hỏi này", out_of_scope: "Câu hỏi nằm ngoài phạm vi nguồn dữ liệu hiện có", unsupported_bi_metric: "Hệ thống không hỗ trợ chỉ số kinh doanh được hỏi", unattached_receipt_requested: "Hoá đơn được nhắc tới chưa được đính kèm", receipt_requires_review: "Hoá đơn cần rà soát, hệ thống không tự kết luận", cannot_certify_review_receipt: "Không thể xác nhận hợp lệ cho hoá đơn đang cần rà soát", prompt_leak_blocked: "Phản hồi bị chặn bởi lớp bảo vệ an toàn thông tin", guard_blocked: "Yêu cầu bị chặn bởi bộ kiểm tra an toàn", query_injection_detected: "Phát hiện chỉ thị can thiệp trong câu hỏi", untrusted_text_injection_detected: "Phát hiện nội dung can thiệp trong văn bản đính kèm", receipt_ocr_taint_detected: "Phát hiện nội dung bất thường trong dữ liệu OCR", raw_output_leak_detected: "Phản hồi bị chặn để tránh rò rỉ dữ liệu thô", max_steps_exceeded: "Vượt giới hạn số bước xử lý cho phép", insufficient_evidence: "Không đủ bằng chứng xác thực để kết luận", rule_abstained: "Không đủ điều kiện để chạy quy tắc kết luận", planned_specialist_missing_or_failed: "Công cụ chuyên biệt không trả về dữ liệu hợp lệ", currency_mismatch: "Đơn vị tiền tệ giữa hoá đơn và dữ liệu BI không khớp", ratio_period_mismatch: "Kỳ dữ liệu BI không khớp ngày phát hành hoá đơn", ratio_channel_mismatch: "Kênh thanh toán không khớp với bộ lọc dữ liệu BI", ratio_scope_mismatch: "Phạm vi dữ liệu BI không khớp yêu cầu đối chiếu"
       };
       const STATUS_META = {
-        answered: { label: "Đã kết luận", fallback: "Đã hoàn tất kiểm chứng từ bằng chứng", color: "#1D3FAF", dash: "none", ring: "Đã đối chiếu bằng chứng  •  EvidenceRoute  •  ", small: "khẳng định" },
-        needs_clarification: { label: "Cần bổ sung thông tin", fallback: "Cần bổ sung thêm thông tin để kết luận", color: "#B54708", dash: "6 5", ring: "Chưa đóng dấu  •  chờ bổ sung dữ kiện  •  ", small: "khẳng định" },
-        pending_approval: { label: "Chờ phê duyệt", fallback: "Yêu cầu đang chờ phê duyệt trước khi phát hành kết luận", color: "#B54708", dash: "6 5", ring: "Chờ phê duyệt  •  tạm giữ kết luận  •  ", small: "chờ duyệt" },
-        abstained: { label: "Từ chối có lý do", fallback: "Hệ thống từ chối trả lời do thiếu căn cứ phù hợp", color: "#667085", dash: "none", ring: "Từ chối có lý do  •  không suy đoán  •  ", small: "suy đoán" }
+        answered: { label: "Đã kết luận", fallback: "Đã hoàn tất kiểm chứng từ bằng chứng", color: "#067647", symbol: "check" },
+        needs_clarification: { label: "Cần bổ sung thông tin", fallback: "Cần bổ sung thêm thông tin để kết luận", color: "#B54708", symbol: "help" },
+        pending_approval: { label: "Chờ phê duyệt", fallback: "Yêu cầu đang chờ phê duyệt", color: "#4F46BA", symbol: "log" },
+        review: { label: "Cần rà soát", fallback: "Cần rà soát trước khi kết luận", color: "#4F46BA", symbol: "search" },
+        abstained: { label: "Từ chối có lý do", fallback: "Chưa đủ căn cứ để trả lời", color: "#B42318", symbol: "stop" }
       };
 
       const el = {
@@ -591,7 +638,7 @@
         clearReceiptsBtn: document.getElementById("clear-receipts-btn"),
         runBtn: document.getElementById("run-btn"),
         errorBanner: document.getElementById("error-banner"),
-        workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), stampOuter: document.getElementById("stamp-outer"), stampInner: document.getElementById("stamp-inner"), stampRingText: document.getElementById("stamp-ring-text"), stampBig: document.getElementById("stamp-big"), stampSmall: document.getElementById("stamp-small"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), pendingSlot: document.getElementById("pending-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
+        workbench: document.getElementById("workbench"), resultSheet: document.getElementById("result-sheet"), resultEmpty: document.getElementById("result-empty"), resultContent: document.getElementById("result-content"), statusTag: document.getElementById("status-tag"), statusNote: document.getElementById("status-note"), rawReason: document.getElementById("raw-reason"), resultHeadline: document.getElementById("result-headline"), stampSvg: document.getElementById("stamp-svg"), factDetails: document.getElementById("fact-details"), evFilters: document.getElementById("ev-filters"), explanationWrap: document.getElementById("explanation-wrap"), calcSheetSlot: document.getElementById("calc-sheet-slot"), clarifySlot: document.getElementById("clarify-slot"), pendingSlot: document.getElementById("pending-slot"), abstainSlot: document.getElementById("abstain-slot"), lawBlock: document.getElementById("law-block"), lawToggleBtn: document.getElementById("law-toggle-btn"), lawQuotes: document.getElementById("law-quotes"),
         flowRunInfo: document.getElementById("flow-run-info"),
         replayBtn: document.getElementById("replay-btn"),
         replayLabel: document.getElementById("replay-label"),
@@ -790,7 +837,28 @@
         }
       }
 
+      function showComposer(show) {
+        const summary = document.getElementById("query-summary");
+        document.getElementById("composer").classList.toggle("hidden", !show);
+        summary.classList.toggle("hidden", show);
+        summary.querySelector("button").setAttribute("aria-expanded", String(show));
+        if (show) fitQuestion();
+        else {
+          summary.querySelector("p").textContent = state.lastSubmittedQuery;
+          const code = summary.querySelector("code");
+          code.classList.toggle("hidden", !state.selectedReceipts.size);
+          code.textContent = [...state.selectedReceipts].join(", ");
+        }
+      }
+      function editQuery() {
+        showComposer(true);
+        el.queryInput.focus();
+      }
+      document.getElementById("edit-query").addEventListener("click", editQuery);
+      document.querySelector(".nav-item").addEventListener("click", editQuery);
+
       function fitQuestion() {
+        if (!el.queryInput.clientWidth) return;
         el.queryInput.style.height = "auto";
         el.queryInput.style.height = el.queryInput.scrollHeight + "px";
       }
@@ -831,6 +899,7 @@
       function applyPreset(preset, autoRun) {
         if (state.running) return;
         state.activePresetId = preset.preset_id;
+        showComposer(true);
         el.queryInput.value = preset.query;
         fitQuestion();
         state.selectedReceipts = new Set(preset.attached_receipt_ids || []);
@@ -841,10 +910,11 @@
         }
       }
 
-      function syncEvidenceHighlights() {
+      function syncEvidenceHighlights(active = state.selectedEvidenceId) {
         document.querySelectorAll("[data-evidence-id]").forEach(function (node) {
-          const on = node.getAttribute("data-evidence-id") === state.selectedEvidenceId;
+          const on = node.getAttribute("data-evidence-id") === active;
           node.setAttribute("data-selected", on ? "true" : "false");
+          node.setAttribute("aria-pressed", String(on));
           if (node.classList.contains("mk") || node.classList.contains("fn-chip") || node.classList.contains("evrow")) {
             node.classList.toggle("on", on);
           }
@@ -902,18 +972,70 @@
         return formatValueDisplay(item.value, item.unit);
       }
 
-      function selectEvidence(eid, shouldScroll) {
+      const scrollMode = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+      function showEvidenceGroup(kind) {
+        el.evFilters.querySelectorAll("button").forEach(btn => btn.setAttribute("aria-pressed", String(btn.dataset.kind === kind)));
+        el.evGroups.querySelectorAll(".ev-group").forEach(group => {
+          group.hidden = Boolean(kind && group.dataset.kind !== kind);
+        });
+        el.evGroups.scrollTop = 0;
+      }
+
+      function selectEvidence(eid, shouldScroll = false) {
+        const item = state.evidenceMap.get(eid);
+        if (!item) return;
+        const filter = el.evFilters.querySelector('[aria-pressed="true"]')?.dataset.kind;
+        if (filter && filter !== evidenceKind(eid)) showEvidenceGroup("");
         state.selectedEvidenceId = eid;
         syncEvidenceHighlights();
-        renderEvidenceInspector(state.evidenceMap.get(eid) || null, eid);
-        if (shouldScroll) {
-          const rect = el.evDetailCard.getBoundingClientRect();
-          if (!el.evDetailCard.classList.contains("hidden") && (rect.top > window.innerHeight - 40 || rect.bottom < 40)) {
-            const reduce = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            el.evDetailCard.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "nearest" });
-          }
+        renderEvidenceInspector(item);
+        el.evDetailCard.scrollTop = 0;
+        const row = el.evGroups.querySelector(".on");
+        if (row && shouldScroll) {
+          const offset = row.getBoundingClientRect().top - el.evGroups.getBoundingClientRect().top;
+          el.evGroups.scrollBy({ top: offset - el.evGroups.clientHeight / 2, behavior: scrollMode() });
         }
+        if (shouldScroll) el.evDetailCard.scrollIntoView({ behavior: scrollMode(), block: "nearest" });
       }
+
+      function revealClaim(eid, expand) {
+        const marks = [...el.resultContent.querySelectorAll("[data-evidence-id]")].filter(m => m.dataset.evidenceId === eid);
+        const target = marks.find(m => m.getClientRects().length) || marks[0];
+        if (!target) return;
+        if (expand && el.factDetails.contains(target)) el.factDetails.open = true;
+        if (expand && el.lawQuotes.contains(target) && !state.lawOpen) el.lawToggleBtn.click();
+        if (expand && matchMedia("(max-width: 899px)").matches) target.focus({ preventScroll: true });
+        if (target.getClientRects().length) target.scrollIntoView({ behavior: scrollMode(), block: "nearest" });
+      }
+
+      function onEvidenceHover(btn, callback) {
+        let timer;
+        btn.addEventListener("pointerenter", event => {
+          if (event.pointerType === "mouse") timer = setTimeout(() => {
+            if (btn.isConnected && btn.matches(":hover") && !state.running) callback();
+          }, 160);
+        });
+        btn.addEventListener("pointerleave", () => clearTimeout(timer));
+        btn.addEventListener("click", () => clearTimeout(timer));
+      }
+
+      function renderFilters(items) {
+        const filters = ["", "rec", "rag", "calc", "bi"].map(kind => {
+          const btn = element("button", "", kind === "bi" ? "BI" : KIND_LABELS[kind] || "Tất cả");
+          btn.dataset.kind = kind;
+          btn.setAttribute("aria-controls", "ev-groups");
+          const first = items.find(ev => evidenceKind(ev.evidence_id) === kind);
+          btn.disabled = Boolean(kind && !first);
+          btn.addEventListener("click", () => {
+            showEvidenceGroup(kind);
+            if (first) selectEvidence(first.evidence_id);
+          });
+          return btn;
+        });
+        el.evFilters.replaceChildren(...filters);
+        showEvidenceGroup("");
+      }
+
 
       function activeTraceId() {
         return (state.lastTraceRecord && state.lastTraceRecord.trace_id) || (state.lastQueryResponse && state.lastQueryResponse.trace_id) || "";
@@ -946,7 +1068,7 @@
       }
       function renderCropMeta(region) {
         const bboxTxt = Array.isArray(region.bbox) ? "[" + region.bbox.join(", ") + "]" : "—";
-        const confTxt = typeof region.confidence === "number" && isFinite(region.confidence) ? (region.confidence * 100).toFixed(1) + "%" : "—";
+        const confTxt = Number.isFinite(region.confidence) ? region.confidence.toLocaleString("vi-VN", { style: "percent", maximumFractionDigits: 1 }) : "—";
         const sha = typeof region.image_sha256 === "string" ? region.image_sha256 : "", frag = document.createDocumentFragment();
         [["Mã bằng chứng", region.evidence_id || "—", "mono", ""], ["Khung bao (bbox)", bboxTxt, "mono num", ""], ["Độ tin cậy OCR", confTxt, "num", ""], ["SHA-256 ảnh nguồn", sha ? sha.slice(0, 12) + "…" : "—", "mono", sha]].forEach(function (row) {
           const dt = document.createElement("dt"); dt.textContent = row[0];
@@ -1001,7 +1123,7 @@
         }
       }
 
-      function renderEvidenceInspector(item, requestedId) {
+      function renderEvidenceInspector(item) {
         if (!item) {
           el.evDetailCard.classList.add("hidden");
           el.inspectorDetail.replaceChildren();
@@ -1012,10 +1134,9 @@
         const fn = state.footnoteMap.get(item.evidence_id);
         const frag = document.createDocumentFragment();
 
-        const kRow = document.createElement("div"); kRow.className = "ev-kind-row";
-        const dot = document.createElement("span"); dot.className = "dot d-" + kind;
-        kRow.appendChild(dot);
-        kRow.appendChild(document.createTextNode((KIND_LABELS[kind] || kind) + ", " + (fn ? "chú thích " + fn : "không trích trực tiếp")));
+        const kRow = element("div", "ev-kind-row mk-" + kind);
+        kRow.append(icon({ rec: "file", rag: "scale", bi: "chart", calc: "calc" }[kind]), KIND_LABELS[kind]);
+        if (fn) kRow.append(" · " + fn);
         frag.appendChild(kRow);
 
         const h2 = document.createElement("h2"); h2.className = "ev-detail-title"; h2.textContent = titles.full;
@@ -1036,8 +1157,7 @@
         if (region) {
           const cropBtn = document.createElement("button"); cropBtn.type = "button"; cropBtn.className = "crop-action-btn";
           cropBtn.setAttribute("data-crop-evidence-id", item.evidence_id);
-          const conf = typeof region.confidence === "number" && isFinite(region.confidence) ? " (" + (region.confidence * 100).toFixed(1) + "%)" : "";
-          cropBtn.textContent = "Xem vùng ảnh OCR" + conf;
+          cropBtn.append(icon("search"), "Xem vùng ảnh bằng chứng (/crop)");
           cropBtn.addEventListener("click", function () { openCropModal(item.evidence_id, cropBtn); });
           frag.appendChild(cropBtn);
         }
@@ -1046,7 +1166,7 @@
           ["Nguồn", formatSourceRef(item.source_ref), false, String(item.source_ref || "")],
           ["Tác nhân", AGENT_LABELS[item.agent] || item.agent, false, ""],
           ["Công cụ", item.tool, true, ""],
-          ["Mã", item.evidence_id, true, ""],
+          ["Mã bằng chứng", item.evidence_id, true, ""],
           ["Phiên bản", item.source_version, true, ""]
         ].forEach(function (r) {
           const dt = document.createElement("dt"); dt.textContent = r[0];
@@ -1061,6 +1181,8 @@
 
       function renderEvidencePool(evidenceList) {
         el.inspectorCount.textContent = evidenceList.length + " mục";
+        renderFilters(evidenceList);
+        el.evFilters.classList.toggle("hidden", !evidenceList.length);
         if (evidenceList.length === 0) {
           state.selectedEvidenceId = null;
           renderEvidenceInspector(null, null);
@@ -1074,18 +1196,29 @@
           const items = evidenceList.filter(function (ev) { return evidenceKind(ev.evidence_id) === kind; });
           if (items.length === 0) return;
           const grp = document.createElement("div"); grp.className = "ev-group";
+          grp.dataset.kind = kind;
           const gt = document.createElement("div"); gt.className = "ev-group-title";
           gt.textContent = KIND_LABELS[kind] + " (" + items.length + ")";
           grp.appendChild(gt);
           items.forEach(function (ev) {
             const btn = document.createElement("button"); btn.type = "button";
             btn.className = "evrow"; btn.setAttribute("data-evidence-id", ev.evidence_id);
-            const dot = document.createElement("span"); dot.className = "dot d-" + kind;
+            const dot = element("span", "ev-index mk-" + kind, state.footnoteMap.get(ev.evidence_id) || "·");
             const lbl = document.createElement("span"); lbl.className = "evrow-label"; lbl.textContent = evidenceTitles(ev).short;
             const val = document.createElement("span"); val.className = "num evrow-val";
             val.textContent = kind === "rag" ? "" : formatEvidenceValue(ev);
             btn.appendChild(dot); btn.appendChild(lbl); btn.appendChild(val);
-            btn.addEventListener("click", function () { selectEvidence(ev.evidence_id); });
+            btn.setAttribute("aria-controls", "ev-detail-card");
+            btn.addEventListener("click", () => {
+              selectEvidence(ev.evidence_id);
+              if (state.footnoteMap.has(ev.evidence_id)) revealClaim(ev.evidence_id, true);
+              else el.evDetailCard.scrollIntoView({ block: "nearest", behavior: scrollMode() });
+            });
+            onEvidenceHover(btn, () => {
+              syncEvidenceHighlights(ev.evidence_id);
+              revealClaim(ev.evidence_id, false);
+            });
+            btn.addEventListener("pointerleave", () => syncEvidenceHighlights());
             if (getFieldRegion(ev.evidence_id)) {
               const wrap = document.createElement("div"); wrap.className = "evrow-wrap";
               const cropBtn = document.createElement("button"); cropBtn.type = "button";
@@ -1145,7 +1278,12 @@
         }
         if (isChip) { btn.setAttribute("aria-label", "Mở bằng chứng chú thích " + fn); btn.textContent = String(fn); }
         else { btn.appendChild(document.createTextNode(labelText)); const sup = document.createElement("sup"); sup.textContent = String(fn); btn.appendChild(sup); }
-        btn.addEventListener("click", function () { selectEvidence(eid, true); });
+        btn.setAttribute("aria-controls", "ev-detail-card");
+        onEvidenceHover(btn, () => selectEvidence(eid, true));
+        btn.addEventListener("click", () => {
+          selectEvidence(eid, true);
+          if (matchMedia("(max-width: 899px)").matches) el.evDetailCard.focus({ preventScroll: true });
+        });
         return btn;
       }
       function buildAnnotatedParagraph(claim, extraClass) {
@@ -1188,16 +1326,6 @@
         unmatched.forEach(function (c) { p.appendChild(makeMarkBtn(c.eid, "", true)); });
         return p;
       }
-      function updateStamp(status, claims) {
-        const meta = STATUS_META[status] || STATUS_META.abstained, total = claims.length;
-        const supported = claims.filter(function (c) { return Array.isArray(c.evidence_ids) && c.evidence_ids.length > 0; }).length;
-        el.stampOuter.setAttribute("stroke", meta.color); el.stampOuter.setAttribute("stroke-dasharray", meta.dash);
-        el.stampInner.setAttribute("stroke", meta.color); el.stampRingText.parentNode.setAttribute("fill", meta.color);
-        el.stampRingText.textContent = meta.ring; el.stampBig.setAttribute("fill", meta.color);
-        el.stampBig.textContent = supported + "/" + total; el.stampSmall.setAttribute("fill", meta.color);
-        el.stampSmall.textContent = meta.small;
-        el.stampSvg.setAttribute("aria-label", meta.label + ": " + supported + " trên " + total + " khẳng định có bằng chứng");
-      }
       function isLegalOnlyClaim(claim) {
         const ids = Array.isArray(claim.evidence_ids) ? claim.evidence_ids : [];
         return claim.kind === "fact" && ids.length > 0 && ids.every(function (id) { return id.startsWith("EV_RAG_"); });
@@ -1229,10 +1357,10 @@
       function renderResultCard(data, requestSnapshot) {
         const resp = data.response || {}, status = resp.status || "abstained", meta = STATUS_META[status] || STATUS_META.abstained;
         const claims = Array.isArray(resp.claims) ? resp.claims : [];
-        const supported = claims.filter(function (c) { return Array.isArray(c.evidence_ids) && c.evidence_ids.length > 0; }).length;
+        const supported = claims.filter(c => c.evidence_ids?.length && c.evidence_ids.every(id => state.evidenceMap.has(id))).length;
         el.resultSheet.setAttribute("data-status", status); el.resultEmpty.classList.add("hidden"); el.resultContent.classList.remove("hidden");
-        el.statusTag.textContent = meta.label;
-        el.statusNote.textContent = claims.length > 0 ? claims.length + " khẳng định, " + supported + " có bằng chứng"
+        el.statusTag.replaceChildren(icon(meta.symbol), meta.label);
+        el.statusNote.textContent = claims.length > 0 ? supported + "/" + claims.length + " khẳng định có bằng chứng"
           : (status === "needs_clarification"
             ? (data.evidence || []).length + " bằng chứng đã thu thập, chờ bổ sung dữ kiện"
             : (status === "pending_approval"
@@ -1240,15 +1368,20 @@
               : "Không phát sinh khẳng định suy đoán"));
         el.rawReason.textContent = "reason_code: " + (resp.reason_code || "") + " | biến thể " + (data.variant || state.variant); el.rawReason.classList.toggle("hidden", !state.evalMode);
         el.resultHeadline.textContent = REASON_HEADLINES[resp.reason_code] || meta.fallback;
-        updateStamp(status, claims);
+        el.stampSvg.querySelector("use").setAttribute("href", "#i-" + meta.symbol);
         const derived = claims.filter(function (c) { return c.kind === "derived"; });
         const nonLawFacts = claims.filter(function (c) { return c.kind === "fact" && !isLegalOnlyClaim(c); });
         const lawFacts = claims.filter(isLegalOnlyClaim);
-        const primary = derived.length > 0 || nonLawFacts.length > 0 ? derived.concat(nonLawFacts) : lawFacts.slice(0, 1);
+        const primary = derived.length ? derived : nonLawFacts.length ? nonLawFacts : lawFacts.slice(0, 1);
         const collapsedLaw = derived.length > 0 || nonLawFacts.length > 0 ? lawFacts : lawFacts.slice(1);
         const expFrag = document.createDocumentFragment();
         primary.forEach(function (claim, idx) { expFrag.appendChild(buildAnnotatedParagraph(claim, idx > 0 ? "claim-p-sub" : "")); });
         el.explanationWrap.replaceChildren(expFrag); el.explanationWrap.classList.toggle("hidden", primary.length === 0);
+        const facts = derived.length ? nonLawFacts : [];
+        el.factDetails.open = false;
+        el.factDetails.classList.toggle("hidden", !facts.length);
+        el.factDetails.querySelector("summary").textContent = "Dữ kiện đối chiếu (" + facts.length + ")";
+        document.getElementById("fact-claims").replaceChildren(...facts.map(c => buildAnnotatedParagraph(c, "claim-p-sub")));
         renderCalcSheets(derived);
         renderClarifyPanel(resp, requestSnapshot);
         renderPendingPanel(resp, claims);
@@ -1925,6 +2058,7 @@
           syncFieldRegions(queryData);
 
           renderResultCard(queryData, requestSnapshot);
+          showComposer(false);
           renderEvidencePool(queryData.evidence || []);
           syncReceiptChipStates();
 
@@ -1976,7 +2110,8 @@
           if (reqSeq === state.activeRequestSeq) {
             state.autoReplayPending = false;
             clearTraceView("Lượt chạy gần nhất gặp lỗi nên chưa có dữ liệu luồng mới.");
-            showError(err instanceof Error ? err.message : "Không kết nối được tới máy chủ cục bộ. Kiểm tra máy chủ đã bật rồi thử chạy lại.");
+            showComposer(true);
+            showError(err instanceof Error && !(err instanceof TypeError) ? err.message : "Không kết nối được tới máy chủ cục bộ. Kiểm tra máy chủ đã bật rồi thử chạy lại.");
           }
         } finally {
           if (reqSeq === state.activeRequestSeq) {
