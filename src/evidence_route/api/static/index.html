@@ -1075,6 +1075,7 @@
       }
 
       function formatEvidenceValue(item) {
+        if (item.value && typeof item.value === "object") return "Dữ liệu quy tắc";
         if (item.value === null || item.value === undefined) return item.evidence_id.indexOf("_premises_") !== -1 ? "Xem tiền đề" : "Chưa ghi";
         const raw = String(item.value);
         if (ENUM_VALUES[raw]) return ENUM_VALUES[raw];
@@ -1251,7 +1252,12 @@
         const h2 = document.createElement("h2"); h2.className = "ev-detail-title"; h2.textContent = titles.full;
         frag.appendChild(h2);
 
-        if (!(kind === "rag" && String(item.value || "") === String(item.source_ref || ""))) {
+        if (item.value && typeof item.value === "object") {
+          const fields = Object.entries(item.value).map(([key, value]) => [
+            key, key.endsWith("_vnd") ? formatValueDisplay(value, "VND") : JSON.stringify(value)
+          ]);
+          frag.append(metadata(fields));
+        } else if (!(kind === "rag" && String(item.value || "") === String(item.source_ref || ""))) {
           const valDiv = document.createElement("div"); valDiv.className = "ev-detail-val num";
           valDiv.textContent = formatEvidenceValue(item);
           frag.appendChild(valDiv);
@@ -1354,7 +1360,7 @@
         return state.footnoteMap.get(eid);
       }
       function evidenceMatchTokens(ev) {
-        if (!ev || ev.value === null || ev.value === undefined) return [];
+        if (!ev || ev.value == null || typeof ev.value === "object") return [];
         const raw = String(ev.value).trim();
         if (!raw) return [];
         if (ev.unit === "VND" && /^-?\d+(?:\.\d+)?$/.test(raw)) {
@@ -1646,42 +1652,51 @@
 
 
       function isNonNegNumericValue(v) {
-        return v !== null && v !== undefined && /^\d+(?:\.\d+)?$/.test(String(v));
+        return (typeof v === "string" || typeof v === "number") && Number.isFinite(Number(v)) && /^\d+(?:\.\d+)?$/.test(String(v));
       }
 
-      function pickStructuredCalcNum(obj, keys) {
-        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-        for (let i = 0; i < keys.length; i++) { if (isNonNegNumericValue(obj[keys[i]])) return String(obj[keys[i]]); }
+      function reportedVnd(source, value) {
+        return { evidence_id: source.evidence_id, value, unit: "VND" };
+      }
+
+      function structuredVnd(items, ...keys) {
+        for (const ev of items) {
+          if (!ev.value || typeof ev.value !== "object" || Array.isArray(ev.value)) continue;
+          for (const key of keys) {
+            if (isNonNegNumericValue(ev.value[key])) return reportedVnd(ev, ev.value[key]);
+          }
+        }
         return null;
       }
-      function extractEwalletWaterfallData(evs, calcEvs, premises) {
-        const rulesEvs = evs.filter(function (ev) { return ev.agent === "rules" || ev.evidence_id.startsWith("EV_CALC_"); });
-        const structEv = rulesEvs.find(function (ev) { return ev.value && typeof ev.value === "object" && !Array.isArray(ev.value); });
-        const sObj = structEv ? structEv.value : null;
-        const premEv = rulesEvs.find(function (ev) { return ev.evidence_id.indexOf("_premises_") !== -1; });
-        const verdictEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_verdict_") !== -1; });
-        const sCum = pickStructuredCalcNum(sObj, ["cumulative_vnd", "cum"]), sEx = pickStructuredCalcNum(sObj, ["excess_vnd", "excess"]);
-        const cumEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_cum_") !== -1 && isNonNegNumericValue(ev.value); }) || (sCum !== null ? { evidence_id: structEv.evidence_id, value: sCum, unit: "VND" } : null);
-        const excessEv = calcEvs.find(function (ev) { return ev.evidence_id.indexOf("_excess_") !== -1 && isNonNegNumericValue(ev.value); }) || (sEx !== null ? { evidence_id: structEv.evidence_id, value: sEx, unit: "VND" } : null);
-        const priorPart = premises.find(function (p) { return p.key === "monthly_prior_spend_vnd" && isNonNegNumericValue(p.raw); });
-        const sPrior = pickStructuredCalcNum(sObj, ["monthly_prior_spend_vnd", "prior_vnd"]);
-        const priorEv = evs.find(function (ev) { return ev.unit === "VND" && ev.evidence_id.indexOf("_prior_") !== -1 && isNonNegNumericValue(ev.value); })
-          || (priorPart && premEv ? { evidence_id: premEv.evidence_id, value: priorPart.raw, unit: "VND", label: PREMISE_LABELS.monthly_prior_spend_vnd } : null)
-          || (sPrior !== null ? { evidence_id: structEv.evidence_id, value: sPrior, unit: "VND", label: PREMISE_LABELS.monthly_prior_spend_vnd } : null);
-        let recTotals = evs.filter(function (ev) { return ev.evidence_id.startsWith("EV_REC_") && ev.evidence_id.endsWith("_total") && isNonNegNumericValue(ev.value); });
-        const sTx = recTotals.length === 0 ? pickStructuredCalcNum(sObj, ["transaction_vnd"]) : null;
-        if (sTx !== null) recTotals = [{ evidence_id: structEv.evidence_id, value: sTx, unit: "VND" }];
-        let limitEv = evs.find(function (ev) { return ev.unit === "VND" && (ev.evidence_id.indexOf("_cap_") !== -1 || ev.evidence_id.indexOf("_limit_") !== -1 || ev.evidence_id.startsWith("EV_LAW_")) && isNonNegNumericValue(ev.value); }) || null;
-        const sLim = !limitEv ? pickStructuredCalcNum(sObj, ["limit_vnd", "cap_vnd"]) : null;
-        if (sLim !== null) limitEv = { evidence_id: structEv.evidence_id, value: sLim, unit: "VND" };
-        if (!limitEv) {
-          const capSrc = verdictEv || cumEv || excessEv;
-          const capM = (verdictEv && verdictEv.quote && /\bcap=(\d+(?:\.\d+)?)\s*VND\b/.exec(verdictEv.quote))
-            || (capSrc && capSrc.quote && /^monthly_receipts_sum_vnd\b[^>]*>\s*(\d+(?:\.\d+)?)\s*VND$/.exec(capSrc.quote))
-            || (excessEv && excessEv.quote && /^limit_excess_vnd\s*=\s*\d+(?:\.\d+)?\s*-\s*(\d+(?:\.\d+)?)\s*=\s*\d+(?:\.\d+)?\s*VND$/.exec(excessEv.quote));
-          if (capM && isNonNegNumericValue(capM[1])) limitEv = { evidence_id: (verdictEv || capSrc).evidence_id, value: capM[1], unit: "VND" };
+
+      function quotedLimit(items) {
+        for (const ev of items) {
+          const quote = ev.quote || "";
+          const cap = /\bcap\s*=\s*(\d+(?:\.\d+)?)\s*VND\b/.exec(quote)
+            || /\b(?:limit_vnd|cap_vnd)\s*=\s*(\d+(?:\.\d+)?)(?=\s*VND\b|[;,\s)]|$)/.exec(quote);
+          if (cap && isNonNegNumericValue(cap[1])) return reportedVnd(ev, cap[1]);
         }
-        return { priorEv: priorEv, recTotals: recTotals, cumEv: cumEv, excessEv: excessEv, limitEv: limitEv };
+        return null;
+      }
+
+      function extractEwalletWaterfallData(evs, calcEvs, premises) {
+        const items = evs.filter(ev => ev.evidence_id.startsWith("EV_CALC_"));
+        const scalar = field => calcEvs.find(ev => (!ev.unit || ev.unit === "VND") && ev.evidence_id.includes(field) && isNonNegNumericValue(ev.value));
+        const cumEv = scalar("_cum_") || structuredVnd(items, "cumulative_vnd", "cum");
+        const excessEv = scalar("_excess_") || structuredVnd(items, "excess_vnd", "excess");
+        const premEv = items.find(ev => ev.evidence_id.includes("_premises_"));
+        const prior = premises.find(p => p.key === "monthly_prior_spend_vnd" && isNonNegNumericValue(p.raw));
+        const priorEv = scalar("_prior_") || structuredVnd(items, "monthly_prior_spend_vnd", "prior_vnd")
+          || (premEv && prior ? reportedVnd(premEv, prior.raw) : null);
+        const recTotals = evs.filter(ev => ev.evidence_id.startsWith("EV_REC_")
+          && ev.unit === "VND" && ev.evidence_id.endsWith("_total") && isNonNegNumericValue(ev.value));
+        const transaction = structuredVnd(items, "transaction_vnd");
+        if (!recTotals.length && transaction) recTotals.push(transaction);
+        const limitEv = structuredVnd(items, "limit_vnd", "cap_vnd")
+          || evs.find(ev => ev.unit === "VND" && isNonNegNumericValue(ev.value)
+            && (ev.evidence_id.startsWith("EV_LAW_") || (items.includes(ev) && /_(?:cap|limit)_/.test(ev.evidence_id))))
+          || quotedLimit(items);
+        return { priorEv, recTotals, cumEv, excessEv, limitEv };
       }
 
       function buildWaterfallFigure(priorEv, recTotals, cumEv, excessEv, limitEv) {
