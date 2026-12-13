@@ -1673,7 +1673,8 @@
         for (const ev of items) {
           const quote = ev.quote || "";
           const cap = /\bcap\s*=\s*(\d+(?:\.\d+)?)\s*VND\b/.exec(quote)
-            || /\b(?:limit_vnd|cap_vnd)\s*=\s*(\d+(?:\.\d+)?)(?=\s*VND\b|[;,\s)]|$)/.exec(quote);
+            || /\b(?:limit_vnd|cap_vnd)\s*=\s*(\d+(?:\.\d+)?)(?=\s*VND\b|[;,\s)]|$)/.exec(quote)
+            || /^monthly_receipts_sum_vnd\b[^>]*>\s*(\d+(?:\.\d+)?)\s*VND$/.exec(quote);
           if (cap && isNonNegNumericValue(cap[1])) return reportedVnd(ev, cap[1]);
         }
         return null;
@@ -2153,7 +2154,9 @@
         const labels = { matched: "Khớp sao kê", amount_mismatch: "Chênh lệch số tiền",
           missing_ledger_entry: "Không có bút toán phù hợp", ambiguous_ledger_match: "Nhiều bút toán phù hợp" };
         const answered = result.response.status === "answered";
-        const title = (answered && labels[result.reconciliation_status]) || STATUS_META[result.response.status]?.label || "Cần rà soát";
+        const title = (answered && labels[result.reconciliation_status])
+          || (result.response.status === "abstained" && labels[result.response.reason_code])
+          || STATUS_META[result.response.status]?.label || "Cần rà soát";
         const matched = answered && result.reconciliation_status === "matched";
         const amount = value => answered && value != null ? formatValueDisplay(value, "VND") : "";
         govResult.replaceChildren(governanceHeading(title, matched ? "good" : "warn"), metadata([
@@ -2170,15 +2173,18 @@
         govResult.setAttribute("aria-busy", "true");
         govResult.textContent = "Đang xử lý…";
         try {
+          const hasPayload = payload !== undefined;
+          const headers = { Accept: "application/json" };
+          if (hasPayload) headers["Content-Type"] = "application/json";
           const res = await fetch(path, {
-            cache: "no-store", method: payload ? "POST" : "GET",
-            headers: { "Content-Type": "application/json" },
-            body: payload ? JSON.stringify(payload) : undefined
+            cache: "no-store", method: hasPayload ? "POST" : "GET",
+            headers, body: hasPayload ? JSON.stringify(payload) : undefined
           });
-          const data = await res.json();
           if (seq !== govRequest) return;
-          if (res.ok) render(data);
-          else if (res.status === 404 && path === "/v1/audit/verify") {
+          if (res.ok) {
+            const data = await res.json();
+            if (seq === govRequest) render(data);
+          } else if (res.status === 404 && path === "/v1/audit/verify") {
             govResult.textContent = "Máy chủ chưa cấu hình nhật ký kiểm toán.";
           } else {
             govResult.textContent = "Không thể xử lý (HTTP " + res.status + "). Kiểm tra thông tin và thử lại.";
