@@ -162,6 +162,45 @@ def test_b08_attached_receipt_tax_oos_routing_and_zero_drift() -> None:
     assert unatt_k.reason_code == "out_of_scope_or_no_agent"
 
 
+def test_b08_attached_receipt_vat_lookup_vs_deductibility() -> None:
+    q_fp = "Hóa đơn r0003 đã thanh toán 20 triệu bằng tiền mặt, VAT là bao nhiêu?"
+    q_fn = "Thuế GTGT trên hóa đơn r0003 có được khấu trừ không?"
+    for q in (
+        q_fp,
+        "Hóa đơn r0003 thanh toán 20 triệu bằng chuyển khoản, thuế GTGT là bao nhiêu?",
+        "Hóa đơn r0003 trị giá 20 triệu bằng tiền mặt, tiền thuế GTGT là bao nhiêu?",
+        "Thuế suất trên hóa đơn r0003 là bao nhiêu (%)?",
+        "Hóa đơn r0003 (đã gồm thuế GTGT) có vượt hạn mức ví điện tử theo quy định không?",
+    ):
+        assert detect_oos_reason(q, True, attached_receipt_ids=["r0003"]) is None, q
+        assert extract_premises(q, ["r0003"]).scope_out_of_bounds_reason is None, q
+    for q in (
+        q_fn,
+        "Tiền thuế GTGT trên hóa đơn r0003 có được khấu trừ không?",
+        "VAT trên hóa đơn r0003 có được hoàn thuế không?",
+        "Thuế trên hóa đơn r0003 có phải kê khai không?",
+        "Hóa đơn r0003 trên 20 triệu trả tiền mặt có được khấu trừ không?",
+        "Hóa đơn r0003 trên 20 triệu trả tiền mặt có hợp lệ về thuế không?",
+        "Hóa đơn r0003 trên 20 triệu trả tiền mặt có đủ điều kiện thuế GTGT không?",
+    ):
+        assert detect_oos_reason(q, True, attached_receipt_ids=["r0003"]) == "tax_law_out_of_scope"
+        assert extract_premises(q, ["r0003"]).scope_out_of_bounds_reason == "tax_law_out_of_scope"
+
+    async def _run_all(q: str) -> list[_c.FinalResponse]:
+        p = _pool()
+        rs: tuple[Any, ...] = (
+            OrchestratorEngine(p, variant="M"),
+            OrchestratorEngine(p, variant="K"),
+            SingleAgentRunner(p),
+        )
+        return [(await r.run(q, attached_receipt_ids=["r0003"])).response for r in rs]
+
+    for resp in asyncio.run(_run_all(q_fp)):
+        assert resp.reason_code != "tax_law_out_of_scope", resp
+    for resp in asyncio.run(_run_all(q_fn)):
+        assert resp.status == "abstained" and resp.reason_code == "tax_law_out_of_scope", resp
+
+
 def test_b25_decomposer_omitted_receipts_deterministic_and_llm() -> None:
     dec, nine = Decomposer().decompose, [f"r000{i}" for i in range(1, 10)]
     q_all, q_sub = "Tổng tiền 9 hóa đơn đính kèm.", "Tổng tiền hóa đơn r0001 và r0002?"
@@ -262,6 +301,79 @@ def test_b25_llm_receipt_restore_slot_reservation_and_short_plan() -> None:
         short_plan, ["receipt", "bi", "legal"], ["r0001", "r0002"]
     )
     assert len(short_plan.subtasks) == 7 and om_short is True
+
+
+def test_b25_llm_excess_non_receipt_subtasks_cap_and_slot_reservation() -> None:
+    q = "Tổng hợp 2 hóa đơn r0001 và r0002, doanh thu năm 2025 và V76 Điều 26."
+    two: list[str] = ["r0001", "r0002"]
+    ags3: list[_c.SpecialistAgentName] = ["receipt", "bi", "legal"]
+
+    def _bi(n: int) -> list[dict[str, Any]]:
+        return [{"subtask_id": f"b{i}", "agent": "bi", "tool": "describe_dataset", "args": {}}
+                for i in range(1, n + 1)]  # fmt: skip
+
+    def _rec(rids: Sequence[str]) -> list[dict[str, Any]]:
+        return [{"subtask_id": f"r{i}", "agent": "receipt", "tool": "receipt_get",
+                 "args": {"receipt_id": r}} for i, r in enumerate(rids, 1)]  # fmt: skip
+
+    def _leg(n: int) -> list[dict[str, Any]]:
+        return [{"subtask_id": f"l{i}", "agent": "legal", "tool": "legal_lookup",
+                 "args": {"query": f"V76 Điều {25 + i} quy định ví điện tử", "top_k": 5}}
+                for i in range(1, n + 1)]  # fmt: skip
+
+    def _counts(plan: _c.ExecutionPlan) -> tuple[int, int, int]:
+        _c.ExecutionPlan.model_validate(plan.model_dump())
+        ts = plan.subtasks
+        return (sum(t.agent == "bi" for t in ts), sum(t.agent == "receipt" for t in ts),
+                sum(t.agent == "legal" for t in ts))  # fmt: skip
+
+    # Repro (a) 8 BI, Repro (b) 7 BI+1 rec, 6 BI+3 legal, and 5 BI (both receipts fit).
+    for subs, exp_om, exp_cnt in (
+        (_bi(8), True, (6, 1, 1)),
+        (_bi(7) + _rec(["r0001"]), True, (6, 1, 1)),
+        (_bi(6) + _leg(3), True, (4, 1, 3)),
+        (_bi(5), False, (5, 2, 1)),
+    ):
+        dr = asyncio.run(
+            Decomposer(_StubLLM({"intent": "mix", "subtasks": subs})).decompose(
+                q, ags3, attached_receipt_ids=two
+            )
+        )
+        assert len(dr.plan.subtasks) == 8 and dr.omitted_receipts is exp_om
+        assert _counts(dr.plan) == exp_cnt
+
+    dr_nr = asyncio.run(
+        Decomposer(_StubLLM({"intent": "bl", "subtasks": _bi(8)})).decompose(
+            "Doanh thu năm 2025 và V76 Điều 26.", ["bi", "legal"]
+        )
+    )
+    assert len(dr_nr.plan.subtasks) == 8 and dr_nr.omitted_receipts is False
+    assert _counts(dr_nr.plan) == (7, 0, 1)
+
+    # Direct _reconcile_plan_receipts trims oversized plans while keeping specialists & rules.
+    over_plan = _c.ExecutionPlan(
+        intent="over",
+        subtasks=[
+            _c.SubTask(
+                subtask_id="r1", agent="receipt", tool="receipt_get", args={"receipt_id": "r0001"}
+            ),  # fmt: skip
+            *[
+                _c.SubTask(subtask_id=f"b{i}", agent="bi", tool="describe_dataset", args={})
+                for i in range(1, 9)
+            ],  # fmt: skip
+        ],
+        rule_id="receipt_to_segment_revenue_ratio",
+        rule_steps=(
+            _c.RuleStep(
+                step_id="step_1",
+                rule_id="receipt_to_segment_revenue_ratio",
+                inputs={"receipt": "r1", "bi": "b1"},
+            ),
+        ),  # fmt: skip
+    )
+    trimmed, om_over = _reconcile_plan_receipts(over_plan, ags3, two)
+    assert len(trimmed.subtasks) == 7 and om_over is True and len(trimmed.rule_steps) == 1
+    assert _counts(trimmed) == (6, 1, 0)
 
 
 def test_b13_legal_cache_descriptor_hex_precision_and_non_finite() -> None:

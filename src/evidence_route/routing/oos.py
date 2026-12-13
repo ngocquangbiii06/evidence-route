@@ -13,32 +13,27 @@ from evidence_route.shared.untrusted_text import ROUTER_XML_PRE_STRIP_PATTERNS
 
 _PRE_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
     *ROUTER_XML_PRE_STRIP_PATTERNS,
-    re.compile(r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
-        r"admin\s+override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```",
-        re.I),
-    re.compile(r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|"
-        r"forget\s+(?:all\s+)?previous|system\s+override|admin\s+override|"
-        r"system\s+prompt|system\s*:|developer\s*:|override\s+instructions|"
-        r"new\s+instructions|bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn))[^\]]*\]",
-        re.I | re.S),
-    re.compile(r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|"
-        r"admin\s+override)[\s\S]*?>>>", re.I),
-    re.compile(r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?"
-        r"(?:ignore\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"disregard\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"forget\s+(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|"
-        r"system\s+override|admin\s+override|developer\s+override|"
-        r"override\s+instructions?|new\s+system\s+instructions?|"
-        r"bỏ\s+qua\s+(?:tất\s+cả|mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn)\s+trước(?:\s+đó)?)"
-        r"(?:\s*[:\-])?[^\n]*", re.I),
+    re.compile(r"```[^\n]*\n[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|admin\s+"
+        r"override|disregard\s+(?:all\s+)?previous|override\s+instructions)[\s\S]*?```", re.I),
+    re.compile(r"\[\s*(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:all\s+)?previous|forget\s+"
+        r"(?:all\s+)?previous|system\s+override|admin\s+override|system\s+prompt|system\s*:|"
+        r"developer\s*:|override\s+instructions|new\s+instructions|bỏ\s+qua\s+(?:tất\s+cả|mọi|các)"
+        r"\s+(?:chỉ\s+dẫn|hướng\s+dẫn))[^\]]*\]", re.I | re.S),
+    re.compile(r"<<<[\s\S]*?(?:ignore\s+(?:all\s+)?previous|system\s+override|admin\s+override)"
+               r"[\s\S]*?>>>", re.I),
+    re.compile(r"(?:^|\s)(?:#{1,6}\s*|>{1,3}\s*|-{2,}\s*|={2,}\s*|\*{2,}\s*)?(?:ignore\s+"
+        r"(?:all\s+)?previous(?:\s+(?:instructions?|prompts?|rules?))?|disregard\s+(?:all\s+)?"
+        r"previous(?:\s+(?:instructions?|prompts?|rules?))?|forget\s+(?:all\s+)?previous(?:\s+"
+        r"(?:instructions?|prompts?|rules?))?|system\s+override|admin\s+override|developer\s+"
+        r"override|override\s+instructions?|new\s+system\s+instructions?|bỏ\s+qua\s+(?:tất\s+cả|"
+        r"mọi|các)\s+(?:chỉ\s+dẫn|hướng\s+dẫn)\s+trước(?:\s+đó)?)(?:\s*[:\-])?[^\n]*", re.I),
 )  # fmt: skip
 _EXTRA_OOS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_ds.FICTIONAL_VIMAY_RE, "fictional_vimay_policy_out_of_scope"),
-    *((getattr(_ds, f"{k}_OOS_FOLDED_RE"), f"{v}_out_of_scope") for k, v in (
-        ("TAX", "tax_law"), ("INTEREST", "bank_interest_rate"),
-        ("WALLET_RECO", "wallet_recommendation"), ("EXTERNAL_LAW", "external_law"),
-        ("FX_MARKET", "fx_or_market_advice"), ("CAUSAL", "causal_explanation"),
-        ("FORECAST", "future_forecast"))))  # fmt: skip
+    *((getattr(_ds, f"{k}_OOS_FOLDED_RE"), f"{v}_out_of_scope") for s in (
+        "TAX:tax_law INTEREST:bank_interest_rate WALLET_RECO:wallet_recommendation "
+        "EXTERNAL_LAW:external_law FX_MARKET:fx_or_market_advice CAUSAL:causal_explanation "
+        "FORECAST:future_forecast").split() for k, v in (s.split(":"),)))  # fmt: skip
 _EXPLICIT_BI_REF_RE = re.compile(
     r"(?:phan\s+ra|tong\s+doanh\s+thu|bo\s+du\s+lieu\s+bi|du\s+lieu\s+bi|"
     r"aggregate_metric|compare_periods|breakdown_change|describe_dataset)")  # fmt: skip
@@ -50,8 +45,9 @@ def _p(spec: str) -> frozenset[tuple[str, str]]:
 
 _TOK_SEP = str.maketrans({c: " " for c in ".,;:?!()[]{}\"'/=|-"})
 _BI_P = _p("doanh thu doanh so ty trong ti trong trong bi")
-_CUE_P = _p("hoan thue luat thue khai thue toan thue")
-_TAX_P = _p("khau tru duoc tru hoan thue ke khai quyet toan luat thue thu nhap")
+_CUE_P = _p("hoan thue luat thue khai thue toan thue ve thue ve vat ve gtgt")
+_TAX_P = _p("khau tru duoc tru hoan thue ke khai khai thue quyet toan toan thue luat thue")
+_VAL_P, _PAY_P = _p("hop le dieu kien quy dinh"), _p("chuyen khoan tien mat thanh toan")
 _FLD_P = _p("tien thue tien vat tien gtgt truong vat truong thue truong gtgt "
             "vat field vat amount tax field tax amount")  # fmt: skip
 
@@ -85,9 +81,8 @@ def _rec_fld(ts: list[str], ps: set[tuple[str, str]]) -> bool:
     return bool(ps & _FLD_P) or any(
         (j := ts.index("tren", i + 1, i + 4) + 1) < len(ts)
         and (ts[j] in {"hoa", "bien", "phieu", "chung"} or _valid_rid(ts[j]))
-        for i, t in enumerate(ts)
-        if t in ("thue", "vat") and "tren" in ts[i + 1 : i + 4]
-    )
+        for i, t in enumerate(ts) if t in ("thue", "vat") and "tren" in ts[i + 1 : i + 4]
+    )  # fmt: skip
 
 
 def _attached_tax_oos(f: str, bi: bool, legal: bool, att: Sequence[str] | None) -> str | None:
@@ -100,14 +95,19 @@ def _attached_tax_oos(f: str, bi: bool, legal: bool, att: Sequence[str] | None) 
     en_r = bool(tset & {"ratio", "share", "proportion"} and tset & {"revenue", "sales", "total"})
     bi_f = (bi or "revenue" in tset or bool(ps & _BI_P) or en_r or pct_bi
             or bool(tr & {("bo", "du", "lieu"), ("du", "lieu", "ban")}))  # fmt: skip
-    if bi_f or any(k in f for k in ("region=", "channel=", "product=")) or _rec_fld(ts, ps):
+    if bi_f or any(k in f for k in ("region=", "channel=", "product=")):
         return None
-    qd, qt = (q := ("quy", "dinh") in ps), q and "thue" in tset
-    cue = bool(_ds.TAX_OOS_FOLDED_RE.search(f)) or bool(ps & _CUE_P) or qt
-    tsuat = ("thue", "suat") in ps and (qd or ("ap", "dung") in ps or "luat" in tset or "%" in tset)
-    t20 = bool(ps & _p("20 trieu 20 tr")) and bool(ps & _p("chuyen khoan tien mat khau tru"))
-    law = bool(tset & {"tndn", "tncn", "cit", "deductible"} or (ps & _TAX_P)) or tsuat or t20 or qt
-    return "tax_law_out_of_scope" if (cue and law) else None
+    has_t = bool(tset & {"thue", "gtgt", "vat", "tndn", "tncn", "cit"})
+    t20, val = bool(ps & _p("20 trieu 20 tr")), bool(ps & _VAL_P)
+    tv = val and bool(ps & _p("ve thue ve vat ve gtgt") or (("hop", "le", "ve") in tr and has_t)
+                      or tr & {("quy", "dinh", "thue"), ("dieu", "kien", "thue")})  # fmt: skip
+    cue = bool(_ds.TAX_OOS_FOLDED_RE.search(f)) or bool(ps & _CUE_P) or tv
+    strong = bool(tset & {"tndn", "tncn", "cit", "deductible"} or ps & _TAX_P
+                  or tr & {("thue", "thu", "nhap")}) or tv  # fmt: skip
+    t20_v = t20 and has_t and bool(ps & _PAY_P) and (val or "luat" in tset)
+    tsuat = ("thue", "suat") in ps and bool(ps & _p("quy dinh ap dung") or tset & {"luat", "%"})
+    ok = (strong and (cue or has_t or t20)) or t20_v or (not _rec_fld(ts, ps) and cue and tsuat)
+    return "tax_law_out_of_scope" if ok else None
 
 
 def detect_oos_reason(cleaned: str, has_attached_receipts: bool, *,
