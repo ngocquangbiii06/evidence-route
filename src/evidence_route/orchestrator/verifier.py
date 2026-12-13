@@ -16,6 +16,13 @@ from evidence_route.contracts import (
 from evidence_route.security import check_output_safety
 
 SPECIALIST_AGENTS: frozenset[str] = frozenset({"legal", "bi", "receipt"})
+_RECONCILIATION = "bank_receipt_reconciliation"
+_REQUIRED_AGENTS = {
+    "ewallet_monthly_limit": {"receipt", "legal"},
+    "dpl_cross_border_penalty_cap": {"bi", "legal"},
+    "receipt_to_segment_revenue_ratio": {"receipt", "bi"},
+    _RECONCILIATION: {"receipt", "bi"},
+}
 TAINTED_TOOL_STATUSES: frozenset[str] = frozenset({"review", "error", "insufficient"})
 
 DEFAULT_CLARIFICATION_FALLBACK = (
@@ -132,14 +139,17 @@ def _build_valid_evidence_index(
 
 
 def _is_valid_derived_claim(claim: Claim, cited_items: Sequence[EvidenceItem]) -> bool:
-    if claim.rule_id is None or not claim.rule_id.strip():
+    rule = claim.rule_id
+    if not rule or not (required := _REQUIRED_AGENTS.get(rule)):
         return False
+    expected_tool = rule if rule == _RECONCILIATION else f"rules.{rule}"
+    calc = [ev for ev in cited_items if ev.agent == "rules"]
     # A premise record (value=None) is provenance only; the claim must cite a computed result.
-    has_calc = any(
-        ev.evidence_id.startswith("EV_CALC_") and ev.agent == "rules" and ev.value is not None
-        for ev in cited_items
+    return (
+        required <= {ev.agent for ev in cited_items}
+        and any(ev.value is not None for ev in calc)
+        and all(ev.tool == expected_tool and ev.evidence_id.startswith("EV_CALC_") for ev in calc)
     )
-    return has_calc and any(ev.agent in SPECIALIST_AGENTS for ev in cited_items)
 
 
 def _validate_claim(
@@ -159,6 +169,10 @@ def _validate_claim(
         if (ev := valid_evidence.get(eid)) is None:
             return None
         cited_items.append(ev)
+    if claim.kind == "fact" and any(
+        ev.agent == "rules" or ev.evidence_id.startswith("EV_CALC_") for ev in cited_items
+    ):
+        return None
     if claim.kind == "derived" and not _is_valid_derived_claim(claim, cited_items):
         return None
     return cited_items

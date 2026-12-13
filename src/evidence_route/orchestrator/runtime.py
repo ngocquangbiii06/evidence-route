@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, TypeGuard, cast
 
@@ -48,8 +49,13 @@ EngineState = Literal["route", "decompose", "delegate", "verify", "respond"]
 
 _DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_LEGAL_CHUNKS = DEFAULT_REPLAY_DIR / "legal_chunks.json"
-_DEFAULT_MAX_STEPS = 6
-_DEFAULT_TIMEOUT_MS = 10_000
+_DEFAULT_BUDGETS = {
+    "max_steps": 8,
+    "tool_timeout_ms": 10_000,
+    "max_llm_calls_per_run": 5,
+    "max_tokens_in": 12_000,
+    "max_tokens_out": 2_000,
+}
 _UNAUTHORIZED_WARNINGS: frozenset[str] = frozenset(
     {"UNAUTHORIZED_TOOL_CALL", "RECEIPT_NOT_ATTACHED_TO_REQUEST"}
 )
@@ -144,14 +150,19 @@ class RunSession:
 def load_runtime_budgets(config_path: Path | str | None = None) -> dict[str, int]:
     """Read runtime execution budgets from configs/agents.yaml."""
     path = Path(config_path) if config_path is not None else DEFAULT_AGENTS_CONFIG_PATH
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return _parse_runtime_budgets(path.read_text(encoding="utf-8") if path.is_file() else "").copy()
+
+
+@lru_cache(maxsize=8)
+def _parse_runtime_budgets(text: str) -> dict[str, int]:
+    raw = yaml.safe_load(text)
     b = raw.get("budgets") if isinstance(raw, dict) else {}
-    b = b if isinstance(b, dict) else {}
-    ms, to = b.get("max_steps", _DEFAULT_MAX_STEPS), b.get("tool_timeout_ms", _DEFAULT_TIMEOUT_MS)
-    return {
-        "max_steps": int(ms) if isinstance(ms, int) and ms > 0 else 6,
-        "tool_timeout_ms": int(to) if isinstance(to, int) and to > 0 else 10_000,
-    }
+    budgets = _DEFAULT_BUDGETS.copy()
+    if isinstance(b, dict):
+        for key in budgets:
+            if type(value := b.get(key)) is int and value > 0:
+                budgets[key] = value
+    return budgets
 
 
 def _resolve_legal_backend(
