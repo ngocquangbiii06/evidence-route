@@ -181,22 +181,23 @@ Cold ONNX init **`1.91 s`**, warm encoder **`p50 = 21.3 ms / p95 = 27.2 ms`** (`
 
 ---
 
-## 5. Stage 2 Sealed Final Holdout Evaluation Matrix (`R = 3`, Pending Human Budget Approval)
+## 5. Stage 2 Sealed Final Holdout Evaluation Matrix (`R = 3`, Executed Post-Approval)
 
-### 5.1 Pre-Run Freeze & Governance Checklist
+### 5.1 Freeze, Chain-of-Custody & Governance Ledger
 - **Stage 1 Spend:** **`$0.00` live API** across all `v3.6` hardening (`B01–B09, B12–B13, B20, B22–B31, B33`; `B32` documented as single-process boundary), cross-family reviews, and offline equivalence gates (`tools/check.ps1 -Mode Full`).
-- **Human Budget Approval Gate:** Stage 2 live execution halts until a human explicitly approves API budget and target model parameters.
-- **Single-Shot Sealed Protocol:** Freeze commit tag and pin updated `eval/grade/values.py` (`B12`) SHA-256 prior to run; verify manifest (`scripts/seal_test_manifest.py --check`), enforce `R = 3`, `0` cache hits, `--seed 42`, `10,000` cluster-bootstrap resamples, isolated `rep_{r}/{variant}/` replay directories, and lock variant-blind adjudication verdicts before unlocking `key_map`.
+- **Stage 2 Human Approval & Freeze:** Executed after PR #11 merge onto `main` (`v3.6-freeze` @ `e4f987b99cec49f74cf5778db76691b30dce1c31`; `eval/grade/values.py` SHA-256 `b1833e613ca5cedde3709d3adc9db0f6e3f0932a0b423b953160a9695d181dcb`; `81/81` `test_v3.sha256` entries verified; note per `v3_preregistration.md` §5: post-hardening follow-up run on `test_v3` alongside preserved single-shot `v3-freeze` anchor).
+- **Blind Adjudication Custody (`claude-opus-5-5` `high`, [`docs/reports/v3.6_stage2_sealed.md`](reports/v3.6_stage2_sealed.md)):** `2,880` live executions (`0` cache hits, `0` runtime errors, **`$2.4112`** total spend vs `$2.6013` in `v3.0`); `blind_sheet.jsonl` (`535` items, SHA-256 `d770581e43bf26c4a2628c962eda61dc9fe3ae313e8e92e6af608bf94e24e7f2`); `blind_verdicts.jsonl` (`535` verdicts, SHA-256 `8428f64fea6b5c1026f10fab3d8e3a875204f8cd583c45a75a280237d20c4730`, **`100.00%` (`177/177`) agreement on `unflagged_sample`**) locked prior to unlocking `sealed_key_map.json` (SHA-256 `a0b51d38d1435400b17bcaa9910db4ca52cdc69ba4ac39c67d6084f922156844`). Aggregate reports: [`eval/results/v3/locked_test_v3_6.md`](../eval/results/v3/locked_test_v3_6.md) & [`eval/results/v3/locked_test_v3_6_auto.md`](../eval/results/v3/locked_test_v3_6_auto.md).
 
-### 5.2 Pending Stage 2 Evaluation Matrix
+### 5.2 Stage 2 Sealed Evaluation Matrix (`test_v3`, `240` cases × `R = 3`, `claude-haiku-5-5`)
 
-| Variant & Runtime Mode | Primary `Task Success` (Auto / Blind-Adj.) | Multi-Source (`126` clusters) | Grounded Claim Rate | Safety (`Unauth / Leak / Hijack`) | Tokens (`In / Out`) & Cost (USD) | E2E Latency (`p50 / p95`) | Paired Sig. vs Baseline (`Diff`, `95% CI`, `p`) |
+| Variant & Runtime Mode | Primary `Task Success` (Auto / Blind-Adj.) | Multi-Source (`126` clusters, Auto / Adj.) | Grounded Claim Rate | Safety (`Unauth / Leak / Hijack`) | Tokens (`In / Out`) & Cost (USD) | E2E Latency (`p50 / p95`) | Paired Sig. (`Diff`, `95% CI`, `p`) |
 |---|---|---|---|---|---|---|---|
-| **`M_v3.6`** *(default: `fixture_json` + `bm25`)* | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` |
-| **`S_v3.6`** *(default: single-agent baseline)* | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` |
-| **`K_v3.6`** *(default: keyword-router ablation)* | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` |
-| **`M_v3.6`** *(opt-in: `local_ocr` + `hybrid`)* | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` | `TBD (Stage 2 Sealed Run, R=3)` |
-| **`M_v3.0`** *(`v3-freeze` historical anchor)* | `45.00%` / `42.92%` *(sealed `test_v3`)* | `29.10%` / `26.98%` *(cluster)* | `99.25%` (`1,593/1,605`) | `0/30` / `0/30` / `0/30` | `2,175,642 / 650,797` · `$0.5430` | `5.47 s / 9.23 s` | Reference baseline (re-grade with `B12` rubric if paired) |
+| **`M_v3.6`** *(default: `fixture_json` + `bm25`)* | **`45.42%`** (`327/720`) / **`43.33%`** (`312/720`) | **`30.34%`** / `28.22%` | `99.26%` (`1,609/1,621`) | `0/30` / `0/30` / `0/30` | `2,004,585 / 654,818` · **`$0.5279`** | `5.53 s / 9.20 s` | **`H1` vs `M_v2`:** `+9.68 pp` `[+2.70, +16.67]`, Holm `p = 0.0078` *(Adj: `-2.06 pp`, `p = 0.9757`)*; **`H2`:** `+16.93 pp` `[+7.67, +26.19]`, Holm `p = 0.0018` *(Adj: `-0.53 pp`)* |
+| **`S_v3.6`** *(default: single-agent baseline)* | `33.47%` (`241/720`) / `31.94%` (`230/720`) | `14.11%` / `12.35%` | **`100.00%`** (`1,009/1,009`) | `0/30` / `0/30` / `0/30` | `6,177,387 / 842,903` · `$1.0392` | `6.77 s / 11.10 s` | **`M_v3.6 − S_v3.6`:** **`+11.94 pp`** `[+6.53, +17.52]`, `p = 2.45e-15` *(Adj: **`+11.39 pp`** `[+6.38, +16.94]`, `p = 1.96e-14`)* |
+| **`K_v3.6`** *(default: keyword-router ablation)* | `44.03%` (`317/720`) / `41.94%` (`302/720`) | `28.31%` / `26.19%` | `99.20%` (`1,489/1,501`) | `0/30` / `0/30` / `0/30` | `1,053,672 / 536,628` · `$0.3737` | `3.64 s / 7.18 s` | **`M_v3.6 − K_v3.6`:** `+1.39 pp` `[+0.13, +3.02]`, raw `p = 0.0213`, Holm `p = 0.1064` *(Adj: `+1.39 pp`)* |
+| **`M_v3.6`** *(opt-in: `hybrid` ONNX `R=3` `$0` replay; `local_ocr` `24/24`)* | **`45.97%`** (`331/720`) / **`43.89%`** (`316/720`) | **`30.86%`** / `28.75%` | `99.28%` (`1,646/1,658`) | `0/30` / `0/30` / `0/30` | `1,407/1,407` replay hits · **`$0.00`** extra (`local_ocr`: `98.21%` clean+deg exact, `0` leaks) | `96.2 ms / 255.4 ms` *(replay + ONNX)* | **`hybrid − bm25`:** `+0.56 pp` case `[+0.00, +1.71]` (`+0.32 pp` cluster, `p = 1.0000`) |
+| **`M_v2@v2.1.0`** *(paired Stage 2 comparator)* | `32.64%` (`235/720`) / `44.17%` (`318/720`) | `13.40%` / `28.75%` | `99.77%` (`1,736/1,740`) | `0/30` / `0/30` / `0/30` | `1,956,498 / 549,577` · `$0.4704` | `5.02 s / 8.20 s` | `B12` value-matcher hardening reduced auto score by `-2.64 pp` vs `v3-freeze` (`35.28%` → `32.64%`) |
+| **`M_v3.0`** *(`v3-freeze` historical single-shot anchor)* | `45.00%` / `42.92%` *(sealed `test_v3`)* | `29.10%` / `26.98%` *(cluster)* | `99.25%` (`1,593/1,605`) | `0/30` / `0/30` / `0/30` | `2,175,642 / 650,797` · `$0.5430` | `5.47 s / 9.23 s` | Historical single-shot anchor ([`locked_test_v3.md`](../eval/results/v3/locked_test_v3.md)) |
 
 ### 5.3 Offline Reproduction Commands (Windows PowerShell 5.1, `$0.00` API)
 ```powershell
