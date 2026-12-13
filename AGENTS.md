@@ -1,13 +1,13 @@
 # AGENTS.md — EvidenceRoute (`evidence_route`)
 
-Follow `docs/plans/2026-12-11-v3.4-plan.md`, `docs/plans/2026-12-11-v3.5-plan.md`, `docs/plans/2026-12-07-v3-plan.md`, and `docs/spec.md`.
+Follow `docs/plans/2026-12-13-v3.6-hardening-plan.md`, `docs/plans/2026-12-11-v3.4-plan.md`, `docs/plans/2026-12-11-v3.5-plan.md`, `docs/plans/2026-12-07-v3-plan.md`, and `docs/spec.md`.
 
 ## Commands (Windows PowerShell 5.1 — never use `&&`)
 - Sync: `uv sync --python 3.12 --dev`
 - Test: `uv run --python 3.12 pytest -q`
 - Parallel workers: `.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider <test_files>`
 - Check with `powershell -ExecutionPolicy Bypass -File tools/check.ps1 -Mode Fast|Standard|Full` (choose one mode, default `Standard`).
-- `Fast` runs formatting, lint, anchored gates, non-slow tests (`-TestPaths`) and dev G1. `Standard` adds types, snapshots, all tests and G1/G4. `Full` adds commit limits and G2.
+- `Fast` runs formatting, lint, anchored gates, non-slow tests (`-TestPaths`) and dev G1. `Standard` runs formatting, lint, pyright, leak-index, `quality_gates` + commit diff limits, ONNX/OCR snapshot verification, all pytest tests, and G1/G4. `Full` adds unwaived `240/240` local G2 replay.
 - Use `-BaseRef main` or another base. `-AllowDiff` overrides automatic `tests/golden/allow_diff.json`. Waivers cover changed outputs only, literal IDs for open datasets and counts for `*_check`.
 - Check-G2 (local replay): `uv run --python 3.12 python scripts/replay_check.py --verify --allow-output-diff tests/golden/g2_allow_diff.json --expected-outputs tests/golden/g2_unwaived_bd82356.json`
 - Receipt OCR offline eval (`$0`): `uv run --python 3.12 python scripts/v34_ocr_eval.py --mode precomputed --require-complete`

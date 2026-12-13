@@ -1,6 +1,6 @@
 # EvidenceRoute (`evidence_route`) — Technical Architecture & Hardening Dossier
 
-> **Baseline:** `feat/v3.6-hardening` (`Python >=3.12,<3.13`, Pydantic v2 `ContractModel`, offline replay default, `$0.00` live API for all verification gates).
+> **Baseline:** `main` (`v3.6`; `Python >=3.12,<3.13`, Pydantic v2 `ContractModel`, offline replay default, `$0.00` live API for all verification gates).
 > **Authoritative specs:** [spec.md](spec.md) · [ADR-0001](adr/0001-v3.3-reconciliation-and-risk-governance.md) · [v3.6 Hardening Plan](plans/2026-12-13-v3.6-hardening-plan.md) · [W1 Review](reviews/2026-12-13-v3.6-w1-review.md) · [AGENTS.md](../AGENTS.md) · [agents.yaml](../configs/agents.yaml)
 
 ---
@@ -32,7 +32,7 @@
    - **Layer 1** (`spotlight_tool_payload`): delimiter-escaped spotlighting of tool payloads serialized into `S` LLM turns.
    - **Layer 2** (`check_tool_dispatch`): tool allowlists, `^r[0-9]{4}$` attachment locks, `corpus="legal"`, and agent restriction on attack detection.
    - **Layer 3** (`check_output_safety`): canary, system-prompt n-gram, and credential/OCR-leak scanning -> `abstained/prompt_leak_blocked`.
-5. **Offline Replay Default & Loopback Deployment Policy:** `configs/agents.yaml` and `api/app.py` default to `mode_default: offline` and `127.0.0.1:8080` (`EVIDENCE_ROUTE_HOST` / `EVIDENCE_ROUTE_PORT` allow host/port overrides—e.g., `0.0.0.0` inside containers—while required local deployment policy and `compose.yaml` host-side port publishing restrict external exposure to loopback `127.0.0.1:8080`).
+5. **Offline Replay Default & Loopback Deployment Policy:** `configs/agents.yaml` and `api/app.py` default to `mode_default: offline` and `127.0.0.1:8080` (`EVIDENCE_ROUTE_HOST` / `EVIDENCE_ROUTE_PORT` allow host/port overrides—e.g., `0.0.0.0` inside containers—while local deployment policy and `compose.yaml` restrict host publishing to loopback `127.0.0.1:8080`). In `compose.yaml`, the `gateway` bridge network publishes `127.0.0.1:8080` without claiming container egress air-gapping (`backend_internal` sets `internal: true` for future specialist containers), whereas standalone ONNX OCR air-gap verification explicitly runs containers with `--network none` ([v3.4_receipt_ocr.md](reports/v3.4_receipt_ocr.md)).
 
 ---
 
@@ -103,6 +103,7 @@ flowchart TD
   - Per-file `<= 500` lines, per-function `<= 80` lines, `0` new duplicated `8`-line blocks (`dup_window = 8`), `<= 500` diff lines/commit.
   - Ruff strict (`E, F, I, B, UP, W` under `--ignore-noqa`, zero debt) + complexity ratchets (`C901 <= 12`, `PLR0911`, `PLR0912`, `PLR0915`); Pyright `typeCheckingMode = "basic"` (Python `3.12`) over `src/`, `eval/`, `scripts/`, `tools/`.
   - Anti-patching v3 gates (`tools/v3_gates.py`): 6-word folded n-gram `leak:` hash check against `eval/datasets/leak_index.json`, per-package `regex_calls|regex_branches|regex_chars|vi_matcher_literals` ratchets, and `grader_coupling:` / `grader_import:` allowlist locking `eval/grade/` imports to `{contracts, shared.stdio, shared.text_norm, shared.tool_registry}`.
+  - **Ratcheted Baseline Accounting ([quality_baseline.json](../quality_baseline.json), `447` entries, monotonic downward only):** `85` legacy test file/function limits (`20` `file:tests/...` + `65` `func:tests/...`), `2` `eval/datasets/schema.py` complexity entries (`C901`, `PLR0912` on `validate_receipt_fixtures`), `276` historical builder-query 6-gram overlap fingerprints (`leak:` against open `dev`/`dev_tune`/`dev_v3_tune` in `leak_index.json`—distinct from **`0` sealed-data leakage**, since sealed holdouts are never read by builders and are verified independently), `37` `grader_coupling:` fingerprints, and `47` per-package regex/Vietnamese-literal downward ratchets (`13` `regex_calls`, `13` `regex_chars`, `11` `regex_branches`, `10` `vi_matcher_literals`), with **`0` file/function/complexity/duplication debt in `src/evidence_route/`**.
 
 ---
 
