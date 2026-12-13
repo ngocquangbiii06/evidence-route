@@ -63,6 +63,31 @@ def _schema_has_open_object(node: Any) -> bool:
     return False
 
 
+_SCHEMA_MAPS = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+)
+_SCHEMA_CHILDREN = frozenset(
+    "items additionalItems prefixItems anyOf oneOf allOf not if then else contains propertyNames "
+    "additionalProperties unevaluatedItems unevaluatedProperties contentSchema".split()
+)
+
+
+def strip_schema_titles(schema: Any) -> Any:
+    """Remove schema annotations without altering property names or literal JSON values."""
+    if isinstance(schema, list):
+        return [strip_schema_titles(item) for item in schema]
+    if not isinstance(schema, Mapping):
+        return schema
+    result = dict(schema)
+    result.pop("title", None)
+    for key, value in schema.items():
+        if key in _SCHEMA_MAPS and isinstance(value, Mapping):
+            result[key] = {name: strip_schema_titles(sub) for name, sub in value.items()}
+        elif key in _SCHEMA_CHILDREN:
+            result[key] = strip_schema_titles(value)
+    return result
+
+
 def _convert_tool(tool: Mapping[str, Any]) -> dict[str, Any]:
     if "input_schema" in tool:
         return dict(tool)
@@ -238,7 +263,12 @@ class AnthropicLLMClient(_ReplayCachedLLMClient):
                 instruction = (
                     "Reply with exactly one JSON object and nothing else (no prose, no code "
                     "fences). It must match this JSON Schema:\n"
-                    + json.dumps(schema_dict, ensure_ascii=False, sort_keys=True)
+                    + json.dumps(
+                        strip_schema_titles(schema_dict),
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
                 )
                 system = f"{system}\n\n{instruction}" if system else instruction
             else:

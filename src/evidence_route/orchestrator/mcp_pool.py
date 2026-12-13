@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -181,6 +182,13 @@ def _stdio_local_ocr_mode(target: StdioServerParameters) -> bool:
 # fmt: on
 
 
+async def _call_in_process(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    if inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(type(handler).__call__):
+        return await handler(*args, **kwargs)
+    result = await asyncio.to_thread(handler, *args, **kwargs)
+    return await result if inspect.isawaitable(result) else result
+
+
 class MCPToolPool:
     """Dispatches specialist MCP tool calls with strict role allowlists and replay support."""
 
@@ -298,10 +306,7 @@ class MCPToolPool:
         kw: dict[str, Any] = {"run_id": run_id} if accepts_run_id else {}
         if sig.parameters.get("attached_receipt_ids") is not None:
             kw["attached_receipt_ids"] = attached_receipt_ids
-        raw = handler(tool, args, **kw)
-        if inspect.isawaitable(raw):
-            return await raw
-        return raw
+        return await _call_in_process(handler, tool, args, **kw)
 
     async def _invoke_mcp_target(
         self, target: Any, tool: str, args: dict[str, Any]
@@ -312,8 +317,7 @@ class MCPToolPool:
         if isinstance(target, (Client, ClientSession)) or callable(
             getattr(target, "call_tool", None)
         ):
-            result = target.call_tool(tool, args)
-            return await result if inspect.isawaitable(result) else result
+            return await _call_in_process(target.call_tool, tool, args)
         async with Client(target) as client:
             return await client.call_tool(tool, args)
 

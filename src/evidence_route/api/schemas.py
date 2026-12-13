@@ -24,6 +24,7 @@ from evidence_route import contracts as _c
 from evidence_route.receipt import RECEIPT_ID_RE as _RECEIPT_ID_RE
 from evidence_route.receipt import ReceiptFieldRegion
 from evidence_route.reconciliation import contracts as _rc
+from evidence_route.shared.json_utils import exact_decimal_context
 
 SERVICE_NAME = "EvidenceRoute"
 SERVICE_VERSION = "0.1.0"
@@ -48,11 +49,12 @@ def _to_decimal(raw: object) -> Decimal:
 
 
 def _parse_bounded_vnd(raw: object) -> Decimal:
-    val = _to_decimal(raw)
-    exp = val.as_tuple().exponent if val.is_finite() else None
-    if not isinstance(exp, int) or abs(val.adjusted()) > 18 or exp < -4:
-        raise ValueError("Amount must be finite with magnitude <= 1e18 and <= 4 decimal places.")
-    return val
+    with exact_decimal_context(38):
+        val = _to_decimal(raw)
+        exp = val.as_tuple().exponent
+        if isinstance(exp, int) and exp >= -4 and val.copy_abs() <= Decimal("1e18"):
+            return val
+    raise ValueError("Amount must be finite with magnitude <= 1e18 and <= 4 decimal places.")
 
 
 def _validate_api_iso_date(raw: str) -> str:

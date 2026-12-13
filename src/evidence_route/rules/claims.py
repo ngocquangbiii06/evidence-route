@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from typing import Any
 
 from pydantic import BaseModel
@@ -254,11 +254,12 @@ def _build_bi_aggregate_claims(
     bi_result: ToolResult, inner: dict[str, Any], metric_id: str
 ) -> list[Claim]:
     ev = bi_result.evidence[0]
-    amount = ev.value if isinstance(ev.value, Decimal) else Decimal(0)
     obs_status = str(inner.get("status") or "observed")
+    if not isinstance(ev.value, Decimal) or (obs_status == "known_zero" and ev.value != 0):
+        return []
     scope_desc, _tag = _cm._format_bi_scope_desc(bi_result)
     scope_part = "" if scope_desc == "phân khúc BI" else f" ({scope_desc})"
-    val_fmt = _cm._format_vnd(amount)
+    val_fmt = _cm._format_vnd(ev.value)
     if obs_status == "known_zero":
         text = (
             f"Tổng doanh thu {metric_id}{scope_part} là {val_fmt} "
@@ -285,6 +286,12 @@ def _resolve_compare_scope(bi_result: ToolResult, scope: dict[str, Any]) -> dict
         return {}
 
 
+def _format_bi_percent(value: Decimal) -> str:
+    """Keep 28 significant digits for display without rounding the underlying evidence."""
+    rounded = Context(prec=28, rounding=ROUND_HALF_EVEN).create_decimal(value)
+    return f"{_cm._format_decimal_plain(rounded)}%"
+
+
 def _build_bi_compare_claims(
     bi_result: ToolResult, scope: dict[str, Any], metric_id: str
 ) -> list[Claim]:
@@ -306,7 +313,7 @@ def _build_bi_compare_claims(
     if delta_val is not None:
         bits.append(f"chênh lệch {_cm._format_vnd(delta_val)}")
     if growth_val is not None:
-        bits.append(f"tỷ lệ tăng trưởng {_cm._format_decimal_plain(growth_val)}%")
+        bits.append(f"tỷ lệ tăng trưởng {_format_bi_percent(growth_val)}")
     if not bits:
         return []
     eids = [ev.evidence_id for ev in bi_result.evidence]
@@ -357,21 +364,23 @@ def _build_bi_breakdown_claims(
             f"{_cm._format_vnd(overall_delta_ev.value)}"
         )
         if overall_growth_ev is not None and isinstance(overall_growth_ev.value, Decimal):
-            text += f", tỷ lệ tăng trưởng {_cm._format_decimal_plain(overall_growth_ev.value)}%"
+            text += f", tỷ lệ tăng trưởng {_format_bi_percent(overall_growth_ev.value)}"
         claims.append(_fact_claim("fact_bi_breakdown_overall", f"{text}.", overall_eids))
 
     group_order, group_map = _collect_bi_breakdown_groups(bi_result.evidence)
     for idx, label_key in enumerate(group_order, start=1):
         slots = group_map[label_key]
         delta_item, contrib_item = slots.get("delta"), slots.get("contrib")
-        g_eids = [e.evidence_id for e in (delta_item, contrib_item) if e is not None]
-        if not g_eids:
-            continue
+        g_eids: list[str] = []
         g_bits: list[str] = []
         if delta_item is not None and isinstance(delta_item.value, Decimal):
+            g_eids.append(delta_item.evidence_id)
             g_bits.append(f"chênh lệch {_cm._format_vnd(delta_item.value)}")
         if contrib_item is not None and isinstance(contrib_item.value, Decimal):
-            g_bits.append(f"đóng góp ròng {_cm._format_decimal_plain(contrib_item.value)}%")
+            g_eids.append(contrib_item.evidence_id)
+            g_bits.append(f"đóng góp ròng {_format_bi_percent(contrib_item.value)}")
+        if not g_bits:
+            continue
         claims.append(
             _fact_claim(
                 f"fact_bi_breakdown_group_{idx}",
@@ -444,7 +453,11 @@ def build_grounded_response_claims(
         if outcome.status == "ok" and not outcome.missing_premises and has_calc:
             raw_claims.extend(outcome.derived_claims)
 
-    # Deduplicate identical claims and guarantee unique sequential claim_id values.
+    return _deduplicate_claims(raw_claims)
+
+
+def _deduplicate_claims(raw_claims: list[Claim]) -> list[Claim]:
+    """Deduplicate identical claims and guarantee unique sequential claim_id values."""
     final_claims: list[Claim] = []
     seen_signatures: set[tuple[str, str | None, str, tuple[str, ...]]] = set()
     for claim in raw_claims:

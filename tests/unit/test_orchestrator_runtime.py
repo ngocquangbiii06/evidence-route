@@ -87,16 +87,19 @@ def test_trace_collector_validation_and_ordering() -> None:
 
 
 def test_load_runtime_budgets_defaults_and_overrides(tmp_path: Path) -> None:
-    assert load_runtime_budgets(tmp_path / "missing.yaml") == {
-        "max_steps": 6,
+    defaults = {
+        "max_steps": 8,
         "tool_timeout_ms": 10_000,
+        "max_llm_calls_per_run": 5,
+        "max_tokens_in": 12_000,
+        "max_tokens_out": 2_000,
     }
     cfg = tmp_path / "agents.yaml"
+    assert load_runtime_budgets(cfg) == defaults
     cfg.write_text("budgets:\n  max_steps: 9\n  tool_timeout_ms: 4500\n", encoding="utf-8")
-    assert load_runtime_budgets(cfg) == {"max_steps": 9, "tool_timeout_ms": 4500}
-    bad_cfg = tmp_path / "bad.yaml"
-    bad_cfg.write_text("budgets:\n  max_steps: 0\n  tool_timeout_ms: -1\n", encoding="utf-8")
-    assert load_runtime_budgets(bad_cfg) == {"max_steps": 6, "tool_timeout_ms": 10_000}
+    assert load_runtime_budgets(cfg) == {**defaults, "max_steps": 9, "tool_timeout_ms": 4500}
+    cfg.write_text("budgets:\n  max_steps: 0\n  tool_timeout_ms: -1\n", encoding="utf-8")
+    assert load_runtime_budgets(cfg) == defaults
 
 
 def test_format_tool_trace_status_and_blocked_result() -> None:
@@ -482,7 +485,7 @@ def test_pure_receipt_review_clarifies_only_for_amount_or_total_missing() -> Non
         data = {"receipt_id": "r0009", "total": 500_000, "issues": issues, "mismatch_fields": []}
         rec = ToolResult(status="review", evidence=ev, data=data, warnings=warns)
         invs = [("receipt", "receipt_get", {"receipt_id": "r0009"}, rec)]
-        for planned in (frozenset({"receipt"}), None):
+        for planned in (frozenset[Literal["receipt"]]({"receipt"}), None):
             resp, _, _ = evaluate_rules_and_verify(
                 run_id="run_rev",
                 trace_id="tr_rev",

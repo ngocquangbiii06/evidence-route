@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from evidence_route.contracts import EvidenceItem, PremiseNeed, ToolResult
 from evidence_route.rules import common as _cm
+from evidence_route.shared.json_utils import exact_decimal_context
 
 _R_DPL = _cm.RULE_DPL_CROSS_BORDER_PENALTY_CAP
 DPL_REVENUE_RATE = Decimal("0.05")
@@ -162,7 +163,8 @@ def _build_dpl_penalty_outcome(
     *, run_id: str, prior_year_revenue: Decimal,
     bi_evs: list[EvidenceItem], legal_evs: list[EvidenceItem], scope_desc: str | None = None,
 ) -> _cm.RuleOutcome:  # fmt: skip
-    five_pct = _cm._clean_decimal(prior_year_revenue * DPL_REVENUE_RATE)
+    with exact_decimal_context(38):
+        five_pct = _cm._clean_decimal(prior_year_revenue * DPL_REVENUE_RATE)
     floor = DPL_STATUTORY_FLOOR_VND
     cap = max(five_pct, floor)
     floor_applied = five_pct < floor
@@ -289,8 +291,16 @@ def evaluate_dpl_cross_border_penalty_cap(
     if prior_year_revenue is None or prior_year_revenue < 0 or not bi_evs:
         return _cm._abstain_outcome(_R_DPL, "bi_revenue_unavailable")
 
-    scope = _cm._extract_bi_scope(bi_result, strip_fragment=False)
-    has_f = isinstance(scope, dict) and isinstance(scope.get("filters"), dict) and scope["filters"]
+    scope = _cm._extract_bi_scope(bi_result, strip_fragment=False) or {}
+    if not (
+        scope.get("metric_id") == "Revenue"
+        and scope.get("unit") == "VND"
+        and type(scope.get("scale")) is int
+        and scope["scale"] == 0
+        and all(e.unit == "VND" and e.run_id == run_id for e in bi_evs)
+    ):
+        return _cm._abstain_outcome(_R_DPL, "bi_operand_mismatch")
+    has_f = isinstance(scope.get("filters"), dict) and scope["filters"]
     sd = _cm._format_bi_scope_desc(bi_result)[0] if has_f else None
     return _build_dpl_penalty_outcome(
         run_id=run_id, prior_year_revenue=prior_year_revenue,

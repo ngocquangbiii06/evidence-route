@@ -14,6 +14,7 @@ from evidence_route.contracts import (
     GuardVerdict,
     LLMClient,
     LLMMessage,
+    LLMToolCall,
     ToolResult,
 )
 from evidence_route.llm import ReplayLLMClient
@@ -115,6 +116,9 @@ class SingleAgentRunner:
         self.mcp_pool = mcp_pool or build_default_mcp_pool()
         self.llm_client: LLMClient = llm_client if llm_client is not None else ReplayLLMClient()
         self.max_steps = max_steps if max_steps is not None else budgets["max_steps"]
+        self.max_llm_calls_per_run = budgets["max_llm_calls_per_run"]
+        self.max_tokens_in = budgets["max_tokens_in"]
+        self.max_tokens_out = budgets["max_tokens_out"]
         self.tool_timeout_ms = (
             budgets["tool_timeout_ms"] if tool_timeout_ms is None else tool_timeout_ms
         )
@@ -139,6 +143,12 @@ class SingleAgentRunner:
         result = await self.mcp_pool.call_tool(role=SINGLE_AGENT_ROLE, agent=target_agent,
             tool=tool_name, args=dict(args), run_id=state.run_id, timeout_ms=self.tool_timeout_ms,
             attached_receipt_ids=state.attached_receipt_ids)  # fmt: skip
+        if target_agent == "receipt":
+            rid = args.get("receipt_id")
+            result, _ = sanitize_receipt_subject(
+                result, expected_rid=rid if isinstance(rid, str) else None,
+                attached_receipt_ids=state.attached_receipt_ids,
+            )  # fmt: skip
         st = format_tool_trace_status(result)
         state.collector.record(agent=None, tool=tool_name, started_ms=started,
             latency_ms=state.collector.current_ms() - started, status=st,
@@ -154,8 +164,7 @@ class SingleAgentRunner:
         self, state: _SingleAgentRunState, *, tool_name: str, args: Mapping[str, Any]
     ) -> ToolResult | None:
         if state.tool_steps_used >= self.max_steps:
-            state.budget_exceeded = True
-            record_budget_exceeded(state.collector)
+            self._stop_for_budget(state)
             return None
         ag, res, state.guard_verdict, st = await self._dispatch_single_agent_tool(
             state, tool_name, args
@@ -165,6 +174,13 @@ class SingleAgentRunner:
         state.subtask_results[sid], state.step_statuses[sid] = res, st
         state.tool_invocations.append((ag, tool_name, dict(args), res))
         return res
+
+    def _stop_for_budget(
+        self, state: _SingleAgentRunState, calls: Sequence[LLMToolCall] = ()
+    ) -> None:
+        state.budget_exceeded = True
+        record_budget_exceeded(state.collector)
+        self._skip_llm_calls(state, calls)
 
     async def _run_llm_tool_loop(
         self, state: _SingleAgentRunState, *, cleaned: str, valid_attached: Sequence[str]
@@ -177,6 +193,7 @@ class SingleAgentRunner:
                 content=f"Sanitized query: {cleaned}\nAttached receipt IDs: {attached_str}",
             ),
         ]
+        tokens_in = tokens_out = 0
         for turn in range(self.max_steps + 1):
             turn_start = state.collector.current_ms()
             try:
@@ -195,7 +212,20 @@ class SingleAgentRunner:
                 evidence_ids=[], tokens_in=llm_resp.usage.tokens_in,
                 tokens_out=llm_resp.usage.tokens_out,
             )  # fmt: skip
+            # Replay usage belongs in the trace, but spends no new provider tokens.
+            if not llm_resp.cache_hit:
+                tokens_in += llm_resp.usage.tokens_in
+                tokens_out += llm_resp.usage.tokens_out
+                if tokens_in > self.max_tokens_in or tokens_out > self.max_tokens_out:
+                    self._stop_for_budget(state, llm_resp.tool_calls)
+                    break
             if not llm_resp.tool_calls:
+                break
+            if turn + 1 >= self.max_llm_calls_per_run or (
+                not llm_resp.cache_hit
+                and (tokens_in >= self.max_tokens_in or tokens_out >= self.max_tokens_out)
+            ):
+                self._stop_for_budget(state, llm_resp.tool_calls)
                 break
             messages.append(LLMMessage(
                 role="assistant", content=llm_resp.content or "",
@@ -204,11 +234,7 @@ class SingleAgentRunner:
             for idx, call in enumerate(llm_resp.tool_calls):
                 res = await self._execute_tool_step(state, tool_name=call.name, args=call.arguments)
                 if res is None:
-                    if self._governance is not None:
-                        state.skipped_calls.extend(
-                            (SINGLE_AGENT_TOOL_TO_AGENT.get(c.name, "unknown"),
-                             c.name, dict(c.arguments)) for c in llm_resp.tool_calls[idx:]
-                        )  # fmt: skip
+                    self._skip_llm_calls(state, llm_resp.tool_calls[idx:])
                     break
                 messages.append(LLMMessage(
                     role="tool", name=call.name, tool_call_id=call.id,
@@ -229,23 +255,19 @@ class SingleAgentRunner:
                     state.skipped_calls.extend((ag, tn, dict(ta)) for ag, tn, ta in calls[idx:])
                 break
 
-    def _sanitized_invocations(
-        self, st: _SingleAgentRunState
-    ) -> list[tuple[str, str, Mapping[str, Any], ToolResult]]:
-        return [
-            (ag, tl, ar, sanitize_receipt_subject(
-                r, expected_rid=rid if isinstance((rid := ar.get("receipt_id")), str) else None,
-                attached_receipt_ids=st.attached_receipt_ids,
-            )[0] if ag == "receipt" else r) for ag, tl, ar, r in st.tool_invocations
-        ]  # fmt: skip
+    def _skip_llm_calls(self, state: _SingleAgentRunState, calls: Sequence[LLMToolCall]) -> None:
+        if self._governance is not None:
+            state.skipped_calls.extend(
+                (SINGLE_AGENT_TOOL_TO_AGENT.get(c.name, "unknown"), c.name, dict(c.arguments))
+                for c in calls
+            )
 
     def _apply_governance(self, s: RunSession, st: _SingleAgentRunState, query: str,
         premises: ExtractedPremises, response: FinalResponse, ev: list[EvidenceItem],
     ) -> tuple[FinalResponse, list[EvidenceItem]]:  # fmt: skip
         if self._governance is None:
             return response, ev
-        san_invs = self._sanitized_invocations(st)
-        san_sub = dict(zip(st.subtask_results.keys(), (r for _, _, _, r in san_invs), strict=True))
+        san_invs, san_sub = st.tool_invocations, st.subtask_results
 
         def _rev(cres: Sequence[ToolResult]) -> tuple[FinalResponse, list[EvidenceItem]]:
             cs, ci = replace_tool_results(san_sub, san_invs, cres)
@@ -313,7 +335,7 @@ class SingleAgentRunner:
         )
         return session.finalize(response, verified_evidence, states, verify_start=verify_start,
             rule_outcomes=rule_outcomes,
-            tool_results=[r for _, _, _, r in self._sanitized_invocations(state)])  # fmt: skip
+            tool_results=list(state.subtask_results.values()))  # fmt: skip
 
 
 __all__ = [

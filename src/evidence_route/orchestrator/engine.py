@@ -130,6 +130,13 @@ class OrchestratorEngine:
     async def _run_decomposer(
         self, query: str, agents: Sequence[_c.SpecialistAgentName], attached: Sequence[str]
     ) -> tuple[_c.ExecutionPlan, _pl.ExtractedPremises, _c.LLMUsage | None, list[str]]:
+        """Keep the four-value interface used by ablation callers."""
+        dc, texts = await self._decompose_with_metadata(query, agents, attached)
+        return dc.plan, dc.premises, dc.usage, texts
+
+    async def _decompose_with_metadata(
+        self, query: str, agents: Sequence[_c.SpecialistAgentName], attached: Sequence[str]
+    ) -> tuple[_pl.DecompositionResult, list[str]]:
         if self._decomposer is None:
             dc = await _pl.Decomposer(llm_client=self.llm_client).decompose(
                 query, agents, attached_receipt_ids=attached
@@ -137,14 +144,15 @@ class OrchestratorEngine:
             tx = (
                 [t for t in (dc.raw_output_text, dc.plan.intent) if t] if dc.raw_output_text else []
             )
-            return dc.plan, dc.premises, dc.usage, tx
+            return dc, tx
         raw_out = self._decomposer(query, agents, attached)
         out: Any = await raw_out if inspect.isawaitable(raw_out) else raw_out
         if isinstance(out, _pl.DecompositionResult):
             tx = [t for t in (out.raw_output_text, out.plan.intent) if t]
-            return out.plan, out.premises, out.usage, tx
+            return out, tx
         texts = [out.intent] if isinstance(out, _c.ExecutionPlan) and out.intent else []
-        return out, _pl.extract_premises(query, attached_receipt_ids=attached), None, texts
+        premises = _pl.extract_premises(query, attached_receipt_ids=attached)
+        return _pl.DecompositionResult(plan=out, premises=premises), texts
 
     async def _call_subtask(
         self, task: _c.SubTask, session: _rt.RunSession, attached_receipt_ids: Sequence[str],
@@ -387,11 +395,12 @@ class OrchestratorEngine:
             )  # fmt: skip
         states.append("decompose")
         decomp_start = collector.current_ms()
-        plan, premises, decomp_usage, decomp_raw = await self._run_decomposer(
+        decomposition, decomp_raw = await self._decompose_with_metadata(
             query, routed_agents, attached_receipt_ids
         )
+        plan, premises = decomposition.plan, decomposition.premises
         raw_assistant_texts.extend(decomp_raw)
-        _record_stage_step(collector, decomp_start, "decomposed", decomp_usage)
+        _record_stage_step(collector, decomp_start, "decomposed", decomposition.usage)
         states.append("delegate")
         sub_res, tool_invs, guard_verdict, budget_exceeded, skipped, step_st = (
             await self._delegate_plan(
@@ -400,6 +409,9 @@ class OrchestratorEngine:
                 tainted_snippets=tainted_snippets,
             )
         )  # fmt: skip
+        if getattr(decomposition, "omitted_receipts", False) and not budget_exceeded:
+            budget_exceeded = True
+            _rt.record_budget_exceeded(collector)
         return self._verify_and_finalize_plan(
             session, query, sanitized_query, premises, plan, routed_agents, sub_res, tool_invs,
             attached_receipt_ids, guard_verdict, budget_exceeded, raw_assistant_texts, states,

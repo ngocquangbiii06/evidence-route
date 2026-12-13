@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from evidence_route.contracts import Claim, ContractModel, EvidenceItem, NonEmptyStr, ToolResult
+from evidence_route.shared.json_utils import exact_decimal_context
 from evidence_route.shared.text_norm import fold_ascii
 from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 
@@ -164,7 +165,7 @@ def _clean_decimal(value: Decimal) -> Decimal:
     """Normalize Decimal without trailing zeroes or scientific notation."""
     if value == 0:
         return Decimal(0)
-    text = format(value.normalize(), "f")
+    text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return Decimal(text)
@@ -174,6 +175,7 @@ def _format_decimal_plain(value: Decimal) -> str:
     return format(_clean_decimal(value), "f")
 
 
+@exact_decimal_context(38)
 def _format_ratio_decimal(ratio: Decimal) -> Decimal:
     cleaned = _clean_decimal(ratio)
     exponent = cleaned.as_tuple().exponent
@@ -182,12 +184,13 @@ def _format_ratio_decimal(ratio: Decimal) -> Decimal:
     return cleaned
 
 
+@exact_decimal_context(38)
 def _format_vnd(amount: Decimal) -> str:
     cleaned = _clean_decimal(amount)
     if cleaned.is_nan():
         raise InvalidOperation(f"Non-finite VND amount: {amount!r}")
     negative = cleaned < 0
-    int_part, _, frac_part = format(abs(cleaned), "f").partition(".")
+    int_part, _, frac_part = format(cleaned.copy_abs(), "f").partition(".")
     grouped = f"{int(int_part):,}".replace(",", ".")
     sign = "-" if negative else ""
     return f"{sign}{grouped},{frac_part} VND" if frac_part else f"{sign}{grouped} VND"
@@ -329,7 +332,7 @@ def _extract_confirmed_slice_end(bi_result: ToolResult) -> str | None:
     if bi_result.status != "ok" or not isinstance(bi_result.data, dict):
         return None
     inner, scope = bi_result.data.get("data"), bi_result.data.get("scope")
-    if not (isinstance(inner, dict) and inner.get("coverage_confirmed")):
+    if not (isinstance(inner, dict) and inner.get("coverage_confirmed") is True):
         return None
     if not isinstance(scope, dict):
         return None

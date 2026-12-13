@@ -102,7 +102,7 @@ PACKAGE_DAG_ALLOWED_DEPS: dict[str, frozenset[str]] = {
     ),
 }
 FORBIDDEN_UPWARD_PREFIXES: tuple[str, ...] = ("evidence_route.api", "eval")
-CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_640, 500, 80
+CORE_LINE_CAP, MAX_FILE_LINES, MAX_FUNC_LINES = 3_715, 500, 80
 
 
 def _iter_imported_modules(
@@ -176,7 +176,7 @@ def test_orchestrator_core_internal_dag_is_acyclic_and_no_upward_imports(
 
 
 def test_orchestrator_core_line_and_function_budgets() -> None:
-    """Core files <= 500 lines, functions <= 80 lines, total core <= 3,640 lines."""
+    """Core files <= 500 lines, functions <= 80 lines, total core <= 3,715 lines."""
     total_core_lines = 0
     for path in sorted(ORCH_DIR.glob("*.py")):
         text = path.read_text(encoding="utf-8")

@@ -116,13 +116,36 @@ def _extract_receipt_fields(receipt_result: ToolResult) -> _ReceiptFields:
     return _ReceiptFields(receipt_id=receipt_id, evidence=list(receipt_result.evidence), **vals)
 
 
-def _select_receipt_premise_eids(receipt_result: ToolResult) -> list[str]:
+def _has_total_evidence(rec: ToolResult, run_id: str, rf: _ReceiptFields) -> bool:
+    if not rf.receipt_id or rf.total is None or not rf.total.is_finite():
+        return False
+    data = rec.data if isinstance(rec.data, Mapping) else {}
+    for source in (data, data.get("receipt")):
+        if isinstance(source, Mapping) and (raw := source.get("total")) is not None:
+            if _parse_optional_decimal(raw)[0] != rf.total:
+                return False
+    return any(
+        e.run_id == run_id
+        and e.agent == "receipt"
+        and e.evidence_id == f"EV_REC_{rf.receipt_id}_total"
+        and isinstance(e.value, Decimal)
+        and e.unit == "VND"
+        and e.value == rf.total
+        for e in rec.evidence
+    )
+
+
+def _select_receipt_premise_eids(receipt_result: ToolResult, *, dates: bool = False) -> list[str]:
     selected: list[str] = []
     for ev in receipt_result.evidence:
         if ev.evidence_id.endswith("_total") or (
             ev.evidence_id.endswith("_payment_method") and ev.value is not None
         ):
             selected.append(ev.evidence_id)
+    if dates:
+        selected.extend(
+            e.evidence_id for e in receipt_result.evidence if e.evidence_id.endswith("_date")
+        )
     if selected:
         return selected
     return [ev.evidence_id for ev in receipt_result.evidence]

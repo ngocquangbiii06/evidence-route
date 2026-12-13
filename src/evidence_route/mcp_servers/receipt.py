@@ -119,6 +119,7 @@ def build_receipt_server(
         receipt_ocr_engine=ocr_engine, live_image_enabled=live_image_enabled,
         live_api_url=live_api_url,
     )  # fmt: skip
+    resolved_images_dir = resolved_images_dir.resolve() if resolved_images_dir is not None else None
     allowed_ids = frozenset(allowed_receipt_ids) if allowed_receipt_ids is not None else None
     resolved_live_url = (
         live_api_url if live_api_url is not None else os.environ.get("VIRECEIPT_API_URL")
@@ -163,6 +164,7 @@ def build_receipt_server(
                 image_path,
                 allowed_ids=allowed_ids,
                 live_api_url=resolved_live_url,
+                images_root=resolved_images_dir,
                 run_id=_resolve_run_id(run_id, default_run_id),
                 verify_fn=verify_receipt,
             )

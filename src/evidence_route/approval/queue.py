@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 import uuid
+from collections import deque
+from collections.abc import Callable
 from collections.abc import Mapping as _M
 from collections.abc import Sequence as _S
 from datetime import UTC, datetime
@@ -14,6 +16,7 @@ from evidence_route.approval import metadata_guard as _mg
 from evidence_route.approval import models as _m
 from evidence_route.audit import models as _am
 from evidence_route.contracts import EvidenceItem, FinalResponse, ToolResult
+from evidence_route.shared.json_utils import exact_decimal_context
 from evidence_route.shared.untrusted_text import sanitize_untrusted_display
 
 # fmt: off
@@ -43,11 +46,13 @@ def _to_vnd(raw: object, unit: object, opt: bool) -> Decimal | None:
         return d if d.is_finite() else None
     except InvalidOperation:
         return None
+@exact_decimal_context(38)
 def _max_vnd(ctx: _Ctx) -> Decimal | None:
     vs = [a for r in ctx.tool_results if isinstance(r.data, _M)
         and (a := _to_vnd(r.data.get("total"), r.data.get("currency"), True)) is not None]
-    vs.extend(a if rec else abs(a) for e in (*ctx.verified_evidence, *(ev for r in ctx.tool_results
-        for ev in r.evidence)) if ((rec := (k := e.evidence_id)[:7] == "EV_REC_" and len(k) > 13
+    evidence = (*ctx.verified_evidence, *(ev for r in ctx.tool_results for ev in r.evidence))
+    vs.extend(a if rec else a.copy_abs() for e in evidence
+        if ((rec := (k := e.evidence_id)[:7] == "EV_REC_" and len(k) > 13
         and k[-6:] == "_total") or k[:8] == "EV_CALC_")
         and (a := _to_vnd(e.value, e.unit, rec)) is not None)
     return max(vs) if vs else None
@@ -148,15 +153,18 @@ def _emit(sk: _am.AuditSink | None, kind: _am.AuditEventKind, src: _Rec | _Ctx, 
 class InMemoryApprovalQueue:
     def __init__(self, *, audit_sink: _am.AuditSink | None = None) -> None:
         self._lock, self._records = threading.Lock(), dict[str, _Rec]()
+        self._decided: deque[str] = deque(maxlen=2048)
         self._tool_calls: dict[str, tuple[_am.AuditToolCall, ...]] = {}
         self._sinks, self._audit_sink = dict[str, _am.AuditSink](), audit_sink
     def bind_audit_sink(self, audit_sink: _am.AuditSink) -> None:
         with self._lock:
             self._audit_sink = self._audit_sink or audit_sink
     def enqueue(self, ctx: _Ctx, *, risk_reasons: _S[_m.RiskReasonCode], release_bundle: _Bnd,
-        flagged_fields: _S[str] = (), audit_sink: _am.AuditSink | None = None) -> _Rec:
+        flagged_fields: _S[str] = (), audit_sink: _am.AuditSink | None = None,
+        variant: str = "M", states_visited: tuple[str, ...] = ("respond",)) -> _Rec:
         rs, aid, fr = tuple(risk_reasons), f"apr_{uuid.uuid4().hex[:16]}", ctx.final_response
         rec = _Rec(approval_id=aid, trace_id=ctx.trace_id, run_id=ctx.run_id, risk_reasons=rs,
+            variant=variant, states_visited=states_visited,
             created_at_utc=datetime.now(UTC).isoformat()[:-6] + "Z", original_status=fr.status,
             risk_level=("low", "medium", "high", "critical")[max((_TIER.get(r, 1) for r in rs),
                 default=0)], sanitized_query=ctx.sanitized_query,
@@ -202,6 +210,11 @@ class InMemoryApprovalQueue:
                 rec.risk_reasons, _am.AuditApprovalDecision(approval_id=a, decision=norm,
                     reviewer_id=rev, note_sanitized=nc))
             self._records[a] = upd
+            self._sinks.pop(a, None)
+            self._tool_calls.pop(a, None)
+            if len(self._decided) == self._decided.maxlen:
+                del self._records[self._decided.popleft()]
+            self._decided.append(a)
             return _cp(upd), resp, ev
 class GovernanceCoordinator:
     def __init__(self, policy: _m.ApprovalPolicy | None = None, queue: InMemoryApprovalQueue
@@ -211,14 +224,23 @@ class GovernanceCoordinator:
         if audit_sink is not None:
             self.queue.bind_audit_sink(audit_sink)
     def finalize_governance(self, ctx: _Ctx) -> tuple[FinalResponse, list[EvidenceItem]]:
+        resp, ev, publish = self.prepare_governance(ctx)
+        if publish:
+            publish("M", ("respond",))
+        return resp, ev
+    def prepare_governance(self, ctx: _Ctx) -> tuple[FinalResponse, list[EvidenceItem],
+        Callable[[str, tuple[str, ...]], None] | None]:
         fl = _mg.inspect_receipt_metadata_directives(ctx.tool_results)
         tr = evaluate_risk_triggers(ctx, self.policy, fl)
         resp, ev = (FinalResponse(status="pending_approval", reason_code=tr[0], claims=[],
             trace_id=ctx.trace_id), []) if tr else (ctx.final_response, [*ctx.verified_evidence])
         _emit(self.audit_sink, "approval_queued" if tr else "query_evaluated", ctx,
             ctx.audit_tool_calls, resp, ev, tr)
-        if tr:
-            self.queue.enqueue(ctx, risk_reasons=tr, release_bundle=_build_bundle(ctx, fl),
-                flagged_fields=fl.flagged_labels, audit_sink=self.audit_sink)
-        return resp, ev
+        if not tr:
+            return resp, ev, None
+        bundle = _build_bundle(ctx, fl)
+        def publish(variant: str, states: tuple[str, ...]) -> None:
+            self.queue.enqueue(ctx, risk_reasons=tr, release_bundle=bundle, variant=variant,
+                states_visited=states, flagged_fields=fl.flagged_labels, audit_sink=self.audit_sink)
+        return resp, ev, publish
 # fmt: on

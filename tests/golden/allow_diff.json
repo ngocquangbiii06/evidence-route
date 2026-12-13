@@ -1,0 +1,9 @@
+{
+  "datasets": {
+    "dev_v3_check": {
+      "max_changed": 2,
+      "reason": "v3.6 B02/B03 rejects ungrounded Single-Agent (S_v2) derived e-wallet claims lacking required statutory clause or legal citation (M_v2 and K_v2 have 0 drift)",
+      "rule": "v36_b02_b03_ewallet_statutory_clause_grounding"
+    }
+  }
+}

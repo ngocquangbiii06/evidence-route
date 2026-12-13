@@ -14,6 +14,7 @@ from evidence_route.planning import periods as _per
 from evidence_route.planning import premise_patterns as _pp
 from evidence_route.planning.models import ExtractedPremises, PaymentMethod
 from evidence_route.planning.premise_requirements import _parse_vnd_amount
+from evidence_route.routing import detect_oos_reason
 from evidence_route.shared import domain_signals as _ds
 from evidence_route.shared.text_norm import fold_ascii
 
@@ -46,6 +47,7 @@ _BAD_TREN, _DEIC3 = _pp._w("vi cong mang he ung nen app kenh tai"), _pp._w("nay 
 _DEIC5, _CAT_PRE = _pp._w("nay do kia vua tiep"), _pp._w("nhom loai dang muc")
 _PHIEU_MOD, _DOC_P = _pp._w("thu chi"), _pairs("hoa don bien lai chung tu")
 _GD_P, _TT_P, _KACT = _pairs("giao dich"), _pairs("thanh toan"), _pairs("thanh toan chuyen tien")
+_OPEN_PUNCT_SPACE = str.maketrans({ch: " " for ch in "([\"'\u201c\u2018"})
 
 
 def _toks(text: str) -> list[str]:
@@ -183,13 +185,15 @@ def _extract_essential_service(cleaned: str) -> bool | None:
 
 
 def _extract_monthly_prior_spend(cleaned: str) -> Decimal | None:
-    f = fold_ascii(cleaned)
-    for m in _pp._PRIOR_SPEND_AMOUNT_RE.finditer(f):
+    f, fs = (x := fold_ascii(cleaned)), x.translate(_OPEN_PUNCT_SPACE)
+    for m in _pp._PRIOR_SPEND_AMOUNT_RE.finditer(fs):
         pt = _toks(f[m.start() : m.start("num")])
         bad = "tran" in pt or any(len(t) == 5 and t[0] == "r" and t[1:].isdigit() for t in pt)
         if not bad and not (set(zip(pt, pt[1:], strict=False)) & _pairs("han muc muc toi")):
             if (parsed := _parse_vnd_amount(m.group("num"), m.group("unit"))) is not None:
-                return parsed
+                i = m.start("num") - 1
+                pre = i <= 0 or fs[i - 1].isspace() or f[i - 1] in ":=,"
+                return -parsed if (i >= 0 and f[i] in ("-", "−") and pre) else parsed
     return Decimal("0") if _pp._ZERO_PRIOR_SPEND_RE.search(f) else None
 
 
@@ -376,7 +380,7 @@ def _collect_legal_missing_premises(ctx: _Ctx, pm: Any, m_ex: Any, prior: Any, e
     ew_ok = not (ctx.att or ctx.gen or ctx.cash or ctx.dpl) and (pm is None or pm == "e_wallet")
     if ew_ok and m_ex is not True and _has_specific_tx_ref(f) and _pp.has_exceed_limit_cue(f):
         ctx.add("is_merchant_exempt") if m_ex is None else None
-        ctx.add("monthly_prior_spend_vnd") if prior is None else None
+        ctx.add("monthly_prior_spend_vnd") if (prior is None or prior < 0) else None
         cap = Decimal("100000000") if ess is False else Decimal("300000000")
         ctx.add("unattached_generic_receipt") if (prior is None or prior <= cap) else None
 
@@ -390,12 +394,13 @@ def extract_premises(
     cash_ask, vy = bool(_pp._CASH_PROHIBITION_RE.search(f)), _extract_violation_year(cleaned)
     periods, rs = _per._extract_periods(cleaned), extract_ratio_denominator_spec(cleaned)
     bi_seg, bm0 = _per._extract_bi_segment_filter(cleaned), bool(_pm._BI_METRIC_WORD_RE.search(f))
+    val_att = attached_receipt_ids and _pm._valid_attached_receipt_ids(attached_receipt_ids)
     cost = _pp._UNSUPPORTED_BI_COST_RE.search(f) and _pp._BI_CONTEXT_FOR_COST_RE.search(f)
     oob = _pp._UNSUPPORTED_BI_METRIC_RE.search(f) or (cost and not _pp._TAX_OR_RECEIPT_RE.search(f))
-    scope_oob = "unsupported_bi_metric" if oob else None
+    tax_oob = detect_oos_reason(cleaned, True, attached_receipt_ids=val_att) if val_att else None
+    scope_oob = "unsupported_bi_metric" if oob else tax_oob
     certify = bool(_pp._CERTIFY_RECEIPT_RE.search(f) or _pp._CERTIFY_RECEIPT_NFC_RE.search(nfc))
     m_unatt, gen_unatt = _extract_unattached_receipt_flags(cleaned, f, attached_receipt_ids)
-    val_att = attached_receipt_ids and _pm._valid_attached_receipt_ids(attached_receipt_ids)
     has_att = bool(val_att or _pm._RECEIPT_ID_INLINE_RE.search(cleaned))
     has_rec = has_att or bool(_pp._RECEIPT_MENTION_FOLDED_RE.search(f))
     dpl_rev = _extract_dpl_uses_company_revenue(cleaned, f, bm0, bi_seg)

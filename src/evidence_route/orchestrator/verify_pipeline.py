@@ -21,11 +21,9 @@ from evidence_route.shared.text_norm import fold_ascii
 def _collect_evidence_pool(
     all_tool_results: Sequence[_c.ToolResult], outcomes: Sequence[_r.RuleOutcome]
 ) -> list[_c.EvidenceItem]:
-    seen: dict[str, _c.EvidenceItem] = {}
-    for items in (*(r.evidence for r in all_tool_results), *(o.calc_evidence for o in outcomes)):
-        for ev in items:
-            seen.setdefault(ev.evidence_id, ev)
-    return list(seen.values())
+    pool = [ev for result in all_tool_results for ev in result.evidence]
+    pool.extend(ev for outcome in outcomes for ev in outcome.calc_evidence)
+    return pool
 
 
 def _precheck_candidate_claims(

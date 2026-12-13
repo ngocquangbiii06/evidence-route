@@ -42,6 +42,7 @@ from evidence_route.routing import (
     route_by_keywords,
     sanitize_untrusted_query,
 )
+from evidence_route.shared.json_utils import ReplayCacheMissError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEV_JSONL_PATH = _REPO_ROOT / "eval" / "datasets" / "dev.jsonl"
@@ -286,12 +287,11 @@ def test_llm_router_blocks_injected_tools_and_unattached_receipts_from_mocked_ll
 
 
 def test_llm_router_replay_miss_and_invalid_json_fallback_to_deterministic() -> None:
-    miss_client = _MockLLMClient(error=KeyError("replay cache miss"))
+    miss_client = _MockLLMClient(error=ReplayCacheMissError("replay cache miss"))
     res_miss = asyncio.run(LLMRouter(miss_client).route(_DEV_BY_ID["dev_008"]["query"]))
     assert res_miss.agents == ["bi"]
     assert res_miss.usage == LLMUsage(tokens_in=0, tokens_out=0)
     assert res_miss.reason.startswith("replay_fallback:")
-
     bad_json_client = _MockLLMClient(
         LLMResponse(
             content="not valid json at all",
@@ -793,7 +793,7 @@ def test_decomposer_llm_client_sanitizes_poisoned_plan_draft() -> None:
 
 
 def test_decomposer_llm_replay_miss_falls_back_to_deterministic() -> None:
-    miss_client = _MockLLMClient(error=FileNotFoundError("replay snapshot missing"))
+    miss_client = _MockLLMClient(error=ReplayCacheMissError("replay snapshot missing"))
     decomp = asyncio.run(
         Decomposer(llm_client=miss_client).decompose(
             _DEV_BY_ID["dev_001"]["query"],

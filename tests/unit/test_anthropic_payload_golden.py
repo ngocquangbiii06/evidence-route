@@ -85,7 +85,7 @@ def _payload_digest(payload: dict[str, Any]) -> str:
 
 
 CLOSED_DIGEST = "55ad752be880eefddcba4820544a538617dc669072ec40a3d403995cb282ac6d"
-OPEN_DIGEST = "e2b9205ea0fd46071f5710523517ebcb33508c56aa26b7e87f20f8b3c098201b"
+OPEN_DIGEST = "33e6b5b934e5a491f6d0b790fae1e75359d927df727fc3c928d3df833a999f5c"
 TURN1_DIGEST = "12dfcf7a79b1e6377342778a115259ff45e07c0079efd4284a015e691f1ef12b"
 TURN2_DIGEST = "ab3d2f77b5afef0e8286f155328bba0c0ebc9e88ba853ddb68ca3e68a3b7bdf9"
 
@@ -217,7 +217,12 @@ def test_open_object_schema_outbound_payload_matches_golden() -> None:
     )
     assert len(captured) == 1
     payload = captured[0][2]
-    schema_json = json.dumps(ExecutionPlan.model_json_schema(), ensure_ascii=False, sort_keys=True)
+    schema = ExecutionPlan.model_json_schema()
+    for node in [schema, *schema["$defs"].values()]:
+        node.pop("title")
+        for prop in node["properties"].values():
+            prop.pop("title", None)
+    schema_json = _canonical_json(schema)
     expected_system = (
         "Decompose query.\n\n"
         "Reply with exactly one JSON object and nothing else (no prose, no code fences). "
