@@ -153,6 +153,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--stamp); outline
 .btn-ok { background: var(--ok); color: #FFFFFF; } .btn-ok:hover { background: #055E38; }
 .btn-danger { background: var(--over); color: #FFFFFF; } .btn-danger:hover { background: #911B13; }
 .btn-sec { background: var(--paper); color: var(--ink); border-color: #B8C1CE; } .btn-sec:hover { border-color: var(--ink); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
+.recon-withheld { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; color: var(--text-2); }
 
 .audit-list { display: flex; flex-direction: column; gap: 10px; }
 .audit-entry { border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; background: #F8FAFC; font-size: 12.5px; display: flex; flex-direction: column; gap: 5px; }
@@ -174,7 +176,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--stamp); outline
 .law-toggle { align-self: flex-start; background: none; border: 0; padding: 4px 0; color: var(--stamp); font-size: 14px; font-weight: 600; cursor: pointer; }
 .law-toggle:hover { text-decoration: underline; }
 .law-quotes { display: flex; flex-direction: column; gap: 10px; }
-.law-quote { margin: 0; padding: 12px 15px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 15.5px; line-height: 1.65; color: var(--text); }
+.law-quote { margin: 0; padding: 12px 15px; background: #F3F6FD; border-radius: 8px; font-family: var(--font-serif); font-size: 15.5px; line-height: 1.65; color: var(--text); white-space: pre-line; }
 .law-quote-meta { margin-top: 6px; font-family: var(--font-sans); font-size: 12.5px; color: var(--mute); }
 
 .ev-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
@@ -183,7 +185,7 @@ button:focus-visible, a:focus-visible { outline: 3px solid var(--stamp); outline
 .ev-count { font-size: 13px; color: var(--mute); }
 .ev-detail-title { margin: 5px 0 2px; font-size: 16px; color: var(--ink); }
 .ev-detail-val { font-size: 22px; font-weight: 700; color: var(--text); margin: 2px 0 8px; overflow-wrap: anywhere; }
-.ev-detail-quote { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #F8F9FB; font-size: 13px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.ev-detail-quote { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #F8F9FB; font-size: 13px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-line; }
 .ev-dl { margin: 10px 0 0; display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 6px 10px; font-size: 13px; }
 .ev-dl dt { color: var(--mute); } .ev-dl dd { margin: 0; overflow-wrap: anywhere; }
 .ev-group-title { font-size: 12px; font-weight: 700; color: var(--mute); padding: 6px 6px 3px; }

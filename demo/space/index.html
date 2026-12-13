@@ -36,8 +36,8 @@
   <section class="replay-banner" aria-label="Static replay notice">
     <div class="container banner-inner">
       <div class="banner-copy">
-        <strong>Static Offline Replay Walkthrough ($0 API · Zero Backend · Synthetic Data)</strong>
-        <span>All traces, Decimal rule calculations, polygon masks, and SHA-256 audit entries below were captured from EvidenceRoute's deterministic engine on synthetic fixtures—preserving the local-only privacy architecture.</span>
+        <strong>Curated Static Offline Walkthrough ($0 API · Zero Backend · Synthetic Data)</strong>
+        <span>Interactive curated summaries of EvidenceRoute's deterministic engine runs on synthetic fixtures with simulated OCR polygon-mask illustrations (offline <code class="mono">fixture_json</code> emits <code class="mono">field_regions={}</code>; real <code class="mono">/crop</code> pixels require opt-in <code class="mono">local_ocr</code>).</span>
       </div>
       <div class="banner-cmd">
         <span class="banner-cmd-lbl">Full FastAPI + ONNX engine:</span>
@@ -134,7 +134,7 @@
     <footer id="local-engine" class="local-footer">
       <div class="local-footer-copy">
         <h2>Run the Full Local Engine on Your Machine</h2>
-        <p>The live FastAPI workbench binds to loopback <code class="mono">127.0.0.1:8080</code> inside a read-only Docker container with zero external egress, supporting custom queries, air-gapped PP-OCRv5 + AsterNet receipt crops, local 3B Ollama models, and BM25 + multilingual-e5-small ONNX hybrid retrieval.</p>
+        <p><code class="mono">compose.yaml</code> binds Uvicorn to <code class="mono">0.0.0.0:8080</code> inside a read-only container, publishes loopback <code class="mono">127.0.0.1:8080</code> on the host via the <code class="mono">gateway</code> bridge, and defaults to <code class="mono">EVIDENCE_ROUTE_MODE=offline</code> without API keys. Standalone <code class="mono">--network none</code> air-gapping verifies opt-in <code class="mono">PP-OCRv5 + AsterNet</code> ONNX OCR crops; local 3B Ollama models and <code class="mono">multilingual-e5-small</code> hybrid retrieval are also supported.</p>
       </div>
       <div class="local-footer-code">
         <pre class="mono">git clone https://github.com/ngocquangbiii06/evidence-route.git

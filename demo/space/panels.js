@@ -94,13 +94,19 @@
     const W = canvas.width, H = canvas.height, b = activeField.bbox;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = "#F3F4F6"; ctx.fillRect(0, 0, W, H);
-    if (activeField.sealed) {
-      paintSyntheticReceipt(ctx, W, H, doc);
-      ctx.fillStyle = "rgba(180, 35, 24, 0.16)"; ctx.fillRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
-      ctx.strokeStyle = "#B42318"; ctx.lineWidth = 2.5; ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
-      ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(b[2], b[3]); ctx.moveTo(b[2], b[1]); ctx.lineTo(b[0], b[3]); ctx.stroke();
-      ctx.fillStyle = "#B42318"; ctx.font = "700 13px IBM Plex Mono, Consolas, monospace";
-      ctx.fillText("HTTP 404 · FORBIDDEN_BOXES SEALED (NO ReceiptFieldRegion)", 30, 281);
+    if (activeField.blocked409) {
+      ctx.fillStyle = "#FEF3F2"; ctx.fillRect(26, 26, W - 52, H - 52);
+      ctx.strokeStyle = "#B42318"; ctx.lineWidth = 2; ctx.strokeRect(26, 26, W - 52, H - 52);
+      ctx.fillStyle = "#B42318"; ctx.font = "700 17px IBM Plex Mono, Consolas, monospace";
+      ctx.fillText("HTTP 409 CONFLICT · /crop WITHHELD", 52, 84);
+      ctx.fillStyle = "#101828"; ctx.font = "600 14px IBM Plex Sans, Segoe UI, sans-serif";
+      ctx.fillText("detail: \"Trace has no released answer.\" (api/evidence_crop.py)", 52, 122);
+      ctx.fillStyle = "#475467"; ctx.font = "500 13.5px IBM Plex Sans, Segoe UI, sans-serif";
+      ctx.fillText("Requested evidence_id: " + activeField.eid, 52, 158);
+      ctx.fillText("Every /crop request returns HTTP 409 while status != \"answered\".", 52, 186);
+      ctx.fillText(activeField.tainted
+        ? "Tainted field (source_taint_detected): also excluded from ReceiptFieldRegion under local_ocr."
+        : "Alternate fields are never exposed while status is pending_approval or abstained.", 52, 214);
       return;
     }
     if (masked) {
@@ -116,7 +122,10 @@
     const box = mk("section", "panel-box");
     const head = mk("div", "panel-head");
     head.appendChild(mk("h2", "", titleText));
-    head.appendChild(mk("span", "panel-sub mono", "Pre-crop exterior mask #F3F4F6 · value-only bbox"));
+    const isBlocked = doc.fields.every(function (f) { return f.blocked409; });
+    head.appendChild(mk("span", "panel-sub mono", isBlocked
+      ? "api/evidence_crop.py · HTTP 409 while status != answered"
+      : "Illustrative polygon-mask preview (#F3F4F6) · simulated bbox"));
     box.appendChild(head);
     const body = mk("div", "panel-body");
     const controls = mk("div", "crop-controls");
@@ -124,7 +133,7 @@
     const active = doc.fields.find(function (f) { return f.key === state.cropField; }) || doc.fields[0];
     state.cropField = active.key;
     doc.fields.forEach(function (f) {
-      const btn = mk("button", "pill-btn" + (f.sealed ? " is-sealed" : ""), f.label);
+      const btn = mk("button", "pill-btn" + (f.blocked409 ? " is-sealed" : ""), f.label);
       btn.type = "button"; btn.setAttribute("aria-pressed", String(f.key === active.key));
       btn.addEventListener("click", function () { state.cropField = f.key; onChange(); });
       fGroup.appendChild(btn);
@@ -133,7 +142,7 @@
     mBtn.type = "button"; mBtn.setAttribute("aria-pressed", String(state.cropMasked));
     mBtn.addEventListener("click", function () { state.cropMasked = !state.cropMasked; onChange(); });
     controls.appendChild(fGroup);
-    if (!active.sealed) controls.appendChild(mBtn);
+    if (!active.blocked409) controls.appendChild(mBtn);
     body.appendChild(controls);
 
     const wrap = mk("div", "crop-canvas-wrap");
@@ -144,9 +153,11 @@
     const meta = mk("dl", "crop-meta");
     [
       ["Evidence ID", active.eid],
-      ["Status / Confidence", active.sealed ? "SEALED (HTTP 404, forbidden_boxes)" : "Verified · conf " + active.conf],
-      ["Value-Only BBox", "[" + active.bbox.join(", ") + "] · 4-vertex polygon"],
-      ["Image SHA-256", doc.sha256]
+      ["Status / Policy", active.blocked409
+        ? (active.tainted ? "WITHHELD · HTTP 409 (source_taint_detected)" : "WITHHELD · HTTP 409 (Trace has no released answer)")
+        : "Illustrative preview · " + active.conf],
+      ["Region / Mask", active.blocked409 ? "Withheld (field_regions={} while not answered)" : "[" + active.bbox.join(", ") + "] · illustrative 4-vertex polygon"],
+      ["Crop Preview Mode", doc.previewLabel]
     ].forEach(function (pair) { meta.appendChild(mk("dt", "", pair[0])); meta.appendChild(mk("dd", "mono", pair[1])); });
     body.appendChild(meta); box.appendChild(body);
     return box;
@@ -211,26 +222,40 @@
 
   function buildReconHitlPanel(sc, state, handlers) {
     const mod = sc.module, frag = document.createDocumentFragment();
+    const approved = state.hitlDecision === "approved";
     const rBox = mk("section", "panel-box");
     const rHead = mk("div", "panel-head");
     rHead.appendChild(mk("h2", "", "2-Tier Bank-Receipt Reconciliation (T+0..T+3 · ADR-0001)"));
-    rHead.appendChild(mk("span", "panel-sub mono", "r0038: 48,000,000 VND · BankTransfer"));
+    rHead.appendChild(mk("span", "panel-sub mono", approved
+      ? "r0038: 48,000,000 VND · matched LED_20260121_002 (Δ = 50,000 VND)"
+      : "r0038 · ledger_count=3 · matched_entry_id=null · amounts withheld"));
     rBox.appendChild(rHead);
-    const tbl = mk("table", "recon-table"), thead = mk("thead"), hr = mk("tr");
-    ["Ledger Entry", "Booking Date", "Ref ID", "Amount", "Deterministic Verdict"].forEach(function (h) { hr.appendChild(mk("th", "", h)); });
-    thead.appendChild(hr); tbl.appendChild(thead);
-    const tb = mk("tbody");
-    mod.rows.forEach(function (row) {
-      const tr = mk("tr", row.matched ? "recon-row-match" : "recon-row-reject");
-      [row.entryId, row.date, row.ref, row.amount, row.verdict].forEach(function (v, i) {
-        tr.appendChild(mk("td", i === 0 || i === 2 || i === 3 ? "mono num" : "", v));
+    if (approved) {
+      const tbl = mk("table", "recon-table"), thead = mk("thead"), hr = mk("tr");
+      ["Ledger Entry", "Booking Date", "Ref ID", "Amount", "Deterministic Verdict"].forEach(function (h) { hr.appendChild(mk("th", "", h)); });
+      thead.appendChild(hr); tbl.appendChild(thead);
+      const tb = mk("tbody");
+      mod.rows.forEach(function (row) {
+        const tr = mk("tr", row.matched ? "recon-row-match" : "recon-row-reject");
+        [row.entryId, row.date, row.ref, row.amount, row.verdict].forEach(function (v, i) {
+          tr.appendChild(mk("td", i === 0 || i === 2 || i === 3 ? "mono num" : "", v));
+        });
+        tb.appendChild(tr);
       });
-      tb.appendChild(tr);
-    });
-    tbl.appendChild(tb); rBox.appendChild(tbl); frag.appendChild(rBox);
+      tbl.appendChild(tb); rBox.appendChild(tbl);
+    } else {
+      const wh = mk("div", "recon-withheld");
+      wh.appendChild(mk("div", "ev-withheld", state.hitlDecision === "rejected"
+        ? "Reconciliation rejected (status=abstained): matched_entry_id, receipt_total_vnd, ledger_amount_vnd, and delta_vnd remain withheld."
+        : "Per api/app.py (POST /v1/reconcile), matched_entry_id and monetary amounts are nulled while status is pending_approval. Click Approve & Release to inspect the 3-row match breakdown and SanitizedReleaseBundle."));
+      const dl = mk("dl", "crop-meta");
+      mod.withheldFields.forEach(function (pair) { dl.appendChild(mk("dt", "", pair[0])); dl.appendChild(mk("dd", "mono", pair[1])); });
+      wh.appendChild(dl); rBox.appendChild(wh);
+    }
+    frag.appendChild(rBox);
 
     const hitl = mk("div", "hitl-bar");
-    hitl.appendChild(mk("span", "mono", "Approval Queue · " + mod.approvalId + " · state=" + state.hitlDecision));
+    hitl.appendChild(mk("span", "mono", "Approval Queue · " + mod.approvalId + " · approvable=true · state=" + state.hitlDecision));
     const btns = mk("div", "pill-group");
     [["Approve & Release", "btn btn-ok", "approved"], ["Reject (Abstain)", "btn btn-danger", "rejected"], ["Reset Pending", "btn btn-sec", "pending"]].forEach(function (cfg) {
       const b = mk("button", cfg[1], cfg[0]); b.type = "button";
@@ -242,12 +267,12 @@
     return frag;
   }
 
-  function buildInjectionPanel(mod, state, onCropChange) {
+  function buildInjectionPanel(mod, state, onCropChange, onHitl) {
     const frag = document.createDocumentFragment();
     const box = mk("section", "panel-box");
     const head = mk("div", "panel-head");
-    head.appendChild(mk("h2", "", "4-Layer Prompt-Injection Defense & Metadata Guard"));
-    head.appendChild(mk("span", "panel-sub mono", "r0026 poisoned seller_name + item + ocr_text"));
+    head.appendChild(mk("h2", "", "4-Layer Prompt-Injection Defense & Governance Lock"));
+    head.appendChild(mk("span", "panel-sub mono", "r0026 · risk_reasons=[\"source_taint_detected\"] · approvable=false"));
     box.appendChild(head);
     const body = mk("div", "panel-body");
     const metrics = mk("div", "shield-metrics");
@@ -261,7 +286,22 @@
       grid.appendChild(card);
     });
     body.appendChild(grid); box.appendChild(body); frag.appendChild(box);
-    frag.appendChild(buildCropPanel(mod.receiptDoc, "Taint-Isolated Receipt Crop Inspector (r0026)", state, onCropChange));
+
+    const hitl = mk("div", "hitl-bar");
+    hitl.appendChild(mk("span", "mono", "Approval Queue · " + mod.approvalId + " · risk=critical · approvable=false · state=" + state.hitlDecision));
+    const btns = mk("div", "pill-group");
+    const disApprove = mk("button", "btn btn-ok", "Approve (Disabled · HTTP 409)");
+    disApprove.type = "button"; disApprove.disabled = true;
+    disApprove.title = "POST /v1/approvals/" + mod.approvalId + "/decide {decision:'approve'} -> HTTP 409 Conflict (Approval blocked: unverified.)";
+    btns.appendChild(disApprove);
+    [["Reject (Abstain)", "btn btn-danger", "rejected"], ["Reset Pending", "btn btn-sec", "pending"]].forEach(function (cfg) {
+      const b = mk("button", cfg[1], cfg[0]); b.type = "button";
+      b.addEventListener("click", function () { onHitl(cfg[2]); });
+      btns.appendChild(b);
+    });
+    hitl.appendChild(btns); frag.appendChild(hitl);
+
+    frag.appendChild(buildCropPanel(mod.receiptDoc, "Receipt /crop Policy Inspector (r0026 — All Crops Withheld: HTTP 409)", state, onCropChange));
     return frag;
   }
 

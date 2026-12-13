@@ -39,28 +39,34 @@
   }
 
   function activeViewData(sc) {
-    if (sc.id !== "recon_hitl" || state.hitlDecision === "pending") {
-      return {
-        status: sc.status, statusLabel: sc.statusLabel, statusNote: sc.statusNote,
-        reasonCode: sc.reasonCode, headline: sc.headline, stamp: sc.stamp,
-        claims: sc.claims, evidence: sc.evidence
-      };
-    }
-    if (state.hitlDecision === "approved") {
+    if (sc.id === "recon_hitl" && state.hitlDecision === "approved") {
       return {
         status: "answered", statusLabel: "Approved · Released",
         statusNote: "SanitizedReleaseBundle released after ops_reviewer_01 approval",
         reasonCode: "human_approved", headline: "50,000 VND bank-fee variance verified and released",
+        summary: sc.approvedSummary || sc.summary,
         stamp: { color: "#067647", dash: "none", ring: "Human Approved  •  Audit Chained  •  ", big: "1/1", small: "released" },
         claims: sc.module.releaseClaims, evidence: sc.module.releaseEvidence
       };
     }
+    if ((sc.id === "recon_hitl" || sc.id === "injection_defense") && state.hitlDecision === "rejected") {
+      const isTaint = sc.id === "injection_defense";
+      return {
+        status: "abstained", statusLabel: "Rejected · Abstained",
+        statusNote: isTaint
+          ? "Tainted receipt rejected; 0 claims released and every /crop remains HTTP 409"
+          : "Reviewer held settlement; matched entry ID, amounts, and claims remain withheld",
+        reasonCode: "human_approval_rejected",
+        headline: isTaint ? "Tainted receipt rejected by reviewer — abstained" : "Reconciliation rejected by reviewer — settlement held",
+        summary: sc.rejectedSummary || sc.summary,
+        stamp: { color: "#667085", dash: "5 4", ring: "Rejected by Reviewer  •  Abstained  •  ", big: "0", small: "released" },
+        claims: [], evidence: []
+      };
+    }
     return {
-      status: "abstained", statusLabel: "Rejected · Abstained",
-      statusNote: "Reviewer held settlement; 0 claims released to downstream user",
-      reasonCode: "human_approval_rejected", headline: "Reconciliation rejected by reviewer — settlement held",
-      stamp: { color: "#667085", dash: "5 4", ring: "Rejected by Reviewer  •  Abstained  •  ", big: "0", small: "released" },
-      claims: [], evidence: []
+      status: sc.status, statusLabel: sc.statusLabel, statusNote: sc.statusNote,
+      reasonCode: sc.reasonCode, headline: sc.headline, summary: sc.summary,
+      stamp: sc.stamp, claims: sc.claims, evidence: sc.evidence
     };
   }
 
@@ -97,7 +103,7 @@
     el.queryChips.replaceChildren();
     sc.attachedReceipts.forEach(function (rid) { el.queryChips.appendChild(mk("span", "chip-rec", "receipt:" + rid)); });
     el.queryChips.appendChild(mk("span", "chip-mode", sc.variant));
-    el.queryText.textContent = sc.query; el.summary.textContent = sc.summary;
+    el.queryText.textContent = sc.query; el.summary.textContent = view.summary;
 
     el.sheet.setAttribute("data-status", view.status);
     el.statusTag.textContent = view.statusLabel; el.statusNote.textContent = view.statusNote;
@@ -120,7 +126,7 @@
         const ev = evMap.get(eid);
         const btn = mk("button", "ev-chip mk-" + (ev ? agentCls(ev.agent) : "calc") + (eid === state.selectedEvId ? " on" : ""), eid);
         btn.type = "button";
-        btn.addEventListener("click", function () { state.selectedEvId = eid; renderInspector(view); renderHeaderAndClaims(sc, view); });
+        btn.addEventListener("click", function () { state.selectedEvId = eid; renderInspector(sc, view); renderHeaderAndClaims(sc, view); });
         p.appendChild(btn);
       });
       frag.appendChild(p);
@@ -129,14 +135,17 @@
     el.claimsWrap.classList.toggle("hidden", view.claims.length === 0);
   }
 
-  function renderInspector(view) {
+  function renderInspector(sc, view) {
     const evs = view.evidence;
     el.evCount.textContent = evs.length + (evs.length === 1 ? " item" : " items");
     if (evs.length === 0) {
       el.evDetailCard.classList.add("hidden");
-      const msg = view.status === "pending_approval"
-        ? "Evidence withheld (evidence=[]) while status is pending_approval. Use Approve & Release to inspect the SanitizedReleaseBundle."
-        : "Zero claims or evidence released for this terminal state.";
+      let msg = "Zero claims or evidence released for this terminal state.";
+      if (view.status === "pending_approval") {
+        msg = sc.approvable === false
+          ? "Evidence withheld (evidence=[]) while status is pending_approval (risk_reasons=[\"source_taint_detected\"], approvable=false). Approval is disabled (HTTP 409); only Reject (Abstain) is permitted, and every /crop request returns HTTP 409."
+          : "Evidence, matched_entry_id, and amounts are withheld while status is pending_approval. Use Approve & Release to inspect the SanitizedReleaseBundle.";
+      }
       el.evGroups.replaceChildren(mk("div", "ev-withheld", msg));
       return;
     }
@@ -166,7 +175,7 @@
         row.appendChild(mk("span", "dot d-" + agentCls(item.agent)));
         row.appendChild(mk("span", "", item.label));
         row.appendChild(mk("span", "evrow-val num", item.value));
-        row.addEventListener("click", function () { state.selectedEvId = item.id; renderInspector(view); renderHeaderAndClaims(currentScenario(), view); });
+        row.addEventListener("click", function () { state.selectedEvId = item.id; renderInspector(currentScenario(), view); renderHeaderAndClaims(currentScenario(), view); });
         gFrag.appendChild(row);
       });
     });
@@ -179,7 +188,7 @@
     const redraw = function () { renderModule(currentScenario()); };
     if (sc.module.kind === "waterfall_crop") {
       slot.appendChild(PANELS.buildWaterfallPanel(sc.module.waterfall));
-      slot.appendChild(PANELS.buildCropPanel(sc.module.receiptDoc, "Polygon-Masked Receipt Crop Inspector (r0001)", state, redraw));
+      slot.appendChild(PANELS.buildCropPanel(sc.module.receiptDoc, "Illustrative Polygon-Masked Crop Preview (r0001)", state, redraw));
     } else if (sc.module.kind === "clarify_gate") {
       slot.appendChild(PANELS.buildClarifyPanel(sc.module, function () { selectScenario("ewallet_120m"); }));
     } else if (sc.module.kind === "recon_hitl") {
@@ -192,7 +201,11 @@
         onToggleTamper: function () { state.tamperAudit = !state.tamperAudit; renderModule(sc); }
       }));
     } else if (sc.module.kind === "injection_shield") {
-      slot.appendChild(PANELS.buildInjectionPanel(sc.module, state, redraw));
+      slot.appendChild(PANELS.buildInjectionPanel(sc.module, state, redraw, function (decision) {
+        if (decision === "approved") return;
+        state.hitlDecision = decision; state.selectedEvId = null;
+        renderAll();
+      }));
     }
   }
 
@@ -265,7 +278,7 @@
 
   function renderAll() {
     const sc = currentScenario(), view = activeViewData(sc);
-    renderTabs(); renderHeaderAndClaims(sc, view); renderInspector(view);
+    renderTabs(); renderHeaderAndClaims(sc, view); renderInspector(sc, view);
     renderModule(sc); renderLawQuotes(sc); renderFlow(sc);
   }
 
