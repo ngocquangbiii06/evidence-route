@@ -62,8 +62,8 @@ _ALL_STRIPPED_FIELDS: frozenset[str] = STRIPPED_REPLAY_FIELDS | _EXTRA_SENSITIVE
 _BEARER_RE = re.compile(r"\bBearer\s+[a-z0-9._~+/=-]{4,}", re.IGNORECASE)
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}\b")
 _HEADER_SECRET_RE = re.compile(
-    r"""(["']?\b(?:authorization|x-api-key|x_api_key|api[-_]key)\b["']?\s*[:=]\s*)"""
-    r"""(?:"[^"]*"|'[^']*'|\[[^\]\r\n]*\]|(?:Bearer\s+)?[^\s,;}\]]+)""",
+    r"""(["']?\b(?:authorization|(?:x[-_])?api[-_]key)\b["']?\s*[:=]\s*)"""
+    r"""(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|\[[^\]\r\n]*\]|[^\s,;}\]]+)""",
     re.IGNORECASE,
 )
 _HEADERS_BLOCK_RE = re.compile(

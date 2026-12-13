@@ -4,8 +4,10 @@ from decimal import Decimal
 
 import pytest
 
+from eval.datasets.schema import EvalCase, RequiredFact
+from eval.grade import grade_case
 from eval.grade.values import _match_number, _match_string_token
-from evidence_route.contracts import EvidenceItem
+from evidence_route.contracts import Claim, EvidenceItem, FinalResponse
 
 
 @pytest.mark.parametrize(
@@ -17,6 +19,11 @@ from evidence_route.contracts import EvidenceItem
         "Doanh thu bằng 0,75 triệu đồng",
         "known_zero nhưng số dư là -3 VNĐ",
         "0 VND và 12 VND",
+        "known_zero nhưng tổng là 1",
+        "2026 (known_zero)",
+        "Trong quý 2 là 2026 VND (known_zero)",
+        "Q1 1500 VND (known_zero)",
+        "quý 3 4000,00 đồng (known_zero)",
     ],
 )
 def test_known_zero_rejects_conflicting_amounts(text: str) -> None:
@@ -34,6 +41,10 @@ def test_known_zero_rejects_conflicting_amounts(text: str) -> None:
         "Tổng của 17 bản ghi là 0 VND.",
         "Doanh thu 0 đồng trên 8 dòng dữ liệu.",
         "0 VND across 23 rows",
+        "Trạng thái quan sát là known_zero (0 dòng dữ liệu).",
+        "Tổng cộng 17 bản ghi, không phát sinh doanh thu.",
+        "Trong 3 tháng qua không có doanh thu (known_zero).",
+        "Trong 5 ngày không phát sinh doanh thu.",
         "Không phát sinh thêm.",
         "Không có doanh thu",
         "known_zero",
@@ -43,8 +54,14 @@ def test_known_zero_accepts_zero_amounts_and_phrases(text: str) -> None:
     assert _match_string_token("known_zero", text, [])
 
 
-def test_known_zero_evidence_cannot_override_a_conflicting_amount() -> None:
-    evidence = EvidenceItem(
+@pytest.mark.parametrize("text", ["0 dòng dữ liệu", "17 bản ghi", "3 tháng", "10%"])
+def test_units_alone_do_not_establish_known_zero(text: str) -> None:
+    assert not _match_string_token("known_zero", text, [])
+
+
+@pytest.fixture
+def zero_evidence() -> EvidenceItem:
+    return EvidenceItem(
         evidence_id="EV_BI_status",
         run_id="run_status",
         agent="bi",
@@ -53,8 +70,54 @@ def test_known_zero_evidence_cannot_override_a_conflicting_amount() -> None:
         source_version="v1",
         value="known_zero",
     )
-    assert _match_string_token("known_zero", "Đã xác nhận.", [evidence])
-    assert not _match_string_token("known_zero", "Không phát sinh ngoài 75 VND.", [evidence])
+
+
+def test_known_zero_evidence_cannot_override_a_conflicting_amount(
+    zero_evidence: EvidenceItem,
+) -> None:
+    assert _match_string_token("known_zero", "Đã xác nhận.", [zero_evidence])
+    assert _match_string_token("known_zero", "Đã xác nhận trên 17 bản ghi.", [zero_evidence])
+    assert not _match_string_token("known_zero", "Không phát sinh ngoài 75 VND.", [zero_evidence])
+
+
+@pytest.mark.parametrize(
+    "period", ["Q1/2026", "Q2-2026", "q3 2026", "Q4", "quý 1/2026", "quý 1 năm 2026", "QUÝ 4"]
+)
+def test_quarter_reference_is_not_an_amount(period: str) -> None:
+    text = f"trong {period} là 0 VND (known_zero)"
+    assert _match_string_token("known_zero", text, [])
+    assert not _match_number(Decimal(2026), "vnd", text)
+
+
+def test_grade_known_zero_with_quarter_and_grounded_amount(zero_evidence: EvidenceItem) -> None:
+    case = EvalCase(
+        case_id="dev_001",
+        split="dev",
+        scenario_id="quarterly_sales",
+        scenario_family="bi_only",
+        required_agents=["bi"],
+        query="Doanh thu kênh EWallet khu vực Central trong Q1/2026?",
+        expected_behavior="answer",
+        required_facts=[
+            RequiredFact(
+                fact_id="status",
+                description="Trạng thái quan sát",
+                expected_value="known_zero",
+                source_agent="bi",
+            )
+        ],
+    )
+    claim = Claim(
+        claim_id="c1",
+        kind="fact",
+        text=(
+            "Doanh thu kênh EWallet ở khu vực Central trong Q1/2026 là 0 VND "
+            "(trạng thái quan sát: known_zero)."
+        ),
+        evidence_ids=[zero_evidence.evidence_id],
+    )
+    response = FinalResponse(status="answered", reason_code="ok", claims=[claim], trace_id="tr_1")
+    assert grade_case(case, response, [], [zero_evidence]).task_success
 
 
 @pytest.mark.parametrize(

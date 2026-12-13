@@ -30,6 +30,8 @@ _MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?<!\w)(?:điều|khoản|mục|chương|phụ\s+lục)\s+\d{1,3}"
         r"(?:\s*(?:[-–&]|và)\s*\d{1,2}"
         r"(?!\d|[.,]\d|\s*(?:%|triệu|tỷ|tỉ|nghìn|ngàn|vnd|vnđ|đồng|đ\b|ngày|tháng|năm|giờ|tuổi)))*",
+        r"\b(?:q|quý\s+)[1-4](?:(?:\s*[-/]\s*|\s+(?:năm\s+)?)\d{4}"
+        r"(?![.,]\d|\s*(?:vnd|vnđ|đồng|đ)\b))?\b",
         r"(?<!\w)(?:năm\s+\d{4}\b|tháng\s+(?:0?[1-9]|1[0-2])(?!\w))",
     ),
 )
@@ -392,9 +394,9 @@ def _matches_synonym(key: str, norm_text: str) -> bool:
 
 
 def _match_known_zero(text: str, source_items: Sequence[EvidenceItem]) -> bool:
-    if numbers := _extract_numbers(text):
-        amounts = [x.value for x in numbers if x.unit_kind is None]
-        return bool(amounts) and all(value == 0 for value in amounts)
+    amounts = [x.value for x in _extract_numbers(text) if x.unit_kind is None]
+    if amounts:
+        return all(value == 0 for value in amounts)
     return _matches_synonym("known_zero", _normalize_text(text)) or any(
         isinstance(ev.value, str) and ev.value.strip().lower() == "known_zero"
         for ev in source_items

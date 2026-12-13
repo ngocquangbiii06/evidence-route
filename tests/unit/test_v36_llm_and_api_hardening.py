@@ -73,6 +73,14 @@ def test_persisting_scrubbed_llm_payload_preserves_single_redaction(tmp_path: Pa
     assert store.get_llm("key") == {"content": "ocr_text: [REDACTED]\nauthorization: [REDACTED]"}
 
 
+def test_bearer_header_with_explicit_secret_is_redacted_once() -> None:
+    secret = "sk-ant-" + "dummy-test-key"
+    header = f"authorization: Bearer {secret}"
+    scrubbed = replay.scrub_secrets(header, secrets=(secret,))
+    assert scrubbed == "authorization: [REDACTED]"
+    assert replay.scrub_secrets(scrubbed) == scrubbed
+
+
 def _context(tid: str) -> ap.GovernanceContext:
     ev = c.EvidenceItem(evidence_id="EV_CALC_value", run_id="run", agent="rules", tool="rule",
         source_ref="calc", source_version="v1", value=Decimal("-99999999"), unit="VND")  # fmt: skip
