@@ -1,9 +1,11 @@
 # Chạy EvidenceRoute với Ollama trên Windows
 
 Cấu hình v3.1 nhắm đến laptop có tối đa 4 GB VRAM. Máy đối chiếu là Dell
-Precision 5470 với RTX A1000 4 GB, Ollama 0.40.21 cài ở
-`D:\Ollama\app` và model ở `D:\Ollama\models`. Số liệu dưới đây lấy từ
-[mục 10 của plan v3.1](plans/2026-12-09-v3.1-plan.md).
+Precision 5470 với RTX A1000 4 GB (`35–40 W`, `1.072–1.485 MHz`, `~58 token/s`,
+`2,3 GB` VRAM chiếm dụng, `100% GPU`), Ollama 0.40.21 cài ở
+`D:\Ollama\app` và model ở `D:\Ollama\models`. Số liệu phần cứng và kết quả đo
+được ghi nhận tại [mục 10 của plan v3.1](plans/2026-12-09-v3.1-plan.md) và
+[báo cáo v3.1_models.md](reports/v3.1_models.md).
 
 ## Kiểm tra nguồn và GPU
 
@@ -80,45 +82,77 @@ yêu cầu provider đã phân giải là `openai` và `LLM_BASE_URL` là URL HT
 có hostname thuộc `{127.0.0.1, localhost, ::1}`. Cờ này chặn cả URL rỗng,
 trường hợp mà mặc định trong `factory.py` sẽ trỏ tới `https://api.openai.com/v1`.
 
-## Smoke-test và chạy qua đêm
+## Chạy kiểm thử cục bộ trên dữ liệu công khai
 
-Dùng `--llm-timeout-seconds 300` cho mỗi lượt. Mặc định là 30 giây mỗi
-request, trong khi decomposer trên máy thử mất 34–139 giây mỗi câu. Chạy
-tuần tự với concurrency 1, mỗi lần chỉ mở một tiến trình eval.
+Dùng `--llm-timeout-seconds 300` cho mỗi lượt chạy `eval.runner`. Mặc định là
+30 giây mỗi request, trong khi bước decomposer trên máy thử có thể mất
+34–139 giây khi biên dịch grammar GBNF lần đầu. Chạy tuần tự với concurrency 1,
+mỗi lần chỉ mở một tiến trình eval.
 
-Trước khi chạy qua đêm, tự soạn đúng ba ca JSONL hợp lệ cho runner tại
-`tmp/local_smoke.jsonl`. Chỉ dùng câu hỏi mới và dữ liệu demo tổng hợp khi
-thử tay. Chọn ít nhất một ca cần nhiều lượt gọi tool để xác nhận `S_v3`
-nhận kết quả tool và tiếp tục xử lý trong `num_ctx 2048`. Kiểm tra cả
-`M_v3` và `S_v3` hoàn tất, các tool call hợp lệ và model vẫn nằm trên GPU.
+### 1. Chạy đánh giá tái lập trên tập công khai `eval/datasets/dev.jsonl` (`$0`)
+
+Tập `eval/datasets/dev.jsonl` (`40` ca tổng hợp mở, sẵn trong repo) dùng trực
+tiếp để kiểm chứng `M_v3` và `S_v3` cục bộ với chốt cô lập mạng `--local-only`
+mà không cần tự soạn file JSONL thủ công:
 
 ~~~powershell
-$smoke = "tmp/local_smoke_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
-uv run --python 3.12 python -m eval.runner --dataset tmp/local_smoke.jsonl `
-    --variants "M_v3,S_v3" --mode live --local-only --llm-timeout-seconds 300 `
-    --replay-dir $smoke --record-replay
+$run = "tmp/local_dev_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+uv run --python 3.12 python -m eval.runner `
+    --dataset eval/datasets/dev.jsonl `
+    --variants "M_v3,S_v3" `
+    --mode live `
+    --local-only `
+    --llm-timeout-seconds 300 `
+    --replay-dir $run `
+    --record-replay `
+    --output-json "$run/report.json" `
+    --output-md "$run/report.md"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ~~~
 
-Sau khi smoke-test đạt yêu cầu, dùng lệnh sau trong thread chạy eval qua
-đêm của B-2. Mỗi lượt có một thư mục riêng dạng `tmp/v3_live/v3.1_<lượt>/`.
+### 2. Kiểm tra nhanh một truy vấn qua FastAPI `/v1/query`
+
+Sau khi đã làm ấm model (`ollama run llama3.2-3b-2k "Reply with OK."`) ở mức
+`35–40 W` (`ollama ps` hiện `100% GPU`), có thể bật API ở chế độ `live` trỏ về
+Ollama loopback (lưu ý `api/app.py` dùng timeout HTTP mặc định `30 s`) và gửi
+một truy vấn mẫu dùng chứng từ tổng hợp `r0001`:
 
 ~~~powershell
-$run = "tmp/v3_live/v3.1_local_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
-uv run --python 3.12 python -m eval.runner --dataset eval/datasets/dev_v3_check.jsonl `
-    --variants "M_v3,S_v3" --mode live --local-only --llm-timeout-seconds 300 `
-    --replay-dir $run --record-replay --output-json "$run/report.json" --output-md "$run/report.md"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Terminal 1 (đã đặt các biến LLM_* ở trên)
+$env:EVIDENCE_ROUTE_MODE = "live"
+uv run --python 3.12 uvicorn evidence_route.api.app:app --host 127.0.0.1 --port 8080
 ~~~
 
-Đầu ra từng ca của `dev_v3_check` chỉ lưu trong thư mục của lượt đó. Chỉ
-thread chạy eval đọc kết quả từng ca để tính điểm tổng và bootstrap CI cặp.
-Builder chỉ đọc số liệu tổng hợp. Giữ `case_id`, query, response và evidence
-từng ca trong thư mục cô lập.
+~~~powershell
+# Terminal 2 — gọi /v1/query với hóa đơn tổng hợp r0001
+$payload = @{
+    query = "Hóa đơn r0001 này có vượt hạn mức ví điện tử hàng tháng không?"
+    attached_receipt_ids = @("r0001")
+    variant = "M"
+} | ConvertTo-Json -Depth 3
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/v1/query" `
+    -ContentType "application/json; charset=utf-8" `
+    -Body ([System.Text.Encoding]::UTF8.GetBytes($payload)) | ConvertTo-Json -Depth 5
+~~~
+
+## Kết quả đối chứng đã xác minh (`v3.1`, RTX A1000 4 GB)
+
+Trên `dev_v3_check` (`129` ca, `80` cụm, thăm dò không niêm phong; chi tiết tại
+[`docs/reports/v3.1_models.md`](reports/v3.1_models.md)):
+
+| Cấu hình (`llama3.2-3b-2k`, `35–40 W`, `2,3 GB` VRAM, `local, $0`) | Task Success (`n=129`) | Đa nguồn (`n=75`) | Grounded Claims | Handoff Error | E2E `p50 / p95` |
+|---|---:|---:|---:|---:|---:|
+| **`M_v3`** (đa agent + sanitizer tất định) | **`17.83%`** (`23/129`, `+10.85 pp` vs `S_v3`) | **`9.33%`** (`7/75`) | **`100.00%`** (`207/207`) | **`3.21%`** (`13/405`) | `7.56 s / 14.55 s` |
+| **`S_v3`** (một agent gọi trực tiếp 6 tool) | `6.98%` (`9/129`, `71.43%` FRR) | `0.00%` (`0/75`) | `100.00%` (`16/16`) | `80.65%` (`100/124`) | `1.89 s / 4.84 s` |
+
+Ràng buộc `json_schema` đạt `0.00%` lỗi cú pháp JSON (`0/129` router, `0/129`
+decomposer), nhưng `89.92%` (`116/129`) bản nháp decomposer 3B đề xuất sai cặp
+`(agent, tool)` hoặc rỗng và được `_sanitize_llm_plan` sửa tất định.
 
 ## Chi phí API
 
 Model cục bộ không có giá API. Ollama bỏ trống `usage.cost_usd` và
 `openai_parsers.py` trả `cost_usd=None`. Ghi **local, $0** trong báo cáo
-tổng hợp `docs/reports/v3.1_models.md`. Đặt nhãn ở báo cáo tổng hợp để đầu
-ra từ `eval/report/` giữ nguyên từng byte theo G4.
+tổng hợp [`docs/reports/v3.1_models.md`](reports/v3.1_models.md). Đặt nhãn ở báo
+cáo tổng hợp để đầu ra từ `eval/report/` giữ nguyên từng byte theo G4.
