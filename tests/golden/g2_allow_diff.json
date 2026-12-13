@@ -36,6 +36,13 @@
           "dev_tune_055",
           "dev_tune_056"
         ]
+      },
+      {
+        "rule": "v36_b02_b03_ewallet_statutory_clause_grounding",
+        "reason": "v3.6 B02/B03 rejects ungrounded Single-Agent (S_v3) derived e-wallet claim when S retrieves only V76 Art.26 cl.1 without required cl.3 or legal citation (M_v3 and K_v3 have 0 drift)",
+        "case_ids": [
+          "dev_tune_068"
+        ]
       }
     ],
     "K_v3": [

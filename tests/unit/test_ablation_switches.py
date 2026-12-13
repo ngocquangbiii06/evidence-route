@@ -74,7 +74,7 @@ def _legal_l91() -> ToolResult:
 def _receipt_res(rid: str = "r0101", *, total: int = 350_000_000, status: str = "ok") -> ToolResult:
     seller, ref = "Công ty TNHH Thiết bị Văn phòng ABC", f"receipt:{rid}"
     ev = [
-        _ev(f"EV_REC_{rid}_t", "receipt", "receipt_get", ref, Decimal(total), unit="VND"),
+        _ev(f"EV_REC_{rid}_total", "receipt", "receipt_get", ref, Decimal(total), unit="VND"),
         _ev(f"EV_REC_{rid}_p", "receipt", "receipt_get", ref, "e_wallet"),
         _ev(f"EV_REC_{rid}_d", "receipt", "receipt_get", ref, "2026-02-10", unit="date"),
         _ev(f"EV_REC_{rid}_s", "receipt", "receipt_get", ref, seller),

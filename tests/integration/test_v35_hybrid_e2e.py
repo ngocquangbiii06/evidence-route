@@ -94,7 +94,7 @@ def _bi_2025_result(run_id: str) -> ToolResult:
         source_ref="bi:Revenue", source_version="bi-demo-v1", value=Decimal("84000000000"),
         unit="VND", quote="coverage=[2025-01-01, 2026-04-01) period=[2025-01-01, 2026-01-01)",
     )  # fmt: skip
-    sc = {"start": "2025-01-01", "end": "2026-01-01"}
+    sc = dict(metric_id="Revenue", unit="VND", scale=0, start="2025-01-01", end="2026-01-01")
     cv = {"start": "2025-01-01", "end": "2026-04-01"}
     return ToolResult(status="ok", evidence=[ev], data={"scope": sc, "coverage": cv})
 

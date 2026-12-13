@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from evidence_route.bi.payloads import (
     BI_ALLOWED_TOOLS,
     BI_SOURCE_VERSION,
-    append_coverage_unknown_if_unconfirmed,
     build_bi_evidence,
     canonical_scope_ref,
     extract_base_ev_suffix,
@@ -21,7 +20,7 @@ from evidence_route.bi.payloads import (
     slugify_group_label,
     to_decimal,
 )
-from evidence_route.contracts import EvidenceItem, ToolResult
+from evidence_route.contracts import EvidenceItem, ToolResult, ToolStatus
 
 
 def normalize_describe_dataset(
@@ -103,7 +102,7 @@ def normalize_aggregate_metric(
     scope_ref = canonical_scope_ref(scope)
     scope_unit = scope.get("unit") if isinstance(scope.get("unit"), str) else None
     obs_status = data.get("status")
-    coverage_confirmed = bool(data.get("coverage_confirmed", False))
+    coverage_confirmed = data.get("coverage_confirmed") is True
 
     warnings = normalize_warnings(raw_payload.get("warnings"))
     if not coverage_confirmed or obs_status in ("no_observations", "no_valid_values"):
@@ -112,8 +111,9 @@ def normalize_aggregate_metric(
             warnings.append("COVERAGE_UNKNOWN")
         if obs_status in ("no_observations", "no_valid_values") and obs_status not in warnings:
             warnings.append(str(obs_status))
-    elif obs_status in ("observed", "known_zero") and coverage_confirmed:
-        tool_status = "ok"
+    elif obs_status in ("observed", "known_zero"):
+        valid = value is not None and (obs_status != "known_zero" or value == 0)
+        tool_status = "ok" if valid else "insufficient"
     else:
         tool_status = "insufficient"
         tag = f"UNEXPECTED_BI_STATUS:{obs_status}"
@@ -137,6 +137,34 @@ def normalize_aggregate_metric(
         data=dict(raw_payload),
         warnings=warnings,
     )
+
+
+def _change_status(
+    warnings: list[str],
+    data: dict[str, Any],
+    delta: Decimal | None,
+    groups: list[Any] | None = None,
+) -> ToolStatus:
+    sides = ("previous", "current")
+    periods = [p if isinstance(p := data.get(side), dict) else {} for side in sides]
+    confirmed = all(p.get("coverage_confirmed") is True for p in periods)
+    if not confirmed or any(
+        group.get(f"{side}_coverage_confirmed", True) is not True
+        for group in groups or ()
+        for side in sides
+    ):
+        if "COVERAGE_UNKNOWN" not in warnings:
+            warnings.append("COVERAGE_UNKNOWN")
+    if "COVERAGE_UNKNOWN" in warnings or delta is None:
+        return "insufficient"
+    for period in periods:
+        try:
+            value = to_decimal(period.get("amount_minor"))
+        except (InvalidOperation, ValueError):
+            return "insufficient"
+        if value is None or (period.get("status") == "known_zero" and value != 0):
+            return "insufficient"
+    return "ok"
 
 
 def _build_compare_evidence(
@@ -230,8 +258,7 @@ def normalize_compare_periods(
         growth_val=growth_val,
     )
     warnings = normalize_warnings(raw_payload.get("warnings"))
-    append_coverage_unknown_if_unconfirmed(warnings, previous, current)
-    tool_status = "insufficient" if "COVERAGE_UNKNOWN" in warnings or delta_val is None else "ok"
+    tool_status = _change_status(warnings, data, delta_val)
     return ToolResult(
         status=tool_status,
         evidence=evidence,
@@ -391,12 +418,7 @@ def normalize_breakdown_change(
         return group_err
 
     warnings = normalize_warnings(raw_payload.get("warnings"))
-    append_coverage_unknown_if_unconfirmed(
-        warnings, overall.get("previous"), overall.get("current")
-    )
-    tool_status = (
-        "insufficient" if "COVERAGE_UNKNOWN" in warnings or overall_delta is None else "ok"
-    )
+    tool_status = _change_status(warnings, overall, overall_delta, groups)
     return ToolResult(
         status=tool_status,
         evidence=evidence,

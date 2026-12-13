@@ -13,6 +13,7 @@ from evidence_route.contracts import EvidenceItem, PremiseNeed, ToolResult
 from evidence_route.rules import common as _cm
 from evidence_route.rules import receipt_helpers as _rh
 from evidence_route.shared import untrusted_text as _ut
+from evidence_route.shared.json_utils import exact_decimal_context
 
 _abstain, _clean_dec = _cm._abstain_outcome, _cm._clean_decimal
 _fmt_vnd, _fmt_month = _cm._format_vnd, _cm._format_month_from_iso
@@ -153,6 +154,8 @@ def _validate_inputs(
     rf = _rh._extract_receipt_fields(rec)
     if rec.status != "ok" or rf.total is None or rf.total < 0:
         return _abstain(_R_EW, "receipt_unavailable")
+    if not _rh._has_total_evidence(rec, run_id, rf):
+        return _abstain(_R_EW, "missing_operand_evidence")
     if leg is None or leg.status != "ok" or not leg.evidence:
         return _abstain(_R_EW, "legal_evidence_missing")
     if not _sel_v76(leg, run_id):
@@ -185,6 +188,8 @@ def _build_ewallet_ok(
     verdict: str = "within_limit", ref: str = "V76 Điều 26 khoản 1",
     clauses: tuple[str, ...] = ("1",), extra_calc: Sequence[EvidenceItem] = (),
 ) -> _RO:  # fmt: skip
+    if not all(_sel_v76(ctx.legal_result, ctx.run_id, (clause,)) for clause in clauses):
+        return _abstain(_R_EW, "missing_statutory_clause_mismatch")
     leg = _sel_v76(ctx.legal_result, ctx.run_id, clauses)
     pq = "; ".join(f"{n}={v} [{s}]" for n, v, s in premises)
     v_ev = _ewallet_ev(ctx.run_id, "verdict", dig, ref, verdict, vq)
@@ -272,6 +277,7 @@ def _ewallet_premises(ctx: _EwalletContext, ess: bool | None, prior: Decimal | N
     return out
 
 
+@exact_decimal_context(38)
 def _compute_limit(ctx: _EwalletContext, ess: bool | None, prior_raw: Decimal) -> _RO:
     prior, tot, gs = _clean_dec(prior_raw), ctx.receipt_total, ctx.group_summary
     cum = _clean_dec(tot + prior)
@@ -289,10 +295,8 @@ def _compute_limit(ctx: _EwalletContext, ess: bool | None, prior_raw: Decimal) -
         ex_q = f"limit_excess_vnd = {cum} - {cap} = {ex} VND"
         extra.append(_ewallet_ev(ctx.run_id, "excess", dig, ref, ex, ex_q, unit="VND"))
     cf = _fmt_vnd(cap)
-    pre = (
-        f"Theo {ref}, tổng chi tiêu ví điện tử cá nhân lũy kế trong tháng{ctx.month_suffix} "
-        f"là {_fmt_vnd(cum)} ({body}), "
-    )
+    pre = f"Theo {ref}, tổng chi tiêu ví điện tử cá nhân lũy kế trong tháng{ctx.month_suffix} "
+    pre += f"là {_fmt_vnd(cum)} ({body}), "
     if verdict != "exceeds_limit":
         tail = f"không vượt hạn mức tối đa {cf}/tháng (within_limit)."
     elif ex > 0:
@@ -311,6 +315,7 @@ def _need(key: str, opt: bool, sid: str | None = None) -> PremiseNeed:
     return PremiseNeed(key=key, requirement=req, rule_id=_R_EW, step_id=sid)
 
 
+@exact_decimal_context(38)
 def _classify_active(
     p: _PP, ess: bool | None, amt: Decimal | None, ex: bool, sid: str | None
 ) -> _NT:
@@ -428,27 +433,23 @@ def _group_month_bucket(rec: ToolResult | None, p: _PP) -> tuple[str, _RF] | Non
     return (f"{ymd[0]:04d}-{ymd[1]:02d}", rf) if ymd is not None else None
 
 
+@exact_decimal_context(38)
 def _eval_group(run_id: str, grp: list[_GroupItem], p: _PP, exact: bool) -> tuple[_RO, _NT]:
+    if not all(_rh._has_total_evidence(rec, run_id, rf) for _, rec, _, rf in grp):
+        return _abstain(_R_EW, "missing_operand_evidence"), ()
     grp = sorted(grp, key=lambda g: (g[3].receipt_id or "", g[3].issued_date or ""))
     ok_legs = [lg for _, _, lg, _ in grp if lg and lg.status == "ok" and lg.evidence]
     if (leg := next((lg for lg in ok_legs if _sel_v76(lg, run_id)), None)) is None:
-        return _abstain(
-            _R_EW, "legal_statute_mismatch" if ok_legs else "legal_evidence_missing"
-        ), ()
+        reason = "legal_statute_mismatch" if ok_legs else "legal_evidence_missing"
+        return _abstain(_R_EW, reason), ()
     tot = _clean_dec(sum((f.total for _, _, _, f in grp if f.total is not None), Decimal()))
     ess = p.is_essential_service
     if ess is None:
         inf = [_infer_ess(r) for _, r, _, _ in grp]
         ess = False if all(x is False for x in inf) else (True if all(inf) else None)
-    rids = [f.receipt_id or f"#{i}" for i, (_, _, _, f) in enumerate(grp, 1)]
-    p_it = [(r, g[3].total) for r, g in zip(rids, grp, strict=True) if g[3].total is not None]
-    parts, eids = [f"{r}: {_fmt_vnd(v)}" for r, v in p_it], list[str]()
-    for _, rec, _, _ in grp:
-        dts = [e.evidence_id for e in rec.evidence if e.evidence_id.endswith("_date")]
-        sel = [*_rh._select_receipt_premise_eids(rec), *dts] or [
-            e.evidence_id for e in rec.evidence
-        ]
-        eids.extend(e for e in sel if e not in eids)
+    rids = [str(f.receipt_id) for _, _, _, f in grp]
+    parts = [f"{f.receipt_id}: {_fmt_vnd(f.total)}" for _, _, _, f in grp if f.total is not None]
+    eids = [eid for _, r, _, _ in grp for eid in _rh._select_receipt_premise_eids(r, dates=True)]
     m_str = _fmt_month(grp[0][3].issued_date)
     m_src = "user_stated" if p.payment_method_override else "receipt"
     ctx = _EwalletContext(
